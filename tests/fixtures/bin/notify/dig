@@ -1,0 +1,12 @@
+#!/bin/sh
+# Test stub for "dig +short ... TYPE NAME": the answer comes from the file
+# $AU_DIG_DIR/<TYPE>_<NAME>, no file means no records
+
+for arg in "$@"; do
+    type=$name
+    name=$arg
+done
+
+if [ -f "${AU_DIG_DIR:-/nonexistent}/${type}_$name" ]; then
+    cat "$AU_DIG_DIR/${type}_$name"
+fi

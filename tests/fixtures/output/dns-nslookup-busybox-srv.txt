@@ -1,0 +1,1 @@
+_submissions._tcp.example.com	service = 0 1 465 smtp.example.com

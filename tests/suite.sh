@@ -193,6 +193,42 @@ assert_eq "list no partial match" no "$(in_list docker-ce-cli "docker-ce contain
 assert_eq "list glob match" yes "$(in_list kvmd-platform-v3-hdmi-rpi4 "kvmd kvmd-platform-*")"
 assert_eq "list empty" no "$(in_list docker-ce "")"
 
+# ---- DNS parsing ----
+for tool in dig drill host nslookup-busybox nslookup-bind; do
+    assert_eq "dns parse $tool mx" "20 mx2.example.com|10 mx1.example.com" "$(
+        dns_parse "${tool%%-*}" <"$AU_FIXTURES/output/dns-$tool-mx.txt" | dns_filter MX | paste -s -d '|' -
+    )"
+done
+
+assert_eq "dns parse doh mx" "20 mx2.example.com|10 mx1.example.com" "$(
+    dns_parse doh <"$AU_FIXTURES/output/dns-doh-mx.json" | dns_filter MX | paste -s -d '|' -
+)"
+assert_eq "dns parse host srv" "0 1 465 smtp.example.com" "$(
+    dns_parse host <"$AU_FIXTURES/output/dns-host-srv.txt" | dns_filter SRV
+)"
+assert_eq "dns parse nslookup srv" "0 1 465 smtp.example.com" "$(
+    dns_parse nslookup <"$AU_FIXTURES/output/dns-nslookup-busybox-srv.txt" | dns_filter SRV
+)"
+
+mkdir -p "$work/dig"
+printf '20 mx2.example.com.\n10 mx1.example.com.\n' >"$work/dig/MX_example.com"
+printf '0 1 465 smtp.example.com.\n' >"$work/dig/SRV__submissions._tcp.example.com"
+printf '0 0 0 .\n' >"$work/dig/SRV__submissions._tcp.nomail.example"
+# Run a command with the stubs, in a subshell so PATH does not leak
+dns_env() {
+    (
+        PATH="$AU_FIXTURES/bin/notify:$PATH"
+        AU_DIG_DIR="$work/dig"
+        export AU_DIG_DIR
+        "$@"
+    )
+}
+
+assert_eq "dns_mx sorted by preference" "mx1.example.com mx2.example.com" "$(dns_env dns_mx example.com | words_line)"
+assert_eq "dns_mx implicit mx" "no-mx.example" "$(dns_env dns_mx no-mx.example)"
+assert_eq "dns_srv" "465 smtp.example.com" "$(dns_env dns_srv _submissions._tcp.example.com)"
+assert_eq "dns_srv dot target" "" "$(dns_env dns_srv _submissions._tcp.nomail.example)"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"

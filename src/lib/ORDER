@@ -2,6 +2,7 @@
 # Used by the main script in development mode and by tools/build.sh.
 common.sh
 space.sh
+dns.sh
 backend.sh
 backend/alpine.sh
 backend/debian.sh

@@ -1,0 +1,2 @@
+example.com mail is handled by 20 mx2.example.com.
+example.com mail is handled by 10 mx1.example.com.

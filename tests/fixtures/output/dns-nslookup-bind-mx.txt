@@ -1,0 +1,8 @@
+Server:		127.0.0.53
+Address:	127.0.0.53#53
+
+Non-authoritative answer:
+example.com	mail exchanger = 20 mx2.example.com.
+example.com	mail exchanger = 10 mx1.example.com.
+
+Authoritative answers can be found from:

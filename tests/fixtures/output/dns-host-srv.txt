@@ -1,0 +1,1 @@
+_submissions._tcp.example.com has SRV record 0 1 465 smtp.example.com.
