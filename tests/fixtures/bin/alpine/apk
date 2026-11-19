@@ -1,0 +1,8 @@
+#!/bin/sh
+# Test stub for apk
+
+case "$1" in
+update) echo "OK: 25000 distinct packages available" ;;
+upgrade) cat "$AU_FIXTURES/output/apk-simulate.txt" ;;
+info) echo musl ;;
+esac

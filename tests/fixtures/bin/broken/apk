@@ -1,0 +1,10 @@
+#!/bin/sh
+# Test stub for apk with an unreachable mirror
+
+case "$1" in
+update)
+    echo "ERROR: http://dl-cdn.alpinelinux.org/alpine/v3.22/main: temporary error (try again later)" >&2
+    exit 1
+    ;;
+info) echo musl ;;
+esac

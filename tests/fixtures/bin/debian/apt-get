@@ -1,0 +1,8 @@
+#!/bin/sh
+# Test stub for apt-get
+
+case " $* " in
+*" update "*) echo "Reading package lists..." ;;
+*" check "*) echo "Reading package lists..." ;;
+*" full-upgrade "*) cat "$AU_FIXTURES/output/apt-simulate.txt" ;;
+esac

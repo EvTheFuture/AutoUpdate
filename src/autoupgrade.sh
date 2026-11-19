@@ -1,0 +1,174 @@
+#!/bin/sh
+# autoupgrade - unattended upgrades for Alpine Linux, Debian and PiKVM
+#
+# This file only holds the command line handling and the sequencing of the
+# phases. All logic lives in src/lib and is merged into a single file by
+# tools/build.sh.
+
+set -u
+
+AU_VERSION="@VERSION@"
+AU_GITREV="@GITREV@"
+
+# A development checkout has no version substituted
+case "$AU_VERSION" in
+*VERSION*)
+    AU_VERSION="dev"
+    AU_GITREV="src"
+    ;;
+esac
+
+# Paths, overridable from the environment (used by the test suite)
+AU_ROOT=${AU_ROOT:-}
+AU_CONFIG=${AU_CONFIG:-/etc/autoupgrade/autoupgrade.conf}
+AU_STATE_DIR=${AU_STATE_DIR:-/var/lib/autoupgrade}
+AU_LOG_DIR=${AU_LOG_DIR:-/var/log/autoupgrade}
+AU_RUN_DIR=${AU_RUN_DIR:-/run/autoupgrade}
+AU_LOCK_FILE=${AU_LOCK_FILE:-/run/autoupgrade.lock}
+AU_SYSLOG=${AU_SYSLOG:-1}
+AU_ALLOW_NONROOT=${AU_ALLOW_NONROOT:-0}
+
+# Runtime state
+AU_MODE="run"
+AU_RUN_OPTS=""
+AU_VERBOSE=0
+AU_CONFIG_EXPLICIT=0
+AU_LOG_FILE=""
+AU_TMP=""
+AU_RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
+
+# @@LIBS_BEGIN@@
+# Development mode: source the libraries from the source tree.
+# tools/build.sh replaces this block with the library contents.
+AU_SRC_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+while IFS= read -r au_lib; do
+
+    case "$au_lib" in
+    '' | '#'*) continue ;;
+    esac
+
+    # shellcheck source=/dev/null
+    . "$AU_SRC_DIR/lib/$au_lib"
+done <"$AU_SRC_DIR/lib/ORDER"
+# @@LIBS_END@@
+
+# Print the command line help
+usage() {
+    cat <<USAGE
+autoupgrade $AU_VERSION ($AU_GITREV)
+
+Usage:
+  autoupgrade [--check] [--dry-run] [--release-upgrade]
+              [--no-reboot | --force-reboot] [--no-notify]
+              [--config FILE] [--verbose]
+  autoupgrade --status
+  autoupgrade --post-boot
+  autoupgrade --boot-previous [--once]
+  autoupgrade --test-notify
+  autoupgrade --version | --help
+
+Implemented in this build: --check, --status
+
+Exit codes:
+  0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
+  30 action needed          1 failure                  2 already running
+USAGE
+}
+
+# Parse the command line into AU_MODE and friends
+parse_args() {
+    while [ $# -gt 0 ]; do
+
+        case "$1" in
+        --check) AU_MODE="check" ;;
+        --status) AU_MODE="status" ;;
+        --post-boot) AU_MODE="post-boot" ;;
+        --boot-previous) AU_MODE="boot-previous" ;;
+        --test-notify) AU_MODE="test-notify" ;;
+        --test-watchdog) AU_MODE="test-watchdog" ;;
+        --dry-run | --release-upgrade | --no-reboot | --force-reboot | --no-notify | --once)
+            AU_RUN_OPTS="$AU_RUN_OPTS $1"
+            ;;
+        --config)
+
+            if [ $# -lt 2 ]; then
+                usage >&2
+                exit "$AU_EXIT_FAIL"
+            fi
+
+            AU_CONFIG=$2
+            AU_CONFIG_EXPLICIT=1
+            shift
+            ;;
+        --config=*)
+            AU_CONFIG=${1#--config=}
+            AU_CONFIG_EXPLICIT=1
+            ;;
+        -v | --verbose) AU_VERBOSE=1 ;;
+        -V | --version)
+            printf 'autoupgrade %s (%s)\n' "$AU_VERSION" "$AU_GITREV"
+            exit "$AU_EXIT_OK"
+            ;;
+        -h | --help)
+            usage
+            exit "$AU_EXIT_OK"
+            ;;
+        *)
+            printf 'autoupgrade: unknown option: %s\n\n' "$1" >&2
+            usage >&2
+            exit "$AU_EXIT_FAIL"
+            ;;
+        esac
+
+        shift
+    done
+}
+
+# Remove temporary files on exit
+cleanup() {
+    if [ -n "$AU_TMP" ] && [ -d "$AU_TMP" ]; then
+        rm -rf -- "$AU_TMP"
+    fi
+}
+
+main() {
+    parse_args "$@"
+
+    # Refuse modes that are planned but not built yet, before touching anything
+    case "$AU_MODE" in
+    check | status) ;;
+    *)
+        die "mode '$AU_MODE'$AU_RUN_OPTS is not implemented in this build ($AU_VERSION has --check and --status)"
+        ;;
+    esac
+
+    config_load
+
+    if [ "$AU_MODE" = status ]; then
+        backend_detect
+        status_report
+        exit "$AU_EXIT_OK"
+    fi
+
+    require_root
+    dirs_init
+    log_init
+    lock_acquire
+
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
+    AU_TMP=$(mktemp -d) || die "cannot create a temporary directory"
+
+    log INFO "autoupgrade $AU_VERSION ($AU_GITREV) run $AU_RUN_ID mode $AU_MODE"
+    backend_detect
+    log INFO "platform: $AU_BACKEND"
+
+    check_run
+    exit $?
+}
+
+# The test suite sources this file to reach the functions
+if [ "${AU_TEST_SOURCE:-0}" != 1 ]; then
+    main "$@"
+fi

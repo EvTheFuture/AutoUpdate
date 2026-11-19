@@ -1,0 +1,16 @@
+# autoupgrade.conf - shell syntax, KEY="value"
+# Must be owned by root and not writable by group or others.
+# Only the keys understood by this build are listed; more are added as the
+# features from the design plan land.
+
+# Number of run logs to keep in /var/log/autoupgrade
+LOG_KEEP=30
+
+# Minimum free space in MiB before a run may start
+ROOT_MIN_MB=1024
+BOOT_MIN_MB=100
+LOG_MIN_MB=50
+
+# Reboots are only done inside this window, empty means any time.
+# The window may wrap around midnight, e.g. "22:00-02:00".
+REBOOT_WINDOW="03:00-05:00"

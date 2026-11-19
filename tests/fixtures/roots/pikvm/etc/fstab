@@ -1,0 +1,2 @@
+/dev/mmcblk0p3 / ext4 defaults,ro 0 0
+/dev/mmcblk0p1 /boot vfat defaults,ro 0 0

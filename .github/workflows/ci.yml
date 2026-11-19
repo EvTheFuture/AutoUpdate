@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make dist
+      - name: shellcheck
+        run: make lint
+
+  test-debian-shells:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dash
+        run: sudo apt-get update -q && sudo apt-get install -y -q dash
+      - name: Test under dash and bash --posix
+        run: make test
+
+  test-busybox-ash:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: apk add --no-cache make
+      - name: Test under busybox ash
+        run: make test

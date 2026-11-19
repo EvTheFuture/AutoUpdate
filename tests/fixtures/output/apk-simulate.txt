@@ -1,0 +1,7 @@
+(1/6) Upgrading musl (1.2.5-r9 -> 1.2.5-r10)
+(2/6) Upgrading busybox (1.37.0-r18 -> 1.37.0-r19)
+(3/6) Installing libfoo (2.1.0-r0)
+(4/6) Purging oldlib (0.9-r3)
+(5/6) Upgrading linux-lts (6.12.48-r0 -> 6.12.52-r0)
+(6/6) Upgrading zfs-lts (6.12.48-r0 -> 6.12.52-r0)
+OK: 912 MiB in 301 packages
