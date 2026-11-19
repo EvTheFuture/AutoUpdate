@@ -1,6 +1,10 @@
 #!/bin/sh
 # suite.sh - unit tests for the functions and end-to-end tests for --check
 # and --status against fixture root trees and stubbed package managers
+#
+# The variables set here are read by the sourced script, and subshells are
+# used on purpose to keep test state apart.
+# shellcheck disable=SC2030,SC2031,SC2034
 
 top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 AU_FIXTURES="$top/tests/fixtures"
@@ -22,6 +26,17 @@ assert_eq() {
 
     FAIL=$((FAIL + 1))
     printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"
+}
+
+# assert_rc NAME EXPECTED - check $rc from e2e, show the output on mismatch
+assert_rc() {
+    if [ "$2" = "$rc" ]; then
+        PASS=$((PASS + 1))
+        return 0
+    fi
+
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  expected exit %s, got %s, output:\n%s\n' "$1" "$2" "$rc" "$out"
 }
 
 # assert_contains NAME HAYSTACK NEEDLE
@@ -191,7 +206,7 @@ e2e() {
 }
 
 e2e alpine-sys alpine --check
-assert_eq "check alpine-sys exit" 0 "$rc"
+assert_rc "check alpine-sys exit" 0
 assert_contains "check alpine-sys platform" "$out" "alpine-sys - Alpine 3.22.2, repositories: v3.22"
 assert_contains "check alpine-sys boot" "$out" "[ok]   /boot mounted (ext4)"
 assert_contains "check alpine-sys count" "$out" "6 package change(s) pending"
@@ -199,36 +214,36 @@ assert_contains "check alpine-sys kernel" "$out" "kernel set would change (reboo
 assert_contains "check alpine-sys removal" "$out" "would remove 1 package(s)"
 
 e2e alpine-sys-noboot alpine --check
-assert_eq "check unmounted /boot exit" 30 "$rc"
+assert_rc "check unmounted /boot exit" 30
 assert_contains "check unmounted /boot" "$out" "[FAIL] /boot is in fstab but not mounted"
 
 e2e alpine-sys broken --check
-assert_eq "check refresh failure exit" 30 "$rc"
+assert_rc "check refresh failure exit" 30
 assert_contains "check refresh failure" "$out" "[FAIL] package metadata refresh failed"
 
 e2e alpine-diskless alpine --check
-assert_eq "check diskless exit" 0 "$rc"
+assert_rc "check diskless exit" 0
 assert_contains "check diskless media" "$out" "[ok]   boot media /media/usb mounted (vfat)"
 assert_contains "check diskless modloop" "$out" "[ok]   modloop mounted"
 
 e2e debian debian --check
-assert_eq "check debian exit" 0 "$rc"
+assert_rc "check debian exit" 0
 assert_contains "check debian platform" "$out" "debian - Debian 13.2 (trixie)"
 assert_contains "check debian esp" "$out" "[ok]   /boot/efi mounted (vfat)"
 assert_contains "check debian kernel" "$out" "linux-image-6.12.57+deb13-amd64 linux-image-amd64"
 
 e2e pikvm pikvm --check
-assert_eq "check pikvm exit" 0 "$rc"
+assert_rc "check pikvm exit" 0
 assert_contains "check pikvm platform" "$out" "pikvm - PiKVM OS (Arch Linux ARM), kvmd 4.94-1"
 assert_contains "check pikvm count" "$out" "3 package change(s) pending"
 assert_contains "check pikvm kernel" "$out" "kernel set would change (reboot needed): linux-rpi-pikvm"
 
 e2e raspios debian --check
-assert_eq "check raspios exit" 1 "$rc"
+assert_rc "check raspios exit" 1
 assert_contains "check raspios message" "$out" "Raspberry Pi OS is not supported"
 
 e2e debian debian --status
-assert_eq "status exit" 0 "$rc"
+assert_rc "status exit" 0
 assert_contains "status lock" "$out" "Run lock:      free"
 assert_contains "status reboot" "$out" "Reboot:        none pending"
 assert_contains "status log" "$out" "Last run log:  $AU_LOG_DIR/"
@@ -246,12 +261,12 @@ assert_eq "second run is locked out" 2 "$(cat "$work/locked-rc")"
 assert_contains "status sees the lock" "$(cat "$work/locked-status")" "Run lock:      held"
 
 e2e debian debian
-assert_eq "unimplemented mode exit" 1 "$rc"
+assert_rc "unimplemented mode exit" 1
 assert_contains "unimplemented mode message" "$out" "is not implemented in this build"
 
 chmod 666 "$work/test.conf"
 e2e debian debian --check
-assert_eq "world writable config exit" 1 "$rc"
+assert_rc "world writable config exit" 1
 assert_contains "world writable config message" "$out" "not group/world writable"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
