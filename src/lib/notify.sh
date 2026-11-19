@@ -46,9 +46,9 @@ host_fqdn() {
 json_string() {
     tr -d '\000-\010\013-\037' |
         sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$AU_TAB/\\\\t/g" |
-        awk -v bs='\\' '
+        awk '
             BEGIN { printf "\"" }
-            NR > 1 { printf "%sn", bs }
+            NR > 1 { printf "%cn", 92 }
             { printf "%s", $0 }
             END { printf "\"" }
         '
@@ -216,7 +216,7 @@ notify_test() {
 
 # Print a URL without its query string and user info, for reports
 url_redact() {
-    printf '%s\n' "$1" | sed -e 's|\?.*|?...|' -e 's|//[^/@]*@|//...@|'
+    printf '%s\n' "$1" | sed -e 's|[?].*|?...|' -e 's|//[^/@]*@|//...@|'
 }
 
 # A progress line for --test-notify, a debug log line otherwise

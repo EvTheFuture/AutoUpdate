@@ -128,7 +128,7 @@ mail_deliver() {
 # Unique recipient domains, in order of appearance
 mail_domains() {
     for _md_rcpt in $1; do
-        printf '%s\n' "${_md_rcpt##*@}" | tr 'A-Z' 'a-z'
+        printf '%s\n' "${_md_rcpt##*@}" | tr '[:upper:]' '[:lower:]'
     done | awk '!seen[$0]++'
 }
 
@@ -142,7 +142,7 @@ mail_deliver_mx() {
 
         for _mx_rcpt in $2; do
 
-            if [ "$(printf '%s' "${_mx_rcpt##*@}" | tr 'A-Z' 'a-z')" = "$_mx_domain" ]; then
+            if [ "$(printf '%s' "${_mx_rcpt##*@}" | tr '[:upper:]' '[:lower:]')" = "$_mx_domain" ]; then
                 _mx_rcpts="$_mx_rcpts $_mx_rcpt"
             fi
         done

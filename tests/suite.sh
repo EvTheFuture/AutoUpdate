@@ -360,7 +360,14 @@ assert_eq "both channels spooled" 2 "$(notify_spool_count)"
 assert_eq "spooled recipients" "b@example.org" "$(cat "$AU_STATE_DIR"/spool/mail-*.rcpt)"
 
 AU_CURL_FAIL_HOSTS="hook.example" notify_env notify_flush_spool
-assert_eq "mail flushed, webhook kept" "webhook" "$(cd "$AU_STATE_DIR/spool" && ls *.msg | cut -d- -f1)"
+spooled=""
+
+for f in "$AU_STATE_DIR"/spool/*.msg; do
+    f=${f##*/}
+    spooled="$spooled ${f%%-*}"
+done
+
+assert_eq "mail flushed, webhook kept" " webhook" "$spooled"
 notify_env notify_flush_spool
 assert_eq "spool empty after flush" 0 "$(notify_spool_count)"
 
