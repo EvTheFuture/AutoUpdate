@@ -85,6 +85,7 @@ alpine_diskless_bootcfgs() {
 # Module packages built into the modloop: installed <name>-<flavor>
 alpine_diskless_module_pkgs() {
     apk info 2>/dev/null | grep -- "-$1\$" | grep -v -x -e "linux-$1" -e "linux-firmware-$1"
+    # shellcheck disable=SC2086
     printf '%s\n' $DISKLESS_MODULE_PKGS
 }
 
@@ -161,11 +162,13 @@ alpine_diskless_verify_set() {
     _dv_save_backend=$AU_BACKEND_PREFIXES
 
     # kernel_verify with the new modloop as modules directory and the
-    # staged initramfs
+    # staged initramfs; both are called through the backend dispatcher
+    # shellcheck disable=SC2329
     alpine_diskless_initramfs_file() {
         printf '%s\n' "$AU_DISKLESS_STAGING/initramfs-$(alpine_flavor)"
     }
 
+    # shellcheck disable=SC2329
     alpine_diskless_kernel_image() {
         printf '%s\n' "$AU_DISKLESS_STAGING/vmlinuz-$(alpine_flavor)"
     }
