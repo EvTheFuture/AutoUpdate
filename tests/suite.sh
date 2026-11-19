@@ -168,6 +168,11 @@ assert_eq "alpine xen-hypervisor" yes "$(kernel_pkg alpine_is_kernel_pkg xen-hyp
 assert_eq "alpine musl" no "$(kernel_pkg alpine_is_kernel_pkg musl)"
 assert_eq "debian linux-image" yes "$(kernel_pkg debian_is_kernel_pkg linux-image-6.12.57+deb13-amd64)"
 assert_eq "debian openssl" no "$(kernel_pkg debian_is_kernel_pkg openssl)"
+assert_eq "debian grub is boot loader" yes "$(kernel_pkg debian_is_bootloader_pkg grub-efi-amd64)"
+assert_eq "debian shim is boot loader" yes "$(kernel_pkg debian_is_bootloader_pkg shim-signed)"
+assert_eq "proxmox-grub is boot loader" yes "$(kernel_pkg proxmox_is_bootloader_pkg proxmox-grub)"
+assert_eq "alpine syslinux is boot loader" yes "$(kernel_pkg alpine_is_bootloader_pkg syslinux)"
+assert_eq "alpine musl is not boot loader" no "$(kernel_pkg alpine_is_bootloader_pkg musl)"
 assert_eq "pikvm kernel" yes "$(kernel_pkg pikvm_is_kernel_pkg linux-rpi-pikvm)"
 assert_eq "proxmox kernel" yes "$(kernel_pkg proxmox_is_kernel_pkg proxmox-kernel-6.14.11-4-pve-signed)"
 assert_eq "proxmox zfsutils" yes "$(kernel_pkg proxmox_is_kernel_pkg zfsutils-linux)"
@@ -246,6 +251,10 @@ assert_contains "check alpine-sys tagged edge is healthy" "$out" "[ok]   package
 assert_contains "check alpine-sys boot" "$out" "[ok]   /boot mounted (ext4)"
 assert_contains "check alpine-sys count" "$out" "6 package change(s) pending"
 assert_contains "check alpine-sys kernel" "$out" "kernel set would change (reboot needed): linux-lts zfs-lts"
+case "$out" in
+*"boot loader would change"*) assert_eq "check alpine-sys no boot loader line" "absent" "present" ;;
+*) assert_eq "check alpine-sys no boot loader line" "absent" "absent" ;;
+esac
 assert_contains "check alpine-sys removal" "$out" "would remove 1 package(s)"
 
 e2e alpine-mixed alpine --check
@@ -298,6 +307,7 @@ assert_contains "check proxmox platform" "$out" "proxmox - Proxmox VE 9.0.10 on 
 assert_contains "check proxmox boot tool" "$out" "[ok]   proxmox-boot-tool manages 2 ESP(s)"
 assert_contains "check proxmox guests" "$out" "running guests: 2 VM(s), 1 container(s)"
 assert_contains "check proxmox kernel" "$out" "proxmox-kernel-6.14.11-4-pve-signed proxmox-kernel-6.14 zfsutils-linux"
+assert_contains "check proxmox boot loader" "$out" "[info] boot loader would change: grub-efi-amd64 proxmox-grub shim-signed"
 
 assert_contains "check proxmox repo present" "$out" "[ok]   proxmox-boot-tool"
 case "$out" in

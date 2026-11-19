@@ -155,6 +155,7 @@ check_pending() {
 
     check_item info "$_ck_count package change(s) pending"
     _ck_kernel=""
+    _ck_boot=""
     _ck_removes=0
 
     while IFS="$AU_TAB" read -r _ck_action _ck_name _ck_old _ck_new; do
@@ -167,6 +168,10 @@ check_pending() {
         if be is_kernel_pkg "$_ck_name"; then
             _ck_kernel="$_ck_kernel $_ck_name"
         fi
+
+        if be_has is_bootloader_pkg && be is_bootloader_pkg "$_ck_name"; then
+            _ck_boot="$_ck_boot $_ck_name"
+        fi
     done <"$AU_TMP/plan"
 
     if [ "$_ck_removes" -gt 0 ]; then
@@ -177,6 +182,10 @@ check_pending() {
         check_item info "kernel set would change (reboot needed):$_ck_kernel"
     else
         check_item info "kernel set unchanged"
+    fi
+
+    if [ -n "$_ck_boot" ]; then
+        check_item info "boot loader would change:$_ck_boot"
     fi
 }
 

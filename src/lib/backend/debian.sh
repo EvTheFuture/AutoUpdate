@@ -69,6 +69,15 @@ debian_plan() {
     printf '%s\n' "$_dp_out" | debian_parse_simulate
 }
 
+# True if this package is part of the boot loader chain
+debian_is_bootloader_pkg() {
+    case "$1" in
+    grub-* | grub2-common | shim-* | systemd-boot*) return 0 ;;
+    esac
+
+    return 1
+}
+
 # True if a change of this package changes the kernel set
 debian_is_kernel_pkg() {
     case "$1" in

@@ -130,6 +130,15 @@ proxmox_check_extra() {
     check_item info "running guests: $_xc_vms VM(s), $_xc_cts container(s)"
 }
 
+# True if this package is part of the boot loader chain
+proxmox_is_bootloader_pkg() {
+    case "$1" in
+    proxmox-grub) return 0 ;;
+    esac
+
+    debian_is_bootloader_pkg "$1"
+}
+
 # True if a change of this package changes the kernel set. Proxmox kernels
 # ship the ZFS module, so zfs-initramfs and zfsutils-linux count as well.
 # proxmox-kernel-* also covers proxmox-kernel-helper (proxmox-boot-tool).

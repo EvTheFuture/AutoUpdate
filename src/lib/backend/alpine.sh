@@ -115,6 +115,15 @@ alpine_plan() {
     printf '%s\n' "$_ap_out" | alpine_parse_simulate
 }
 
+# True if this package is part of the boot loader chain
+alpine_is_bootloader_pkg() {
+    case "$1" in
+    syslinux | grub | grub-* | systemd-boot*) return 0 ;;
+    esac
+
+    return 1
+}
+
 # True if a change of this package changes the kernel set (kernel,
 # out-of-tree modules, hypervisor, firmware, initramfs generator)
 alpine_is_kernel_pkg() {
