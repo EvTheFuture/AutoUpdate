@@ -111,7 +111,6 @@ config_defaults() {
     PROTECTED_PKGS="auto"
     MAX_REMOVALS=5
     LBU_COMMIT="auto"
-    NOTIFY_HELD="yes"
 
     MAIL_TO=""
     MAIL_FROM=""
