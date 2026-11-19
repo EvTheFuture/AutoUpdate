@@ -130,14 +130,14 @@ lkg_snapshot() {
     if [ -n "$_ls_mods" ]; then
         _ls_store=$(lkg_modules_store)
         mkdir -p "$_ls_store"
-        rm -rf -- "$_ls_store/$_ls_rel.tmp"
+        rm -rf -- "${_ls_store:?}/${_ls_rel:?}.tmp"
 
         if ! cp -a -- "$_ls_mods" "$_ls_store/$_ls_rel.tmp"; then
             check_item fail "fallback copy of the modules of $_ls_rel failed"
             return 1
         fi
 
-        rm -rf -- "$_ls_store/$_ls_rel"
+        rm -rf -- "${_ls_store:?}/${_ls_rel:?}"
         mv -- "$_ls_store/$_ls_rel.tmp" "$_ls_store/$_ls_rel"
     fi
 
@@ -175,7 +175,8 @@ lkg_prune() {
         return 0
     fi
 
-    rm -rf -- "$(lkg_modules_store)/$1"
+    _lp_store=$(lkg_modules_store)
+    rm -rf -- "${_lp_store:?}/${1:?}"
 
     for _lp_base in "$AU_ROOT/lib/modules" "$AU_ROOT/usr/lib/modules"; do
 
