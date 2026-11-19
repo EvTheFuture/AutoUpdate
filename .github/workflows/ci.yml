@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dash
-        run: sudo apt-get update -q && sudo apt-get install -y -q dash
+        run: sudo apt-get update -q && sudo apt-get install -y -q dash cpio
       - name: Test under dash and bash --posix
         run: make test
 

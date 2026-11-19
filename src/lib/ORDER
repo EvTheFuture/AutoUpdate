@@ -11,5 +11,6 @@ backend/alpine.sh
 backend/debian.sh
 backend/proxmox.sh
 backend/pikvm.sh
+kernel.sh
 check.sh
 run.sh

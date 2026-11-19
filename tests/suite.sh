@@ -409,6 +409,92 @@ space_need_reset
 space_need / 999999999999 "huge"
 assert_eq "space shortage fails" 1 "$(space_evaluate >/dev/null; echo $?)"
 
+# ---- kernel verification ----
+kroot="$work/kroot"
+kmd="$kroot/lib/modules/6.12.57"
+mkdir -p "$kmd" "$kroot/proc" "$kroot/boot"
+cat >"$kmd/modules.dep" <<'DEP'
+kernel/fs/ext4/ext4.ko.zst: kernel/fs/jbd2/jbd2.ko.zst kernel/fs/mbcache.ko.zst
+kernel/fs/jbd2/jbd2.ko.zst:
+kernel/fs/mbcache.ko.zst:
+kernel/drivers/md/dm-mod.ko.zst:
+kernel/drivers/ata/ahci.ko.zst: kernel/drivers/ata/libahci.ko.zst kernel/drivers/ata/libata.ko.zst
+kernel/drivers/ata/libahci.ko.zst: kernel/drivers/ata/libata.ko.zst
+kernel/drivers/ata/libata.ko.zst:
+kernel/net/usb-thing.ko.zst:
+DEP
+printf 'kernel/drivers/scsi/sd_mod.ko\nkernel/drivers/nvme/host/nvme.ko\n' >"$kmd/modules.builtin"
+
+assert_eq "kmod_name" "dm_mod usb_thing ext4" "$(kmod_name kernel/drivers/md/dm-mod.ko.zst usb-thing.ko ext4 | words_line)"
+assert_eq "kmod_resolve deps, builtin, missing" \
+    "kernel/fs/ext4/ext4.ko.zst kernel/fs/jbd2/jbd2.ko.zst kernel/fs/mbcache.ko.zst BUILTIN sd_mod MISSING zfs kernel/drivers/ata/ahci.ko.zst kernel/drivers/ata/libahci.ko.zst kernel/drivers/ata/libata.ko.zst" \
+    "$(AU_ROOT="$kroot" kmod_resolve 6.12.57 ext4 sd_mod zfs ahci | words_line)"
+
+# A sysfs tree: sda2 on an AHCI disk, LVM dm-0 on top of it
+ksys="$kroot/sys"
+kdisk="$ksys/devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0"
+mkdir -p "$kdisk/block/sda/sda2" "$ksys/class/block" "$ksys/bus/pci/drivers/ahci" \
+    "$ksys/bus/scsi/drivers/sd" "$ksys/module/ahci" "$ksys/module/sd_mod" "$ksys/devices/virtual/block/dm-0/slaves/sda2" \
+    "$ksys/devices/virtual/block/dm-0/dm"
+: >"$kdisk/block/sda/sda2/partition"
+ln -s "$kdisk" "$kdisk/block/sda/device"
+ln -s "$ksys/bus/pci/drivers/ahci" "$ksys/devices/pci0000:00/0000:00:17.0/driver"
+ln -s "$ksys/module/ahci" "$ksys/bus/pci/drivers/ahci/module"
+ln -s "$ksys/bus/scsi/drivers/sd" "$kdisk/driver"
+ln -s "$ksys/module/sd_mod" "$ksys/bus/scsi/drivers/sd/module"
+ln -s "$kdisk/block/sda" "$ksys/class/block/sda"
+ln -s "$kdisk/block/sda/sda2" "$ksys/class/block/sda2"
+ln -s "$ksys/devices/virtual/block/dm-0" "$ksys/class/block/dm-0"
+echo "LVM-abcdef" >"$ksys/devices/virtual/block/dm-0/dm/uuid"
+
+assert_eq "blk_walk lvm on partition" "dm-0 sda2 sda" "$(AU_ROOT="$kroot" blk_walk dm-0 | words_line)"
+assert_eq "blk_modules dm" "dm_mod" "$(AU_ROOT="$kroot" blk_modules dm-0 | words_line)"
+assert_eq "blk_modules disk driver chain" "sd_mod ahci" "$(AU_ROOT="$kroot" blk_modules sda | words_line)"
+assert_eq "fs_modules vfat" "vfat nls_cp437 nls_utf8" "$(fs_modules vfat rw,codepage=437,iocharset=utf8 | words_line)"
+assert_eq "initramfs magic gzip" gzip "$(initramfs_magic "$AU_FIXTURES/output/initrd-sample.gz")"
+
+# Verification: root needs ext4 + dm_mod + ahci; ahci is not in the initrd
+cp "$AU_FIXTURES/output/initrd-sample.gz" "$kroot/boot/initrd.img-6.12.57"
+printf 'kernel\n' >"$kroot/boot/vmlinuz-6.12.57"
+printf 'dm_mod 1 0 - Live\next4 1 0 - Live\nusb_thing 1 0 - Live\n' >"$kroot/proc/modules"
+
+# kverify - kernel_verify on the fixture with the Debian backend functions
+kverify() {
+    (
+        AU_ROOT="$kroot"
+        AU_BACKEND=debian
+        AU_BACKEND_PREFIXES=debian
+        AU_TEST_REQUIRED_MODULES="ext4 dm_mod ahci"
+        AU_TEST_NO_LSINITRAMFS=1
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        INITRAMFS_FIX=no
+        CRITICAL_MODULES=""
+        kernel_verify 6.12.57 0
+        echo "rc=$?"
+    )
+}
+
+kout=$(kverify)
+assert_contains "verify modules available" "$kout" "[ok]   6.12.57: root filesystem modules available: ext4 dm_mod ahci"
+assert_contains "verify critical ok" "$kout" "[ok]   6.12.57: critical modules available: dm_mod"
+assert_eq "debian kernel target from images" "6.12.57" "$(AU_ROOT="$kroot" debian_kernel_target)"
+
+if have cpio; then
+    assert_contains "verify initramfs lacks ahci" "$kout" "initramfs /boot/initrd.img-6.12.57 lacks: ahci libahci libata"
+    assert_contains "verify fails" "$kout" "rc=1"
+else
+    echo "(cpio not installed, initramfs listing tests skipped)"
+fi
+
+printf 'zfs 1 0 - Live\n' >>"$kroot/proc/modules"
+kout=$(kverify)
+assert_contains "verify critical module missing" "$kout" "[FAIL] 6.12.57: critical modules loaded now are missing: zfs"
+
+rm -f "$kroot/boot/vmlinuz-6.12.57"
+assert_contains "verify kernel image missing" "$(kverify)" "kernel image /boot/vmlinuz-6.12.57 missing or empty"
+assert_contains "verify unknown kernel" "$(AU_ROOT="$kroot" AU_CHECK_FAILS=0 kernel_verify 9.9.9 0)" "9.9.9: no modules.dep for this kernel"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"

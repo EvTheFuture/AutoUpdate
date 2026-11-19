@@ -139,6 +139,89 @@ alpine_upgrade() {
     apk upgrade $_au_names >>"$AU_LOG_FILE" 2>&1
 }
 
+# Kernel the machine boots next: the release of the installed kernel
+# package of the running flavor
+alpine_kernel_target() {
+    cat "$AU_ROOT/usr/share/kernel/$(alpine_flavor)/kernel.release" 2>/dev/null
+}
+
+# alpine_kernel_image KVER - one image per flavor
+alpine_kernel_image() {
+    printf '%s/vmlinuz-%s\n' "$(alpine_boot_dir)" "$(alpine_flavor)"
+}
+
+# alpine_initramfs_file KVER
+alpine_initramfs_file() {
+    printf '%s/initramfs-%s\n' "$(alpine_boot_dir)" "$(alpine_flavor)"
+}
+
+# mkinitfs feature that brings a module together with its tools
+alpine_feature_for_module() {
+    case "$1" in
+    dm_mod) echo lvm ;;
+    dm_crypt) echo cryptsetup ;;
+    zfs | spl) echo zfs ;;
+    md_mod | raid*) echo raid ;;
+    nvme) echo nvme ;;
+    *) return 1 ;;
+    esac
+}
+
+# alpine_initramfs_fix KVER "NAMES" RESOLVED - enable mkinitfs features for
+# device mapper, crypt, ZFS and md, list other modules in the feature
+# "autoupgrade", then rebuild the initramfs
+alpine_initramfs_fix() {
+    _af_conf="$AU_ROOT/etc/mkinitfs/mkinitfs.conf"
+    _af_feat="$AU_ROOT/etc/mkinitfs/features.d/autoupgrade.modules"
+    _af_features=$(sed -n 's/^features="\(.*\)"/\1/p' "$_af_conf" 2>/dev/null)
+    _af_add=""
+
+    for _af_mod in $2; do
+
+        if _af_f=$(alpine_feature_for_module "$_af_mod"); then
+            _af_add="$_af_add $_af_f"
+            continue
+        fi
+
+        _af_path=$(grep "/$_af_mod\.ko" "$3" | head -n 1)
+
+        if [ -z "$_af_path" ]; then
+            _af_path=$(awk -v m="$_af_mod" '{ n = $0; sub(/.*\//, "", n); sub(/\.ko.*/, "", n); gsub(/-/, "_", n); if (n == m) { print; exit } }' "$3")
+        fi
+
+        if [ -n "$_af_path" ]; then
+            mkdir -p "${_af_feat%/*}"
+
+            if ! grep -qx "${_af_path%.ko*}.ko*" "$_af_feat" 2>/dev/null; then
+                printf '%s\n' "${_af_path%.ko*}.ko*" >>"$_af_feat"
+            fi
+
+            _af_add="$_af_add autoupgrade"
+        fi
+    done
+
+    for _af_f in $_af_add; do
+
+        case " $_af_features " in
+        *" $_af_f "*) ;;
+        *) _af_features="$_af_features $_af_f" ;;
+        esac
+    done
+
+    _af_features=$(printf '%s\n' "$_af_features" | awk '{ $1 = $1; print }')
+
+    if [ -f "$_af_conf" ]; then
+        sed "s/^features=.*/features=\"$_af_features\"/" "$_af_conf" >"$_af_conf.tmp" &&
+            mv -f "$_af_conf.tmp" "$_af_conf"
+    else
+        mkdir -p "${_af_conf%/*}"
+        printf 'features="%s"\n' "$_af_features" >"$_af_conf"
+    fi
+
+    log INFO "mkinitfs features now: $_af_features"
+    mkinitfs -o "$(alpine_initramfs_file "$1")" "$1" >>"$AU_LOG_FILE" 2>&1
+}
+
 # Name patterns of config files a package upgrade left for merging
 alpine_conffile_patterns() {
     echo "*.apk-new"

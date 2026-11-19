@@ -111,6 +111,9 @@ config_defaults() {
     PROTECTED_PKGS="auto"
     MAX_REMOVALS=5
     LBU_COMMIT="auto"
+    INITRAMFS_FIX="yes"
+    INITRAMFS_EXTRA_MODULES=""
+    CRITICAL_MODULES=""
 
     MAIL_TO=""
     MAIL_FROM=""
@@ -170,6 +173,7 @@ config_validate() {
     config_check_enum MAIL_MX_TLS "$MAIL_MX_TLS" opportunistic verify none
     config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no
     config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
+    config_check_enum INITRAMFS_FIX "$INITRAMFS_FIX" yes no
 }
 
 # Load the optional secrets file (SMTP_PASSWORD, webhook tokens). It must

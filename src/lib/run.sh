@@ -243,6 +243,16 @@ run_main() {
 
     if [ -n "$_rm_reboot" ] || [ -n "$_rm_pending" ]; then
         _rm_why=${_rm_reboot:-$_rm_pending}
+        report_line ""
+        report_line "Boot target"
+
+        if ! kernel_section 1; then
+            state_set boot_blocked "$AU_RUN_ID: $(be kernel_target 2>/dev/null)"
+            run_finish "ACTION NEEDED" "$_rm_summary, new kernel failed boot verification, not rebooting" "$AU_EXIT_ACTION"
+            return
+        fi
+
+        state_clear boot_blocked
         state_set pending_reboot "$AU_RUN_ID: $_rm_why"
         state_set pending_reboot_boot_id "$(boot_id)"
         report_line ""

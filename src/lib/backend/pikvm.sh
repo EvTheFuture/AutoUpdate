@@ -71,6 +71,27 @@ pikvm_upgrade() {
     return "$_pu_rc"
 }
 
+# Kernel the machine boots next: the installed kernel's modules directory
+# (pacman removes the running one on upgrade, so the newest remaining one)
+pikvm_kernel_target() {
+    for _pt_dir in "$AU_ROOT"/usr/lib/modules/*/; do
+
+        if [ -f "$_pt_dir/modules.dep" ]; then
+            _pt_dir=${_pt_dir%/}
+            printf '%s\n' "${_pt_dir##*/}"
+        fi
+    done | sort -V | tail -n 1
+}
+
+# pikvm_initramfs_file KVER - only when config.txt loads one
+pikvm_initramfs_file() {
+    _pf_name=$(sed -n 's/^[[:space:]]*initramfs[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$AU_ROOT/boot/config.txt" 2>/dev/null | head -n 1)
+
+    if [ -n "$_pf_name" ]; then
+        printf '%s/boot/%s\n' "$AU_ROOT" "$_pf_name"
+    fi
+}
+
 # Name patterns of config files a package upgrade left for merging
 pikvm_conffile_patterns() {
     echo "*.pacnew"

@@ -305,12 +305,14 @@ check_run() {
         report_line ""
     fi
 
+    report_line "Boot target"
+    kernel_section 0
+    report_line ""
     report_line "Notifications"
     check_notify
     report_line ""
-    report_line "Not checked by this build yet: boot target kernel and"
-    report_line "initramfs/modloop verification, fallback kernel, stale services,"
-    report_line "newer release."
+    report_line "Not checked by this build yet: modloop of diskless hosts, fallback"
+    report_line "kernel, stale services, newer release."
     report_line ""
     report_line "Result: $AU_CHECK_FAILS failure(s), $AU_CHECK_WARNS warning(s). Log: $AU_LOG_FILE"
 

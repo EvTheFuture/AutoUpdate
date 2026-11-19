@@ -1,0 +1,460 @@
+#!/bin/sh
+# kernel.sh - boot target kernel and verification of what it needs to boot
+#
+# Kb is the kernel the machine boots next. Before a reboot into Kb:
+#   R  modules needed to reach the root filesystem (filesystem type and the
+#      block stack from sysfs: dm-crypt, LVM, md, ZFS vdevs, disk drivers)
+#      must exist for Kb and be in its initramfs
+#   M  modules loaded right now must exist for Kb; critical ones (ZFS,
+#      device mapper, md, Xen backends) are a failure, others a warning
+# Dependencies come from Kb's modules.dep and modules.builtin.
+
+# Normalise a module path or name: basename, no .ko(.gz|.xz|.zst), "-" as "_"
+kmod_name() {
+    printf '%s\n' "$@" | sed -e 's|.*/||' -e 's/\.ko\..*$//' -e 's/\.ko$//' | tr '-' '_'
+}
+
+# Modules directory of a kernel release
+kmod_dir() {
+    for _kd_base in "$AU_ROOT/lib/modules" "$AU_ROOT/usr/lib/modules"; do
+
+        if [ -f "$_kd_base/$1/modules.dep" ]; then
+            printf '%s\n' "$_kd_base/$1"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# kmod_resolve KVER NAME... - print the module paths needed for the names
+# including dependencies, "BUILTIN name" and "MISSING name" lines
+kmod_resolve() {
+    _kr_dir=$(kmod_dir "$1") || return 1
+    shift
+
+    {
+        printf '%s\n' "$@" | sed 's/^/WANT /'
+        sed 's/^/BUILTIN_IDX /' "$_kr_dir/modules.builtin" 2>/dev/null
+        sed 's/^/DEP /' "$_kr_dir/modules.dep"
+    } | awk '
+        function norm(p) {
+            sub(/.*\//, "", p)
+            sub(/\.ko(\.[a-z]+)?$/, "", p)
+            gsub(/-/, "_", p)
+            return p
+        }
+
+        $1 == "WANT" { want[++nw] = $2; next }
+        $1 == "BUILTIN_IDX" { builtin[norm($2)] = 1; next }
+
+        $1 == "DEP" {
+            path = $2
+            sub(/:$/, "", path)
+            name = norm(path)
+            file[name] = path
+            d = ""
+            for (i = 3; i <= NF; i++)
+                d = d " " norm($i)
+            deps[name] = d
+        }
+
+        function add(n,    k, parts, i) {
+            if (n in seen)
+                return
+            seen[n] = 1
+            if (n in builtin) {
+                print "BUILTIN " n
+                return
+            }
+            if (!(n in file)) {
+                print "MISSING " n
+                return
+            }
+            print file[n]
+            k = split(deps[n], parts, " ")
+            for (i = 1; i <= k; i++)
+                add(parts[i])
+        }
+
+        END {
+            for (j = 1; j <= nw; j++)
+                add(want[j])
+        }
+    '
+}
+
+# Block device name (sda2, dm-0) of the filesystem mounted on MOUNTPOINT
+blk_name_of_mount() {
+    _bn_majmin=$(mountpoint -d "$AU_ROOT$1" 2>/dev/null)
+
+    if [ -z "$_bn_majmin" ] || [ ! -e "$AU_ROOT/sys/dev/block/$_bn_majmin" ]; then
+        return 1
+    fi
+
+    _bn_path=$(readlink -f "$AU_ROOT/sys/dev/block/$_bn_majmin")
+    printf '%s\n' "${_bn_path##*/}"
+}
+
+# blk_walk NAME - NAME and everything below it: slaves of dm/md devices,
+# the disk of a partition
+blk_walk() {
+    _bw_sys="$AU_ROOT/sys/class/block/$1"
+    printf '%s\n' "$1"
+
+    for _bw_slave in "$_bw_sys"/slaves/*; do
+
+        if [ -e "$_bw_slave" ]; then
+            blk_walk "${_bw_slave##*/}"
+        fi
+    done
+
+    if [ -e "$_bw_sys/partition" ]; then
+        _bw_parent=$(readlink -f "$_bw_sys")
+        _bw_parent=${_bw_parent%/*}
+        blk_walk "${_bw_parent##*/}"
+    fi
+}
+
+# Modules of the drivers between a disk and the system bus (sysfs device
+# chain), e.g. sd_mod, ahci; nvme; virtio_blk, virtio_pci; usb_storage
+blk_disk_modules() {
+    _bd_dev=$(readlink -f "$AU_ROOT/sys/class/block/$1/device" 2>/dev/null)
+
+    while [ -n "$_bd_dev" ] && [ "$_bd_dev" != "$AU_ROOT/sys" ] && [ "$_bd_dev" != / ]; do
+
+        if [ -e "$_bd_dev/driver/module" ]; then
+            _bd_mod=$(readlink -f "$_bd_dev/driver/module")
+            printf '%s\n' "${_bd_mod##*/}"
+        fi
+
+        _bd_dev=${_bd_dev%/*}
+    done
+}
+
+# blk_modules NAME - modules needed for one device of the stack
+blk_modules() {
+    _bm_sys="$AU_ROOT/sys/class/block/$1"
+
+    case "$1" in
+    dm-*)
+        echo dm_mod
+
+        case "$(cat "$_bm_sys/dm/uuid" 2>/dev/null)" in
+        CRYPT-*) echo dm_crypt ;;
+        esac
+        ;;
+    md*)
+        echo md_mod
+
+        case "$(cat "$_bm_sys/md/level" 2>/dev/null)" in
+        raid0) echo raid0 ;;
+        raid1) echo raid1 ;;
+        raid10) echo raid10 ;;
+        raid4 | raid5 | raid6) echo raid456 ;;
+        esac
+        ;;
+    loop*) echo loop ;;
+    *)
+
+        if [ ! -e "$_bm_sys/partition" ] && [ -e "$_bm_sys/device" ]; then
+            blk_disk_modules "$1"
+        fi
+        ;;
+    esac
+}
+
+# fs_modules FSTYPE MOUNT_OPTIONS - modules for a filesystem type
+fs_modules() {
+    case "$1" in
+    ext2 | ext3 | ext4) echo ext4 ;;
+    vfat)
+        echo vfat
+
+        case ",$2," in
+        *,codepage=437,*) echo nls_cp437 ;;
+        esac
+
+        case ",$2," in
+        *,iocharset=utf8,*) echo nls_utf8 ;;
+        *,iocharset=iso8859-1,*) echo nls_iso8859_1 ;;
+        esac
+        ;;
+    xfs | btrfs | f2fs | zfs | squashfs | iso9660 | exfat) echo "$1" ;;
+    esac
+}
+
+# Mount points whose filesystems must be reachable from the initramfs
+kernel_boot_mounts() {
+    if [ "$AU_BACKEND" = alpine-diskless ]; then
+        printf '/media/%s\n' "$AU_ALPINE_MEDIA"
+    else
+        echo /
+    fi
+}
+
+# Print the required initramfs module names (R), one per line
+kernel_required_modules() {
+    if [ -n "${AU_TEST_REQUIRED_MODULES:-}" ]; then
+        printf '%s\n' $AU_TEST_REQUIRED_MODULES
+        return 0
+    fi
+
+    for _kq_mp in $(kernel_boot_mounts); do
+        _kq_line=$(awk -v m="$_kq_mp" '$2 == m { l = $0 } END { print l }' "$AU_ROOT/proc/mounts")
+        _kq_dev=$(printf '%s\n' "$_kq_line" | awk '{ print $1 }')
+        _kq_type=$(printf '%s\n' "$_kq_line" | awk '{ print $3 }')
+        _kq_opts=$(printf '%s\n' "$_kq_line" | awk '{ print $4 }')
+        fs_modules "$_kq_type" "$_kq_opts"
+
+        if [ "$_kq_type" = zfs ]; then
+            echo spl
+            _kq_names=$(zpool status -P "${_kq_dev%%/*}" 2>/dev/null |
+                awk '$1 ~ /^\/dev\// { print $1 }' | while IFS= read -r _kq_vdev; do
+                _kq_real=$(readlink -f "$AU_ROOT$_kq_vdev" 2>/dev/null)
+                printf '%s\n' "${_kq_real##*/}"
+            done)
+        else
+            _kq_names=$(blk_name_of_mount "$_kq_mp")
+        fi
+
+        for _kq_name in $_kq_names; do
+
+            for _kq_dev in $(blk_walk "$_kq_name"); do
+                blk_modules "$_kq_dev"
+            done
+        done
+    done
+
+    if [ "$AU_BACKEND" = alpine-diskless ]; then
+        printf 'loop\nsquashfs\n'
+    fi
+
+    printf '%s\n' $INITRAMFS_EXTRA_MODULES
+}
+
+# Modules currently loaded
+kernel_loaded_modules() {
+    awk '{ print $1 }' "$AU_ROOT/proc/modules" 2>/dev/null
+}
+
+# Loaded modules whose absence after a reboot breaks the system
+kernel_critical_modules() {
+    _kc_loaded=" $(kernel_loaded_modules | words_line) "
+
+    for _kc_mod in zfs spl dm_mod dm_crypt md_mod raid0 raid1 raid10 raid456 \
+        xen_blkback xen_netback xen_gntdev xen_gntalloc xen_evtchn xen_privcmd xenfs \
+        $CRITICAL_MODULES; do
+
+        case "$_kc_loaded" in
+        *" $_kc_mod "*) printf '%s\n' "$_kc_mod" ;;
+        esac
+    done | awk '!seen[$0]++'
+}
+
+# initramfs_magic FILE - compression of an initramfs image
+initramfs_magic() {
+    case "$(od -An -tx1 -N6 "$1" 2>/dev/null | tr -d ' \n')" in
+    1f8b*) echo gzip ;;
+    28b52ffd*) echo zstd ;;
+    fd377a585a00) echo xz ;;
+    02214c18*) echo lz4 ;;
+    303730373031 | 303730373032) echo cpio ;;
+    *) echo unknown ;;
+    esac
+}
+
+# initramfs_list FILE - file names inside an initramfs image
+initramfs_list() {
+    if have lsinitramfs && [ "${AU_TEST_NO_LSINITRAMFS:-0}" != 1 ]; then
+        lsinitramfs "$1" 2>/dev/null
+        return
+    fi
+
+    case "$(initramfs_magic "$1")" in
+    gzip) gzip -dc "$1" ;;
+    zstd) zstd -dcq "$1" ;;
+    xz) xz -dc "$1" ;;
+    lz4) lz4 -dc "$1" ;;
+    cpio) cat "$1" ;;
+    *) return 1 ;;
+    esac 2>/dev/null | cpio -it 2>/dev/null
+}
+
+# Print the name of the version of a module file (modinfo -F version)
+kmod_version() {
+    modinfo -F version "$1" 2>/dev/null | head -n 1
+}
+
+# kernel_verify KVER FIX(0|1) - check items for a boot target, returns 1
+# when the kernel must not be booted
+kernel_verify() {
+    _kv_ver=$1
+    _kv_fix=$2
+    _kv_rc=0
+
+    if ! _kv_dir=$(kmod_dir "$_kv_ver"); then
+        check_item fail "$_kv_ver: no modules.dep for this kernel"
+        return 1
+    fi
+
+    if be_has kernel_image; then
+        _kv_image=$(be kernel_image "$_kv_ver")
+
+        if [ ! -s "$_kv_image" ]; then
+            check_item fail "$_kv_ver: kernel image ${_kv_image#"$AU_ROOT"} missing or empty"
+            _kv_rc=1
+        fi
+    fi
+
+    # Modules needed for the root filesystem must exist for this kernel
+    _kv_req=$(kernel_required_modules | awk 'NF && !seen[$0]++' | words_line)
+    kmod_resolve "$_kv_ver" $_kv_req >"$AU_TMP/kv-resolved"
+    _kv_missing=$(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-resolved" | words_line)
+
+    if [ -n "$_kv_missing" ]; then
+        check_item fail "$_kv_ver: modules needed for the root filesystem do not exist: $_kv_missing"
+        _kv_rc=1
+    else
+        check_item ok "$_kv_ver: root filesystem modules available: ${_kv_req:-none}"
+    fi
+
+    # They must also be in the initramfs, when the system uses one
+    _kv_initrd=""
+
+    if be_has initramfs_file; then
+        _kv_initrd=$(be initramfs_file "$_kv_ver")
+    fi
+
+    if [ -n "$_kv_initrd" ]; then
+        _kv_needed=$(grep -v -e '^BUILTIN ' -e '^MISSING ' "$AU_TMP/kv-resolved" | while IFS= read -r _kv_path; do
+            kmod_name "$_kv_path"
+        done | words_line)
+        _kv_absent=$(initramfs_absent "$_kv_initrd" "$_kv_needed")
+        _kv_list_rc=$?
+
+        if [ "$_kv_list_rc" = 2 ]; then
+            check_item fail "$_kv_ver: cannot read ${_kv_initrd#"$AU_ROOT"}"
+            _kv_rc=1
+        elif [ -n "$_kv_absent" ] && [ "$_kv_fix" = 1 ] && [ "$INITRAMFS_FIX" = yes ] && be_has initramfs_fix; then
+            check_item warn "$_kv_ver: initramfs lacks $_kv_absent, rebuilding"
+
+            if be initramfs_fix "$_kv_ver" "$_kv_absent" "$AU_TMP/kv-resolved"; then
+                _kv_absent=$(initramfs_absent "$_kv_initrd" "$_kv_needed")
+            fi
+
+            if [ -n "$_kv_absent" ]; then
+                check_item fail "$_kv_ver: initramfs still lacks: $_kv_absent"
+                _kv_rc=1
+            else
+                check_item ok "$_kv_ver: initramfs rebuilt and now complete"
+            fi
+        elif [ -n "$_kv_absent" ]; then
+            check_item fail "$_kv_ver: initramfs ${_kv_initrd#"$AU_ROOT"} lacks: $_kv_absent"
+            _kv_rc=1
+        else
+            check_item ok "$_kv_ver: initramfs contains all root filesystem modules"
+        fi
+    fi
+
+    # Every module loaded now must exist for the new kernel
+    _kv_crit=$(kernel_critical_modules | words_line)
+    # shellcheck disable=SC2046
+    kmod_resolve "$_kv_ver" $(kernel_loaded_modules) >"$AU_TMP/kv-loaded"
+    _kv_lost=$(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-loaded" | words_line)
+    _kv_lost_crit=""
+    _kv_lost_other=""
+
+    for _kv_mod in $_kv_lost; do
+
+        case " $_kv_crit " in
+        *" $_kv_mod "*) _kv_lost_crit="$_kv_lost_crit $_kv_mod" ;;
+        *) _kv_lost_other="$_kv_lost_other $_kv_mod" ;;
+        esac
+    done
+
+    if [ -n "$_kv_lost_crit" ]; then
+        check_item fail "$_kv_ver: critical modules loaded now are missing:$_kv_lost_crit"
+        _kv_rc=1
+    elif [ -n "$_kv_crit" ]; then
+        check_item ok "$_kv_ver: critical modules available: $_kv_crit"
+    fi
+
+    if [ -n "$_kv_lost_other" ]; then
+        check_item warn "$_kv_ver: loaded modules missing for this kernel:$_kv_lost_other"
+    fi
+
+    # The ZFS module must match the installed ZFS tools
+    case " $_kv_crit " in
+    *" zfs "*) kernel_verify_zfs "$_kv_ver" || _kv_rc=1 ;;
+    esac
+
+    return "$_kv_rc"
+}
+
+# initramfs_absent IMAGE "NAMES" - names not present as modules in IMAGE;
+# returns 2 if the image cannot be listed
+initramfs_absent() {
+    if ! initramfs_list "$1" >"$AU_TMP/initramfs-list" || [ ! -s "$AU_TMP/initramfs-list" ]; then
+        return 2
+    fi
+
+    grep '\.ko' "$AU_TMP/initramfs-list" | while IFS= read -r _ia_path; do
+        kmod_name "$_ia_path"
+    done >"$AU_TMP/initramfs-mods"
+
+    for _ia_name in $2; do
+
+        if ! grep -qx "$_ia_name" "$AU_TMP/initramfs-mods"; then
+            printf '%s\n' "$_ia_name"
+        fi
+    done | words_line
+}
+
+# kernel_verify_zfs KVER - zfs.ko version for KVER equals the zfs tools
+kernel_verify_zfs() {
+    _kz_path=$(grep '/zfs\.ko' "$AU_TMP/kv-loaded" | head -n 1)
+
+    if [ -z "$_kz_path" ] || ! have zfs; then
+        return 0
+    fi
+
+    _kz_mod=$(kmod_version "$(kmod_dir "$1")/$_kz_path")
+    _kz_user=$(zfs version 2>/dev/null | head -n 1 | sed 's/^zfs-//')
+
+    if [ -z "$_kz_mod" ] || [ -z "$_kz_user" ]; then
+        return 0
+    fi
+
+    if [ "$_kz_mod" != "$_kz_user" ]; then
+        check_item fail "$1: zfs module $_kz_mod does not match the zfs tools $_kz_user"
+        return 1
+    fi
+
+    check_item ok "$1: zfs module matches the zfs tools ($_kz_user)"
+}
+
+# Report section for --check and runs: the boot target and its check.
+# FIX 1 lets the backend rebuild an incomplete initramfs. Returns 1 when
+# the boot target must not be booted.
+kernel_section() {
+    if ! be_has kernel_target; then
+        check_item info "boot target verification is not available for $AU_BACKEND"
+        return 0
+    fi
+
+    _ks_target=$(be kernel_target)
+
+    if [ -z "$_ks_target" ]; then
+        check_item warn "cannot determine the kernel that boots next"
+        return 0
+    fi
+
+    if [ "$_ks_target" = "$(uname -r)" ]; then
+        check_item info "boots next: $_ks_target (running)"
+    else
+        check_item info "boots next: $_ks_target (running $(uname -r), reboot pending)"
+    fi
+
+    kernel_verify "$_ks_target" "$1"
+}
