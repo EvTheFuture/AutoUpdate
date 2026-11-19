@@ -40,11 +40,6 @@ alpine_repo_tagged() {
         "$AU_ROOT/etc/apk/repositories" 2>/dev/null | sort -u
 }
 
-# words_line - join stdin lines with single spaces, no trailing space
-words_line() {
-    tr '\n' ' ' | sed 's/ *$//'
-}
-
 # One line description of the installed release
 alpine_release() {
     _ar_version=$(cat "$AU_ROOT/etc/alpine-release" 2>/dev/null)

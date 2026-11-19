@@ -3,6 +3,9 @@
 common.sh
 space.sh
 dns.sh
+notify.sh
+mail.sh
+webhook.sh
 backend.sh
 backend/alpine.sh
 backend/debian.sh

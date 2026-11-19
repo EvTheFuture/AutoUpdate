@@ -22,3 +22,48 @@ REBOOT_WINDOW="03:00-05:00"
 # Alpine "docker docker-engine containerd", PiKVM "kvmd kvmd-platform-*".
 # Shell patterns are allowed, empty disables holding back.
 DISRUPTIVE_PKGS="auto"
+
+# ---- Notifications ----
+# Email and webhook are both optional; empty MAIL_TO / WEBHOOK_URL disables
+# them. Results always go to the run log and syslog.
+#
+# Levels: info (OK, BOOT OK), notice (REBOOTING, REBOOT PENDING),
+# warning (ACTION NEEDED, BOOT FELL BACK), critical (FAILED, BOOT PROBLEM).
+# Each channel sends what reaches its minimum level.
+
+# Space separated recipients
+MAIL_TO=""
+# Sender, "Name <addr>" allowed; default autoupgrade@<fqdn>
+MAIL_FROM=""
+MAIL_LEVEL="info"
+
+# auto: submission when SMTP_PASSWORD is set in the secrets file, else mx
+# mx: deliver directly to the recipient domains' MX hosts on port 25
+# submission: log in at the MAIL_FROM domain's provider; the server comes
+#   from SMTP_URL, DNS SRV (_submissions/_submission) or Mozilla autoconfig
+# sendmail: hand the message to a local MTA
+MAIL_TRANSPORT="auto"
+# EHLO name, default the host's FQDN
+MAIL_HELO=""
+# TLS towards MX hosts: opportunistic (STARTTLS if offered, certificate not
+# checked, like MTAs do), verify (STARTTLS required with a valid
+# certificate) or none
+MAIL_MX_TLS="opportunistic"
+# Only for submission, normally discovered: smtps://host:465 or
+# smtp://host:587 (STARTTLS required)
+SMTP_URL=""
+# Login, default the MAIL_FROM address. The password goes in the secrets
+# file /etc/autoupgrade/secrets (root, mode 600): SMTP_PASSWORD="..."
+SMTP_USER=""
+# DNS over HTTPS for MX/SRV lookups when no dig/drill/host/nslookup exists,
+# e.g. "https://cloudflare-dns.com/dns-query"
+DOH_URL=""
+
+# JSON POST, e.g. a Home Assistant webhook trigger
+WEBHOOK_URL=""
+WEBHOOK_LEVEL="warning"
+# Extra headers, one "Name: value" per line; tokens better go in secrets
+WEBHOOK_HEADERS=""
+
+# Undelivered notifications are resent by later runs for this many days
+SPOOL_MAX_DAYS=7

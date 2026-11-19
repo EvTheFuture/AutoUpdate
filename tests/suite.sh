@@ -62,6 +62,9 @@ AU_RUN_DIR="$work/run"
 AU_LOCK_FILE="$work/lock"
 # shellcheck source=/dev/null
 . "$AU_BIN"
+AU_TMP="$work/tmp"
+mkdir -p "$AU_TMP" "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool"
+config_defaults
 set +u
 
 # detect ROOTNAME - print the detected backend, or the exit code on failure
@@ -229,6 +232,146 @@ assert_eq "dns_mx implicit mx" "no-mx.example" "$(dns_env dns_mx no-mx.example)"
 assert_eq "dns_srv" "465 smtp.example.com" "$(dns_env dns_srv _submissions._tcp.example.com)"
 assert_eq "dns_srv dot target" "" "$(dns_env dns_srv _submissions._tcp.nomail.example)"
 
+# ---- notifications ----
+assert_eq "json escaping" '"a \"q\" b\\c\td\nline2"' "$(printf 'a "q" b\\c\td\nline2\n' | json_string)"
+assert_eq "level order" yes "$(notify_level_reaches critical warning && echo yes || echo no)"
+assert_eq "level below minimum" no "$(notify_level_reaches info warning && echo yes || echo no)"
+assert_eq "status level" warning "$(notify_status_level "BOOT FELL BACK")"
+assert_eq "from with name" "au@example.org" "$(MAIL_FROM="Auto Upgrade <au@example.org>" mail_from_addr)"
+assert_eq "transport auto without password" mx "$(MAIL_TRANSPORT=auto SMTP_PASSWORD="" mail_transport)"
+assert_eq "transport auto with password" submission "$(MAIL_TRANSPORT=auto SMTP_PASSWORD=x mail_transport)"
+assert_eq "domains unique, lowercased" "example.com example.org" \
+    "$(mail_domains "a@Example.com b@example.org c@example.com" | words_line)"
+assert_eq "autoconfig skips plain, expands domain" "smtp://smtp.example.org:587" \
+    "$(mail_parse_autoconfig example.org <"$AU_FIXTURES/output/autoconfig.xml")"
+assert_eq "url redact" "https://hook.example/api/webhook/x?..." "$(url_redact "https://hook.example/api/webhook/x?token=secret")"
+
+printf 'line one\n' >"$work/body"
+MAIL_TO="admin@example.com ops@example.org"
+MAIL_FROM="autoupgrade@host.example.com"
+msg=$(mail_build "REBOOT PENDING" "3 pkgs" "$work/body")
+assert_contains "mail subject" "$msg" "Subject: [autoupgrade] $(uname -n) REBOOT PENDING: 3 pkgs"
+assert_contains "mail to" "$msg" "To: admin@example.com, ops@example.org"
+assert_contains "mail message id domain" "$msg" "@host.example.com>"
+assert_contains "mail body after blank line" "$msg" "X-Autoupgrade-Status: REBOOT PENDING
+
+line one"
+
+# notify_env CMD... - run with the curl and dig stubs, curl calls logged
+notify_env() {
+    rm -f "$work/curl.log"*
+    (
+        PATH="$AU_FIXTURES/bin/notify:$PATH"
+        AU_DIG_DIR="$work/dig"
+        AU_CURL_LOG="$work/curl.log"
+        export AU_DIG_DIR AU_CURL_LOG AU_CURL_FAIL_HOSTS AU_CURL_PERM_HOSTS AU_CURL_AUTOCONFIG
+        "$@"
+    )
+}
+
+# deliver RCPTS - mail_deliver, prints "rc|failed|rejected"
+deliver() {
+    printf 'msg\n' >"$work/msg"
+    mail_deliver "$work/msg" "$1"
+    printf '%s|%s|%s' "$?" "$MAIL_FAILED" "$MAIL_REJECTED"
+}
+
+printf '10 mx1.example.org.\n20 mx2.example.org.\n' >"$work/dig/MX_example.org"
+AU_CURL_FAIL_HOSTS=""
+AU_CURL_PERM_HOSTS=""
+AU_CURL_AUTOCONFIG=""
+MAIL_TRANSPORT=mx
+MAIL_HELO=host.example.com
+
+assert_eq "mx delivery" "0||" "$(notify_env deliver "a@example.com b@example.org")"
+calls=$(cat "$work/curl.log")
+assert_contains "mx first domain" "$calls" "[--mail-rcpt] [a@example.com] [--url] [smtp://mx1.example.com:25/host.example.com]"
+assert_contains "mx second domain" "$calls" "[--url] [smtp://mx1.example.org:25/host.example.com]"
+assert_contains "mx opportunistic tls" "$calls" "[--ssl] [--insecure]"
+assert_contains "mx crlf" "$calls" "[--crlf]"
+
+assert_eq "mx falls back to second server" "0||" \
+    "$(AU_CURL_FAIL_HOSTS=mx1.example.org notify_env deliver "b@example.org")"
+assert_contains "mx second server used" "$(cat "$work/curl.log")" "smtp://mx2.example.org:25/"
+
+assert_eq "mx all servers down" "1|b@example.org|" \
+    "$(AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env deliver "b@example.org")"
+assert_eq "mx permanent rejection" "1||b@example.org" \
+    "$(AU_CURL_PERM_HOSTS=mx1.example.org notify_env deliver "b@example.org")"
+assert_eq "mx partial failure" "1|b@example.org|" \
+    "$(AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env deliver "a@example.com b@example.org")"
+
+MAIL_TRANSPORT=submission
+SMTP_PASSWORD="s3cret"
+MAIL_FROM="autoupgrade@example.com"
+assert_eq "submission via srv" "0||" "$(notify_env deliver "a@example.com")"
+calls=$(cat "$work/curl.log")
+assert_contains "submission srv url" "$calls" "[--url] [smtps://smtp.example.com:465/host.example.com]"
+assert_contains "submission netrc file" "$calls" "[--netrc-file]"
+assert_eq "submission netrc content" "machine smtp.example.com login autoupgrade@example.com password s3cret" \
+    "$(cat "$work/curl.log.netrc.1")"
+case "$calls" in
+*s3cret*) assert_eq "password not on command line" "hidden" "visible" ;;
+*) assert_eq "password not on command line" "hidden" "hidden" ;;
+esac
+assert_eq "submission route cached" "smtps://smtp.example.com:465" "$(state_get smtp_route_example.com)"
+state_clear smtp_route_example.com
+
+MAIL_FROM="autoupgrade@example.org"
+assert_eq "submission via autoconfig" "0||" \
+    "$(AU_CURL_AUTOCONFIG="$AU_FIXTURES/output/autoconfig.xml" notify_env deliver "a@example.com")"
+assert_contains "submission autoconfig url" "$(cat "$work/curl.log")" "[--url] [smtp://smtp.example.org:587/host.example.com] [--mail-from] [autoupgrade@example.org]"
+assert_contains "submission starttls required" "$(cat "$work/curl.log")" "[--ssl-reqd]"
+state_clear smtp_route_example.org
+
+MAIL_FROM="autoupgrade@unknown.example"
+assert_eq "submission without route" "1|a@example.com|" "$(notify_env deliver "a@example.com")"
+
+SMTP_URL="smtp://relay.lan:587"
+assert_eq "submission with SMTP_URL" "0||" "$(notify_env deliver "a@example.com")"
+assert_contains "submission SMTP_URL used" "$(cat "$work/curl.log")" "[--url] [smtp://relay.lan:587/host.example.com]"
+SMTP_URL=""
+SMTP_PASSWORD=""
+MAIL_TRANSPORT=mx
+MAIL_FROM="autoupgrade@host.example.com"
+
+# notify: spool on failure, flush later
+WEBHOOK_URL="https://hook.example/api/webhook/abc"
+WEBHOOK_LEVEL=warning
+WEBHOOK_HEADERS="Authorization: Bearer tok"
+MAIL_TO="b@example.org"
+MAIL_LEVEL=info
+AU_BACKEND=debian
+rm -f "$AU_STATE_DIR"/spool/*
+notify_env notify "ACTION NEEDED" "disk space" "$work/body"
+calls=$(cat "$work/curl.log")
+assert_contains "notify webhook call" "$calls" "[https://hook.example/api/webhook/abc]"
+assert_contains "notify webhook header" "$calls" "[-H] [Authorization: Bearer tok]"
+json=$(cat "$work/curl.log.upload.2")
+assert_contains "webhook json status" "$json" '"status":"ACTION NEEDED","level":"warning","summary":"disk space"'
+assert_contains "webhook json body" "$json" '"body":"line one"'
+assert_eq "nothing spooled on success" 0 "$(notify_spool_count)"
+
+notify_env notify OK "all fine" "$work/body"
+assert_eq "info below webhook level" 1 "$(grep -c '^CALL' "$work/curl.log")"
+
+AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org hook.example" notify_env notify FAILED "broken" "$work/body"
+assert_eq "both channels spooled" 2 "$(notify_spool_count)"
+assert_eq "spooled recipients" "b@example.org" "$(cat "$AU_STATE_DIR"/spool/mail-*.rcpt)"
+
+AU_CURL_FAIL_HOSTS="hook.example" notify_env notify_flush_spool
+assert_eq "mail flushed, webhook kept" "webhook" "$(cd "$AU_STATE_DIR/spool" && ls *.msg | cut -d- -f1)"
+notify_env notify_flush_spool
+assert_eq "spool empty after flush" 0 "$(notify_spool_count)"
+
+AU_CURL_FAIL_HOSTS="hook.example" notify_env notify FAILED "broken" "$work/body"
+touch -t 202001010000 "$AU_STATE_DIR"/spool/*.msg
+notify_env notify_flush_spool 2>/dev/null
+assert_eq "old spool entries dropped" 0 "$(notify_spool_count)"
+WEBHOOK_URL=""
+WEBHOOK_HEADERS=""
+MAIL_TO=""
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"
@@ -328,6 +471,7 @@ e2e debian debian --check
 assert_rc "check debian exit" 0
 assert_contains "check debian platform" "$out" "debian - Debian 13.2 (trixie)"
 assert_contains "check debian esp" "$out" "[ok]   /boot/efi mounted (vfat)"
+assert_contains "check notifications" "$out" "[info] email: disabled (MAIL_TO is empty)"
 assert_contains "check debian esp space" "$out" "[ok]   /boot/efi:"
 assert_contains "check debian kernel" "$out" "linux-image-6.12.57+deb13-amd64 linux-image-amd64"
 assert_contains "check debian disruptive" "$out" "disruptive (restart services), held until the 03:00-05:00 window: docker-ce"
@@ -415,6 +559,40 @@ case "$out" in
 *"[INFO]"*) assert_eq "check hides INFO lines" "hidden" "shown" ;;
 *) assert_eq "check hides INFO lines" "hidden" "hidden" ;;
 esac
+
+# --test-notify end to end with the stubs
+printf 'MAIL_TO="ops@example.org"\nMAIL_FROM="au@host.example.com"\nMAIL_HELO="host.example.com"\nWEBHOOK_URL="https://hook.example/h?token=x"\n' >"$work/notify.conf"
+chmod 644 "$work/notify.conf"
+out=$(
+    AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" \
+        PATH="$AU_FIXTURES/bin/notify:$AU_FIXTURES/bin/debian:$PATH" \
+        AU_DIG_DIR="$work/dig" AU_CURL_LOG="$work/curl-e2e.log" AU_CURL_FAIL_HOSTS="mx1.example.org" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/notify.conf" --test-notify 2>&1
+)
+rc=$?
+assert_rc "test-notify exit" 0
+assert_contains "test-notify transport" "$out" "Email to ops@example.org, transport mx"
+assert_contains "test-notify mx list" "$out" "example.org: mail servers: mx1.example.org mx2.example.org"
+assert_contains "test-notify fallback" "$out" "example.org: mx1.example.org failed: curl: (7)"
+assert_contains "test-notify delivered" "$out" "example.org: delivered via mx2.example.org"
+assert_contains "test-notify webhook redacted" "$out" "Webhook to https://hook.example/h?..."
+assert_eq "test-notify spools nothing" 0 "$(notify_spool_count)"
+assert_contains "test mail body" "$(cat "$work/curl-e2e.log.upload.2")" "This is a test message from autoupgrade"
+
+# A secrets file readable by others is refused
+printf 'SMTP_PASSWORD=x\n' >"$work/secrets"
+chmod 644 "$work/secrets"
+out=$(
+    AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/secrets" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --check 2>&1
+)
+rc=$?
+assert_rc "readable secrets exit" 1
+assert_contains "readable secrets message" "$out" "must be owned by root with mode 600"
 
 # A held lock makes a second run exit with code 2
 (

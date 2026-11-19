@@ -21,6 +21,7 @@ esac
 # Paths, overridable from the environment (used by the test suite)
 AU_ROOT=${AU_ROOT:-}
 AU_CONFIG=${AU_CONFIG:-/etc/autoupgrade/autoupgrade.conf}
+AU_SECRETS=${AU_SECRETS:-/etc/autoupgrade/secrets}
 AU_STATE_DIR=${AU_STATE_DIR:-/var/lib/autoupgrade}
 AU_LOG_DIR=${AU_LOG_DIR:-/var/log/autoupgrade}
 AU_RUN_DIR=${AU_RUN_DIR:-/run/autoupgrade}
@@ -32,6 +33,7 @@ AU_ALLOW_NONROOT=${AU_ALLOW_NONROOT:-0}
 AU_MODE="run"
 AU_RUN_OPTS=""
 AU_VERBOSE=0
+AU_NO_NOTIFY=0
 AU_CONFIG_EXPLICIT=0
 AU_LOG_FILE=""
 AU_DIRS_FALLBACK=0
@@ -69,7 +71,7 @@ Usage:
   autoupgrade --test-notify
   autoupgrade --version | --help
 
-Implemented in this build: --check, --status
+Implemented in this build: --check, --status, --test-notify
 
 Exit codes:
   0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
@@ -88,7 +90,8 @@ parse_args() {
         --boot-previous) AU_MODE="boot-previous" ;;
         --test-notify) AU_MODE="test-notify" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
-        --dry-run | --release-upgrade | --no-reboot | --force-reboot | --no-notify | --once)
+        --no-notify) AU_NO_NOTIFY=1 ;;
+        --dry-run | --release-upgrade | --no-reboot | --force-reboot | --once)
             AU_RUN_OPTS="$AU_RUN_OPTS $1"
             ;;
         --config)
@@ -138,9 +141,9 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    check | status) ;;
+    check | status | test-notify) ;;
     *)
-        die "mode '$AU_MODE'$AU_RUN_OPTS is not implemented in this build ($AU_VERSION has --check and --status)"
+        die "mode '$AU_MODE'$AU_RUN_OPTS is not implemented in this build ($AU_VERSION has --check, --status and --test-notify)"
         ;;
     esac
 
@@ -166,8 +169,18 @@ main() {
     backend_detect
     log INFO "platform: $AU_BACKEND"
 
-    check_run
-    exit $?
+    case "$AU_MODE" in
+    check)
+        secrets_load
+        check_run
+        exit $?
+        ;;
+    test-notify)
+        secrets_load
+        notify_test
+        exit $?
+        ;;
+    esac
 }
 
 # The test suite sources this file to reach the functions

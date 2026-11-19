@@ -1,0 +1,229 @@
+#!/bin/sh
+# notify.sh - levels, report dispatch to email and webhook, spool
+#
+# notify STATUS SUMMARY BODYFILE sends one report through every channel
+# whose minimum level it reaches. A failed delivery is spooled and resent
+# by the next run (notify_flush_spool).
+
+# Level of a status: info, notice, warning or critical
+notify_status_level() {
+    case "$1" in
+    OK | "BOOT OK") echo info ;;
+    REBOOTING | "REBOOT PENDING") echo notice ;;
+    "ACTION NEEDED" | "BOOT FELL BACK") echo warning ;;
+    *) echo critical ;;
+    esac
+}
+
+# Level name to a number for comparisons
+notify_level_num() {
+    case "$1" in
+    info) echo 1 ;;
+    notice) echo 2 ;;
+    warning) echo 3 ;;
+    critical) echo 4 ;;
+    *) echo 0 ;;
+    esac
+}
+
+# notify_level_reaches LEVEL MINIMUM
+notify_level_reaches() {
+    [ "$(notify_level_num "$1")" -ge "$(notify_level_num "$2")" ]
+}
+
+# Fully qualified host name, short name as fallback
+host_fqdn() {
+    _hf_name=$(hostname -f 2>/dev/null)
+
+    case "$_hf_name" in
+    '' | localhost | localhost.*) _hf_name=$(uname -n) ;;
+    esac
+
+    printf '%s\n' "$_hf_name"
+}
+
+# Turn stdin into one JSON string literal (quotes included)
+json_string() {
+    tr -d '\000-\010\013-\037' |
+        sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$AU_TAB/\\\\t/g" |
+        awk -v bs='\\' '
+            BEGIN { printf "\"" }
+            NR > 1 { printf "%sn", bs }
+            { printf "%s", $0 }
+            END { printf "\"" }
+        '
+}
+
+# notify_spool_add CHANNEL FILE [RECIPIENTS] - keep a failed delivery
+notify_spool_add() {
+    _sa_id="$1-$AU_RUN_ID-$(date +%s)-$$"
+    _sa_dir="$AU_STATE_DIR/spool"
+    cp -- "$2" "$_sa_dir/$_sa_id.tmp" || return 1
+
+    if [ -n "${3:-}" ]; then
+        printf '%s\n' "$3" >"$_sa_dir/$_sa_id.rcpt"
+    fi
+
+    mv -f -- "$_sa_dir/$_sa_id.tmp" "$_sa_dir/$_sa_id.msg"
+    log WARN "$1 delivery failed, spooled as $_sa_id"
+}
+
+# Number of spooled deliveries
+notify_spool_count() {
+    set -- "$AU_STATE_DIR"/spool/*.msg
+
+    if [ -f "$1" ]; then
+        echo $#
+    else
+        echo 0
+    fi
+}
+
+# Resend spooled deliveries, drop those older than SPOOL_MAX_DAYS
+notify_flush_spool() {
+    _fs_dir="$AU_STATE_DIR/spool"
+
+    if [ ! -d "$_fs_dir" ]; then
+        return 0
+    fi
+
+    find "$_fs_dir" -name '*.msg' -mtime +"$SPOOL_MAX_DAYS" 2>/dev/null >"$AU_TMP/spool-old"
+
+    while IFS= read -r _fs_old; do
+        log WARN "dropping spooled delivery older than $SPOOL_MAX_DAYS days: ${_fs_old##*/}"
+        rm -f -- "$_fs_old" "${_fs_old%.msg}.rcpt"
+    done <"$AU_TMP/spool-old"
+
+    for _fs_msg in "$_fs_dir"/*.msg; do
+
+        if [ ! -f "$_fs_msg" ]; then
+            continue
+        fi
+
+        _fs_base=${_fs_msg%.msg}
+
+        case "${_fs_msg##*/}" in
+        mail-*)
+            _fs_rcpt=$(cat -- "$_fs_base.rcpt" 2>/dev/null)
+
+            if [ -z "$_fs_rcpt" ]; then
+                _fs_rcpt=$MAIL_TO
+            fi
+
+            if mail_deliver "$_fs_msg" "$_fs_rcpt"; then
+                rm -f -- "$_fs_msg" "$_fs_base.rcpt"
+                log INFO "spooled mail delivered: ${_fs_msg##*/}"
+            elif [ -n "$MAIL_FAILED" ] && [ "$MAIL_FAILED" != "$_fs_rcpt" ]; then
+                printf '%s\n' "$MAIL_FAILED" >"$_fs_base.rcpt"
+            elif [ -z "$MAIL_FAILED" ]; then
+                rm -f -- "$_fs_msg" "$_fs_base.rcpt"
+            fi
+            ;;
+        webhook-*)
+
+            if [ -z "$WEBHOOK_URL" ]; then
+                continue
+            fi
+
+            if webhook_send "$_fs_msg"; then
+                rm -f -- "$_fs_msg"
+                log INFO "spooled webhook delivered: ${_fs_msg##*/}"
+            fi
+            ;;
+        esac
+    done
+}
+
+# notify STATUS SUMMARY BODYFILE
+# Returns 0 when every enabled channel delivered or spooled the report.
+notify() {
+    _nt_status=$1
+    _nt_summary=$2
+    _nt_body=$3
+    _nt_level=$(notify_status_level "$_nt_status")
+    _nt_rc=0
+
+    if [ "${AU_NO_NOTIFY:-0}" = 1 ]; then
+        log INFO "notifications disabled for this run (--no-notify)"
+        return 0
+    fi
+
+    if [ -n "$MAIL_TO" ] && notify_level_reaches "$_nt_level" "$MAIL_LEVEL"; then
+        mail_build "$_nt_status" "$_nt_summary" "$_nt_body" >"$AU_TMP/mail.msg"
+
+        if ! mail_deliver "$AU_TMP/mail.msg" "$MAIL_TO"; then
+
+            if [ -n "$MAIL_FAILED" ]; then
+                notify_spool_add mail "$AU_TMP/mail.msg" "$MAIL_FAILED" || _nt_rc=1
+            fi
+        fi
+    fi
+
+    if [ -n "$WEBHOOK_URL" ] && notify_level_reaches "$_nt_level" "$WEBHOOK_LEVEL"; then
+        webhook_build "$_nt_status" "$_nt_level" "$_nt_summary" "$_nt_body" >"$AU_TMP/webhook.json"
+
+        if ! webhook_send "$AU_TMP/webhook.json"; then
+            notify_spool_add webhook "$AU_TMP/webhook.json" || _nt_rc=1
+        fi
+    fi
+
+    return "$_nt_rc"
+}
+
+# --test-notify: send a test report through every configured channel
+# directly, show each step, spool nothing. Exit 0 when all succeeded.
+notify_test() {
+    _tn_rc=0
+    AU_NOTIFY_VERBOSE=1
+    printf 'This is a test message from autoupgrade %s on %s.\n\nPlatform: %s - %s\nKernel:   %s\n' \
+        "$AU_VERSION" "$(host_fqdn)" "$AU_BACKEND" "$(be release)" "$(uname -r)" >"$AU_TMP/test-body"
+
+    if [ -z "$MAIL_TO" ] && [ -z "$WEBHOOK_URL" ]; then
+        report_line "No channel configured: set MAIL_TO and/or WEBHOOK_URL."
+        return "$AU_EXIT_ACTION"
+    fi
+
+    if [ -n "$MAIL_TO" ]; then
+        report_line "Email to $MAIL_TO, transport $(mail_transport)"
+        mail_build TEST "test message" "$AU_TMP/test-body" >"$AU_TMP/test.msg"
+
+        if mail_deliver "$AU_TMP/test.msg" "$MAIL_TO"; then
+            report_line "  result: delivered"
+        else
+            report_line "  result: FAILED for:${MAIL_FAILED:+ $MAIL_FAILED}${MAIL_REJECTED:+ (rejected: $MAIL_REJECTED)}"
+            _tn_rc=1
+        fi
+    else
+        report_line "Email: disabled (MAIL_TO is empty)"
+    fi
+
+    if [ -n "$WEBHOOK_URL" ]; then
+        report_line "Webhook to $(url_redact "$WEBHOOK_URL")"
+        webhook_build TEST critical "test message" "$AU_TMP/test-body" >"$AU_TMP/test.json"
+
+        if webhook_send "$AU_TMP/test.json"; then
+            report_line "  result: delivered"
+        else
+            report_line "  result: FAILED, see $AU_LOG_FILE"
+            _tn_rc=1
+        fi
+    else
+        report_line "Webhook: disabled (WEBHOOK_URL is empty)"
+    fi
+
+    return "$_tn_rc"
+}
+
+# Print a URL without its query string and user info, for reports
+url_redact() {
+    printf '%s\n' "$1" | sed -e 's|\?.*|?...|' -e 's|//[^/@]*@|//...@|'
+}
+
+# A progress line for --test-notify, a debug log line otherwise
+notify_step() {
+    if [ "${AU_NOTIFY_VERBOSE:-0}" = 1 ]; then
+        report_line "  $*"
+    else
+        log DEBUG "$*"
+    fi
+}

@@ -1,0 +1,82 @@
+#!/bin/sh
+# Test stub for curl. Records each call in $AU_CURL_LOG ("CALL [arg] ..."),
+# keeps uploaded data as $AU_CURL_LOG.upload.N and netrc files as
+# $AU_CURL_LOG.netrc.N. Behaviour per host:
+#   AU_CURL_FAIL_HOSTS   connection failure (exit 7)
+#   AU_CURL_PERM_HOSTS   permanent SMTP rejection (exit 55, 550)
+#   AU_CURL_AUTOCONFIG   file served for autoconfig URLs (else 404)
+
+log=${AU_CURL_LOG:-/dev/null}
+url=""
+upload=""
+netrc=""
+prev=""
+
+for arg in "$@"; do
+
+    case "$prev" in
+    --url) url=$arg ;;
+    --upload-file) upload=$arg ;;
+    --data-binary) upload=${arg#@} ;;
+    --netrc-file) netrc=$arg ;;
+    esac
+
+    case "$arg" in
+    http://* | https://*) url=$arg ;;
+    esac
+
+    prev=$arg
+done
+
+{
+    printf 'CALL'
+
+    for arg in "$@"; do
+        printf ' [%s]' "$arg"
+    done
+
+    printf '\n'
+} >>"$log"
+
+n=$(grep -c '^CALL' "$log" 2>/dev/null)
+
+if [ -n "$upload" ] && [ -f "$upload" ]; then
+    cp "$upload" "$log.upload.$n"
+fi
+
+if [ -n "$netrc" ] && [ -f "$netrc" ]; then
+    cp "$netrc" "$log.netrc.$n"
+fi
+
+host=${url#*://}
+host=${host%%/*}
+host=${host%%:*}
+
+case " ${AU_CURL_PERM_HOSTS:-} " in
+*" $host "*)
+    echo "curl: (55) RCPT failed: 550" >&2
+    exit 55
+    ;;
+esac
+
+case " ${AU_CURL_FAIL_HOSTS:-} " in
+*" $host "*)
+    echo "curl: (7) Failed to connect to $host port 25 after 3 ms: Could not connect to server" >&2
+    exit 7
+    ;;
+esac
+
+case "$url" in
+*autoconfig*)
+
+    if [ -f "${AU_CURL_AUTOCONFIG:-/nonexistent}" ]; then
+        cat "$AU_CURL_AUTOCONFIG"
+        exit 0
+    fi
+
+    echo "curl: (22) The requested URL returned error: 404" >&2
+    exit 22
+    ;;
+esac
+
+exit 0

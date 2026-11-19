@@ -205,6 +205,44 @@ check_pending() {
     fi
 }
 
+# Notification settings, without sending anything
+check_notify() {
+    if [ -z "$MAIL_TO" ]; then
+        check_item info "email: disabled (MAIL_TO is empty)"
+    else
+        _cn_transport=$(mail_transport)
+        check_item info "email: to $MAIL_TO from $(mail_from_addr), level >= $MAIL_LEVEL, transport $_cn_transport"
+
+        if [ "$_cn_transport" != sendmail ] && ! have curl; then
+            check_item fail "email needs curl, which is not installed"
+        fi
+
+        if [ "$_cn_transport" = mx ] && ! dns_tool >/dev/null; then
+            check_item fail "email via mx needs dig, drill, host or nslookup, or DOH_URL"
+        fi
+
+        if [ "$_cn_transport" = sendmail ] && ! have sendmail; then
+            check_item fail "MAIL_TRANSPORT=sendmail but there is no sendmail command"
+        fi
+    fi
+
+    if [ -z "$WEBHOOK_URL" ]; then
+        check_item info "webhook: disabled (WEBHOOK_URL is empty)"
+    else
+        check_item info "webhook: $(url_redact "$WEBHOOK_URL"), level >= $WEBHOOK_LEVEL"
+
+        if ! have curl; then
+            check_item fail "webhook needs curl, which is not installed"
+        fi
+    fi
+
+    _cn_spooled=$(notify_spool_count)
+
+    if [ "$_cn_spooled" -gt 0 ]; then
+        check_item warn "$_cn_spooled undelivered notification(s) in $AU_STATE_DIR/spool"
+    fi
+}
+
 # The --check report. Returns AU_EXIT_OK or AU_EXIT_ACTION.
 check_run() {
     AU_CHECK_FAILS=0
@@ -227,6 +265,9 @@ check_run() {
     report_line ""
     report_line "Packages"
     check_pending
+    report_line ""
+    report_line "Notifications"
+    check_notify
     report_line ""
     report_line "Not checked by this build yet: plan based space estimate, boot target"
     report_line "kernel and initramfs/modloop verification, fallback kernel, stale"

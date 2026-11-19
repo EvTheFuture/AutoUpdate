@@ -103,6 +103,79 @@ config_defaults() {
     LOG_MIN_MB=50
     REBOOT_WINDOW="03:00-05:00"
     DISRUPTIVE_PKGS="auto"
+
+    MAIL_TO=""
+    MAIL_FROM=""
+    MAIL_LEVEL="info"
+    MAIL_TRANSPORT="auto"
+    MAIL_HELO=""
+    MAIL_MX_TLS="opportunistic"
+    SMTP_URL=""
+    SMTP_USER=""
+    SMTP_PASSWORD=""
+    DOH_URL=""
+    WEBHOOK_URL=""
+    WEBHOOK_LEVEL="warning"
+    WEBHOOK_HEADERS=""
+    NOTIFY_NOOP="no"
+    SPOOL_MAX_DAYS=7
+}
+
+# config_check_enum NAME VALUE ALLOWED... - die unless VALUE is allowed
+config_check_enum() {
+    _ce_name=$1
+    _ce_value=$2
+    shift 2
+
+    for _ce_ok in "$@"; do
+
+        if [ "$_ce_value" = "$_ce_ok" ]; then
+            return 0
+        fi
+    done
+
+    die "$_ce_name must be one of: $*, got '$_ce_value'"
+}
+
+# Validate the values that the rest of the code relies on
+config_validate() {
+    case "$LOG_KEEP$ROOT_MIN_MB$BOOT_MIN_MB$LOG_MIN_MB$SPOOL_MAX_DAYS" in
+    *[!0-9]* | '') die "LOG_KEEP, ROOT_MIN_MB, BOOT_MIN_MB, LOG_MIN_MB and SPOOL_MAX_DAYS must be whole numbers" ;;
+    esac
+
+    if [ -n "$REBOOT_WINDOW" ]; then
+        time_in_window "$REBOOT_WINDOW" 0000
+
+        if [ $? -eq 2 ]; then
+            die "REBOOT_WINDOW must look like HH:MM-HH:MM, got '$REBOOT_WINDOW'"
+        fi
+    fi
+
+    config_check_enum MAIL_LEVEL "$MAIL_LEVEL" info notice warning critical
+    config_check_enum WEBHOOK_LEVEL "$WEBHOOK_LEVEL" info notice warning critical
+    config_check_enum MAIL_TRANSPORT "$MAIL_TRANSPORT" auto mx submission sendmail
+    config_check_enum MAIL_MX_TLS "$MAIL_MX_TLS" opportunistic verify none
+    config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no
+}
+
+# Load the optional secrets file (SMTP_PASSWORD, webhook tokens). It must
+# be readable by root only.
+secrets_load() {
+    if [ ! -f "$AU_SECRETS" ]; then
+        return 0
+    fi
+
+    if ! file_is_trusted "$AU_SECRETS" || file_has_perm_bit "$AU_SECRETS" 040 004; then
+        die "secrets $AU_SECRETS must be owned by root with mode 600"
+    fi
+
+    case "$AU_SECRETS" in
+    */*) ;;
+    *) AU_SECRETS="./$AU_SECRETS" ;;
+    esac
+
+    # shellcheck source=/dev/null
+    . "$AU_SECRETS" || die "cannot load secrets $AU_SECRETS"
 }
 
 # Load the config file on top of the defaults
@@ -116,6 +189,7 @@ config_load() {
         fi
 
         log DEBUG "no config file at $AU_CONFIG, using defaults"
+        config_validate
         return 0
     fi
 
@@ -132,17 +206,7 @@ config_load() {
     # shellcheck source=/dev/null
     . "$AU_CONFIG" || die "cannot load config $AU_CONFIG"
 
-    case "$LOG_KEEP$ROOT_MIN_MB$BOOT_MIN_MB$LOG_MIN_MB" in
-    *[!0-9]* | '') die "LOG_KEEP, ROOT_MIN_MB, BOOT_MIN_MB and LOG_MIN_MB must be whole numbers" ;;
-    esac
-
-    if [ -n "$REBOOT_WINDOW" ]; then
-        time_in_window "$REBOOT_WINDOW" 0000
-
-        if [ $? -eq 2 ]; then
-            die "REBOOT_WINDOW must look like HH:MM-HH:MM, got '$REBOOT_WINDOW'"
-        fi
-    fi
+    config_validate
 }
 
 # Create state and log directories. On a read-only root (PiKVM) fall back
@@ -257,6 +321,11 @@ state_get() {
 # state_clear KEY
 state_clear() {
     rm -f -- "$AU_STATE_DIR/state/$1"
+}
+
+# words_line - join stdin lines with single spaces, no trailing space
+words_line() {
+    tr '\n' ' ' | sed 's/ *$//'
 }
 
 # pkg_in_list NAME LIST - true if NAME matches one of the shell patterns in
