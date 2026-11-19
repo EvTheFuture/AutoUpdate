@@ -78,7 +78,7 @@ space_evaluate() {
         }
         END {
             for (i = 1; i <= n; i++)
-                printf "%s\t%d\t%s\n", order[i], kb[order[i]], why[order[i]]
+                printf "%s\t%.0f\t%s\n", order[i], kb[order[i]], why[order[i]]
         }
     ' "$AU_TMP/space-need" >"$AU_TMP/space-sum"
 

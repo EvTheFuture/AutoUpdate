@@ -142,6 +142,7 @@ config_check_enum() {
 # Validate the values that the rest of the code relies on
 config_validate() {
     for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES; do
+        _cv_val=""
         eval "_cv_val=\${$_cv_key}"
 
         case "$_cv_val" in
