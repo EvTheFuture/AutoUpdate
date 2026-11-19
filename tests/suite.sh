@@ -495,6 +495,62 @@ rm -f "$kroot/boot/vmlinuz-6.12.57"
 assert_contains "verify kernel image missing" "$(kverify)" "kernel image /boot/vmlinuz-6.12.57 missing or empty"
 assert_contains "verify unknown kernel" "$(AU_ROOT="$kroot" AU_CHECK_FAILS=0 kernel_verify 9.9.9 0)" "9.9.9: no modules.dep for this kernel"
 
+# ---- restart engine ----
+proot="$work/proot"
+mkdir -p "$proot/proc/100" "$proot/proc/200" "$proot/proc/300" "$proot/proc/400" "$proot/proc/500" \
+    "$proot/run/systemd/system" "$work/pbin"
+ln -s "/usr/sbin/nginx (deleted)" "$proot/proc/100/exe"
+echo nginx >"$proot/proc/100/comm"
+echo "0::/system.slice/nginx.service" >"$proot/proc/100/cgroup"
+ln -s "/usr/bin/qemu-system-x86_64 (deleted)" "$proot/proc/200/exe"
+echo kvm >"$proot/proc/200/comm"
+echo "0::/qemu.slice/101.scope" >"$proot/proc/200/cgroup"
+ln -s /usr/bin/dbus-daemon "$proot/proc/300/exe"
+echo dbus-daemon >"$proot/proc/300/comm"
+echo "0::/system.slice/dbus.service" >"$proot/proc/300/cgroup"
+printf '7f00-7f01 r-xp 00000000 08:02 123 /usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)\n' >"$proot/proc/300/maps"
+ln -s /usr/bin/bash "$proot/proc/400/exe"
+printf '7f00-7f01 rw-s 00000000 00:01 9 /dev/shm/x (deleted)\n' >"$proot/proc/400/maps"
+ln -s "/usr/bin/tmux (deleted)" "$proot/proc/500/exe"
+echo tmux >"$proot/proc/500/comm"
+echo "0::/user.slice/user-0.slice/session-3.scope" >"$proot/proc/500/cgroup"
+cat >"$work/pbin/systemctl" <<'STUB'
+#!/bin/sh
+echo "systemctl $*" >>"$AU_CMD_LOG"
+STUB
+chmod 755 "$work/pbin/systemctl"
+
+assert_eq "stale pids" "100 200 300 500" "$(AU_ROOT="$proot" restart_stale_pids | cut -f1 | words_line)"
+assert_eq "stale library reason" "library /usr/lib/x86_64-linux-gnu/libssl.so.3" \
+    "$(AU_ROOT="$proot" restart_stale_pids | awk -F '\t' '$1 == 300 { print $3 }')"
+assert_eq "service of pid" "service nginx.service" "$(AU_ROOT="$proot" restart_service_of 100 | tr '\t' ' ')"
+assert_eq "vm of pid" "vm 101.scope" "$(AU_ROOT="$proot" restart_service_of 200 | tr '\t' ' ')"
+assert_eq "session of pid" "session" "$(AU_ROOT="$proot" restart_service_of 500 | cut -f1)"
+
+rm -f "$work/cmd.log"
+rout=$(
+    AU_ROOT="$proot"
+    PATH="$work/pbin:$PATH"
+    AU_CMD_LOG="$work/cmd.log"
+    export AU_CMD_LOG
+    RESTART_SETTLE=0
+    AU_CHECK_FAILS=0
+    AU_LOG_FILE="$work/restart.log"
+    restart_phase
+)
+assert_contains "restart nginx" "$rout" "[ok]   restarted nginx.service"
+assert_contains "restart nginx command" "$(cat "$work/cmd.log")" "systemctl restart nginx.service"
+assert_contains "dbus denied" "$rout" "dbus.service runs old code, not restarted automatically (deny list)"
+assert_contains "vm reported" "$rout" "VM 101.scope (kvm) runs old code: stop/start or migrate it"
+assert_contains "session reported" "$rout" "tmux (pid 500, binary /usr/bin/tmux) needs a manual restart"
+case "$(cat "$work/cmd.log")" in
+*dbus*) assert_eq "dbus not restarted" no yes ;;
+*) assert_eq "dbus not restarted" no no ;;
+esac
+
+printf 'upgrade\tmusl\t1\t2\nupgrade\tcurl\t1\t2\n' >"$work/rplan"
+assert_eq "reboot packages" "musl" "$(restart_reboot_pkgs "$work/rplan")"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"
@@ -810,7 +866,8 @@ assert_rc "alpine run exit" 20
 assert_contains "alpine run full upgrade" "$cmds" "apk upgrade"
 
 run_e2e alpine-diskless alpine "$work/run.conf"
-assert_rc "diskless run exit" 10
+assert_rc "diskless run exit" 20
+assert_contains "diskless musl needs reboot" "$out" "upgraded packages that need a reboot: musl"
 assert_contains "diskless media rw" "$cmds" "mount-stub -o remount,rw /media/usb"
 assert_contains "diskless cache download" "$cmds" "apk cache download"
 assert_contains "diskless lbu commit" "$cmds" "lbu commit"

@@ -109,6 +109,12 @@ config_defaults() {
     REBOOT="notify"
     REBOOT_DELAY_MIN=2
     CONFIRM_SERVICES=""
+    RESTART_SERVICES="yes"
+    RESTART_DENY=""
+    RESTART_ALLOW=""
+    RESTART_SETTLE=5
+    RESTART_FAIL_ACTION="report"
+    REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
     DISRUPTIVE_PKGS="auto"
 
     PROTECTED_PKGS="auto"
@@ -153,7 +159,7 @@ config_check_enum() {
 
 # Validate the values that the rest of the code relies on
 config_validate() {
-    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS REBOOT_DELAY_MIN; do
+    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS REBOOT_DELAY_MIN RESTART_SETTLE; do
         _cv_val=""
         eval "_cv_val=\${$_cv_key}"
 
@@ -178,6 +184,8 @@ config_validate() {
     config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
     config_check_enum INITRAMFS_FIX "$INITRAMFS_FIX" yes no
     config_check_enum REBOOT "$REBOOT" auto notify never
+    config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
+    config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot
 }
 
 # Load the optional secrets file (SMTP_PASSWORD, webhook tokens). It must

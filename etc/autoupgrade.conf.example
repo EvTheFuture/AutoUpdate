@@ -64,6 +64,23 @@ LBU_COMMIT="auto"
 # Send a notification also when there was nothing to upgrade
 NOTIFY_NOOP="no"
 
+# After an upgrade, services whose processes still run replaced binaries
+# or libraries are restarted (yes), only reported (report) or ignored (no).
+# VMs, containers, login sessions and the services on the built-in deny
+# list (dbus, logind, udev, getty, display managers, networking, docker,
+# containerd, pve-cluster, corosync, pve-ha-*) are reported, never
+# restarted. Restarts are skipped when a reboot follows right away.
+RESTART_SERVICES="yes"
+# More services never to restart, and exceptions from the deny list
+RESTART_DENY=""
+RESTART_ALLOW=""
+# Seconds to wait before checking that a restarted service runs
+RESTART_SETTLE=5
+# report, or reboot when a restart failed
+RESTART_FAIL_ACTION="report"
+# Upgrading these needs a reboot instead of service restarts
+REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
+
 # Before a reboot into a new kernel its modules and initramfs are checked:
 # modules for the root filesystem (type, LVM/dm-crypt/md/ZFS, disk drivers)
 # must exist and be in the initramfs, and every module loaded now must

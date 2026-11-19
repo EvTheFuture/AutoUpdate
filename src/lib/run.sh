@@ -246,6 +246,26 @@ run_main() {
 
     _rm_summary=$(run_summary "$AU_PLAN_COUNT" "$_rm_held")
 
+    _rm_rb_pkgs=$(restart_reboot_pkgs "$AU_TMP/plan")
+
+    if [ -z "$_rm_reboot" ] && [ -n "$_rm_rb_pkgs" ]; then
+        _rm_reboot="upgraded packages that need a reboot: $_rm_rb_pkgs"
+    fi
+
+    # Restarts are skipped when the reboot follows right away
+    if [ -n "$_rm_reboot" ] && [ "$REBOOT" = auto ] && [ "$AU_REBOOT_OVERRIDE" != no ] &&
+        { [ "$AU_REBOOT_OVERRIDE" = force ] || time_in_window "$REBOOT_WINDOW"; }; then
+        log INFO "service restarts skipped, a reboot follows"
+    else
+        report_line ""
+        report_line "Services"
+        restart_phase
+
+        if [ -z "$_rm_reboot" ] && [ -n "$AU_RESTART_REBOOT" ]; then
+            _rm_reboot=$AU_RESTART_REBOOT
+        fi
+    fi
+
     if ! hooks_run post-upgrade; then
         check_item warn "a post-upgrade hook failed"
     fi
