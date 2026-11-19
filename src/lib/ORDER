@@ -1,0 +1,9 @@
+# Library load order, one path per line relative to src/lib.
+# Used by the main script in development mode and by tools/build.sh.
+common.sh
+space.sh
+backend.sh
+backend/alpine.sh
+backend/debian.sh
+backend/pikvm.sh
+check.sh

@@ -1,0 +1,274 @@
+#!/bin/sh
+# common.sh - exit codes, logging, config, directories, lock, state, time window
+
+AU_EXIT_OK=0
+AU_EXIT_FAIL=1
+AU_EXIT_LOCKED=2
+AU_EXIT_ACTION=30
+
+AU_TAB=$(printf '\t')
+
+# True if a command exists
+have() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+# log LEVEL message...
+# LEVEL is DEBUG, INFO, WARN or ERROR. Everything goes to the run log,
+# INFO and above to syslog, WARN and above always to stderr.
+log() {
+    _log_level=$1
+    shift
+    _log_line="$(date '+%Y-%m-%d %H:%M:%S') [$_log_level] $*"
+
+    if [ -n "$AU_LOG_FILE" ]; then
+        printf '%s\n' "$_log_line" >>"$AU_LOG_FILE" 2>/dev/null
+    fi
+
+    if [ "$_log_level" = DEBUG ] && [ "$AU_VERBOSE" != 1 ]; then
+        return 0
+    fi
+
+    if [ "$AU_VERBOSE" = 1 ] || [ "$_log_level" != INFO ] || [ -t 2 ]; then
+        printf '%s\n' "$_log_line" >&2
+    fi
+
+    if [ "$AU_SYSLOG" = 1 ] && [ "$_log_level" != DEBUG ] && have logger; then
+
+        case "$_log_level" in
+        ERROR) _log_prio="err" ;;
+        WARN) _log_prio="warning" ;;
+        *) _log_prio="info" ;;
+        esac
+
+        logger -t autoupgrade -p "daemon.$_log_prio" -- "$*" 2>/dev/null
+    fi
+
+    return 0
+}
+
+# Log an error and exit with the generic failure code
+die() {
+    log ERROR "$*"
+    exit "$AU_EXIT_FAIL"
+}
+
+# Abort unless running as root (the test suite sets AU_ALLOW_NONROOT)
+require_root() {
+    if [ "$AU_ALLOW_NONROOT" = 1 ]; then
+        return 0
+    fi
+
+    if [ "$(id -u)" != 0 ]; then
+        die "must be run as root"
+    fi
+}
+
+# file_has_perm_bit FILE BIT...
+# True if any of the given octal permission bits is set on FILE.
+# One find test per bit, since -perm /MASK and +MASK are not portable.
+file_has_perm_bit() {
+    _fp_path=$1
+    shift
+
+    for _fp_bit in "$@"; do
+
+        if [ -n "$(find "$_fp_path" -prune -perm "-$_fp_bit" 2>/dev/null)" ]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# True if FILE can be trusted as root-run shell input:
+# not group/world writable and, when we are root, owned by root.
+file_is_trusted() {
+    if file_has_perm_bit "$1" 020 002; then
+        return 1
+    fi
+
+    if [ "$(id -u)" = 0 ] && [ -z "$(find "$1" -prune -user 0 2>/dev/null)" ]; then
+        return 1
+    fi
+
+    return 0
+}
+
+# Defaults for every config key this build understands
+config_defaults() {
+    LOG_KEEP=30
+    ROOT_MIN_MB=1024
+    BOOT_MIN_MB=100
+    LOG_MIN_MB=50
+    REBOOT_WINDOW="03:00-05:00"
+}
+
+# Load the config file on top of the defaults
+config_load() {
+    config_defaults
+
+    if [ ! -f "$AU_CONFIG" ]; then
+
+        if [ "$AU_CONFIG_EXPLICIT" = 1 ]; then
+            die "config file not found: $AU_CONFIG"
+        fi
+
+        log DEBUG "no config file at $AU_CONFIG, using defaults"
+        return 0
+    fi
+
+    if ! file_is_trusted "$AU_CONFIG"; then
+        die "config $AU_CONFIG must be owned by root and not group/world writable"
+    fi
+
+    # A name without a slash would be searched in PATH by the dot command
+    case "$AU_CONFIG" in
+    */*) ;;
+    *) AU_CONFIG="./$AU_CONFIG" ;;
+    esac
+
+    # shellcheck source=/dev/null
+    . "$AU_CONFIG" || die "cannot load config $AU_CONFIG"
+
+    case "$LOG_KEEP$ROOT_MIN_MB$BOOT_MIN_MB$LOG_MIN_MB" in
+    *[!0-9]* | '') die "LOG_KEEP, ROOT_MIN_MB, BOOT_MIN_MB and LOG_MIN_MB must be whole numbers" ;;
+    esac
+
+    if [ -n "$REBOOT_WINDOW" ]; then
+        time_in_window "$REBOOT_WINDOW" 0000
+
+        if [ $? -eq 2 ]; then
+            die "REBOOT_WINDOW must look like HH:MM-HH:MM, got '$REBOOT_WINDOW'"
+        fi
+    fi
+}
+
+# Create state and log directories. On a read-only root (PiKVM) fall back
+# to the run directory so that --check works without remounting.
+dirs_init() {
+    if mkdir -p "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR" 2>/dev/null &&
+        [ -w "$AU_STATE_DIR/state" ] && [ -w "$AU_LOG_DIR" ]; then
+        return 0
+    fi
+
+    _di_old="$AU_STATE_DIR and $AU_LOG_DIR"
+    AU_STATE_DIR="$AU_RUN_DIR"
+    AU_LOG_DIR="$AU_RUN_DIR/log"
+    mkdir -p "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR" ||
+        die "cannot create $_di_old or the fallback $AU_RUN_DIR"
+    log WARN "$_di_old not writable, using $AU_RUN_DIR (lost at reboot)"
+}
+
+# Start the per run log file and prune old ones
+log_init() {
+    AU_LOG_FILE="$AU_LOG_DIR/$AU_RUN_ID.log"
+    : >"$AU_LOG_FILE" || die "cannot write $AU_LOG_FILE"
+    log_prune
+}
+
+# Keep the LOG_KEEP newest run logs. Names start with a timestamp, so the
+# glob order is the age order.
+log_prune() {
+    set -- "$AU_LOG_DIR"/*.log
+
+    while [ $# -gt "$LOG_KEEP" ]; do
+        rm -f -- "$1"
+        shift
+    done
+}
+
+# Take the run lock on file descriptor 9 or exit with AU_EXIT_LOCKED.
+# Note: services restarted by this script must be started with 9>&- so
+# that they do not inherit the lock.
+lock_acquire() {
+    have flock || die "flock not found (util-linux or busybox)"
+    _la_dir=$(dirname -- "$AU_LOCK_FILE")
+
+    if [ ! -w "$_la_dir" ]; then
+        die "cannot create lock file in $_la_dir"
+    fi
+
+    exec 9>"$AU_LOCK_FILE"
+
+    if ! flock -n 9; then
+        log WARN "another autoupgrade run holds $AU_LOCK_FILE"
+        exit "$AU_EXIT_LOCKED"
+    fi
+}
+
+# True if another process holds the run lock
+lock_is_held() {
+    if [ ! -e "$AU_LOCK_FILE" ] || ! have flock; then
+        return 1
+    fi
+
+    if flock -n "$AU_LOCK_FILE" true 2>/dev/null; then
+        return 1
+    fi
+
+    return 0
+}
+
+# state_set KEY VALUE - persistent key/value state, written atomically
+state_set() {
+    printf '%s\n' "$2" >"$AU_STATE_DIR/state/$1.tmp" &&
+        mv -f -- "$AU_STATE_DIR/state/$1.tmp" "$AU_STATE_DIR/state/$1"
+}
+
+# state_get KEY - print the value, fail if the key does not exist
+state_get() {
+    if [ ! -f "$AU_STATE_DIR/state/$1" ]; then
+        return 1
+    fi
+
+    cat -- "$AU_STATE_DIR/state/$1"
+}
+
+# state_clear KEY
+state_clear() {
+    rm -f -- "$AU_STATE_DIR/state/$1"
+}
+
+# time_in_window "HH:MM-HH:MM" [HHMM]
+# Returns 0 if the given (default: current) time is inside the window,
+# 1 if outside, 2 if the window is malformed. An empty window always
+# matches. Windows may wrap around midnight (22:00-02:00).
+time_in_window() {
+    if [ -z "$1" ]; then
+        return 0
+    fi
+
+    case "$1" in
+    [0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]) ;;
+    *) return 2 ;;
+    esac
+
+    _tw_now=${2:-$(date +%H%M)}
+    _tw_start=$(printf '%s' "${1%-*}" | tr -d ':')
+    _tw_end=$(printf '%s' "${1#*-}" | tr -d ':')
+
+    # A leading 1 keeps values like 0900 from being read as octal
+    _tw_now=$((1$_tw_now - 10000))
+    _tw_start=$((1$_tw_start - 10000))
+    _tw_end=$((1$_tw_end - 10000))
+
+    if [ "$_tw_start" -gt 2359 ] || [ "$_tw_end" -gt 2359 ]; then
+        return 2
+    fi
+
+    if [ "$_tw_start" -le "$_tw_end" ]; then
+
+        if [ "$_tw_now" -ge "$_tw_start" ] && [ "$_tw_now" -lt "$_tw_end" ]; then
+            return 0
+        fi
+
+        return 1
+    fi
+
+    if [ "$_tw_now" -ge "$_tw_start" ] || [ "$_tw_now" -lt "$_tw_end" ]; then
+        return 0
+    fi
+
+    return 1
+}

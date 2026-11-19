@@ -1,0 +1,258 @@
+#!/bin/sh
+# suite.sh - unit tests for the functions and end-to-end tests for --check
+# and --status against fixture root trees and stubbed package managers
+
+top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+AU_FIXTURES="$top/tests/fixtures"
+AU_BIN="$top/dist/autoupgrade"
+export AU_FIXTURES
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+PASS=0
+FAIL=0
+
+# assert_eq NAME EXPECTED ACTUAL
+assert_eq() {
+    if [ "$2" = "$3" ]; then
+        PASS=$((PASS + 1))
+        return 0
+    fi
+
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"
+}
+
+# assert_contains NAME HAYSTACK NEEDLE
+assert_contains() {
+    case "$2" in
+    *"$3"*)
+        PASS=$((PASS + 1))
+        return 0
+        ;;
+    esac
+
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  missing: %s\n  in:\n%s\n' "$1" "$3" "$2"
+}
+
+# Source the built script to reach its functions
+AU_TEST_SOURCE=1
+AU_SYSLOG=0
+AU_ALLOW_NONROOT=1
+AU_STATE_DIR="$work/state"
+AU_LOG_DIR="$work/log"
+AU_RUN_DIR="$work/run"
+AU_LOCK_FILE="$work/lock"
+# shellcheck source=/dev/null
+. "$AU_BIN"
+set +u
+
+# detect ROOTNAME - print the detected backend, or the exit code on failure
+detect() {
+    (
+        AU_ROOT="$AU_FIXTURES/roots/$1"
+        backend_detect 2>/dev/null
+        printf '%s' "$AU_BACKEND"
+    ) || printf 'exit %s' "$?"
+}
+
+# ---- platform detection ----
+assert_eq "detect alpine-sys" "alpine-sys" "$(detect alpine-sys)"
+assert_eq "detect alpine-diskless" "alpine-diskless" "$(detect alpine-diskless)"
+assert_eq "detect debian" "debian" "$(detect debian)"
+assert_eq "detect pikvm" "pikvm" "$(detect pikvm)"
+assert_eq "refuse raspios" "exit 1" "$(detect raspios)"
+assert_eq "refuse ubuntu" "exit 1" "$(detect ubuntu)"
+
+assert_eq "diskless media" "usb" "$(
+    AU_ROOT="$AU_FIXTURES/roots/alpine-diskless"
+    backend_detect
+    printf '%s' "$AU_ALPINE_MEDIA"
+)"
+assert_eq "alpine branches ignore comments" "v3.22" "$(
+    AU_ROOT="$AU_FIXTURES/roots/alpine-sys"
+    alpine_repo_branches | tr '\n' ' ' | sed 's/ $//'
+)"
+assert_eq "mount_fstype last entry wins" "ext4" "$(
+    AU_ROOT="$AU_FIXTURES/roots/alpine-sys"
+    mount_fstype /
+)"
+
+# ---- backend dispatch ----
+assert_eq "diskless falls back to alpine functions" "alpine_plan" "$(
+    AU_BACKEND_PREFIXES="alpine_diskless alpine"
+    be_fn plan
+)"
+assert_eq "missing backend function" "no" "$(
+    AU_BACKEND_PREFIXES="debian"
+    be_has no_such_function && echo yes || echo no
+)"
+
+# ---- plan parsers ----
+tab=$(printf '\t')
+apk_plan=$(alpine_parse_simulate <"$AU_FIXTURES/output/apk-simulate.txt")
+assert_eq "apk plan lines" "6" "$(printf '%s\n' "$apk_plan" | wc -l | tr -d ' ')"
+assert_contains "apk upgrade" "$apk_plan" "upgrade${tab}musl${tab}1.2.5-r9${tab}1.2.5-r10"
+assert_contains "apk install" "$apk_plan" "install${tab}libfoo${tab}-${tab}2.1.0-r0"
+assert_contains "apk remove" "$apk_plan" "remove${tab}oldlib${tab}0.9-r3${tab}-"
+
+apt_plan=$(debian_parse_simulate <"$AU_FIXTURES/output/apt-simulate.txt")
+assert_eq "apt plan lines" "5" "$(printf '%s\n' "$apt_plan" | wc -l | tr -d ' ')"
+assert_contains "apt upgrade" "$apt_plan" "upgrade${tab}libc6${tab}2.41-12${tab}2.41-12+deb13u1"
+assert_contains "apt install" "$apt_plan" "install${tab}linux-image-6.12.57+deb13-amd64${tab}-${tab}6.12.57-1"
+assert_contains "apt remove" "$apt_plan" "remove${tab}oldthing${tab}1.0-2${tab}-"
+
+pac_plan=$(pikvm_parse_qu <"$AU_FIXTURES/output/pacman-qu.txt")
+assert_eq "pacman plan skips ignored" "3" "$(printf '%s\n' "$pac_plan" | wc -l | tr -d ' ')"
+assert_contains "pacman upgrade" "$pac_plan" "upgrade${tab}kvmd${tab}4.94-1${tab}4.102-1"
+
+# ---- kernel package classification ----
+kernel_pkg() {
+    if "$1" "$2"; then
+        echo yes
+    else
+        echo no
+    fi
+}
+
+assert_eq "alpine linux-lts" yes "$(kernel_pkg alpine_is_kernel_pkg linux-lts)"
+assert_eq "alpine zfs-lts" yes "$(kernel_pkg alpine_is_kernel_pkg zfs-lts)"
+assert_eq "alpine xen-hypervisor" yes "$(kernel_pkg alpine_is_kernel_pkg xen-hypervisor)"
+assert_eq "alpine musl" no "$(kernel_pkg alpine_is_kernel_pkg musl)"
+assert_eq "debian linux-image" yes "$(kernel_pkg debian_is_kernel_pkg linux-image-6.12.57+deb13-amd64)"
+assert_eq "debian openssl" no "$(kernel_pkg debian_is_kernel_pkg openssl)"
+assert_eq "pikvm kernel" yes "$(kernel_pkg pikvm_is_kernel_pkg linux-rpi-pikvm)"
+
+# ---- time window ----
+window() {
+    time_in_window "$1" "$2"
+    echo $?
+}
+
+assert_eq "window inside" 0 "$(window 03:00-05:00 0300)"
+assert_eq "window end is exclusive" 1 "$(window 03:00-05:00 0500)"
+assert_eq "window before" 1 "$(window 03:00-05:00 0259)"
+assert_eq "window octal safe" 0 "$(window 08:00-09:30 0859)"
+assert_eq "window wraps midnight late" 0 "$(window 22:00-02:00 2330)"
+assert_eq "window wraps midnight early" 0 "$(window 22:00-02:00 0130)"
+assert_eq "window wraps midnight outside" 1 "$(window 22:00-02:00 1200)"
+assert_eq "window empty is always open" 0 "$(window "" 1200)"
+assert_eq "window malformed" 2 "$(window 3-5 1200)"
+assert_eq "window bad hour" 2 "$(window 25:00-26:00 1200)"
+
+# ---- state ----
+mkdir -p "$AU_STATE_DIR/state"
+state_set pending_reboot "run-1 kernel 6.12.52-0-lts"
+assert_eq "state roundtrip" "run-1 kernel 6.12.52-0-lts" "$(state_get pending_reboot)"
+state_clear pending_reboot
+assert_eq "state cleared" "gone" "$(state_get pending_reboot || echo gone)"
+
+# ---- file permission checks ----
+touch "$work/conf-ok" "$work/conf-bad"
+chmod 644 "$work/conf-ok"
+chmod 664 "$work/conf-bad"
+assert_eq "trusted file" yes "$(file_has_perm_bit "$work/conf-ok" 020 002 && echo no || echo yes)"
+assert_eq "group writable file" no "$(file_has_perm_bit "$work/conf-bad" 020 002 && echo no || echo yes)"
+
+# ---- log pruning ----
+mkdir -p "$work/prune"
+
+for n in 1 2 3 4 5; do
+    : >"$work/prune/2026010$n-000000-1.log"
+done
+
+(
+    AU_LOG_DIR="$work/prune"
+    LOG_KEEP=2
+    log_prune
+)
+assert_eq "log prune keeps newest" "20260104-000000-1.log 20260105-000000-1.log" \
+    "$(cd "$work/prune" && echo *.log)"
+
+# ---- end to end ----
+printf 'ROOT_MIN_MB=1\nBOOT_MIN_MB=1\nLOG_MIN_MB=1\n' >"$work/test.conf"
+chmod 644 "$work/test.conf"
+
+# e2e ROOTNAME STUBDIR args... - run the built script, output in $out, code in $rc
+e2e() {
+    e2e_root=$1
+    e2e_stubs=$2
+    shift 2
+    out=$(
+        AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$e2e_root" \
+            PATH="$AU_FIXTURES/bin/$e2e_stubs:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" "$@" 2>&1
+    )
+    rc=$?
+}
+
+e2e alpine-sys alpine --check
+assert_eq "check alpine-sys exit" 0 "$rc"
+assert_contains "check alpine-sys platform" "$out" "alpine-sys - Alpine 3.22.2, repositories: v3.22"
+assert_contains "check alpine-sys boot" "$out" "[ok]   /boot mounted (ext4)"
+assert_contains "check alpine-sys count" "$out" "6 package change(s) pending"
+assert_contains "check alpine-sys kernel" "$out" "kernel set would change (reboot needed): linux-lts zfs-lts"
+assert_contains "check alpine-sys removal" "$out" "would remove 1 package(s)"
+
+e2e alpine-sys-noboot alpine --check
+assert_eq "check unmounted /boot exit" 30 "$rc"
+assert_contains "check unmounted /boot" "$out" "[FAIL] /boot is in fstab but not mounted"
+
+e2e alpine-sys broken --check
+assert_eq "check refresh failure exit" 30 "$rc"
+assert_contains "check refresh failure" "$out" "[FAIL] package metadata refresh failed"
+
+e2e alpine-diskless alpine --check
+assert_eq "check diskless exit" 0 "$rc"
+assert_contains "check diskless media" "$out" "[ok]   boot media /media/usb mounted (vfat)"
+assert_contains "check diskless modloop" "$out" "[ok]   modloop mounted"
+
+e2e debian debian --check
+assert_eq "check debian exit" 0 "$rc"
+assert_contains "check debian platform" "$out" "debian - Debian 13.2 (trixie)"
+assert_contains "check debian esp" "$out" "[ok]   /boot/efi mounted (vfat)"
+assert_contains "check debian kernel" "$out" "linux-image-6.12.57+deb13-amd64 linux-image-amd64"
+
+e2e pikvm pikvm --check
+assert_eq "check pikvm exit" 0 "$rc"
+assert_contains "check pikvm platform" "$out" "pikvm - PiKVM OS (Arch Linux ARM), kvmd 4.94-1"
+assert_contains "check pikvm count" "$out" "3 package change(s) pending"
+assert_contains "check pikvm kernel" "$out" "kernel set would change (reboot needed): linux-rpi-pikvm"
+
+e2e raspios debian --check
+assert_eq "check raspios exit" 1 "$rc"
+assert_contains "check raspios message" "$out" "Raspberry Pi OS is not supported"
+
+e2e debian debian --status
+assert_eq "status exit" 0 "$rc"
+assert_contains "status lock" "$out" "Run lock:      free"
+assert_contains "status reboot" "$out" "Reboot:        none pending"
+assert_contains "status log" "$out" "Last run log:  $AU_LOG_DIR/"
+
+# A held lock makes a second run exit with code 2
+(
+    exec 9>"$AU_LOCK_FILE"
+    flock -n 9
+    e2e debian debian --check
+    echo "$rc" >"$work/locked-rc"
+    e2e debian debian --status
+    printf '%s\n' "$out" >"$work/locked-status"
+)
+assert_eq "second run is locked out" 2 "$(cat "$work/locked-rc")"
+assert_contains "status sees the lock" "$(cat "$work/locked-status")" "Run lock:      held"
+
+e2e debian debian
+assert_eq "unimplemented mode exit" 1 "$rc"
+assert_contains "unimplemented mode message" "$out" "is not implemented in this build"
+
+chmod 666 "$work/test.conf"
+e2e debian debian --check
+assert_eq "world writable config exit" 1 "$rc"
+assert_contains "world writable config message" "$out" "not group/world writable"
+
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" = 0 ]

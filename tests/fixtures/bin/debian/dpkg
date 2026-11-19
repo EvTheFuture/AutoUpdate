@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stub for dpkg: --audit with no findings prints nothing
+exit 0

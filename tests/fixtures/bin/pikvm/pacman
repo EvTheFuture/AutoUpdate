@@ -1,0 +1,8 @@
+#!/bin/sh
+# Test stub for pacman
+
+case "$1" in
+-Sy) echo ":: Synchronizing package databases..." ;;
+-Qu) cat "$AU_FIXTURES/output/pacman-qu.txt" ;;
+-Q) echo "kvmd 4.94-1" ;;
+esac
