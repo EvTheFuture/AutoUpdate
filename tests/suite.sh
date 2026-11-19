@@ -299,8 +299,9 @@ assert_contains "status lock" "$out" "Run lock:      free"
 assert_contains "status reboot" "$out" "Reboot:        none pending"
 assert_contains "status log" "$out" "Last run log:  $AU_LOG_DIR/"
 
-# --status finds logs in the /run fallback used on a read-only root
-mkdir -p "$work/run/log"
+# --status finds logs in the /run fallback used on a read-only root, also
+# when an empty log directory exists (PiKVM: /var/log is a tmpfs)
+mkdir -p "$work/run/log" "$work/run/state" "$work/no-log"
 : >"$work/run/log/20261119-180324-1.log"
 out=$(
     AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/pikvm" PATH="$AU_FIXTURES/bin/pikvm:$PATH" \

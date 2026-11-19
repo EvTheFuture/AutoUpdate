@@ -160,10 +160,11 @@ dirs_init() {
     log WARN "$_di_old not writable, using $AU_RUN_DIR (lost at reboot)"
 }
 
-# Read-only modes: use the /run fallback when the normal directories were
-# never created (read-only root, see dirs_init)
+# Read-only modes: use the /run fallback when dirs_init chose it. The
+# decision follows the state directory, as on PiKVM /var/log is a writable
+# tmpfs while /var/lib is read-only, so an empty log directory can exist.
 dirs_select_existing() {
-    if [ ! -d "$AU_LOG_DIR" ] && [ -d "$AU_RUN_DIR/log" ]; then
+    if [ ! -d "$AU_STATE_DIR/state" ] && [ -d "$AU_RUN_DIR/state" ]; then
         AU_STATE_DIR="$AU_RUN_DIR"
         AU_LOG_DIR="$AU_RUN_DIR/log"
         AU_DIRS_FALLBACK=1
