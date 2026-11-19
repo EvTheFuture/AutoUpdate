@@ -1,0 +1,1 @@
+rpool/ROOT/pve-1 / zfs rw,relatime,xattr,posixacl 0 0

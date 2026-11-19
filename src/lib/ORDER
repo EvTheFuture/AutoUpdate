@@ -5,5 +5,6 @@ space.sh
 backend.sh
 backend/alpine.sh
 backend/debian.sh
+backend/proxmox.sh
 backend/pikvm.sh
 check.sh

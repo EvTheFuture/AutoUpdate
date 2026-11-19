@@ -192,6 +192,10 @@ check_run() {
     report_line "Pre-flight"
     check_boot_mounts
     check_pm_health
+
+    if be_has check_extra; then
+        be check_extra
+    fi
     report_line ""
     report_line "Disk space"
     check_space

@@ -1,8 +1,15 @@
 #!/bin/sh
-# Test stub for apt-get
+# Test stub for apt-get, a fixture root can provide its own simulation
 
 case " $* " in
 *" update "*) echo "Reading package lists..." ;;
 *" check "*) echo "Reading package lists..." ;;
-*" full-upgrade "*) cat "$AU_FIXTURES/output/apt-simulate.txt" ;;
+*" full-upgrade "*)
+
+    if [ -f "$AU_ROOT/.fixture/apt-simulate.txt" ]; then
+        cat "$AU_ROOT/.fixture/apt-simulate.txt"
+    else
+        cat "$AU_FIXTURES/output/apt-simulate.txt"
+    fi
+    ;;
 esac

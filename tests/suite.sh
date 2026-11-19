@@ -78,6 +78,7 @@ assert_eq "detect alpine-sys" "alpine-sys" "$(detect alpine-sys)"
 assert_eq "detect alpine-diskless" "alpine-diskless" "$(detect alpine-diskless)"
 assert_eq "detect debian" "debian" "$(detect debian)"
 assert_eq "detect pikvm" "pikvm" "$(detect pikvm)"
+assert_eq "detect proxmox" "proxmox" "$(detect proxmox)"
 assert_eq "refuse raspios" "exit 1" "$(detect raspios)"
 assert_eq "refuse ubuntu" "exit 1" "$(detect ubuntu)"
 
@@ -104,6 +105,23 @@ assert_eq "missing backend function" "no" "$(
     AU_BACKEND_PREFIXES="debian"
     be_has no_such_function && echo yes || echo no
 )"
+
+assert_eq "proxmox falls back to debian functions" "debian_plan proxmox_health" "$(
+    AU_BACKEND_PREFIXES="proxmox debian"
+    printf '%s %s' "$(be_fn plan)" "$(be_fn health)"
+)"
+
+# ---- proxmox helpers ----
+assert_eq "proxmox enterprise disabled in deb822" "" "$(
+    AU_ROOT="$AU_FIXTURES/roots/proxmox"
+    proxmox_enterprise_sources
+)"
+assert_eq "proxmox enterprise enabled in list" "/etc/apt/sources.list.d/pve-enterprise.list" "$(
+    AU_ROOT="$AU_FIXTURES/roots/proxmox-enterprise"
+    proxmox_enterprise_sources
+)"
+assert_eq "proxmox running VMs" 2 "$(proxmox_count_running "$AU_FIXTURES/bin/proxmox/qm" list)"
+assert_eq "proxmox running containers" 1 "$(proxmox_count_running "$AU_FIXTURES/bin/proxmox/pct" list)"
 
 # ---- plan parsers ----
 tab=$(printf '\t')
@@ -139,6 +157,10 @@ assert_eq "alpine musl" no "$(kernel_pkg alpine_is_kernel_pkg musl)"
 assert_eq "debian linux-image" yes "$(kernel_pkg debian_is_kernel_pkg linux-image-6.12.57+deb13-amd64)"
 assert_eq "debian openssl" no "$(kernel_pkg debian_is_kernel_pkg openssl)"
 assert_eq "pikvm kernel" yes "$(kernel_pkg pikvm_is_kernel_pkg linux-rpi-pikvm)"
+assert_eq "proxmox kernel" yes "$(kernel_pkg proxmox_is_kernel_pkg proxmox-kernel-6.14.11-4-pve-signed)"
+assert_eq "proxmox zfsutils" yes "$(kernel_pkg proxmox_is_kernel_pkg zfsutils-linux)"
+assert_eq "proxmox falls back to debian list" yes "$(kernel_pkg proxmox_is_kernel_pkg linux-image-amd64)"
+assert_eq "proxmox pve-manager" no "$(kernel_pkg proxmox_is_kernel_pkg pve-manager)"
 
 # ---- time window ----
 window() {
@@ -238,6 +260,34 @@ assert_rc "check pikvm exit" 0
 assert_contains "check pikvm platform" "$out" "pikvm - PiKVM OS (Arch Linux ARM), kvmd 4.94-1"
 assert_contains "check pikvm count" "$out" "3 package change(s) pending"
 assert_contains "check pikvm kernel" "$out" "kernel set would change (reboot needed): linux-rpi-pikvm"
+
+# Proxmox needs the Debian stubs plus its own tools
+e2e_proxmox() {
+    e2e_px_root=$1
+    shift
+    out=$(
+        AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$e2e_px_root" \
+            PATH="$AU_FIXTURES/bin/proxmox:$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" "$@" 2>&1
+    )
+    rc=$?
+}
+
+e2e_proxmox proxmox --check
+assert_rc "check proxmox exit" 0
+assert_contains "check proxmox platform" "$out" "proxmox - Proxmox VE 9.0.10 on Debian 13.1 (trixie)"
+assert_contains "check proxmox boot tool" "$out" "[ok]   proxmox-boot-tool manages 2 ESP(s)"
+assert_contains "check proxmox guests" "$out" "running guests: 2 VM(s), 1 container(s)"
+assert_contains "check proxmox kernel" "$out" "proxmox-kernel-6.14.11-4-pve-signed proxmox-kernel-6.14 zfsutils-linux"
+
+e2e_proxmox proxmox-enterprise --check
+assert_rc "check proxmox enterprise exit" 30
+assert_contains "check proxmox enterprise" "$out" "enterprise repository enabled without an active subscription (notfound)"
+
+e2e_proxmox proxmox-subscribed --check
+assert_rc "check proxmox subscribed exit" 0
 
 e2e raspios debian --check
 assert_rc "check raspios exit" 1

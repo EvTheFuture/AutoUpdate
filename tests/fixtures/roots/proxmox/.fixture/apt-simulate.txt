@@ -1,0 +1,6 @@
+NOTE: This is only a simulation!
+Inst proxmox-kernel-6.14.11-4-pve-signed (6.14.11-4 Proxmox:9.1/stable [amd64])
+Inst proxmox-kernel-6.14 [6.14.8-2] (6.14.11-4 Proxmox:9.1/stable [amd64])
+Inst pve-manager [9.0.10] (9.1.1 Proxmox:9.1/stable [amd64])
+Inst zfsutils-linux [2.3.3-pve1] (2.3.4-pve1 Proxmox:9.1/stable [amd64])
+Conf proxmox-kernel-6.14.11-4-pve-signed (6.14.11-4 Proxmox:9.1/stable [amd64])

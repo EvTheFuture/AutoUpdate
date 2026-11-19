@@ -1,7 +1,7 @@
 # autoupgrade
 
-Unattended system upgrades for Alpine Linux (installed and diskless), Debian
-and PiKVM, written in POSIX `sh` and shipped as one self-contained script.
+Unattended system upgrades for Alpine Linux (installed and diskless), Debian,
+Proxmox VE and PiKVM, written in POSIX `sh` and shipped as one self-contained script.
 
 Goals (see the design plan for details):
 
@@ -15,9 +15,19 @@ Goals (see the design plan for details):
 - restart services running outdated code, reboot only inside a time window
 - optional email (direct MX delivery or SMTP submission) and webhook reports
 
+## Platforms
+
+| Platform | Detected by | Notes |
+|---|---|---|
+| Alpine (installed) | `ID=alpine`, root on disk | apk, OpenRC |
+| Alpine (diskless) | `ID=alpine`, root on tmpfs | boot media from `LBU_MEDIA` |
+| Debian | `ID=debian` | Raspberry Pi OS and derivatives are refused |
+| Proxmox VE | `ID=debian` + `pveversion` | Debian backend plus enterprise repository and subscription check, proxmox-boot-tool status, running guests; no release upgrades |
+| PiKVM | `/etc/kvmd` + `kvmd` | pacman, read-only root |
+
 ## Status
 
-Version 0.1.0 implements milestone 1: `--check` and `--status`. A plain run
+Version 0.1.1 implements milestone 1: `--check` and `--status`. A plain run
 does not upgrade anything yet and exits with "not implemented".
 
 ## Build and test

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stub for pvesubscription, status comes from the fixture root
+printf 'message: test\nstatus: %s\n' "$(cat "$AU_ROOT/.fixture/subscription")"

@@ -52,6 +52,13 @@ backend_detect() {
             die "Raspberry Pi OS is not supported"
         fi
 
+        # Proxmox VE keeps the plain Debian os-release
+        if [ -x "$AU_ROOT/usr/bin/pveversion" ]; then
+            AU_BACKEND="proxmox"
+            AU_BACKEND_PREFIXES="proxmox debian"
+            return 0
+        fi
+
         AU_BACKEND="debian"
         AU_BACKEND_PREFIXES="debian"
         ;;

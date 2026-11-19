@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stub for proxmox-boot-tool
+echo "System currently booted with uefi"

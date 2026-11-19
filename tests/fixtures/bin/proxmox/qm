@@ -1,0 +1,8 @@
+#!/bin/sh
+# Test stub for qm list
+cat <<'LIST'
+      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID
+       100 homeassistant        running    4096              32.00 1234
+       101 test-vm              stopped    2048              16.00 0
+       102 gateway              running    1024               8.00 2345
+LIST

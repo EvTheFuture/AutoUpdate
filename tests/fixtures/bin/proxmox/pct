@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test stub for pct list
+cat <<'LIST'
+VMID       Status     Lock         Name
+200        running                 dns
+201        stopped                 build
+LIST
