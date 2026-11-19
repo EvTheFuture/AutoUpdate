@@ -8,6 +8,11 @@ report_line() {
     if [ -n "$AU_LOG_FILE" ]; then
         printf '%s\n' "$*" >>"$AU_LOG_FILE"
     fi
+
+    # Runs collect the report for the notification body
+    if [ -n "${AU_REPORT:-}" ]; then
+        printf '%s\n' "$*" >>"$AU_REPORT"
+    fi
 }
 
 # check_item ok|info|warn|fail TEXT - one result line, counted for the summary
@@ -134,6 +139,76 @@ check_space() {
     fi
 }
 
+# plan_print PLANFILE - one report line per planned change
+plan_print() {
+    while IFS="$AU_TAB" read -r _pp_action _pp_name _pp_old _pp_new; do
+        report_line "$(printf '         %-9s %-30s %s -> %s' "$_pp_action" "$_pp_name" "$_pp_old" "$_pp_new")"
+    done <"$1"
+}
+
+# plan_classify PLANFILE - set AU_PLAN_COUNT, AU_PLAN_KERNEL (0/1) and the
+# package lists AU_PLAN_KERNEL_PKGS, AU_PLAN_BOOT_PKGS,
+# AU_PLAN_DISRUPTIVE_PKGS, AU_PLAN_REMOVE_PKGS
+plan_classify() {
+    AU_PLAN_COUNT=0
+    AU_PLAN_KERNEL=0
+    AU_PLAN_KERNEL_PKGS=""
+    AU_PLAN_BOOT_PKGS=""
+    AU_PLAN_DISRUPTIVE_PKGS=""
+    AU_PLAN_REMOVE_PKGS=""
+    _pc_disruptive=$(disruptive_list)
+
+    while IFS="$AU_TAB" read -r _pc_action _pc_name _pc_old _pc_new; do
+        AU_PLAN_COUNT=$((AU_PLAN_COUNT + 1))
+
+        if [ "$_pc_action" = remove ]; then
+            AU_PLAN_REMOVE_PKGS="$AU_PLAN_REMOVE_PKGS $_pc_name"
+        fi
+
+        if be is_kernel_pkg "$_pc_name"; then
+            AU_PLAN_KERNEL_PKGS="$AU_PLAN_KERNEL_PKGS $_pc_name"
+            AU_PLAN_KERNEL=1
+        fi
+
+        if be_has is_bootloader_pkg && be is_bootloader_pkg "$_pc_name"; then
+            AU_PLAN_BOOT_PKGS="$AU_PLAN_BOOT_PKGS $_pc_name"
+        fi
+
+        if [ "$_pc_action" != remove ] && pkg_in_list "$_pc_name" "$_pc_disruptive"; then
+            AU_PLAN_DISRUPTIVE_PKGS="$AU_PLAN_DISRUPTIVE_PKGS $_pc_name"
+        fi
+    done <"$1"
+}
+
+# Report what the classified plan means
+plan_report() {
+    _pr_removes=$(printf '%s\n' "$AU_PLAN_REMOVE_PKGS" | wc -w | tr -d ' ')
+
+    if [ "$_pr_removes" -gt 0 ]; then
+        check_item warn "the upgrade would remove $_pr_removes package(s)"
+    fi
+
+    if [ "$AU_PLAN_KERNEL" = 1 ]; then
+        check_item info "kernel set would change (reboot needed):$AU_PLAN_KERNEL_PKGS"
+    else
+        check_item info "kernel set unchanged"
+    fi
+
+    if [ -n "$AU_PLAN_BOOT_PKGS" ]; then
+        check_item info "boot loader would change:$AU_PLAN_BOOT_PKGS"
+    fi
+
+    if [ -z "$AU_PLAN_DISRUPTIVE_PKGS" ]; then
+        return 0
+    fi
+
+    if time_in_window "$REBOOT_WINDOW"; then
+        check_item info "disruptive (restart services), upgraded now as the window is open:$AU_PLAN_DISRUPTIVE_PKGS"
+    else
+        check_item info "disruptive (restart services), held until the $REBOOT_WINDOW window:$AU_PLAN_DISRUPTIVE_PKGS"
+    fi
+}
+
 # Refresh package metadata and list what an upgrade would change
 check_pending() {
     if ! be refresh; then
@@ -153,59 +228,10 @@ check_pending() {
         return 0
     fi
 
-    AU_PLAN_COUNT=$_ck_count
     check_item info "$_ck_count package change(s) pending"
-    _ck_kernel=""
-    _ck_boot=""
-    _ck_disruptive=""
-    _ck_disruptive_list=$(disruptive_list)
-    _ck_removes=0
-
-    while IFS="$AU_TAB" read -r _ck_action _ck_name _ck_old _ck_new; do
-        report_line "$(printf '         %-9s %-30s %s -> %s' "$_ck_action" "$_ck_name" "$_ck_old" "$_ck_new")"
-
-        if [ "$_ck_action" = remove ]; then
-            _ck_removes=$((_ck_removes + 1))
-        fi
-
-        if be is_kernel_pkg "$_ck_name"; then
-            _ck_kernel="$_ck_kernel $_ck_name"
-        fi
-
-        if be_has is_bootloader_pkg && be is_bootloader_pkg "$_ck_name"; then
-            _ck_boot="$_ck_boot $_ck_name"
-        fi
-
-        if pkg_in_list "$_ck_name" "$_ck_disruptive_list"; then
-            _ck_disruptive="$_ck_disruptive $_ck_name"
-        fi
-    done <"$AU_TMP/plan"
-
-    if [ "$_ck_removes" -gt 0 ]; then
-        check_item warn "the upgrade would remove $_ck_removes package(s)"
-    fi
-
-    if [ -n "$_ck_kernel" ]; then
-        check_item info "kernel set would change (reboot needed):$_ck_kernel"
-        AU_PLAN_KERNEL=1
-    else
-        check_item info "kernel set unchanged"
-        AU_PLAN_KERNEL=0
-    fi
-
-    if [ -n "$_ck_boot" ]; then
-        check_item info "boot loader would change:$_ck_boot"
-    fi
-
-    if [ -z "$_ck_disruptive" ]; then
-        return 0
-    fi
-
-    if time_in_window "$REBOOT_WINDOW"; then
-        check_item info "disruptive (restart services), upgraded now as the window is open:$_ck_disruptive"
-    else
-        check_item info "disruptive (restart services), held until the $REBOOT_WINDOW window:$_ck_disruptive"
-    fi
+    plan_print "$AU_TMP/plan"
+    plan_classify "$AU_TMP/plan"
+    plan_report
 }
 
 # Notification settings, without sending anything
