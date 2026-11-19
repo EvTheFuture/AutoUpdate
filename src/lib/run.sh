@@ -158,7 +158,7 @@ run_main() {
         check_item ok "nothing to upgrade"
 
         if [ -n "$_rm_pending" ]; then
-            run_finish "REBOOT PENDING" "nothing new, reboot still pending" "$AU_EXIT_REBOOT"
+            reboot_phase "$_rm_pending" "nothing new, reboot pending"
             return
         fi
 
@@ -195,6 +195,11 @@ run_main() {
     if [ "$AU_DRY_RUN" = 1 ]; then
         check_item info "dry run: would upgrade now${_rm_held:+, holding $_rm_held}"
         run_finish OK "dry run, $(run_summary "$AU_PLAN_COUNT" "$_rm_held")" "$AU_EXIT_OK"
+        return
+    fi
+
+    if ! hooks_run pre-upgrade; then
+        run_finish "ACTION NEEDED" "a pre-upgrade hook stopped the upgrade" "$AU_EXIT_ACTION"
         return
     fi
 
@@ -241,24 +246,12 @@ run_main() {
 
     _rm_summary=$(run_summary "$AU_PLAN_COUNT" "$_rm_held")
 
+    if ! hooks_run post-upgrade; then
+        check_item warn "a post-upgrade hook failed"
+    fi
+
     if [ -n "$_rm_reboot" ] || [ -n "$_rm_pending" ]; then
-        _rm_why=${_rm_reboot:-$_rm_pending}
-        report_line ""
-        report_line "Boot target"
-
-        if ! kernel_section 1; then
-            state_set boot_blocked "$AU_RUN_ID: $(be kernel_target 2>/dev/null)"
-            run_finish "ACTION NEEDED" "$_rm_summary, new kernel failed boot verification, not rebooting" "$AU_EXIT_ACTION"
-            return
-        fi
-
-        state_clear boot_blocked
-        state_set pending_reboot "$AU_RUN_ID: $_rm_why"
-        state_set pending_reboot_boot_id "$(boot_id)"
-        report_line ""
-        report_line "Reboot"
-        check_item warn "reboot needed ($_rm_why); this build does not reboot by itself"
-        run_finish "REBOOT PENDING" "$_rm_summary" "$AU_EXIT_REBOOT"
+        reboot_phase "${_rm_reboot:-$_rm_pending}" "$_rm_summary"
         return
     fi
 

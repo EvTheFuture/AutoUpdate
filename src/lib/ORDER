@@ -14,3 +14,4 @@ backend/pikvm.sh
 kernel.sh
 check.sh
 run.sh
+reboot.sh

@@ -1,0 +1,250 @@
+#!/bin/sh
+# reboot.sh - hooks, reboot decision, delayed reboot, post-boot report
+#
+# REBOOT=auto reboots inside REBOOT_WINDOW (or with --force-reboot) after
+# the boot target passed verification; notify and never only report.
+# State across the reboot: reboot_expected (kernel), reboot_tried (loop
+# guard), reboot_zpools. --post-boot compares, reports and clears it.
+
+# hooks_run NAME - run the executables in $AU_HOOKS_DIR/NAME.d in name
+# order. Returns 1 if one failed or is not trusted.
+hooks_run() {
+    _hr_dir="$AU_HOOKS_DIR/$1.d"
+    _hr_rc=0
+
+    if [ ! -d "$_hr_dir" ]; then
+        return 0
+    fi
+
+    for _hr_hook in "$_hr_dir"/*; do
+
+        if [ ! -f "$_hr_hook" ] || [ ! -x "$_hr_hook" ]; then
+            continue
+        fi
+
+        _hr_name="$1.d/${_hr_hook##*/}"
+
+        if ! file_is_trusted "$_hr_hook"; then
+            check_item fail "hook $_hr_name not run: must be owned by root and not group/world writable"
+            _hr_rc=1
+            continue
+        fi
+
+        # The run lock (fd 9) is not passed on
+        AU_HOOK=$1 AU_RUN_ID=$AU_RUN_ID AU_BACKEND=$AU_BACKEND \
+            AU_KERNEL_TARGET=${AU_KERNEL_TARGET:-} "$_hr_hook" >"$AU_TMP/hook.out" 2>&1 9>&-
+        _hr_status=$?
+
+        if [ "$_hr_status" = 0 ]; then
+            check_item ok "hook $_hr_name"
+        else
+            check_item fail "hook $_hr_name failed (exit $_hr_status)"
+            _hr_rc=1
+        fi
+
+        head -n 20 "$AU_TMP/hook.out" | while IFS= read -r _hr_line; do
+            report_line "         $_hr_line"
+        done
+    done
+
+    return "$_hr_rc"
+}
+
+# Schedule the reboot REBOOT_DELAY_MIN minutes from now, without waiting
+reboot_schedule() {
+    if [ -n "${AU_REBOOT_CMD:-}" ]; then
+        $AU_REBOOT_CMD "$REBOOT_DELAY_MIN"
+        return
+    fi
+
+    sync
+
+    if [ -d "$AU_ROOT/run/systemd/system" ] && have shutdown; then
+        shutdown -r "+$REBOOT_DELAY_MIN" "autoupgrade: reboot into ${AU_KERNEL_TARGET:-new kernel}" >>"$AU_LOG_FILE" 2>&1 9>&-
+        return
+    fi
+
+    nohup sh -c "sleep $((REBOOT_DELAY_MIN * 60)); sync; reboot" >/dev/null 2>&1 9>&- &
+}
+
+# ZFS pools imported now, to compare after the reboot
+reboot_zpools() {
+    if have zpool; then
+        zpool list -H -o name 2>/dev/null | words_line
+    fi
+}
+
+# reboot_phase WHY SUMMARY - verify the boot target, then reboot or record
+# the pending reboot. Ends the run through run_finish.
+reboot_phase() {
+    _rb_why=$1
+    _rb_summary=$2
+    report_line ""
+    report_line "Boot target"
+
+    if ! kernel_section 1; then
+        state_set boot_blocked "$AU_RUN_ID: $(be kernel_target 2>/dev/null)"
+        run_finish "ACTION NEEDED" "$_rb_summary, new kernel failed boot verification, not rebooting" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    state_clear boot_blocked
+    AU_KERNEL_TARGET=$(be kernel_target 2>/dev/null)
+    state_set pending_reboot "$AU_RUN_ID: $_rb_why"
+    state_set pending_reboot_boot_id "$(boot_id)"
+    report_line ""
+    report_line "Reboot"
+    check_item info "reboot needed: $_rb_why"
+
+    # Loop guard: a kernel that was tried and did not come up is not
+    # tried again automatically
+    _rb_tried=$(state_get reboot_tried 2>/dev/null)
+
+    if [ -n "$AU_KERNEL_TARGET" ] && [ "$_rb_tried" = "$AU_KERNEL_TARGET" ] &&
+        [ "$(uname -r)" != "$AU_KERNEL_TARGET" ]; then
+        check_item fail "booting $AU_KERNEL_TARGET was tried and the system came back on $(uname -r); not trying again (remove $AU_STATE_DIR/state/reboot_tried to retry)"
+        run_finish "ACTION NEEDED" "$_rb_summary, earlier boot into $AU_KERNEL_TARGET failed" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    _rb_mode=$REBOOT
+
+    if [ "$AU_REBOOT_OVERRIDE" = no ]; then
+        _rb_mode=never
+    fi
+
+    case "$_rb_mode" in
+    never | notify)
+        check_item warn "not rebooting (REBOOT=$_rb_mode${AU_REBOOT_OVERRIDE:+, --no-reboot}): reboot by hand"
+        run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
+        return
+        ;;
+    esac
+
+    if [ "$AU_REBOOT_OVERRIDE" != force ] && ! time_in_window "$REBOOT_WINDOW"; then
+        check_item info "outside the reboot window $REBOOT_WINDOW, the next run inside it reboots"
+        run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
+        return
+    fi
+
+    if ! hooks_run pre-reboot; then
+        run_finish "ACTION NEEDED" "$_rb_summary, a pre-reboot hook cancelled the reboot" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    state_set reboot_expected "${AU_KERNEL_TARGET:-$(uname -r)}"
+    state_set reboot_tried "${AU_KERNEL_TARGET:-$(uname -r)}"
+    state_set reboot_run_id "$AU_RUN_ID"
+    state_set reboot_zpools "$(reboot_zpools)"
+    check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
+    run_finish REBOOTING "$_rb_summary" "$AU_EXIT_REBOOT"
+    _rb_rc=$?
+    log INFO "scheduling reboot in $REBOOT_DELAY_MIN minute(s)"
+    reboot_schedule
+    return "$_rb_rc"
+}
+
+# Failed services after boot, one per line
+postboot_failed_services() {
+    if [ -d "$AU_ROOT/run/systemd/system" ] && have systemctl; then
+        systemctl --failed --no-legend --plain 2>/dev/null | awk '{ print $1 }'
+    elif have rc-status; then
+        rc-status --crashed 2>/dev/null
+    fi
+}
+
+# True if a service is running
+service_is_running() {
+    if [ -d "$AU_ROOT/run/systemd/system" ] && have systemctl; then
+        systemctl is-active --quiet "$1"
+    elif have rc-service; then
+        rc-service "$1" status >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+# --post-boot: report on the boot that autoupgrade asked for
+postboot_main() {
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    AU_REPORT="$AU_TMP/report"
+    : >"$AU_REPORT"
+
+    if ! _pb_expected=$(state_get reboot_expected 2>/dev/null); then
+        log INFO "post-boot: no reboot by autoupgrade pending"
+        notify_flush_spool
+        return "$AU_EXIT_OK"
+    fi
+
+    report_line "autoupgrade $AU_VERSION post-boot report on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    report_line "Platform: $AU_BACKEND - $(be release)"
+    report_line ""
+    report_line "Boot"
+    _pb_running=$(uname -r)
+    _pb_fell_back=0
+
+    if [ "$_pb_running" = "$_pb_expected" ]; then
+        check_item ok "running the expected kernel $_pb_running"
+    else
+        check_item fail "running $_pb_running, expected $_pb_expected: the new kernel did not come up"
+        _pb_fell_back=1
+    fi
+
+    _pb_failed=$(postboot_failed_services | words_line)
+
+    if [ -n "$_pb_failed" ]; then
+        check_item fail "failed services: $_pb_failed"
+    else
+        check_item ok "no failed services"
+    fi
+
+    for _pb_svc in $CONFIRM_SERVICES; do
+
+        if service_is_running "$_pb_svc"; then
+            check_item ok "$_pb_svc is running"
+        else
+            check_item fail "$_pb_svc is not running"
+        fi
+    done
+
+    _pb_pools=$(state_get reboot_zpools 2>/dev/null)
+    _pb_now=" $(reboot_zpools) "
+
+    for _pb_pool in $_pb_pools; do
+
+        case "$_pb_now" in
+        *" $_pb_pool "*) check_item ok "zfs pool $_pb_pool imported" ;;
+        *) check_item fail "zfs pool $_pb_pool is not imported" ;;
+        esac
+    done
+
+    hooks_run post-boot
+    state_clear reboot_expected
+    state_clear reboot_zpools
+    state_clear pending_reboot
+    state_clear pending_reboot_boot_id
+    notify_flush_spool
+
+    if [ "$_pb_fell_back" = 1 ]; then
+        _pb_status="BOOT FELL BACK"
+        _pb_summary="booted $_pb_running instead of $_pb_expected"
+    elif [ "$AU_CHECK_FAILS" -gt 0 ]; then
+        _pb_status="BOOT PROBLEM"
+        _pb_summary="$AU_CHECK_FAILS problem(s) after booting $_pb_running"
+    else
+        _pb_status="BOOT OK"
+        _pb_summary="$_pb_running"
+        state_clear reboot_tried
+    fi
+
+    report_line ""
+    report_line "Result: $_pb_status - $_pb_summary. Log: $AU_LOG_FILE"
+    notify "$_pb_status" "$_pb_summary" "$AU_REPORT"
+
+    if [ "$_pb_status" = "BOOT OK" ]; then
+        return "$AU_EXIT_OK"
+    fi
+
+    return "$AU_EXIT_ACTION"
+}

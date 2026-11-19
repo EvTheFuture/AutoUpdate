@@ -411,6 +411,14 @@ alpine_diskless_upgrade() {
     fi
 }
 
+# The kernel set on the boot media is not replaced by apk, so the next
+# boot runs the same kernel
+alpine_diskless_kernel_target() {
+    if kmod_dir "$(uname -r)" >/dev/null; then
+        uname -r
+    fi
+}
+
 # On diskless hosts the kernel runs from the boot media and its modules
 # from the modloop, so apk does not remove them
 alpine_diskless_reboot_flagged() {

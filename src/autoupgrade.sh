@@ -22,6 +22,7 @@ esac
 AU_ROOT=${AU_ROOT:-}
 AU_CONFIG=${AU_CONFIG:-/etc/autoupgrade/autoupgrade.conf}
 AU_SECRETS=${AU_SECRETS:-/etc/autoupgrade/secrets}
+AU_HOOKS_DIR=${AU_HOOKS_DIR:-/etc/autoupgrade/hooks}
 AU_STATE_DIR=${AU_STATE_DIR:-/var/lib/autoupgrade}
 AU_LOG_DIR=${AU_LOG_DIR:-/var/log/autoupgrade}
 AU_RUN_DIR=${AU_RUN_DIR:-/run/autoupgrade}
@@ -35,6 +36,7 @@ AU_RUN_OPTS=""
 AU_VERBOSE=0
 AU_NO_NOTIFY=0
 AU_DRY_RUN=0
+AU_REBOOT_OVERRIDE=""
 AU_CONFIG_EXPLICIT=0
 AU_LOG_FILE=""
 AU_DIRS_FALLBACK=0
@@ -72,8 +74,9 @@ Usage:
   autoupgrade --test-notify
   autoupgrade --version | --help
 
-Implemented in this build: runs (in-release upgrades, no automatic reboot
-yet), --dry-run, --check, --status, --test-notify
+Implemented in this build: runs (in-release upgrades, reboot policy),
+--dry-run, --no-reboot, --force-reboot, --check, --status, --post-boot,
+--test-notify
 
 Exit codes:
   0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
@@ -94,7 +97,9 @@ parse_args() {
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --no-notify) AU_NO_NOTIFY=1 ;;
         --dry-run) AU_DRY_RUN=1 ;;
-        --release-upgrade | --no-reboot | --force-reboot | --once)
+        --no-reboot) AU_REBOOT_OVERRIDE=no ;;
+        --force-reboot) AU_REBOOT_OVERRIDE=force ;;
+        --release-upgrade | --once)
             AU_RUN_OPTS="$AU_RUN_OPTS $1"
             die "$1 is not implemented in this build"
             ;;
@@ -147,9 +152,9 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify) ;;
+    run | check | status | test-notify | post-boot) ;;
     *)
-        die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION has runs, --dry-run, --check, --status and --test-notify)"
+        die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
     esac
 
@@ -189,6 +194,11 @@ main() {
     run)
         secrets_load
         run_main
+        exit $?
+        ;;
+    post-boot)
+        secrets_load
+        postboot_main
         exit $?
         ;;
     esac

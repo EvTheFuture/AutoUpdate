@@ -106,6 +106,9 @@ config_defaults() {
     SPACE_MARGIN_MB=200
     MIN_FREE_INODES=2000
     REBOOT_WINDOW="03:00-05:00"
+    REBOOT="notify"
+    REBOOT_DELAY_MIN=2
+    CONFIRM_SERVICES=""
     DISRUPTIVE_PKGS="auto"
 
     PROTECTED_PKGS="auto"
@@ -150,7 +153,7 @@ config_check_enum() {
 
 # Validate the values that the rest of the code relies on
 config_validate() {
-    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS; do
+    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS REBOOT_DELAY_MIN; do
         _cv_val=""
         eval "_cv_val=\${$_cv_key}"
 
@@ -174,6 +177,7 @@ config_validate() {
     config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no
     config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
     config_check_enum INITRAMFS_FIX "$INITRAMFS_FIX" yes no
+    config_check_enum REBOOT "$REBOOT" auto notify never
 }
 
 # Load the optional secrets file (SMTP_PASSWORD, webhook tokens). It must

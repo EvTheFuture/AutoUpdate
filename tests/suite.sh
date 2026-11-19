@@ -730,7 +730,7 @@ assert_contains "readable secrets message" "$out" "must be owned by root with mo
 assert_eq "second run is locked out" 2 "$(cat "$work/locked-rc")"
 assert_contains "status sees the lock" "$(cat "$work/locked-status")" "Run lock:      held"
 
-e2e debian debian --post-boot
+e2e debian debian --boot-previous
 assert_rc "unimplemented mode exit" 1
 assert_contains "unimplemented mode message" "$out" "is not implemented in this build"
 
@@ -832,6 +832,90 @@ assert_rc "pikvm run exit" 20
 assert_contains "pikvm rw before" "$cmds" "rw-stub"
 assert_contains "pikvm pacman ignores held" "$cmds" "pacman -Syu --noconfirm --ignore kvmd"
 assert_contains "pikvm ro after" "$cmds" "ro-stub"
+
+
+# ---- reboot policy and post-boot ----
+printf '#!/bin/sh\necho "reboot-stub $*" >>"$AU_CMD_LOG"\n' >"$work/reboot-stub"
+chmod 755 "$work/reboot-stub"
+cp "$work/run.conf" "$work/run-auto.conf"
+printf 'REBOOT=auto\n' >>"$work/run-auto.conf"
+AU_REBOOT_CMD="$work/reboot-stub"
+export AU_REBOOT_CMD
+
+RUN_NOW=0330 run_e2e debian debian "$work/run-auto.conf"
+assert_rc "auto reboot exit" 20
+assert_contains "auto reboot result" "$out" "Result: REBOOTING"
+assert_contains "auto reboot scheduled" "$cmds" "reboot-stub 2"
+assert_eq "auto reboot expected kernel recorded" yes "$([ -f "$work/rs/state/reboot_expected" ] && echo yes || echo no)"
+
+run_e2e debian debian "$work/run-auto.conf"
+assert_rc "auto reboot outside window exit" 20
+assert_contains "auto reboot outside window" "$out" "outside the reboot window 03:00-05:00, the next run inside it reboots"
+case "$cmds" in
+*reboot-stub*) assert_eq "no reboot outside window" no yes ;;
+*) assert_eq "no reboot outside window" no no ;;
+esac
+
+run_e2e debian debian "$work/run-auto.conf" --force-reboot
+assert_contains "force reboot outside window" "$cmds" "reboot-stub 2"
+
+RUN_NOW=0330 run_e2e debian debian "$work/run-auto.conf" --no-reboot
+assert_contains "no-reboot overrides" "$out" "Result: REBOOT PENDING"
+
+run_e2e debian debian "$work/run.conf"
+assert_contains "notify mode does not reboot" "$out" "not rebooting (REBOOT=notify): reboot by hand"
+
+mkdir -p "$work/hooks/pre-reboot.d"
+printf '#!/bin/sh\necho "VMs still running"\nexit 1\n' >"$work/hooks/pre-reboot.d/10-guests"
+chmod 755 "$work/hooks/pre-reboot.d/10-guests"
+AU_HOOKS_DIR="$work/hooks"
+export AU_HOOKS_DIR
+RUN_NOW=0330 run_e2e debian debian "$work/run-auto.conf"
+unset AU_HOOKS_DIR
+assert_rc "pre-reboot hook cancels exit" 30
+assert_contains "pre-reboot hook output" "$out" "VMs still running"
+case "$cmds" in
+*reboot-stub*) assert_eq "hook prevented reboot" no yes ;;
+*) assert_eq "hook prevented reboot" no no ;;
+esac
+unset AU_REBOOT_CMD
+
+# post_boot STATE_EXPECTED - run --post-boot with a prepared state
+post_boot() {
+    rm -rf "$work/pb"
+    mkdir -p "$work/pb/state"
+    printf '%s\n' "$1" >"$work/pb/state/reboot_expected"
+    printf '%s\n' "$1" >"$work/pb/state/reboot_tried"
+    out=$(
+        AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/pb" AU_LOG_DIR="$work/pb/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --post-boot 2>&1
+    )
+    rc=$?
+}
+
+post_boot "$(uname -r)"
+assert_rc "post-boot ok exit" 0
+assert_contains "post-boot ok" "$out" "Result: BOOT OK"
+assert_eq "post-boot clears state" "no no" \
+    "$([ -f "$work/pb/state/reboot_expected" ] && echo yes || echo no) $([ -f "$work/pb/state/reboot_tried" ] && echo yes || echo no)"
+
+post_boot 9.9.9-new
+assert_rc "post-boot fell back exit" 30
+assert_contains "post-boot fell back" "$out" "Result: BOOT FELL BACK - booted $(uname -r) instead of 9.9.9-new"
+assert_eq "post-boot keeps loop guard" yes "$([ -f "$work/pb/state/reboot_tried" ] && echo yes || echo no)"
+
+rm -rf "$work/pb"
+out=$(
+    AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/pb" AU_LOG_DIR="$work/pb/log" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --post-boot 2>&1
+)
+rc=$?
+assert_rc "post-boot without pending reboot" 0
+assert_eq "post-boot without pending reboot is silent" "" "$out"
 
 rm -f "$work/curl.log"*
 run_e2e proxmox8-norepo proxmox "$work/run.conf"

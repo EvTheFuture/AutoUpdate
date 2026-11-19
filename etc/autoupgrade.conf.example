@@ -16,9 +16,30 @@ LOG_MIN_MB=50
 SPACE_MARGIN_MB=200
 MIN_FREE_INODES=2000
 
+# What to do when an upgrade needs a reboot (new kernel set, the system
+# asks for it). The new kernel's modules and initramfs are verified first;
+# a failed check never reboots.
+#   auto    reboot inside REBOOT_WINDOW (or with --force-reboot); outside
+#           it the next run inside the window reboots
+#   notify  only report REBOOT PENDING (default until fallback kernels and
+#           trial boots are in place)
+#   never   only record it
+REBOOT="notify"
 # Reboots are only done inside this window, empty means any time.
 # The window may wrap around midnight, e.g. "22:00-02:00".
 REBOOT_WINDOW="03:00-05:00"
+# Minutes between the notification and the reboot
+REBOOT_DELAY_MIN=2
+# Services that must be running after the reboot for BOOT OK
+CONFIRM_SERVICES=""
+
+# Hooks: executables (root owned, not group/world writable) in
+# /etc/autoupgrade/hooks/<name>.d/, run in name order with AU_HOOK,
+# AU_RUN_ID, AU_BACKEND and AU_KERNEL_TARGET set:
+#   pre-upgrade   non-zero exit stops the run (e.g. a snapshot failed)
+#   post-upgrade  after the upgrade, failures are reported
+#   pre-reboot    non-zero exit cancels the reboot (e.g. stop Xen guests)
+#   post-boot     after the reboot, failures make it BOOT PROBLEM
 
 # Packages whose upgrade restarts something users notice (Docker restarts
 # all containers, kvmd drops remote console sessions). Outside the reboot
