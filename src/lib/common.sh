@@ -147,17 +147,34 @@ config_load() {
 # Create state and log directories. On a read-only root (PiKVM) fall back
 # to the run directory so that --check works without remounting.
 dirs_init() {
-    if mkdir -p "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR" 2>/dev/null &&
-        [ -w "$AU_STATE_DIR/state" ] && [ -w "$AU_LOG_DIR" ]; then
+    _di_bad=""
+
+    for _di_dir in "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR"; do
+
+        if mkdir -p "$_di_dir" 2>/dev/null && [ -w "$_di_dir" ]; then
+            continue
+        fi
+
+        # Report the top directory once, not each of its subdirectories
+        _di_name=${_di_dir%/state}
+        _di_name=${_di_name%/spool}
+
+        case " $_di_bad " in
+        *" $_di_name "*) ;;
+        *) _di_bad="$_di_bad $_di_name" ;;
+        esac
+    done
+
+    if [ -z "$_di_bad" ]; then
         return 0
     fi
 
-    _di_old="$AU_STATE_DIR and $AU_LOG_DIR"
+    # State and logs move together, so --status finds both in one place
     AU_STATE_DIR="$AU_RUN_DIR"
     AU_LOG_DIR="$AU_RUN_DIR/log"
     mkdir -p "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR" ||
-        die "cannot create $_di_old or the fallback $AU_RUN_DIR"
-    log WARN "$_di_old not writable, using $AU_RUN_DIR (lost at reboot)"
+        die "cannot create$_di_bad or the fallback $AU_RUN_DIR"
+    log WARN "not writable:$_di_bad - state and logs go to $AU_RUN_DIR (lost at reboot)"
 }
 
 # Read-only modes: use the /run fallback when dirs_init chose it. The

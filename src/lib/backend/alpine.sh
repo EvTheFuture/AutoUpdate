@@ -19,20 +19,44 @@ alpine_detect_mode() {
     AU_BACKEND_PREFIXES="alpine"
 }
 
-# Print the release branches (v3.22, edge, ...) used in the apk repositories
+# Print the release branches (v3.22, edge, ...) of the untagged apk
+# repositories, the ones apk upgrade uses. Tagged lines (@testing ...) only
+# serve packages installed as name@tag and are listed by alpine_repo_tagged.
 alpine_repo_branches() {
     sed -n \
         -e 's/#.*//' \
+        -e '/^[[:space:]]*@/d' \
         -e 's|.*/\(v[0-9][0-9]*\.[0-9][0-9]*\)/.*|\1|p' \
         -e 's|.*/\(edge\)/.*|\1|p' \
         "$AU_ROOT/etc/apk/repositories" 2>/dev/null | sort -u
 }
 
+# Print the tagged repositories as @tag=branch
+alpine_repo_tagged() {
+    sed -n \
+        -e 's/#.*//' \
+        -e 's|^[[:space:]]*\(@[^[:space:]]*\)[[:space:]].*/\(v[0-9][0-9]*\.[0-9][0-9]*\)/.*|\1=\2|p' \
+        -e 's|^[[:space:]]*\(@[^[:space:]]*\)[[:space:]].*/\(edge\)/.*|\1=\2|p' \
+        "$AU_ROOT/etc/apk/repositories" 2>/dev/null | sort -u
+}
+
+# words_line - join stdin lines with single spaces, no trailing space
+words_line() {
+    tr '\n' ' ' | sed 's/ *$//'
+}
+
 # One line description of the installed release
 alpine_release() {
     _ar_version=$(cat "$AU_ROOT/etc/alpine-release" 2>/dev/null)
-    _ar_branches=$(alpine_repo_branches | tr '\n' ' ' | sed 's/ $//')
-    printf 'Alpine %s, repositories: %s\n' "${_ar_version:-unknown}" "${_ar_branches:-none found}"
+    _ar_branches=$(alpine_repo_branches | words_line)
+    _ar_tagged=$(alpine_repo_tagged | words_line)
+    _ar_line="Alpine ${_ar_version:-unknown}, repositories: ${_ar_branches:-none found}"
+
+    if [ -n "$_ar_tagged" ]; then
+        _ar_line="$_ar_line, tagged: $_ar_tagged"
+    fi
+
+    printf '%s\n' "$_ar_line"
 }
 
 # Refresh the package index
@@ -45,7 +69,7 @@ alpine_health() {
     _ah_rc=0
 
     if [ "$(alpine_repo_branches | wc -l)" -gt 1 ]; then
-        printf 'repositories mix several branches: %s\n' "$(alpine_repo_branches | tr '\n' ' ')"
+        printf 'untagged repositories mix several branches: %s\n' "$(alpine_repo_branches | words_line)"
         _ah_rc=1
     fi
 

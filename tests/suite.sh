@@ -87,9 +87,13 @@ assert_eq "diskless media" "usb" "$(
     backend_detect
     printf '%s' "$AU_ALPINE_MEDIA"
 )"
-assert_eq "alpine branches ignore comments" "v3.22" "$(
+assert_eq "alpine branches ignore comments and tags" "v3.22" "$(
     AU_ROOT="$AU_FIXTURES/roots/alpine-sys"
-    alpine_repo_branches | tr '\n' ' ' | sed 's/ $//'
+    alpine_repo_branches | words_line
+)"
+assert_eq "alpine tagged repositories" "@testing=edge" "$(
+    AU_ROOT="$AU_FIXTURES/roots/alpine-sys"
+    alpine_repo_tagged | words_line
 )"
 assert_eq "mount_fstype last entry wins" "ext4" "$(
     AU_ROOT="$AU_FIXTURES/roots/alpine-sys"
@@ -229,11 +233,16 @@ e2e() {
 
 e2e alpine-sys alpine --check
 assert_rc "check alpine-sys exit" 0
-assert_contains "check alpine-sys platform" "$out" "alpine-sys - Alpine 3.22.2, repositories: v3.22"
+assert_contains "check alpine-sys platform" "$out" "alpine-sys - Alpine 3.22.2, repositories: v3.22, tagged: @testing=edge"
+assert_contains "check alpine-sys tagged edge is healthy" "$out" "[ok]   package manager healthy"
 assert_contains "check alpine-sys boot" "$out" "[ok]   /boot mounted (ext4)"
 assert_contains "check alpine-sys count" "$out" "6 package change(s) pending"
 assert_contains "check alpine-sys kernel" "$out" "kernel set would change (reboot needed): linux-lts zfs-lts"
 assert_contains "check alpine-sys removal" "$out" "would remove 1 package(s)"
+
+e2e alpine-mixed alpine --check
+assert_rc "check untagged edge mix exit" 30
+assert_contains "check untagged edge mix" "$out" "untagged repositories mix several branches: edge v3.22"
 
 e2e alpine-sys-noboot alpine --check
 assert_rc "check unmounted /boot exit" 30
