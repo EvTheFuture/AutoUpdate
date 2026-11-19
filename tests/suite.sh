@@ -835,7 +835,10 @@ assert_contains "pikvm ro after" "$cmds" "ro-stub"
 
 
 # ---- reboot policy and post-boot ----
-printf '#!/bin/sh\necho "reboot-stub $*" >>"$AU_CMD_LOG"\n' >"$work/reboot-stub"
+cat >"$work/reboot-stub" <<'STUB'
+#!/bin/sh
+echo "reboot-stub $*" >>"$AU_CMD_LOG"
+STUB
 chmod 755 "$work/reboot-stub"
 cp "$work/run.conf" "$work/run-auto.conf"
 printf 'REBOOT=auto\n' >>"$work/run-auto.conf"
