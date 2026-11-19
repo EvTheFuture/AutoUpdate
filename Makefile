@@ -1,15 +1,18 @@
 PREFIX ?= /usr/local
 DESTDIR ?=
-SOURCES := VERSION tools/build.sh src/autoupgrade.sh src/lib/ORDER $(shell find src/lib -name "*.sh")
 
-.PHONY: all dist lint test check install clean
+.PHONY: all dist lint test check install clean FORCE
 
 all: dist
 
 dist: dist/autoupgrade
 
-dist/autoupgrade: $(SOURCES)
+# Always rebuilt: the build is instant and embeds the git commit, which make
+# cannot track through file times
+dist/autoupgrade: FORCE
 	tools/build.sh
+
+FORCE:
 
 # shellcheck is run on the merged file, so cross-library use is checked too
 lint: dist
