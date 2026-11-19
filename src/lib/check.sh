@@ -56,8 +56,10 @@ check_boot_mounts() {
     fi
 
     _cb_found=0
+    awk '$1 !~ /^#/ && ($2 == "/boot" || $2 == "/boot/efi" || $2 == "/boot/firmware" || $2 == "/efi") { print $2 }' \
+        "$AU_ROOT/etc/fstab" >"$AU_TMP/bootmounts"
 
-    for _cb_mp in $(awk '$1 !~ /^#/ && ($2 == "/boot" || $2 == "/boot/efi" || $2 == "/boot/firmware" || $2 == "/efi") { print $2 }' "$AU_ROOT/etc/fstab"); do
+    while IFS= read -r _cb_mp; do
         _cb_found=1
 
         if mount_is_mounted "$_cb_mp"; then
@@ -65,7 +67,7 @@ check_boot_mounts() {
         else
             check_item fail "$_cb_mp is in fstab but not mounted"
         fi
-    done
+    done <"$AU_TMP/bootmounts"
 
     if [ "$_cb_found" = 0 ]; then
         check_item info "no separate boot filesystem in fstab"
