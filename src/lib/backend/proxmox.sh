@@ -94,10 +94,11 @@ proxmox_check_extra() {
 
 # True if a change of this package changes the kernel set. Proxmox kernels
 # ship the ZFS module, so zfs-initramfs and zfsutils-linux count as well.
+# proxmox-kernel-* also covers proxmox-kernel-helper (proxmox-boot-tool).
 proxmox_is_kernel_pkg() {
     case "$1" in
     proxmox-kernel-* | pve-kernel-* | proxmox-default-kernel) return 0 ;;
-    pve-firmware | proxmox-kernel-helper | zfs-initramfs | zfsutils-linux) return 0 ;;
+    pve-firmware | zfs-initramfs | zfsutils-linux) return 0 ;;
     esac
 
     debian_is_kernel_pkg "$1"
