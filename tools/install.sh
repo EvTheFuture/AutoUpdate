@@ -1,0 +1,169 @@
+#!/bin/sh
+# install.sh - install or remove autoupgrade on Alpine (OpenRC, sys or
+# diskless), Debian/Proxmox (systemd) and PiKVM (systemd, read-only root)
+#
+# Usage: tools/install.sh [--uninstall] [--no-schedule]
+# Run "make dist" first. The config is never overwritten.
+# DESTDIR stages the files without enabling anything; INIT=systemd|openrc
+# picks the init system for a staged install.
+
+set -eu
+
+top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+DESTDIR=${DESTDIR:-}
+PREFIX=${PREFIX:-/usr/local}
+action=install
+schedule=1
+
+for arg in "$@"; do
+
+    case "$arg" in
+    --uninstall) action=uninstall ;;
+    --no-schedule) schedule=0 ;;
+    *)
+        echo "usage: $0 [--uninstall] [--no-schedule]" >&2
+        exit 1
+        ;;
+    esac
+done
+
+if [ "$(id -u)" != 0 ] && [ -z "$DESTDIR" ]; then
+    echo "install.sh: run as root" >&2
+    exit 1
+fi
+
+if [ ! -f "$top/dist/autoupgrade" ]; then
+    echo "install.sh: dist/autoupgrade missing, run: make dist" >&2
+    exit 1
+fi
+
+# systemd or OpenRC, INIT=systemd|openrc overrides (packaging, tests)
+if [ -n "${INIT:-}" ]; then
+    init=$INIT
+elif [ -d /run/systemd/system ]; then
+    init=systemd
+elif command -v rc-service >/dev/null 2>&1; then
+    init=openrc
+else
+    init=none
+fi
+
+pikvm=0
+
+if [ -d /etc/kvmd ] && [ -z "$DESTDIR" ]; then
+    pikvm=1
+fi
+
+diskless=0
+
+if [ "$(awk '$2 == "/" { t = $3 } END { print t }' /proc/mounts 2>/dev/null)" = tmpfs ] && [ -z "$DESTDIR" ]; then
+    diskless=1
+fi
+
+# PiKVM: the root filesystem is read-only outside of rw ... ro
+if [ "$pikvm" = 1 ]; then
+    rw
+    trap 'ro' EXIT
+fi
+
+bin="$DESTDIR$PREFIX/sbin/autoupgrade"
+conf_dir="$DESTDIR/etc/autoupgrade"
+unit_dir="$DESTDIR/etc/systemd/system"
+crontab="$DESTDIR/etc/crontabs/root"
+cron_line="15 3 * * * $PREFIX/sbin/autoupgrade >/dev/null 2>&1"
+
+if [ "$action" = uninstall ]; then
+
+    if [ "$init" = systemd ] && [ -z "$DESTDIR" ]; then
+        systemctl disable --now autoupgrade.timer autoupgrade-postboot.service 2>/dev/null || true
+    fi
+
+    rm -f "$bin" "$unit_dir/autoupgrade.service" "$unit_dir/autoupgrade.timer" \
+        "$unit_dir/autoupgrade-postboot.service" "$DESTDIR/etc/local.d/autoupgrade.start"
+
+    if [ -f "$crontab" ]; then
+        grep -v "$PREFIX/sbin/autoupgrade" "$crontab" >"$crontab.tmp" || true
+        cat "$crontab.tmp" >"$crontab"
+        rm -f "$crontab.tmp"
+    fi
+
+    if [ "$diskless" = 1 ]; then
+        lbu exclude "$PREFIX/sbin/autoupgrade" 2>/dev/null || true
+    fi
+
+    echo "removed autoupgrade; config and state kept in /etc/autoupgrade and /var/lib/autoupgrade"
+    exit 0
+fi
+
+install -D -m 755 "$top/dist/autoupgrade" "$bin" 2>/dev/null || {
+    mkdir -p "${bin%/*}"
+    cp "$top/dist/autoupgrade" "$bin"
+    chmod 755 "$bin"
+}
+
+mkdir -p "$conf_dir/hooks/pre-upgrade.d" "$conf_dir/hooks/post-upgrade.d" \
+    "$conf_dir/hooks/pre-reboot.d" "$conf_dir/hooks/post-boot.d"
+cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf.example"
+
+if [ ! -f "$conf_dir/autoupgrade.conf" ]; then
+    cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf"
+    echo "created $conf_dir/autoupgrade.conf, edit it (MAIL_TO, REBOOT, ...)"
+fi
+
+chmod 644 "$conf_dir/autoupgrade.conf" "$conf_dir/autoupgrade.conf.example"
+chmod 755 "$conf_dir" "$conf_dir/hooks" "$conf_dir"/hooks/*.d
+
+case "$init" in
+systemd)
+    mkdir -p "$unit_dir"
+
+    for unit in autoupgrade.service autoupgrade.timer autoupgrade-postboot.service; do
+        cp "$top/etc/systemd/$unit" "$unit_dir/$unit"
+        sed -i "s|/usr/local/sbin/autoupgrade|$PREFIX/sbin/autoupgrade|" "$unit_dir/$unit"
+        chmod 644 "$unit_dir/$unit"
+    done
+
+    if [ -z "$DESTDIR" ]; then
+        systemctl daemon-reload
+        systemctl enable autoupgrade-postboot.service
+
+        if [ "$schedule" = 1 ]; then
+            systemctl enable --now autoupgrade.timer
+        fi
+    fi
+    ;;
+openrc)
+    mkdir -p "$DESTDIR/etc/local.d"
+    sed "s|/usr/local/sbin/autoupgrade|$PREFIX/sbin/autoupgrade|" \
+        "$top/etc/openrc/autoupgrade.start" >"$DESTDIR/etc/local.d/autoupgrade.start"
+    chmod 755 "$DESTDIR/etc/local.d/autoupgrade.start"
+
+    if [ -z "$DESTDIR" ]; then
+        rc-update add local default >/dev/null 2>&1 || true
+    fi
+
+    if [ "$schedule" = 1 ]; then
+        mkdir -p "${crontab%/*}"
+        touch "$crontab"
+
+        if ! grep -q "$PREFIX/sbin/autoupgrade" "$crontab"; then
+            printf '%s\n' "$cron_line" >>"$crontab"
+        fi
+
+        if [ -z "$DESTDIR" ]; then
+            rc-update add crond default >/dev/null 2>&1 || true
+        fi
+    fi
+    ;;
+*)
+    echo "no systemd or OpenRC found, schedule $PREFIX/sbin/autoupgrade yourself"
+    ;;
+esac
+
+# Diskless Alpine: keep the script in the apkovl (/etc is kept already)
+if [ "$diskless" = 1 ]; then
+    lbu include "$PREFIX/sbin/autoupgrade"
+    echo "diskless: added to lbu, run 'lbu commit' to keep it after a reboot"
+fi
+
+echo "installed $("$bin" --version)"

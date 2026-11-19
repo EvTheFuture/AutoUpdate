@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily unattended system upgrade (autoupgrade)
+
+[Timer]
+OnCalendar=*-*-* 03:15
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

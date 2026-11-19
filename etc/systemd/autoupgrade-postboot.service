@@ -1,0 +1,14 @@
+[Unit]
+Description=Report on the boot after an autoupgrade reboot
+Documentation=https://github.com/EvTheFuture/AutoUpdate
+Wants=network-online.target
+After=network-online.target multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/autoupgrade --post-boot
+SuccessExitStatus=30
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

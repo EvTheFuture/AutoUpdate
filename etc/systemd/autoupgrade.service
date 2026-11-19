@@ -1,0 +1,14 @@
+[Unit]
+Description=Unattended system upgrade (autoupgrade)
+Documentation=https://github.com/EvTheFuture/AutoUpdate
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/autoupgrade
+# 10 upgraded, 20 reboot pending or scheduled, 30 action needed (reported)
+SuccessExitStatus=10 20 30
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
