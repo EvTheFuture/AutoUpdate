@@ -17,6 +17,14 @@ for shell in dash "busybox ash" "bash --posix"; do
         continue
     fi
 
+    # busybox ash runs its own applets before PATH, so on a non-Alpine host
+    # busybox dpkg/apk would shadow the test stubs. It is only tested where
+    # it is the system shell.
+    if [ "$shell" = "busybox ash" ] && [ ! -f /etc/alpine-release ]; then
+        echo "== $shell: only tested on Alpine, skipped"
+        continue
+    fi
+
     echo "== $shell"
     ran=$((ran + 1))
 

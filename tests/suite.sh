@@ -230,6 +230,7 @@ e2e debian debian --check
 assert_rc "check debian exit" 0
 assert_contains "check debian platform" "$out" "debian - Debian 13.2 (trixie)"
 assert_contains "check debian esp" "$out" "[ok]   /boot/efi mounted (vfat)"
+assert_contains "check debian esp space" "$out" "[ok]   /boot/efi:"
 assert_contains "check debian kernel" "$out" "linux-image-6.12.57+deb13-amd64 linux-image-amd64"
 
 e2e pikvm pikvm --check
