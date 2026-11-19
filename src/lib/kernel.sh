@@ -196,6 +196,7 @@ kernel_boot_mounts() {
 # Print the required initramfs module names (R), one per line
 kernel_required_modules() {
     if [ -n "${AU_TEST_REQUIRED_MODULES:-}" ]; then
+        # shellcheck disable=SC2086
         printf '%s\n' $AU_TEST_REQUIRED_MODULES
         return 0
     fi
@@ -230,6 +231,7 @@ kernel_required_modules() {
         printf 'loop\nsquashfs\n'
     fi
 
+    # shellcheck disable=SC2086
     printf '%s\n' $INITRAMFS_EXTRA_MODULES
 }
 
@@ -309,6 +311,7 @@ kernel_verify() {
 
     # Modules needed for the root filesystem must exist for this kernel
     _kv_req=$(kernel_required_modules | awk 'NF && !seen[$0]++' | words_line)
+    # shellcheck disable=SC2086
     kmod_resolve "$_kv_ver" $_kv_req >"$AU_TMP/kv-resolved"
     _kv_missing=$(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-resolved" | words_line)
 
