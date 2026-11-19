@@ -3,6 +3,13 @@
 
 case "$1" in
 update) echo "OK: 25000 distinct packages available" ;;
-upgrade) cat "$AU_FIXTURES/output/apk-simulate.txt" ;;
+upgrade)
+
+    case " $* " in
+    *" --simulate "*) cat "$AU_FIXTURES/output/apk-simulate.txt" ;;
+    *) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
+    esac
+    ;;
+cache) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
 info) echo musl ;;
 esac

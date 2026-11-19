@@ -110,6 +110,45 @@ alpine_plan() {
     printf '%s\n' "$_ap_out" | alpine_parse_simulate
 }
 
+# Packages whose removal must stop an upgrade
+alpine_protected_default() {
+    echo "alpine-base apk-tools busybox openrc openssh openssh-server musl"
+}
+
+# alpine_upgrade HELD PLANFILE - apk upgrade; with HELD packages only the
+# other planned packages are named, so apk leaves the held ones alone
+alpine_upgrade() {
+    if [ -z "$1" ]; then
+        apk upgrade >>"$AU_LOG_FILE" 2>&1
+        return
+    fi
+
+    _au_names=$(awk -F '\t' '$1 != "remove" && $1 != "install" { print $2 }' "$2" | while IFS= read -r _au_name; do
+
+        if ! pkg_in_list "$_au_name" "$1"; then
+            printf '%s\n' "$_au_name"
+        fi
+    done)
+
+    if [ -z "$_au_names" ]; then
+        log INFO "only held packages pending, nothing to upgrade now"
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    apk upgrade $_au_names >>"$AU_LOG_FILE" 2>&1
+}
+
+# Name patterns of config files a package upgrade left for merging
+alpine_conffile_patterns() {
+    echo "*.apk-new"
+}
+
+# True if the running kernel's modules were removed by the upgrade
+alpine_reboot_flagged() {
+    [ ! -d "$AU_ROOT/lib/modules/$(uname -r)" ]
+}
+
 # Upgrading these restarts the Docker daemon and with it every container
 alpine_disruptive_default() {
     echo "docker docker-engine containerd"
@@ -221,5 +260,76 @@ alpine_is_kernel_pkg() {
     xen-hypervisor | mkinitfs) return 0 ;;
     esac
 
+    return 1
+}
+
+# ---- diskless mode overrides (prefix alpine_diskless) ----
+
+# Command used to remount the boot media, overridable for the tests
+alpine_mount_cmd() {
+    printf '%s\n' "${AU_MOUNT_CMD:-mount}"
+}
+
+# Remount the boot media read-write for the rest of the run
+alpine_diskless_media_rw() {
+    _am_mp="/media/$AU_ALPINE_MEDIA"
+
+    case " $(awk -v m="$_am_mp" '$2 == m { print $4 }' "$AU_ROOT/proc/mounts" | tr ',' ' ') " in
+    *" rw "*) return 0 ;;
+    esac
+
+    if ! $(alpine_mount_cmd) -o remount,rw "$_am_mp" >>"$AU_LOG_FILE" 2>&1; then
+        log ERROR "cannot remount $_am_mp read-write"
+        return 1
+    fi
+
+    cleanup_add "sync; $(alpine_mount_cmd) -o remount,ro '$_am_mp' >>'$AU_LOG_FILE' 2>&1"
+}
+
+# True if lbu reports uncommitted changes
+alpine_diskless_lbu_dirty() {
+    [ -n "$(lbu status 2>/dev/null)" ]
+}
+
+# alpine_diskless_upgrade HELD PLANFILE - the media holds the apk cache, so
+# it is writable during the upgrade; afterwards the cache is completed so
+# the next boot installs the new versions, and lbu commit saves /etc
+# (LBU_COMMIT=auto only when nothing else was uncommitted before)
+alpine_diskless_upgrade() {
+    alpine_diskless_media_rw || return 1
+    _ad_dirty=0
+
+    if alpine_diskless_lbu_dirty; then
+        _ad_dirty=1
+    fi
+
+    alpine_upgrade "$1" "$2" || return 1
+
+    if [ -L "$AU_ROOT/etc/apk/cache" ] && ! apk cache download >>"$AU_LOG_FILE" 2>&1; then
+        log ERROR "apk cache download failed, the next boot may install old versions"
+        return 1
+    fi
+
+    case "$LBU_COMMIT" in
+    no) return 0 ;;
+    auto)
+
+        if [ "$_ad_dirty" = 1 ]; then
+            AU_RUN_NOTES="${AU_RUN_NOTES:-}lbu had uncommitted changes before the upgrade, not committed: run lbu commit
+"
+            return 0
+        fi
+        ;;
+    esac
+
+    if ! lbu commit >>"$AU_LOG_FILE" 2>&1; then
+        log ERROR "lbu commit failed"
+        return 1
+    fi
+}
+
+# On diskless hosts the kernel runs from the boot media and its modules
+# from the modloop, so apk does not remove them
+alpine_diskless_reboot_flagged() {
     return 1
 }

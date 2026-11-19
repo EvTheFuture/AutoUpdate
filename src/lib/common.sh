@@ -4,6 +4,8 @@
 AU_EXIT_OK=0
 AU_EXIT_FAIL=1
 AU_EXIT_LOCKED=2
+AU_EXIT_UPGRADED=10
+AU_EXIT_REBOOT=20
 AU_EXIT_ACTION=30
 
 AU_TAB=$(printf '\t')
@@ -106,6 +108,11 @@ config_defaults() {
     REBOOT_WINDOW="03:00-05:00"
     DISRUPTIVE_PKGS="auto"
 
+    PROTECTED_PKGS="auto"
+    MAX_REMOVALS=5
+    LBU_COMMIT="auto"
+    NOTIFY_HELD="yes"
+
     MAIL_TO=""
     MAIL_FROM=""
     MAIL_LEVEL="info"
@@ -141,7 +148,7 @@ config_check_enum() {
 
 # Validate the values that the rest of the code relies on
 config_validate() {
-    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES; do
+    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS; do
         _cv_val=""
         eval "_cv_val=\${$_cv_key}"
 
@@ -163,6 +170,7 @@ config_validate() {
     config_check_enum MAIL_TRANSPORT "$MAIL_TRANSPORT" auto mx submission sendmail
     config_check_enum MAIL_MX_TLS "$MAIL_MX_TLS" opportunistic verify none
     config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no
+    config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
 }
 
 # Load the optional secrets file (SMTP_PASSWORD, webhook tokens). It must
@@ -308,6 +316,31 @@ lock_is_held() {
     fi
 
     return 0
+}
+
+# cleanup_add COMMAND - run COMMAND (eval) when the script exits, newest
+# first. Used to remount read-only filesystems back.
+cleanup_add() {
+    AU_CLEANUP_CMDS="$1
+${AU_CLEANUP_CMDS:-}"
+}
+
+# Run and forget the registered cleanup commands
+cleanup_run() {
+    _cr_cmds=${AU_CLEANUP_CMDS:-}
+    AU_CLEANUP_CMDS=""
+
+    printf '%s\n' "$_cr_cmds" | while IFS= read -r _cr_cmd; do
+
+        if [ -n "$_cr_cmd" ]; then
+            eval "$_cr_cmd" || log WARN "cleanup failed: $_cr_cmd"
+        fi
+    done
+}
+
+# Current boot id, used to notice that a reboot happened
+boot_id() {
+    cat "$AU_ROOT/proc/sys/kernel/random/boot_id" 2>/dev/null || echo unknown
 }
 
 # state_set KEY VALUE - persistent key/value state, written atomically

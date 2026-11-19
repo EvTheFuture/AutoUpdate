@@ -4,6 +4,21 @@
 case " $* " in
 *" update "*) echo "Reading package lists..." ;;
 *" check "*) echo "Reading package lists..." ;;
+*" -y "*" full-upgrade "*)
+    printf 'apt-get %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+
+    for arg in "$@"; do
+
+        case "$arg" in
+        Dir::Etc::Preferences=*) cp "${arg#*=}" "${AU_CMD_LOG:-/dev/null}.prefs" ;;
+        esac
+    done
+
+    if [ "${AU_APT_FAIL:-0}" = 1 ]; then
+        echo "E: Sub-process /usr/bin/dpkg returned an error code (1)" >&2
+        exit 100
+    fi
+    ;;
 *" --assume-no "*" full-upgrade "*)
     cat "$AU_FIXTURES/output/apt-assume-no.txt"
     ;;

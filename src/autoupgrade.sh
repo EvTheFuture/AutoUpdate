@@ -34,6 +34,7 @@ AU_MODE="run"
 AU_RUN_OPTS=""
 AU_VERBOSE=0
 AU_NO_NOTIFY=0
+AU_DRY_RUN=0
 AU_CONFIG_EXPLICIT=0
 AU_LOG_FILE=""
 AU_DIRS_FALLBACK=0
@@ -71,7 +72,8 @@ Usage:
   autoupgrade --test-notify
   autoupgrade --version | --help
 
-Implemented in this build: --check, --status, --test-notify
+Implemented in this build: runs (in-release upgrades, no automatic reboot
+yet), --dry-run, --check, --status, --test-notify
 
 Exit codes:
   0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
@@ -91,8 +93,10 @@ parse_args() {
         --test-notify) AU_MODE="test-notify" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --no-notify) AU_NO_NOTIFY=1 ;;
-        --dry-run | --release-upgrade | --no-reboot | --force-reboot | --once)
+        --dry-run) AU_DRY_RUN=1 ;;
+        --release-upgrade | --no-reboot | --force-reboot | --once)
             AU_RUN_OPTS="$AU_RUN_OPTS $1"
+            die "$1 is not implemented in this build"
             ;;
         --config)
 
@@ -129,8 +133,10 @@ parse_args() {
     done
 }
 
-# Remove temporary files on exit
+# Undo temporary changes (read-write remounts) and remove temporary files
 cleanup() {
+    cleanup_run
+
     if [ -n "$AU_TMP" ] && [ -d "$AU_TMP" ]; then
         rm -rf -- "$AU_TMP"
     fi
@@ -141,9 +147,9 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    check | status | test-notify) ;;
+    run | check | status | test-notify) ;;
     *)
-        die "mode '$AU_MODE'$AU_RUN_OPTS is not implemented in this build ($AU_VERSION has --check, --status and --test-notify)"
+        die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION has runs, --dry-run, --check, --status and --test-notify)"
         ;;
     esac
 
@@ -178,6 +184,11 @@ main() {
     test-notify)
         secrets_load
         notify_test
+        exit $?
+        ;;
+    run)
+        secrets_load
+        run_main
         exit $?
         ;;
     esac

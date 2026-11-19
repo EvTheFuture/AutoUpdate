@@ -27,8 +27,19 @@ Goals (see the design plan for details):
 
 ## Status
 
-Version 0.1.1 implements milestone 1: `--check` and `--status`. A plain run
-does not upgrade anything yet and exits with "not implemented".
+Version 0.2.0:
+
+- runs upgrade within the current release on every platform: pre-flight
+  checks, plan, guards (protected packages, maximum removals), disk space
+  estimates, disruptive packages held until the reboot window, report and
+  notification; a needed reboot is recorded and reported but not done yet
+- `--dry-run`, `--check`, `--status`, `--test-notify`
+- email (direct MX delivery or SMTP submission with discovery) and JSON
+  webhook notifications with a retry spool
+
+Not yet: automatic reboot and trial boot, fallback kernel, initramfs and
+modloop verification, kernel set updates on diskless boot media, service
+restarts, release upgrades.
 
 ## Build and test
 
@@ -46,8 +57,11 @@ run directly and loads the libraries from `src/lib`.
 ## Usage
 
 ```sh
+autoupgrade             # upgrade run (schedule this)
+autoupgrade --dry-run   # the same without changing anything
 autoupgrade --check     # report only, exit 0 or 30 when action is needed
 autoupgrade --status    # read-only status, no lock, no writes
+autoupgrade --test-notify  # send a test email/webhook, show each step
 ```
 
 Configuration: `/etc/autoupgrade/autoupgrade.conf` (see

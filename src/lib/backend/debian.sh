@@ -69,6 +69,54 @@ debian_plan() {
     printf '%s\n' "$_dp_out" | debian_parse_simulate
 }
 
+# Packages whose removal must stop an upgrade
+debian_protected_default() {
+    echo "openssh-server sudo systemd systemd-sysv init apt dpkg"
+}
+
+# debian_upgrade HELD PLANFILE - apt-get full-upgrade, keeping the HELD
+# packages at their installed version through a temporary apt preferences
+# file (no apt-mark state is left behind if the run is interrupted)
+debian_upgrade() {
+    set -- "$1" -y -q \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        -o DPkg::Lock::Timeout=600
+
+    if [ -n "$1" ]; then
+        _du_prefs="$AU_TMP/apt-preferences"
+
+        {
+            cat "$AU_ROOT/etc/apt/preferences" 2>/dev/null
+            echo
+
+            for _du_pkg in $1; do
+                _du_ver=$(dpkg-query -W -f '${Version}' "$_du_pkg" 2>/dev/null)
+
+                if [ -n "$_du_ver" ]; then
+                    printf 'Package: %s\nPin: version %s\nPin-Priority: 1001\n\n' "$_du_pkg" "$_du_ver"
+                fi
+            done
+        } >"$_du_prefs"
+
+        set -- "$@" -o "Dir::Etc::Preferences=$_du_prefs"
+    fi
+
+    shift
+    DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 \
+        APT_LISTCHANGES_FRONTEND=none LC_ALL=C \
+        apt-get "$@" full-upgrade >>"$AU_LOG_FILE" 2>&1
+}
+
+# Name patterns of config files a package upgrade left for merging
+debian_conffile_patterns() {
+    echo "*.dpkg-dist *.dpkg-new *.ucf-dist *.ucf-new"
+}
+
+# True if the system asks for a reboot beyond kernel packages
+debian_reboot_flagged() {
+    [ -f "$AU_ROOT/run/reboot-required" ]
+}
+
 # Upgrading these restarts the Docker daemon and with it every container
 debian_disruptive_default() {
     echo "docker-ce containerd.io"

@@ -644,9 +644,113 @@ assert_contains "readable secrets message" "$out" "must be owned by root with mo
 assert_eq "second run is locked out" 2 "$(cat "$work/locked-rc")"
 assert_contains "status sees the lock" "$(cat "$work/locked-status")" "Run lock:      held"
 
-e2e debian debian
+e2e debian debian --post-boot
 assert_rc "unimplemented mode exit" 1
 assert_contains "unimplemented mode message" "$out" "is not implemented in this build"
+
+# ---- upgrade runs ----
+# run_e2e ROOT STUBDIR CONF args... - a run with its own state, commands in $cmds
+run_e2e() {
+    re_root=$1
+    re_stubs=$2
+    re_conf=$3
+    shift 3
+    rm -rf "$work/rs" "$work/cmd.log"*
+    out=$(
+        AU_NOW_HHMM=${RUN_NOW:-1200} AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$re_root" \
+            PATH="$AU_FIXTURES/bin/$re_stubs:$AU_FIXTURES/bin/notify:$AU_FIXTURES/bin/debian:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl.log" AU_DIG_DIR="$work/dig" \
+            AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" AU_RW_CMD="$AU_FIXTURES/bin/tools/rw-stub" \
+            AU_RO_CMD="$AU_FIXTURES/bin/tools/ro-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$re_conf" "$@" 2>&1
+    )
+    rc=$?
+    cmds=$(cat "$work/cmd.log" 2>/dev/null)
+}
+
+printf 'ROOT_MIN_MB=1\nBOOT_MIN_MB=1\nLOG_MIN_MB=1\nWEBHOOK_URL="https://hook.example/h"\nWEBHOOK_LEVEL=info\n' >"$work/run.conf"
+chmod 644 "$work/run.conf"
+rm -f "$work/curl.log"*
+
+run_e2e debian debian "$work/run.conf"
+assert_rc "debian run exit" 20
+assert_contains "debian run upgrade options" "$cmds" "-o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600"
+assert_contains "debian run holds docker" "$(cat "$work/cmd.log.prefs" 2>/dev/null)" "Package: docker-ce
+Pin: version 5:29.9.3-1~debian.12~bookworm
+Pin-Priority: 1001"
+assert_contains "debian run reports hold" "$out" "held until the 03:00-05:00 window: docker-ce"
+assert_contains "debian run reboot pending" "$out" "Result: REBOOT PENDING - 6 pkgs, kernel change, 1 held"
+assert_contains "debian run notified" "$(cat "$work/curl.log.upload.1" 2>/dev/null)" '"status":"REBOOT PENDING"'
+assert_eq "debian run pending state" yes "$([ -f "$work/rs/state/pending_reboot" ] && echo yes || echo no)"
+
+RUN_NOW=0330 run_e2e debian debian "$work/run.conf"
+case "$cmds" in
+*Preferences*) assert_eq "debian run in window holds nothing" none held ;;
+*) assert_eq "debian run in window holds nothing" none none ;;
+esac
+
+AU_APT_FAIL=1
+export AU_APT_FAIL
+run_e2e debian debian "$work/run.conf"
+unset AU_APT_FAIL
+assert_rc "debian failed upgrade exit" 1
+assert_contains "debian failed upgrade result" "$out" "Result: FAILED - upgrade failed"
+
+run_e2e debian debian "$work/run.conf" --dry-run
+assert_rc "dry run exit" 0
+assert_contains "dry run message" "$out" "dry run: would upgrade now, holding docker-ce"
+assert_eq "dry run changes nothing" "" "$cmds"
+
+cp "$work/run.conf" "$work/run-protected.conf"
+printf 'PROTECTED_PKGS="oldthing"\n' >>"$work/run-protected.conf"
+run_e2e debian debian "$work/run-protected.conf"
+assert_rc "protected removal exit" 30
+assert_contains "protected removal message" "$out" "[FAIL] the upgrade would remove protected package(s): oldthing"
+assert_eq "protected removal no upgrade" "" "$cmds"
+
+cp "$work/run.conf" "$work/run-maxrm.conf"
+printf 'MAX_REMOVALS=0\n' >>"$work/run-maxrm.conf"
+run_e2e debian debian "$work/run-maxrm.conf"
+assert_rc "max removals exit" 30
+
+run_e2e alpine-sys-noboot alpine "$work/run.conf"
+assert_rc "preflight failure exit" 30
+assert_contains "preflight failure result" "$out" "Result: ACTION NEEDED - pre-flight checks failed"
+
+run_e2e alpine-sys alpine "$work/run.conf"
+assert_rc "alpine run exit" 20
+assert_contains "alpine run full upgrade" "$cmds" "apk upgrade"
+
+run_e2e alpine-diskless alpine "$work/run.conf"
+assert_rc "diskless run exit" 10
+assert_contains "diskless media rw" "$cmds" "mount-stub -o remount,rw /media/usb"
+assert_contains "diskless cache download" "$cmds" "apk cache download"
+assert_contains "diskless lbu commit" "$cmds" "lbu commit"
+assert_contains "diskless media ro afterwards" "$cmds" "mount-stub -o remount,ro /media/usb"
+assert_contains "diskless kernel note" "$out" "updating the kernel set on the boot media is not done by this build"
+
+AU_LBU_STATUS="U etc/hosts"
+export AU_LBU_STATUS
+run_e2e alpine-diskless alpine "$work/run.conf"
+unset AU_LBU_STATUS
+case "$cmds" in
+*"lbu commit"*) assert_eq "diskless dirty lbu not committed" no yes ;;
+*) assert_eq "diskless dirty lbu not committed" no no ;;
+esac
+assert_contains "diskless dirty lbu warning" "$out" "lbu had uncommitted changes before the upgrade"
+
+run_e2e pikvm pikvm "$work/run.conf"
+assert_rc "pikvm run exit" 20
+assert_contains "pikvm rw before" "$cmds" "rw-stub"
+assert_contains "pikvm pacman ignores held" "$cmds" "pacman -Syu --noconfirm --ignore kvmd"
+assert_contains "pikvm ro after" "$cmds" "ro-stub"
+
+rm -f "$work/curl.log"*
+run_e2e proxmox8-norepo proxmox "$work/run.conf"
+assert_rc "nothing to upgrade exit" 0
+assert_eq "nothing to upgrade no notification" no "$([ -f "$work/curl.log" ] && echo yes || echo no)"
 
 chmod 666 "$work/test.conf"
 e2e debian debian --check

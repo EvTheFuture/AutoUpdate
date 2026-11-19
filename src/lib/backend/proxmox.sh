@@ -130,6 +130,11 @@ proxmox_check_extra() {
     check_item info "running guests: $_xc_vms VM(s), $_xc_cts container(s)"
 }
 
+# Packages whose removal must stop an upgrade
+proxmox_protected_default() {
+    echo "proxmox-ve pve-manager pve-cluster qemu-server openssh-server systemd apt dpkg"
+}
+
 # True if this package is part of the boot loader chain
 proxmox_is_bootloader_pkg() {
     case "$1" in

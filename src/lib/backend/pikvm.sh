@@ -43,6 +43,44 @@ pikvm_plan() {
     pacman -Qu --dbpath "$(pikvm_dbpath)" 2>>"$AU_LOG_FILE" | pikvm_parse_qu
 }
 
+# Packages whose removal must stop an upgrade
+pikvm_protected_default() {
+    echo "kvmd kvmd-platform-* openssh pacman systemd linux-rpi*"
+}
+
+# pikvm_upgrade HELD PLANFILE - the root filesystem is read-only, so it is
+# remounted with rw for the upgrade and back with ro afterwards (also on
+# errors through the exit cleanup)
+pikvm_upgrade() {
+    if ! ${AU_RW_CMD:-rw} >>"$AU_LOG_FILE" 2>&1; then
+        log ERROR "cannot remount the root filesystem read-write (rw)"
+        return 1
+    fi
+
+    cleanup_add "sync; ${AU_RO_CMD:-ro} >>'$AU_LOG_FILE' 2>&1"
+    set -- "$1" -Syu --noconfirm
+
+    if [ -n "$1" ]; then
+        set -- "$@" --ignore "$(printf '%s\n' "$1" | awk '{ $1 = $1; gsub(/ /, ","); print }')"
+    fi
+
+    shift
+    LC_ALL=C pacman "$@" >>"$AU_LOG_FILE" 2>&1
+    _pu_rc=$?
+    cleanup_run
+    return "$_pu_rc"
+}
+
+# Name patterns of config files a package upgrade left for merging
+pikvm_conffile_patterns() {
+    echo "*.pacnew"
+}
+
+# True if the running kernel's modules were removed by the upgrade
+pikvm_reboot_flagged() {
+    [ ! -d "$AU_ROOT/lib/modules/$(uname -r)" ] && [ ! -d "$AU_ROOT/usr/lib/modules/$(uname -r)" ]
+}
+
 # A kvmd upgrade restarts kvmd and drops open remote console sessions
 pikvm_disruptive_default() {
     echo "kvmd kvmd-platform-*"

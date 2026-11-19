@@ -3,6 +3,7 @@
 
 case "$1" in
 -Sy) echo ":: Synchronizing package databases..." ;;
+-Syu) printf 'pacman %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
 -Qu) cat "$AU_FIXTURES/output/pacman-qu.txt" ;;
 -Q) echo "kvmd 4.94-1" ;;
 esac

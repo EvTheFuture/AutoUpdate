@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stub standing in for mount, rw and ro: records the call
+printf '%s %s\n' "${AU_STUB_NAME:-${0##*/}}" "$*" >>"${AU_CMD_LOG:-/dev/null}"

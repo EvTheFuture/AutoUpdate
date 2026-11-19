@@ -28,6 +28,21 @@ REBOOT_WINDOW="03:00-05:00"
 # Shell patterns are allowed, empty disables holding back.
 DISRUPTIVE_PKGS="auto"
 
+# Packages whose removal stops a run (shell patterns). "auto" uses the
+# platform default, e.g. Debian "openssh-server sudo systemd ... apt dpkg",
+# Alpine "alpine-base apk-tools busybox openrc openssh ... musl".
+PROTECTED_PKGS="auto"
+# A run that would remove more packages than this stops for a human
+MAX_REMOVALS=5
+
+# Diskless Alpine: run lbu commit after an upgrade. auto commits only when
+# lbu had no uncommitted changes before the run, so nobody's unsaved work
+# is committed by surprise; yes always; no never.
+LBU_COMMIT="auto"
+
+# Send a notification also when there was nothing to upgrade
+NOTIFY_NOOP="no"
+
 # ---- Notifications ----
 # Email and webhook are both optional; empty MAIL_TO / WEBHOOK_URL disables
 # them. Results always go to the run log and syslog.

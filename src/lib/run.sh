@@ -1,0 +1,256 @@
+#!/bin/sh
+# run.sh - the upgrade run (no mode option)
+#
+# Pre-flight, plan, guards, disk space, upgrade, collect, report. Nothing
+# is changed before every check has passed.
+
+# Packages whose removal stops a run
+run_protected_list() {
+    if [ "$PROTECTED_PKGS" != auto ]; then
+        printf '%s\n' "$PROTECTED_PKGS"
+    elif be_has protected_default; then
+        be protected_default
+    fi
+}
+
+# Finish a run: report line, notification, exit code
+# run_finish STATUS SUMMARY EXIT_CODE
+run_finish() {
+    report_line ""
+    report_line "Result: $1 - $2. Log: $AU_LOG_FILE"
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        log INFO "dry run, no notification sent"
+    elif [ "$1" = OK ] && [ "$3" = "$AU_EXIT_OK" ] && [ "$NOTIFY_NOOP" != yes ]; then
+        log INFO "nothing upgraded, no notification (NOTIFY_NOOP=no)"
+    else
+        notify "$1" "$2" "$AU_REPORT"
+    fi
+
+    log INFO "run finished: $1 - $2 (exit $3)"
+    return "$3"
+}
+
+# Clear the pending reboot once the machine has rebooted
+run_pending_reboot() {
+    if ! _rp_state=$(state_get pending_reboot 2>/dev/null); then
+        return 1
+    fi
+
+    _rp_boot=$(state_get pending_reboot_boot_id 2>/dev/null)
+
+    if [ -n "$_rp_boot" ] && [ "$_rp_boot" != "$(boot_id)" ]; then
+        log INFO "rebooted since the pending reboot was recorded, clearing it"
+        state_clear pending_reboot
+        state_clear pending_reboot_boot_id
+        return 1
+    fi
+
+    printf '%s\n' "$_rp_state"
+}
+
+# The guards on the plan: protected packages, number of removals
+run_guards() {
+    _rg_protected=$(run_protected_list)
+    _rg_hit=""
+
+    for _rg_pkg in $AU_PLAN_REMOVE_PKGS; do
+
+        if pkg_in_list "$_rg_pkg" "$_rg_protected"; then
+            _rg_hit="$_rg_hit $_rg_pkg"
+        fi
+    done
+
+    if [ -n "$_rg_hit" ]; then
+        check_item fail "the upgrade would remove protected package(s):$_rg_hit"
+    fi
+
+    _rg_count=$(printf '%s\n' "$AU_PLAN_REMOVE_PKGS" | wc -w | tr -d ' ')
+
+    if [ "$_rg_count" -gt "$MAX_REMOVALS" ]; then
+        check_item fail "the upgrade would remove $_rg_count packages, more than MAX_REMOVALS=$MAX_REMOVALS"
+    fi
+}
+
+# List config files left for merging since the run started
+run_conffiles() {
+    if ! be_has conffile_patterns; then
+        return 0
+    fi
+
+    for _rc_pat in $(be conffile_patterns); do
+        find "$AU_ROOT/etc" -xdev -name "$_rc_pat" -newer "$AU_TMP/start" 2>/dev/null
+    done | sed "s|^$AU_ROOT||" | sort -u
+}
+
+# Summary text for subject lines: "12 pkgs, kernel change, 2 held"
+run_summary() {
+    _rs_text="$1 pkgs"
+
+    if [ "$AU_PLAN_KERNEL" = 1 ]; then
+        _rs_text="$_rs_text, kernel change"
+    fi
+
+    if [ -n "$2" ]; then
+        _rs_text="$_rs_text, $(printf '%s\n' "$2" | wc -w | tr -d ' ') held"
+    fi
+
+    printf '%s\n' "$_rs_text"
+}
+
+run_main() {
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    AU_RUN_NOTES=""
+    AU_REPORT="$AU_TMP/report"
+    : >"$AU_REPORT"
+    : >"$AU_TMP/start"
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        report_line "autoupgrade $AU_VERSION DRY RUN on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    else
+        report_line "autoupgrade $AU_VERSION run on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+        notify_flush_spool
+    fi
+
+    report_line "Platform: $AU_BACKEND - $(be release)"
+    report_line "Kernel:   $(uname -r) (running)"
+    _rm_pending=""
+
+    if _rm_pending=$(run_pending_reboot); then
+        report_line "Reboot:   pending since an earlier run ($_rm_pending)"
+    fi
+
+    report_line ""
+    report_line "Pre-flight"
+    check_boot_mounts
+    check_pm_health
+
+    if be_has check_extra; then
+        be check_extra
+    fi
+
+    check_space
+
+    if [ "$AU_CHECK_FAILS" -gt 0 ]; then
+        run_finish "ACTION NEEDED" "pre-flight checks failed" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    report_line ""
+    report_line "Packages"
+
+    if ! be refresh; then
+        check_item fail "package metadata refresh failed, see $AU_LOG_FILE"
+        run_finish "ACTION NEEDED" "package metadata refresh failed" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    if ! be plan >"$AU_TMP/plan"; then
+        check_item fail "upgrade simulation failed, see $AU_LOG_FILE"
+        run_finish "ACTION NEEDED" "upgrade simulation failed" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    plan_classify "$AU_TMP/plan"
+
+    if [ "$AU_PLAN_COUNT" = 0 ]; then
+        check_item ok "nothing to upgrade"
+
+        if [ -n "$_rm_pending" ]; then
+            run_finish "REBOOT PENDING" "nothing new, reboot still pending" "$AU_EXIT_REBOOT"
+            return
+        fi
+
+        run_finish OK "nothing to upgrade" "$AU_EXIT_OK"
+        return
+    fi
+
+    check_item info "$AU_PLAN_COUNT package change(s) pending"
+    plan_print "$AU_TMP/plan"
+    plan_report
+
+    # Disruptive packages wait for the reboot window
+    _rm_held=""
+
+    if [ -n "$AU_PLAN_DISRUPTIVE_PKGS" ] && ! time_in_window "$REBOOT_WINDOW"; then
+        _rm_held=${AU_PLAN_DISRUPTIVE_PKGS# }
+    fi
+
+    run_guards
+    report_line ""
+    report_line "Disk space for this upgrade"
+    space_need_reset
+    space_plan "$AU_TMP/plan" "$AU_PLAN_KERNEL"
+    space_evaluate
+
+    if [ "$AU_CHECK_FAILS" -gt 0 ]; then
+        run_finish "ACTION NEEDED" "upgrade blocked by checks" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    report_line ""
+    report_line "Upgrade"
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        check_item info "dry run: would upgrade now${_rm_held:+, holding $_rm_held}"
+        run_finish OK "dry run, $(run_summary "$AU_PLAN_COUNT" "$_rm_held")" "$AU_EXIT_OK"
+        return
+    fi
+
+    log INFO "upgrading $AU_PLAN_COUNT package(s)${_rm_held:+, holding $_rm_held}"
+
+    if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
+        cleanup_run
+        check_item fail "the upgrade command failed, see $AU_LOG_FILE"
+        run_finish FAILED "upgrade failed" "$AU_EXIT_FAIL"
+        return
+    fi
+
+    cleanup_run
+    check_item ok "upgraded${_rm_held:+, held until the $REBOOT_WINDOW window: $_rm_held}"
+
+    if [ -n "$AU_RUN_NOTES" ]; then
+        printf '%s' "$AU_RUN_NOTES" | while IFS= read -r _rm_note; do
+            check_item warn "$_rm_note"
+        done
+    fi
+
+    _rm_conf=$(run_conffiles)
+
+    if [ -n "$_rm_conf" ]; then
+        check_item warn "new config files to merge:"
+
+        printf '%s\n' "$_rm_conf" | while IFS= read -r _rm_file; do
+            report_line "         $_rm_file"
+        done
+    fi
+
+    # A reboot is needed for a new kernel set or when the system says so
+    _rm_reboot=""
+
+    if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$AU_BACKEND" != alpine-diskless ]; then
+        _rm_reboot="kernel set changed:$AU_PLAN_KERNEL_PKGS"
+    elif be_has reboot_flagged && be reboot_flagged; then
+        _rm_reboot="the system reports that a reboot is required"
+    fi
+
+    if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$AU_BACKEND" = alpine-diskless ]; then
+        check_item warn "kernel packages changed; updating the kernel set on the boot media is not done by this build"
+    fi
+
+    _rm_summary=$(run_summary "$AU_PLAN_COUNT" "$_rm_held")
+
+    if [ -n "$_rm_reboot" ] || [ -n "$_rm_pending" ]; then
+        _rm_why=${_rm_reboot:-$_rm_pending}
+        state_set pending_reboot "$AU_RUN_ID: $_rm_why"
+        state_set pending_reboot_boot_id "$(boot_id)"
+        report_line ""
+        report_line "Reboot"
+        check_item warn "reboot needed ($_rm_why); this build does not reboot by itself"
+        run_finish "REBOOT PENDING" "$_rm_summary" "$AU_EXIT_REBOOT"
+        return
+    fi
+
+    run_finish OK "$_rm_summary" "$AU_EXIT_UPGRADED"
+}
