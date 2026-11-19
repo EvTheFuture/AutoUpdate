@@ -8,11 +8,13 @@ mail.sh
 webhook.sh
 backend.sh
 backend/alpine.sh
+backend/diskless.sh
 backend/debian.sh
 backend/proxmox.sh
 backend/pikvm.sh
 kernel.sh
 lkg.sh
+bootcfg.sh
 check.sh
 run.sh
 reboot.sh

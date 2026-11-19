@@ -611,6 +611,24 @@ chmod 755 "$work/pbin/dpkg"
 )
 assert_contains "debian lkg pin" "$(cat "$lroot/etc/apt/apt.conf.d/50autoupgrade-lkg")" 'APT::NeverAutoRemove { "^linux-image-6\.1\.0-54-amd64$"; };'
 
+# ---- previous kernel boot entries ----
+printf 'set timeout=5\nmenuentry "Xen hypervisor" --id xen {\n  multiboot2 /boot/xen.gz dom0_mem=2G\n  module2 /boot/vmlinuz-lts modloop=/boot/modloop-lts\n  module2 /boot/initramfs-lts\n}\nmenuentry "Linux lts" {\n  linux /boot/vmlinuz-lts\n}\n' >"$work/grub.cfg"
+bootcfg_update "$work/grub.cfg" grub "Previous kernel (6.12.48-0-lts)"
+bootcfg_update "$work/grub.cfg" grub "Previous kernel (6.12.48-0-lts)"
+assert_eq "grub block written once" 1 "$(grep -c '^# BEGIN autoupgrade' "$work/grub.cfg")"
+assert_contains "grub previous entry" "$(cat "$work/grub.cfg")" 'menuentry "Previous kernel (6.12.48-0-lts)" --id autoupgrade-previous {
+  multiboot2 /boot/backup/xen.gz dom0_mem=2G
+  module2 /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts
+  module2 /boot/backup/initramfs-lts
+}'
+assert_contains "grub original entry kept" "$(cat "$work/grub.cfg")" '  multiboot2 /boot/xen.gz dom0_mem=2G'
+
+printf 'DEFAULT xen\nLABEL lts\n  KERNEL /boot/vmlinuz-lts\nLABEL xen\n  KERNEL /boot/syslinux/mboot.c32\n  APPEND /boot/xen.gz --- /boot/vmlinuz-lts modloop=/boot/modloop-lts --- /boot/initramfs-lts\n' >"$work/syslinux.cfg"
+bootcfg_update "$work/syslinux.cfg" syslinux "Previous kernel"
+assert_contains "syslinux xen previous" "$(cat "$work/syslinux.cfg")" "  KERNEL /boot/syslinux/mboot.c32
+  APPEND /boot/backup/xen.gz --- /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts --- /boot/backup/initramfs-lts"
+assert_eq "syslinux default unchanged" "DEFAULT xen" "$(head -n 1 "$work/syslinux.cfg")"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"
@@ -925,24 +943,87 @@ run_e2e alpine-sys alpine "$work/run.conf"
 assert_rc "alpine run exit" 20
 assert_contains "alpine run full upgrade" "$cmds" "apk upgrade"
 
-run_e2e alpine-diskless alpine "$work/run.conf"
+cp "$work/run.conf" "$work/run-nokernel.conf"
+printf 'DISKLESS_KERNEL=no\n' >>"$work/run-nokernel.conf"
+run_e2e alpine-diskless alpine "$work/run-nokernel.conf"
 assert_rc "diskless run exit" 20
 assert_contains "diskless musl needs reboot" "$out" "upgraded packages that need a reboot: musl"
 assert_contains "diskless media rw" "$cmds" "mount-stub -o remount,rw /media/usb"
 assert_contains "diskless cache download" "$cmds" "apk cache download"
 assert_contains "diskless lbu commit" "$cmds" "lbu commit"
 assert_contains "diskless media ro afterwards" "$cmds" "mount-stub -o remount,ro /media/usb"
-assert_contains "diskless kernel note" "$out" "updating the kernel set on the boot media is not done by this build"
+assert_contains "diskless kernel note" "$out" "DISKLESS_KERNEL=no, the boot media keeps its kernel set"
 
 AU_LBU_STATUS="U etc/hosts"
 export AU_LBU_STATUS
-run_e2e alpine-diskless alpine "$work/run.conf"
+run_e2e alpine-diskless alpine "$work/run-nokernel.conf"
 unset AU_LBU_STATUS
 case "$cmds" in
 *"lbu commit"*) assert_eq "diskless dirty lbu not committed" no yes ;;
 *) assert_eq "diskless dirty lbu not committed" no no ;;
 esac
 assert_contains "diskless dirty lbu warning" "$out" "lbu had uncommitted changes before the upgrade"
+
+# Diskless kernel set update on a copy of the fixture root
+if have cpio; then
+    dl="$work/roots/diskless-copy"
+    rm -rf "$work/roots"
+    mkdir -p "$work/roots"
+    cp -R "$AU_FIXTURES/roots/alpine-diskless" "$dl"
+    mkdir -p "$dl/media/usb/boot/syslinux" "$work/modloop/modules/6.12.52-0-lts/kernel"
+    for f in vmlinuz initramfs modloop System.map; do
+        echo "$f old" >"$dl/media/usb/boot/$f-lts"
+    done
+    printf 'DEFAULT lts\nLABEL lts\n  MENU LABEL Linux lts\n  KERNEL /boot/vmlinuz-lts\n  INITRD /boot/initramfs-lts\n  APPEND modules=loop,squashfs modloop=/boot/modloop-lts quiet\n' \
+        >"$dl/media/usb/boot/syslinux/syslinux.cfg"
+    printf 'kernel/fs/fat/vfat.ko.gz: kernel/fs/fat/fat.ko.gz\nkernel/fs/fat/fat.ko.gz:\nkernel/drivers/block/loop.ko.gz:\nkernel/fs/squashfs/squashfs.ko.gz:\n' \
+        >"$work/modloop/modules/6.12.52-0-lts/modules.dep"
+    : >"$work/modloop/modules/6.12.52-0-lts/modules.builtin"
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
+            AU_TEST_MODLOOP_DIR="$work/modloop" \
+            PATH="$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run.conf" 2>&1
+    )
+    rc=$?
+    assert_rc "diskless kernel run exit" 20
+    assert_contains "diskless update-kernel packages" "$(cat "$work/cmd.log")" "update-kernel -f lts -p zfs-lts"
+    assert_contains "diskless set installed" "$out" "[ok]   kernel set 6.12.52-0-lts installed on the boot media"
+    assert_eq "diskless new kernel in place" "kernel new" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+    assert_eq "diskless old kernel in backup" "vmlinuz old" "$(cat "$dl/media/usb/boot/backup/vmlinuz-lts")"
+    assert_eq "diskless backup release" "release=6.12.48-0-lts" "$(cat "$dl/media/usb/boot/backup/autoupgrade-set.info")"
+    assert_contains "diskless previous entry" "$(cat "$dl/media/usb/boot/syslinux/syslinux.cfg")" "LABEL autoupgrade-previous
+  MENU LABEL Previous kernel (6.12.48-0-lts)
+  KERNEL /boot/backup/vmlinuz-lts
+  INITRD /boot/backup/initramfs-lts
+  APPEND modules=loop,squashfs modloop=/boot/backup/modloop-lts quiet"
+    assert_contains "diskless default entry kept" "$(cat "$dl/media/usb/boot/syslinux/syslinux.cfg")" "DEFAULT lts"
+    assert_contains "diskless boot target verified" "$out" "6.12.52-0-lts: kernel set on the boot media was verified when it was built"
+    assert_contains "diskless reboot pending" "$out" "Result: REBOOT PENDING"
+
+    # A modloop without zfs while zfs is loaded must stop before the media
+    printf 'zfs 1 0 - Live\n' >"$dl/proc/modules"
+    echo "kernel old" >"$dl/media/usb/boot/vmlinuz-lts"
+    rm -f "$dl/media/usb/boot/autoupgrade-set.info"
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
+            AU_TEST_MODLOOP_DIR="$work/modloop" \
+            PATH="$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run.conf" 2>&1
+    )
+    rc=$?
+    assert_rc "diskless missing zfs exit" 30
+    assert_contains "diskless missing zfs" "$out" "critical modules loaded now are missing: zfs"
+    assert_eq "diskless media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+else
+    echo "(cpio not installed, diskless kernel set tests skipped)"
+fi
 
 run_e2e pikvm pikvm "$work/run.conf"
 assert_rc "pikvm run exit" 20
