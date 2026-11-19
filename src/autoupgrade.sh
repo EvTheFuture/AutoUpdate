@@ -34,6 +34,7 @@ AU_RUN_OPTS=""
 AU_VERBOSE=0
 AU_CONFIG_EXPLICIT=0
 AU_LOG_FILE=""
+AU_DIRS_FALLBACK=0
 AU_TMP=""
 AU_RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
 
@@ -146,6 +147,7 @@ main() {
     config_load
 
     if [ "$AU_MODE" = status ]; then
+        dirs_select_existing
         backend_detect
         status_report
         exit "$AU_EXIT_OK"

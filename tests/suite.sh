@@ -299,6 +299,24 @@ assert_contains "status lock" "$out" "Run lock:      free"
 assert_contains "status reboot" "$out" "Reboot:        none pending"
 assert_contains "status log" "$out" "Last run log:  $AU_LOG_DIR/"
 
+# --status finds logs in the /run fallback used on a read-only root
+mkdir -p "$work/run/log"
+: >"$work/run/log/20261119-180324-1.log"
+out=$(
+    AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/pikvm" PATH="$AU_FIXTURES/bin/pikvm:$PATH" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/no-state" AU_LOG_DIR="$work/no-log" \
+        AU_RUN_DIR="$work/run" AU_LOCK_FILE="$AU_LOCK_FILE" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --status 2>&1
+)
+assert_contains "status uses run fallback" "$out" "Last run log:  $work/run/log/20261119-180324-1.log (in /run, lost at reboot)"
+
+# INFO lines stay off the terminal unless --verbose
+e2e debian debian --check
+case "$out" in
+*"[INFO]"*) assert_eq "check hides INFO lines" "hidden" "shown" ;;
+*) assert_eq "check hides INFO lines" "hidden" "hidden" ;;
+esac
+
 # A held lock makes a second run exit with code 2
 (
     exec 9>"$AU_LOCK_FILE"

@@ -29,7 +29,7 @@ log() {
         return 0
     fi
 
-    if [ "$AU_VERBOSE" = 1 ] || [ "$_log_level" != INFO ] || [ -t 2 ]; then
+    if [ "$AU_VERBOSE" = 1 ] || [ "$_log_level" != INFO ]; then
         printf '%s\n' "$_log_line" >&2
     fi
 
@@ -158,6 +158,16 @@ dirs_init() {
     mkdir -p "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR" ||
         die "cannot create $_di_old or the fallback $AU_RUN_DIR"
     log WARN "$_di_old not writable, using $AU_RUN_DIR (lost at reboot)"
+}
+
+# Read-only modes: use the /run fallback when the normal directories were
+# never created (read-only root, see dirs_init)
+dirs_select_existing() {
+    if [ ! -d "$AU_LOG_DIR" ] && [ -d "$AU_RUN_DIR/log" ]; then
+        AU_STATE_DIR="$AU_RUN_DIR"
+        AU_LOG_DIR="$AU_RUN_DIR/log"
+        AU_DIRS_FALLBACK=1
+    fi
 }
 
 # Start the per run log file and prune old ones

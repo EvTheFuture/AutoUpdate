@@ -255,7 +255,9 @@ status_report() {
         shift
     done
 
-    if [ -f "$1" ]; then
+    if [ -f "$1" ] && [ "$AU_DIRS_FALLBACK" = 1 ]; then
+        printf 'Last run log:  %s (in /run, lost at reboot)\n' "$1"
+    elif [ -f "$1" ]; then
         printf 'Last run log:  %s\n' "$1"
     else
         printf 'Last run log:  none\n'
