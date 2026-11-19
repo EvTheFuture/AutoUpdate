@@ -16,6 +16,11 @@ kmod_name() {
 
 # Modules directory of a kernel release
 kmod_dir() {
+    if [ -n "${AU_KMOD_DIR:-}" ] && [ -f "$AU_KMOD_DIR/modules.dep" ]; then
+        printf '%s\n' "$AU_KMOD_DIR"
+        return 0
+    fi
+
     for _kd_base in "$AU_ROOT/lib/modules" "$AU_ROOT/usr/lib/modules"; do
 
         if [ -f "$_kd_base/$1/modules.dep" ]; then
@@ -457,6 +462,11 @@ kernel_section() {
         check_item info "boots next: $_ks_target (running)"
     else
         check_item info "boots next: $_ks_target (running $(kernel_running), reboot pending)"
+    fi
+
+    if be_has verify_target; then
+        be verify_target "$_ks_target" "$1"
+        return
     fi
 
     kernel_verify "$_ks_target" "$1"

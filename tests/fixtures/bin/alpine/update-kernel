@@ -1,0 +1,25 @@
+#!/bin/sh
+# Test stub for update-kernel [-f FLAVOR] [-p PKG]... DEST: writes a kernel
+# set with the diskless test initramfs
+
+printf 'update-kernel %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+flavor=lts
+
+while [ $# -gt 1 ]; do
+
+    case "$1" in
+    -f)
+        flavor=$2
+        shift
+        ;;
+    -p) shift ;;
+    esac
+
+    shift
+done
+
+mkdir -p "$1"
+echo "kernel new" >"$1/vmlinuz-$flavor"
+cp "$AU_FIXTURES/output/initramfs-diskless.gz" "$1/initramfs-$flavor"
+echo "modloop new" >"$1/modloop-$flavor"
+echo "map" >"$1/System.map-$flavor"

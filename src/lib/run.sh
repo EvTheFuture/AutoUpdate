@@ -102,6 +102,7 @@ run_main() {
     AU_CHECK_FAILS=0
     AU_CHECK_WARNS=0
     AU_RUN_NOTES=""
+    AU_DISKLESS_NEW_KVER=""
     AU_REPORT="$AU_TMP/report"
     : >"$AU_REPORT"
     : >"$AU_TMP/start"
@@ -250,7 +251,20 @@ run_main() {
     fi
 
     if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$AU_BACKEND" = alpine-diskless ]; then
-        check_item warn "kernel packages changed; updating the kernel set on the boot media is not done by this build"
+        report_line ""
+        report_line "Kernel set on the boot media"
+
+        if ! alpine_diskless_kernel_update; then
+            cleanup_run
+            run_finish "ACTION NEEDED" "$(run_summary "$AU_PLAN_COUNT" "$_rm_held"), new kernel set not installed" "$AU_EXIT_ACTION"
+            return
+        fi
+
+        cleanup_run
+
+        if [ -n "$AU_DISKLESS_NEW_KVER" ] && [ "$AU_DISKLESS_NEW_KVER" != "$(kernel_running)" ]; then
+            _rm_reboot="new kernel set $AU_DISKLESS_NEW_KVER on the boot media"
+        fi
     fi
 
     _rm_summary=$(run_summary "$AU_PLAN_COUNT" "$_rm_held")

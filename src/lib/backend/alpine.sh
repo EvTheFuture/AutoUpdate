@@ -167,16 +167,22 @@ alpine_feature_for_module() {
     esac
 }
 
-# alpine_initramfs_fix KVER "NAMES" RESOLVED - enable mkinitfs features for
-# device mapper, crypt, ZFS and md, list other modules in the feature
-# "autoupgrade", then rebuild the initramfs
+# alpine_initramfs_fix KVER "NAMES" RESOLVED - add the features, rebuild
 alpine_initramfs_fix() {
+    alpine_initramfs_features_add "$2" "$3"
+    mkinitfs -o "$(alpine_initramfs_file "$1")" "$1" >>"$AU_LOG_FILE" 2>&1
+}
+
+# alpine_initramfs_features_add "NAMES" RESOLVED - enable mkinitfs features
+# for device mapper, crypt, ZFS and md, list other modules in the feature
+# "autoupgrade"
+alpine_initramfs_features_add() {
     _af_conf="$AU_ROOT/etc/mkinitfs/mkinitfs.conf"
     _af_feat="$AU_ROOT/etc/mkinitfs/features.d/autoupgrade.modules"
     _af_features=$(sed -n 's/^features="\(.*\)"/\1/p' "$_af_conf" 2>/dev/null)
     _af_add=""
 
-    for _af_mod in $2; do
+    for _af_mod in $1; do
 
         if _af_f=$(alpine_feature_for_module "$_af_mod"); then
             _af_add="$_af_add $_af_f"
@@ -219,7 +225,6 @@ alpine_initramfs_fix() {
     fi
 
     log INFO "mkinitfs features now: $_af_features"
-    mkinitfs -o "$(alpine_initramfs_file "$1")" "$1" >>"$AU_LOG_FILE" 2>&1
 }
 
 # Name patterns of config files a package upgrade left for merging
@@ -408,14 +413,6 @@ alpine_diskless_upgrade() {
     if ! lbu commit >>"$AU_LOG_FILE" 2>&1; then
         log ERROR "lbu commit failed"
         return 1
-    fi
-}
-
-# The kernel set on the boot media is not replaced by apk, so the next
-# boot runs the same kernel
-alpine_diskless_kernel_target() {
-    if kmod_dir "$(kernel_running)" >/dev/null; then
-        kernel_running
     fi
 }
 

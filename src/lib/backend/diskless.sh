@@ -1,0 +1,313 @@
+#!/bin/sh
+# diskless.sh - kernel set updates on the boot media of diskless Alpine
+#
+# A diskless host boots vmlinuz, initramfs and modloop from the media and
+# apk never touches them. When the kernel packages change:
+#   1. update-kernel builds a new set (kernel, initramfs, modloop with the
+#      installed <name>-<flavor> module packages, e.g. zfs-lts) in staging;
+#      xen.gz is copied from the installed xen-hypervisor package
+#   2. the set is verified before it goes near the media: the modloop must
+#      hold every loaded and every critical module (ZFS, LVM, Xen
+#      backends), the initramfs every module needed to reach the media
+#   3. the set is copied to the media and checksummed, then the current set
+#      moves to boot/backup/ (only if it is the one running) and the new
+#      set takes its place
+#   4. syslinux/grub configs on the media get an owned "previous kernel"
+#      entry pointing to boot/backup/
+
+# Root of the boot media
+alpine_diskless_media() {
+    printf '%s/media/%s\n' "$AU_ROOT" "$AU_ALPINE_MEDIA"
+}
+
+# Info file of a kernel set directory
+alpine_diskless_set_info() {
+    printf '%s/autoupgrade-set.info\n' "$1"
+}
+
+# Release of the set in DIR (default: the current set on the media)
+alpine_diskless_set_release() {
+    sed -n 's/^release=//p' "$(alpine_diskless_set_info "${1:-$(alpine_diskless_media)/boot}")" 2>/dev/null | head -n 1
+}
+
+# The kernel that boots next: the current set on the media
+alpine_diskless_kernel_target() {
+    _dt_rel=$(alpine_diskless_set_release)
+
+    if [ -n "$_dt_rel" ]; then
+        printf '%s\n' "$_dt_rel"
+    elif kmod_dir "$(kernel_running)" >/dev/null; then
+        kernel_running
+    fi
+}
+
+# alpine_diskless_verify_target KVER FIX - the running set is verified as
+# usual; a new set was verified when it was built
+alpine_diskless_verify_target() {
+    if [ "$1" = "$(kernel_running)" ]; then
+        kernel_verify "$1" 0
+        return
+    fi
+
+    if grep -q '^verified=yes' "$(alpine_diskless_set_info "$(alpine_diskless_media)/boot")" 2>/dev/null; then
+        check_item ok "$1: kernel set on the boot media was verified when it was built"
+        return 0
+    fi
+
+    check_item fail "$1: kernel set on the boot media is not verified"
+    return 1
+}
+
+# Names of the files of a kernel set of FLAVOR
+alpine_diskless_set_names() {
+    printf '%s\n' "vmlinuz-$1" "initramfs-$1" "modloop-$1" "System.map-$1" "config-$1" "dtbs-$1"
+}
+
+# Boot configurations on the media: "path<TAB>syslinux|grub"
+alpine_diskless_bootcfgs() {
+    _db_media=$(alpine_diskless_media)
+
+    for _db_cfg in boot/syslinux/syslinux.cfg boot/extlinux/extlinux.conf boot/extlinux.conf syslinux.cfg; do
+
+        if [ -f "$_db_media/$_db_cfg" ]; then
+            printf '%s\tsyslinux\n' "$_db_media/$_db_cfg"
+        fi
+    done
+
+    for _db_cfg in boot/grub/grub.cfg efi/boot/grub.cfg EFI/BOOT/grub.cfg EFI/boot/grub.cfg; do
+
+        if [ -f "$_db_media/$_db_cfg" ]; then
+            printf '%s\tgrub\n' "$_db_media/$_db_cfg"
+        fi
+    done
+}
+
+# Module packages built into the modloop: installed <name>-<flavor>
+alpine_diskless_module_pkgs() {
+    apk info 2>/dev/null | grep -- "-$1\$" | grep -v -x -e "linux-$1" -e "linux-firmware-$1"
+    printf '%s\n' $DISKLESS_MODULE_PKGS
+}
+
+# alpine_diskless_build DIR - update-kernel into DIR
+alpine_diskless_build() {
+    _dk_flavor=$(alpine_flavor)
+    set -- "$1" -f "$_dk_flavor"
+
+    for _dk_pkg in $(alpine_diskless_module_pkgs "$_dk_flavor" | awk 'NF && !seen[$0]++'); do
+        set -- "$@" -p "$_dk_pkg"
+    done
+
+    _dk_dir=$1
+    shift
+    log INFO "update-kernel $* $_dk_dir"
+    mkdir -p "$_dk_dir"
+
+    if ! update-kernel "$@" "$_dk_dir" >>"$AU_LOG_FILE" 2>&1; then
+        return 1
+    fi
+
+    # Xen is not handled by update-kernel; take it from the installed package
+    for _dk_xen in "$AU_ROOT"/boot/xen*.gz; do
+
+        if [ -f "$_dk_xen" ] && ls "$(alpine_diskless_media)"/boot/xen*.gz >/dev/null 2>&1; then
+            cp -- "$_dk_xen" "$_dk_dir/"
+        fi
+    done
+}
+
+# alpine_diskless_verify_set DIR - check items, returns 1 on failure
+alpine_diskless_verify_set() {
+    _dv_flavor=$(alpine_flavor)
+    _dv_mnt="$AU_TMP/modloop-new"
+
+    for _dv_name in "vmlinuz-$_dv_flavor" "initramfs-$_dv_flavor" "modloop-$_dv_flavor"; do
+
+        if [ ! -s "$1/$_dv_name" ]; then
+            check_item fail "new kernel set lacks $_dv_name"
+            return 1
+        fi
+    done
+
+    if [ -n "${AU_TEST_MODLOOP_DIR:-}" ]; then
+        _dv_mnt=$AU_TEST_MODLOOP_DIR
+    else
+        mkdir -p "$_dv_mnt"
+
+        if ! $(alpine_mount_cmd) -o loop,ro "$1/modloop-$_dv_flavor" "$_dv_mnt" >>"$AU_LOG_FILE" 2>&1; then
+            check_item fail "cannot mount the new modloop"
+            return 1
+        fi
+
+        cleanup_add "umount '$_dv_mnt' 2>/dev/null"
+    fi
+
+    _dv_kver=""
+
+    for _dv_dep in "$_dv_mnt"/modules/*/modules.dep; do
+
+        if [ -f "$_dv_dep" ]; then
+            _dv_kver=${_dv_dep%/modules.dep}
+            _dv_kver=${_dv_kver##*/}
+        fi
+    done
+
+    if [ -z "$_dv_kver" ]; then
+        check_item fail "the new modloop has no modules.dep"
+        return 1
+    fi
+
+    AU_DISKLESS_NEW_KVER=$_dv_kver
+    AU_KMOD_DIR="$_dv_mnt/modules/$_dv_kver"
+    _dv_save_backend=$AU_BACKEND_PREFIXES
+
+    # kernel_verify with the new modloop as modules directory and the
+    # staged initramfs
+    alpine_diskless_initramfs_file() {
+        printf '%s\n' "$AU_DISKLESS_STAGING/initramfs-$(alpine_flavor)"
+    }
+
+    alpine_diskless_kernel_image() {
+        printf '%s\n' "$AU_DISKLESS_STAGING/vmlinuz-$(alpine_flavor)"
+    }
+
+    AU_DISKLESS_STAGING=$1
+    kernel_verify "$_dv_kver" 0
+    _dv_rc=$?
+    AU_KMOD_DIR=""
+    AU_BACKEND_PREFIXES=$_dv_save_backend
+    unset -f alpine_diskless_initramfs_file alpine_diskless_kernel_image
+    cleanup_run
+    return "$_dv_rc"
+}
+
+# alpine_diskless_install_set STAGING KVER - copy, checksum, rotate, update
+# the boot entries
+alpine_diskless_install_set() {
+    _di_media=$(alpine_diskless_media)
+    _di_boot="$_di_media/boot"
+    _di_new="$_di_boot/.autoupgrade-new"
+    _di_flavor=$(alpine_flavor)
+    rm -rf -- "${_di_new:?}"
+    mkdir -p "$_di_new" || return 1
+
+    for _di_file in "$1"/*; do
+
+        if [ -e "$_di_file" ]; then
+            cp -a -- "$_di_file" "$_di_new/" || return 1
+        fi
+    done
+
+    for _di_file in "$1"/*; do
+
+        if [ -f "$_di_file" ] && [ "$(sha256sum <"$_di_file")" != "$(sha256sum <"$_di_new/${_di_file##*/}")" ]; then
+            check_item fail "checksum mismatch after copying ${_di_file##*/} to the boot media"
+            return 1
+        fi
+    done
+
+    sync
+    _di_current=$(alpine_diskless_set_release)
+
+    # The current set becomes the fallback only if it is the running one;
+    # an unbooted set is replaced and the fallback kept
+    if [ -z "$_di_current" ] || [ "$_di_current" = "$(kernel_running)" ]; then
+        rm -rf -- "${_di_boot:?}/backup.old"
+
+        if [ -d "$_di_boot/backup" ]; then
+            mv -- "$_di_boot/backup" "$_di_boot/backup.old" || return 1
+        fi
+
+        mkdir -p "$_di_boot/backup" || return 1
+
+        for _di_name in $(alpine_diskless_set_names "$_di_flavor") autoupgrade-set.info; do
+
+            if [ -e "$_di_boot/$_di_name" ]; then
+                mv -- "$_di_boot/$_di_name" "$_di_boot/backup/" || return 1
+            fi
+        done
+
+        for _di_xen in "$_di_boot"/xen*.gz; do
+
+            if [ -f "$_di_xen" ]; then
+                mv -- "$_di_xen" "$_di_boot/backup/" || return 1
+            fi
+        done
+
+        if [ ! -f "$_di_boot/backup/autoupgrade-set.info" ]; then
+            printf 'release=%s\n' "$(kernel_running)" >"$_di_boot/backup/autoupgrade-set.info"
+        fi
+
+        rm -rf -- "${_di_boot:?}/backup.old"
+    else
+        check_item info "the current set $_di_current never booted, it is replaced and the fallback kept"
+    fi
+
+    for _di_file in "$_di_new"/*; do
+
+        if [ -e "$_di_file" ]; then
+            rm -rf -- "${_di_boot:?}/${_di_file##*/}"
+            mv -- "$_di_file" "$_di_boot/" || return 1
+        fi
+    done
+
+    rmdir -- "$_di_new" 2>/dev/null
+    printf 'release=%s\nverified=yes\nbuilt=%s\n' "$2" "$(date '+%Y-%m-%d %H:%M')" >"$_di_boot/autoupgrade-set.info"
+    sync
+
+    if [ -d "$_di_boot/backup" ]; then
+        _di_prev=$(alpine_diskless_set_release "$_di_boot/backup")
+        alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs"
+
+        while IFS="$AU_TAB" read -r _di_cfg _di_type; do
+
+            if bootcfg_update "$_di_cfg" "$_di_type" "Previous kernel ($_di_prev)"; then
+                check_item ok "boot entry \"Previous kernel ($_di_prev)\" in ${_di_cfg#"$_di_media"/}"
+            else
+                check_item warn "could not add the previous kernel entry to ${_di_cfg#"$_di_media"/}"
+            fi
+        done <"$AU_TMP/bootcfgs"
+    fi
+
+    sync
+    check_item ok "kernel set $2 installed on the boot media"
+}
+
+# Called by the run after apk upgraded kernel packages
+alpine_diskless_kernel_update() {
+    if [ "$DISKLESS_KERNEL" != yes ]; then
+        check_item warn "kernel packages changed; DISKLESS_KERNEL=no, the boot media keeps its kernel set"
+        return 0
+    fi
+
+    _du_staging="$AU_TMP/kernel-set"
+
+    if [ "$DISKLESS_STAGING" = media ]; then
+        _du_staging="$(alpine_diskless_media)/boot/.autoupgrade-staging"
+        cleanup_add "rm -rf '$_du_staging'"
+    fi
+
+    if ! alpine_diskless_build "$_du_staging"; then
+        check_item fail "update-kernel failed, see $AU_LOG_FILE"
+        return 1
+    fi
+
+    if ! alpine_diskless_verify_set "$_du_staging"; then
+
+        if [ "$INITRAMFS_FIX" = yes ] && [ -n "${_kv_absent:-}" ]; then
+            check_item warn "rebuilding with the missing modules added to the mkinitfs features"
+            alpine_initramfs_features_add "$_kv_absent" "$AU_TMP/kv-resolved"
+            rm -rf -- "${_du_staging:?}"
+
+            if ! alpine_diskless_build "$_du_staging" || ! alpine_diskless_verify_set "$_du_staging"; then
+                check_item fail "the new kernel set failed verification, the boot media is unchanged"
+                return 1
+            fi
+        else
+            check_item fail "the new kernel set failed verification, the boot media is unchanged"
+            return 1
+        fi
+    fi
+
+    alpine_diskless_media_rw || return 1
+    alpine_diskless_install_set "$_du_staging" "$AU_DISKLESS_NEW_KVER"
+}

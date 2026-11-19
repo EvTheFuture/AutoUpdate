@@ -11,5 +11,12 @@ upgrade)
     esac
     ;;
 cache) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
-info) echo musl ;;
+info)
+
+    if [ "$2" = -W ]; then
+        exit 1
+    fi
+
+    printf 'musl\nlinux-lts\nzfs-lts\nbusybox\n'
+    ;;
 esac

@@ -129,6 +129,9 @@ config_defaults() {
     PROTECTED_PKGS="auto"
     MAX_REMOVALS=5
     LBU_COMMIT="auto"
+    DISKLESS_KERNEL="yes"
+    DISKLESS_STAGING="ram"
+    DISKLESS_MODULE_PKGS=""
     FALLBACK="yes"
     FALLBACK_DIR="/boot/backup"
     INITRAMFS_FIX="yes"
@@ -195,6 +198,8 @@ config_validate() {
     config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
     config_check_enum INITRAMFS_FIX "$INITRAMFS_FIX" yes no
     config_check_enum FALLBACK "$FALLBACK" yes no
+    config_check_enum DISKLESS_KERNEL "$DISKLESS_KERNEL" yes no
+    config_check_enum DISKLESS_STAGING "$DISKLESS_STAGING" ram media
     config_check_enum REBOOT "$REBOOT" auto notify never
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot
