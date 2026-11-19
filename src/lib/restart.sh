@@ -56,15 +56,15 @@ restart_service_of() {
     fi
 
     case "$_so_cg" in
-    */qemu.slice/* | */machine.slice/* | /qemu.slice/*)
+    */qemu.slice/* | */machine.slice/*)
         printf 'vm\t%s\n' "$(printf '%s\n' "$_so_cg" | sed 's|.*/||')"
         return 0
         ;;
-    */lxc/* | /lxc/* | */lxc.payload.* | /lxc.payload.*)
+    */lxc/* | */lxc.payload.*)
         printf 'container\t%s\n' "$(printf '%s\n' "$_so_cg" | sed -e 's|.*lxc[./]payload\.||' -e 's|.*/lxc/||' -e 's|/.*||')"
         return 0
         ;;
-    */docker-*.scope | */docker/* | /docker/*)
+    */docker-*.scope | */docker/*)
         printf 'container\tdocker\n'
         return 0
         ;;
@@ -211,7 +211,7 @@ restart_phase() {
 
 # Packages whose upgrade needs a reboot instead of service restarts
 restart_reboot_pkgs() {
-    for _rr_pkg in $(awk -F '\t' '$1 != "remove" { print $2 }' "$1"); do
+    awk -F '\t' '$1 != "remove" { print $2 }' "$1" | while IFS= read -r _rr_pkg; do
 
         if pkg_in_list "$_rr_pkg" "$REBOOT_IF_UPGRADED"; then
             printf '%s\n' "$_rr_pkg"
