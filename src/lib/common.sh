@@ -118,6 +118,7 @@ config_defaults() {
     REBOOT="notify"
     REBOOT_DELAY_MIN=2
     CONFIRM_SERVICES=""
+    TRIAL_BOOT="auto"
     RESTART_SERVICES="yes"
     RESTART_DENY=""
     RESTART_ALLOW=""
@@ -201,6 +202,7 @@ config_validate() {
     config_check_enum DISKLESS_KERNEL "$DISKLESS_KERNEL" yes no
     config_check_enum DISKLESS_STAGING "$DISKLESS_STAGING" ram media
     config_check_enum REBOOT "$REBOOT" auto notify never
+    config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot
 }

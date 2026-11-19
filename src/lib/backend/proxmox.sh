@@ -135,6 +135,20 @@ proxmox_protected_default() {
     echo "proxmox-ve pve-manager pve-cluster qemu-server openssh-server systemd apt dpkg"
 }
 
+# proxmox_trial_boot_arm KVER - keep the running kernel as the default and
+# boot KVER once; a reset before the post-boot confirmation (panic, hang
+# plus a reset from the console) comes back on the running kernel
+proxmox_trial_boot_arm() {
+    have proxmox-boot-tool || return 1
+    proxmox-boot-tool kernel pin "$(kernel_running)" >>"$AU_LOG_FILE" 2>&1 &&
+        proxmox-boot-tool kernel pin "$1" --next-boot >>"$AU_LOG_FILE" 2>&1
+}
+
+# After BOOT OK: drop the pin, the newest kernel is the default again
+proxmox_trial_boot_confirm() {
+    proxmox-boot-tool kernel unpin >>"$AU_LOG_FILE" 2>&1
+}
+
 # True if this package is part of the boot loader chain
 proxmox_is_bootloader_pkg() {
     case "$1" in

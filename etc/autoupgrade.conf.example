@@ -30,6 +30,11 @@ REBOOT="notify"
 REBOOT_WINDOW="03:00-05:00"
 # Minutes between the notification and the reboot
 REBOOT_DELAY_MIN=2
+# Trial boot (auto: where the platform supports it, currently Proxmox VE
+# with proxmox-boot-tool): the new kernel boots once and the running one
+# stays the default until --post-boot confirms BOOT OK. A panic, or a
+# reset from the console after a hang, comes back on the old kernel.
+TRIAL_BOOT="auto"
 # Services that must be running after the reboot for BOOT OK
 CONFIRM_SERVICES=""
 

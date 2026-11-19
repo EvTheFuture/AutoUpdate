@@ -629,6 +629,22 @@ assert_contains "syslinux xen previous" "$(cat "$work/syslinux.cfg")" "  KERNEL 
   APPEND /boot/backup/xen.gz --- /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts --- /boot/backup/initramfs-lts"
 assert_eq "syslinux default unchanged" "DEFAULT xen" "$(head -n 1 "$work/syslinux.cfg")"
 
+# ---- trial boot (Proxmox) ----
+rm -f "$work/cmd.log"
+tout=$(
+    PATH="$AU_FIXTURES/bin/proxmox:$PATH"
+    AU_CMD_LOG="$work/cmd.log"
+    export AU_CMD_LOG
+    AU_BACKEND_PREFIXES="proxmox debian"
+    AU_TEST_UNAME_R=6.8.12-9-pve
+    AU_LOG_FILE="$work/trial.log"
+    proxmox_trial_boot_arm 6.8.12-43-pve && echo armed
+    proxmox_trial_boot_confirm && echo confirmed
+)
+assert_eq "trial boot armed and confirmed" "armed confirmed" "$(printf '%s\n' "$tout" | words_line)"
+assert_eq "trial boot commands" "proxmox-boot-tool kernel pin 6.8.12-9-pve|proxmox-boot-tool kernel pin 6.8.12-43-pve --next-boot|proxmox-boot-tool kernel unpin" \
+    "$(paste -s -d '|' "$work/cmd.log")"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"

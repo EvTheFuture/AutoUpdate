@@ -136,6 +136,20 @@ reboot_phase() {
     state_set reboot_tried "${AU_KERNEL_TARGET:-$(kernel_running)}"
     state_set reboot_run_id "$AU_RUN_ID"
     state_set reboot_zpools "$(reboot_zpools)"
+    state_clear reboot_trial
+
+    # Trial boot: the new kernel boots once, the running one stays default
+    if [ "$TRIAL_BOOT" = auto ] && [ -n "$AU_KERNEL_TARGET" ] &&
+        [ "$AU_KERNEL_TARGET" != "$(kernel_running)" ] && be_has trial_boot_arm; then
+
+        if be trial_boot_arm "$AU_KERNEL_TARGET"; then
+            state_set reboot_trial 1
+            check_item ok "trial boot: $AU_KERNEL_TARGET boots once, $(kernel_running) stays the default until confirmed"
+        else
+            check_item warn "trial boot could not be set up, rebooting with $AU_KERNEL_TARGET as default"
+        fi
+    fi
+
     check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
     run_finish REBOOTING "$_rb_summary" "$AU_EXIT_REBOOT"
     _rb_rc=$?
@@ -219,6 +233,10 @@ postboot_main() {
         esac
     done
 
+    if [ "$(state_get reboot_trial 2>/dev/null)" = 1 ] && [ "$_pb_fell_back" = 1 ]; then
+        check_item info "trial boot: $_pb_running stays the default boot entry"
+    fi
+
     hooks_run post-boot
     state_clear reboot_expected
     state_clear reboot_zpools
@@ -236,8 +254,18 @@ postboot_main() {
         _pb_status="BOOT OK"
         _pb_summary="$_pb_running"
         state_clear reboot_tried
+
+        if [ "$(state_get reboot_trial 2>/dev/null)" = 1 ] && be_has trial_boot_confirm; then
+
+            if be trial_boot_confirm; then
+                check_item ok "trial boot confirmed, $_pb_running is the default now"
+            else
+                check_item warn "could not make $_pb_running the default boot entry"
+            fi
+        fi
     fi
 
+    state_clear reboot_trial
     report_line ""
     report_line "Result: $_pb_status - $_pb_summary. Log: $AU_LOG_FILE"
     notify "$_pb_status" "$_pb_summary" "$AU_REPORT"
