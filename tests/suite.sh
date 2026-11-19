@@ -124,6 +124,14 @@ assert_eq "proxmox enterprise enabled in list" "/etc/apt/sources.list.d/pve-ente
     AU_ROOT="$AU_FIXTURES/roots/proxmox-enterprise"
     proxmox_enterprise_sources
 )"
+assert_eq "proxmox no-subscription repo in deb822" "/etc/apt/sources.list.d/proxmox.sources" "$(
+    AU_ROOT="$AU_FIXTURES/roots/proxmox"
+    proxmox_pve_sources
+)"
+assert_eq "proxmox no pve repo" "" "$(
+    AU_ROOT="$AU_FIXTURES/roots/proxmox8-norepo"
+    proxmox_pve_sources
+)"
 assert_eq "proxmox running VMs" 2 "$(proxmox_count_running "$AU_FIXTURES/bin/proxmox/qm" list)"
 assert_eq "proxmox running containers" 1 "$(proxmox_count_running "$AU_FIXTURES/bin/proxmox/pct" list)"
 
@@ -290,6 +298,19 @@ assert_contains "check proxmox platform" "$out" "proxmox - Proxmox VE 9.0.10 on 
 assert_contains "check proxmox boot tool" "$out" "[ok]   proxmox-boot-tool manages 2 ESP(s)"
 assert_contains "check proxmox guests" "$out" "running guests: 2 VM(s), 1 container(s)"
 assert_contains "check proxmox kernel" "$out" "proxmox-kernel-6.14.11-4-pve-signed proxmox-kernel-6.14 zfsutils-linux"
+
+assert_contains "check proxmox repo present" "$out" "[ok]   proxmox-boot-tool"
+case "$out" in
+*"no Proxmox VE repository"* | *"end of life"*) assert_eq "check proxmox 9 no repo/eol warning" "none" "warned" ;;
+*) assert_eq "check proxmox 9 no repo/eol warning" "none" "none" ;;
+esac
+
+e2e_proxmox proxmox8-norepo --check
+assert_rc "check proxmox 8 exit" 0
+assert_contains "check proxmox 8 platform" "$out" "Proxmox VE 8.4.0 on Debian 12.15 (bookworm)"
+assert_contains "check proxmox 8 no repo" "$out" "[warn] no Proxmox VE repository enabled"
+assert_contains "check proxmox 8 eol" "$out" "[warn] Proxmox VE 8 reached end of life on 2026-08-31, upgrade by hand (pve8to9)"
+assert_contains "check proxmox 8 nothing pending" "$out" "nothing to upgrade"
 
 e2e_proxmox proxmox-enterprise --check
 assert_rc "check proxmox enterprise exit" 30

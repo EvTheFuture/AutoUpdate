@@ -11,30 +11,56 @@ proxmox_release() {
     printf 'Proxmox VE %s on %s\n' "${_xr_pve:-unknown}" "$(debian_release)"
 }
 
-# Print the apt source files that enable an enterprise repository.
-# One-line .list entries count when not commented out; deb822 .sources
-# files count unless they carry "Enabled: no".
+# proxmox_sources_matching ERE - print the apt source files that enable a
+# repository whose line or URI matches ERE. One-line .list entries count
+# when not commented out; deb822 .sources files count unless they carry
+# "Enabled: no".
+proxmox_sources_matching() {
+    for _xs_file in "$AU_ROOT"/etc/apt/sources.list "$AU_ROOT"/etc/apt/sources.list.d/*.list; do
+
+        if [ -f "$_xs_file" ] &&
+            grep -Eq "^[[:space:]]*deb[[:space:]].*$1" "$_xs_file"; then
+            printf '%s\n' "${_xs_file#"$AU_ROOT"}"
+        fi
+    done
+
+    for _xs_file in "$AU_ROOT"/etc/apt/sources.list.d/*.sources; do
+
+        if [ ! -f "$_xs_file" ] || ! grep -Eq "^[[:space:]]*URIs:.*$1" "$_xs_file"; then
+            continue
+        fi
+
+        if grep -Eiq '^[[:space:]]*Enabled:[[:space:]]*(no|false)' "$_xs_file"; then
+            continue
+        fi
+
+        printf '%s\n' "${_xs_file#"$AU_ROOT"}"
+    done
+}
+
+# Source files enabling any enterprise repository (PVE or Ceph)
 proxmox_enterprise_sources() {
-    for _xe_file in "$AU_ROOT"/etc/apt/sources.list "$AU_ROOT"/etc/apt/sources.list.d/*.list; do
+    proxmox_sources_matching 'enterprise\.proxmox\.com'
+}
 
-        if [ -f "$_xe_file" ] &&
-            grep -Eq '^[[:space:]]*deb[[:space:]].*enterprise\.proxmox\.com' "$_xe_file"; then
-            printf '%s\n' "${_xe_file#"$AU_ROOT"}"
-        fi
-    done
+# Source files enabling a Proxmox VE repository of any kind
+proxmox_pve_sources() {
+    proxmox_sources_matching '(download|enterprise)\.proxmox\.com/debian/pve'
+}
 
-    for _xe_file in "$AU_ROOT"/etc/apt/sources.list.d/*.sources; do
+# Major Proxmox VE version, empty if unknown
+proxmox_major() {
+    pveversion 2>/dev/null | sed -n 's|^pve-manager/\([0-9][0-9]*\)\..*|\1|p'
+}
 
-        if [ ! -f "$_xe_file" ] || ! grep -q 'enterprise\.proxmox\.com' "$_xe_file"; then
-            continue
-        fi
-
-        if grep -Eiq '^[[:space:]]*Enabled:[[:space:]]*(no|false)' "$_xe_file"; then
-            continue
-        fi
-
-        printf '%s\n' "${_xe_file#"$AU_ROOT"}"
-    done
+# End of life date (YYYYMMDD) of a Proxmox VE major version, empty when not
+# announced. Source: Proxmox VE FAQ support table; extend it when Proxmox
+# announces the end of life of the next major version.
+proxmox_eol_date() {
+    case "$1" in
+    7) echo 20240731 ;;
+    8) echo 20260831 ;;
+    esac
 }
 
 # Subscription status as reported by pvesubscription (active, notfound, ...)
@@ -85,6 +111,18 @@ proxmox_check_extra() {
         fi
     else
         check_item info "boot not managed by proxmox-boot-tool (plain GRUB)"
+    fi
+
+    if [ -z "$(proxmox_pve_sources)" ]; then
+        check_item warn "no Proxmox VE repository enabled: kernel, pve-manager and QEMU get no updates"
+    fi
+
+    _xc_major=$(proxmox_major)
+    _xc_eol=$(proxmox_eol_date "$_xc_major")
+
+    if [ -n "$_xc_eol" ] && [ "$(date +%Y%m%d)" -gt "$_xc_eol" ]; then
+        _xc_eol_txt=$(printf '%s' "$_xc_eol" | sed 's/\(....\)\(..\)\(..\)/\1-\2-\3/')
+        check_item warn "Proxmox VE $_xc_major reached end of life on $_xc_eol_txt, upgrade by hand (pve${_xc_major}to$((_xc_major + 1)))"
     fi
 
     _xc_vms=$(proxmox_count_running qm list)

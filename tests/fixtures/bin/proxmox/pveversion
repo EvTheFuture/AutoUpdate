@@ -1,3 +1,8 @@
 #!/bin/sh
-# Test stub for pveversion
-echo "pve-manager/9.0.10/deadbeef (running kernel: 6.14.8-2-pve)"
+# Test stub for pveversion, a fixture root can provide its own version
+
+if [ -f "$AU_ROOT/.fixture/pveversion" ]; then
+    cat "$AU_ROOT/.fixture/pveversion"
+else
+    echo "pve-manager/9.0.10/deadbeef (running kernel: 6.14.8-2-pve)"
+fi
