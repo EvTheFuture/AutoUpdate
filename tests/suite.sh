@@ -379,6 +379,36 @@ WEBHOOK_URL=""
 WEBHOOK_HEADERS=""
 MAIL_TO=""
 
+# ---- disk space ----
+assert_eq "size kB" 1024 "$(size_to_kb 1,024 kB)"
+assert_eq "size MiB" 2560 "$(size_to_kb 2.5 MiB)"
+assert_eq "apt sizes used" "112000 412000" "$(debian_parse_sizes <"$AU_FIXTURES/output/apt-assume-no.txt")"
+assert_eq "apt sizes freed" "1024 -2048" "$(debian_parse_sizes <"$AU_FIXTURES/output/apt-assume-no-freed.txt")"
+assert_eq "pacman download size" 2048 "$(pikvm_parse_sizes "Download Size" <"$AU_FIXTURES/output/pacman-si.txt")"
+assert_eq "pacman installed size" 16384 "$(pikvm_parse_sizes "Installed Size" <"$AU_FIXTURES/output/pacman-si.txt")"
+
+# APKINDEX built at test time: new musl 1 MiB / 2 MiB installed, old 1.5 MiB
+aroot="$work/aroot"
+mkdir -p "$aroot/var/cache/apk" "$aroot/lib/apk/db" "$work/apkidx"
+printf 'P:musl\nV:1.2.5-r10\nS:1048576\nI:2097152\n\nP:libfoo\nV:2.1.0-r0\nS:102400\nI:204800\n\n' >"$work/apkidx/APKINDEX"
+(cd "$work/apkidx" && tar -czf "$aroot/var/cache/apk/APKINDEX.12345678.tar.gz" APKINDEX)
+printf 'P:musl\nV:1.2.5-r9\nI:1572864\n\nP:oldlib\nV:0.9-r3\nI:102400\n\n' >"$aroot/lib/apk/db/installed"
+printf 'upgrade\tmusl\t1.2.5-r9\t1.2.5-r10\ninstall\tlibfoo\t-\t2.1.0-r0\nremove\toldlib\t0.9-r3\t-\n' >"$work/aplan"
+assert_eq "apk index estimate" "1124 612" "$(AU_ROOT="$aroot" alpine_space_estimate "$work/aplan")"
+printf 'upgrade\tbusybox\t1\t2\n' >"$work/aplan-missing"
+assert_eq "apk index missing package" "fail" \
+    "$(AU_ROOT="$aroot" alpine_space_estimate "$work/aplan-missing" >/dev/null && echo ok || echo fail)"
+
+# Requirements on one filesystem are summed
+space_need_reset
+space_need / 100 "a"
+space_need / 200 "b"
+sum_out=$(space_evaluate)
+assert_contains "space summed per filesystem" "$sum_out" "needs 1 MB (a, b)"
+space_need_reset
+space_need / 999999999999 "huge"
+assert_eq "space shortage fails" 1 "$(space_evaluate >/dev/null; echo $?)"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"
@@ -478,6 +508,7 @@ e2e debian debian --check
 assert_rc "check debian exit" 0
 assert_contains "check debian platform" "$out" "debian - Debian 13.2 (trixie)"
 assert_contains "check debian esp" "$out" "[ok]   /boot/efi mounted (vfat)"
+assert_contains "check debian space plan" "$out" "MB (downloads"
 assert_contains "check notifications" "$out" "[info] email: disabled (MAIL_TO is empty)"
 assert_contains "check debian esp space" "$out" "[ok]   /boot/efi:"
 assert_contains "check debian kernel" "$out" "linux-image-6.12.57+deb13-amd64 linux-image-amd64"

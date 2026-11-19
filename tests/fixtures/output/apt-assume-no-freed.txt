@@ -1,0 +1,2 @@
+Need to get 1,024 kB of archives.
+After this operation, 2,048 kB disk space will be freed.

@@ -83,6 +83,50 @@ debian_is_bootloader_pkg() {
     return 1
 }
 
+# Parse "apt-get --assume-no full-upgrade" output (stdin) into
+# "download_kb delta_kb"
+debian_parse_sizes() {
+    awk '
+        function kb(n, u) {
+            gsub(/,/, "", n)
+            sub(/\/.*/, "", u)
+            if (u == "B") return n / 1000
+            if (u == "MB") return n * 1000
+            if (u == "GB") return n * 1000000
+            return n
+        }
+
+        /^Need to get / { dl = kb($4, $5) }
+
+        /^After this operation, / {
+            delta = kb($4, $5)
+            if ($0 ~ / freed/)
+                delta = -delta
+        }
+
+        END { printf "%d %d\n", dl, delta }
+    '
+}
+
+# debian_space_estimate PLANFILE - "download_kb delta_kb"
+debian_space_estimate() {
+    LC_ALL=C apt-get --assume-no -o Debug::NoLocking=1 full-upgrade 2>/dev/null | debian_parse_sizes
+}
+
+# Size of the largest installed kernel with its initrd in KiB
+debian_kernel_set_kb() {
+    for _dk_image in "$AU_ROOT"/boot/vmlinuz-*; do
+
+        if [ ! -f "$_dk_image" ]; then
+            continue
+        fi
+
+        _dk_ver=${_dk_image##*/vmlinuz-}
+        du -ck "$_dk_image" "$AU_ROOT/boot/initrd.img-$_dk_ver" "$AU_ROOT/boot/System.map-$_dk_ver" \
+            "$AU_ROOT/boot/config-$_dk_ver" 2>/dev/null | awk '$2 == "total" { print $1 }'
+    done | sort -n | tail -n 1
+}
+
 # True if a change of this package changes the kernel set
 debian_is_kernel_pkg() {
     case "$1" in

@@ -101,6 +101,8 @@ config_defaults() {
     ROOT_MIN_MB=1024
     BOOT_MIN_MB=100
     LOG_MIN_MB=50
+    SPACE_MARGIN_MB=200
+    MIN_FREE_INODES=2000
     REBOOT_WINDOW="03:00-05:00"
     DISRUPTIVE_PKGS="auto"
 
@@ -139,9 +141,13 @@ config_check_enum() {
 
 # Validate the values that the rest of the code relies on
 config_validate() {
-    case "$LOG_KEEP$ROOT_MIN_MB$BOOT_MIN_MB$LOG_MIN_MB$SPOOL_MAX_DAYS" in
-    *[!0-9]* | '') die "LOG_KEEP, ROOT_MIN_MB, BOOT_MIN_MB, LOG_MIN_MB and SPOOL_MAX_DAYS must be whole numbers" ;;
-    esac
+    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES; do
+        eval "_cv_val=\${$_cv_key}"
+
+        case "$_cv_val" in
+        *[!0-9]* | '') die "$_cv_key must be a whole number, got '$_cv_val'" ;;
+        esac
+    done
 
     if [ -n "$REBOOT_WINDOW" ]; then
         time_in_window "$REBOOT_WINDOW" 0000

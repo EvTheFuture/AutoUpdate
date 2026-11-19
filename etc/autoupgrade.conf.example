@@ -11,6 +11,11 @@ ROOT_MIN_MB=1024
 BOOT_MIN_MB=100
 LOG_MIN_MB=50
 
+# Extra free space required on top of the estimated installed size, and the
+# minimum number of free inodes on every filesystem an upgrade writes to
+SPACE_MARGIN_MB=200
+MIN_FREE_INODES=2000
+
 # Reboots are only done inside this window, empty means any time.
 # The window may wrap around midnight, e.g. "22:00-02:00".
 REBOOT_WINDOW="03:00-05:00"

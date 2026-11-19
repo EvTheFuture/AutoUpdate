@@ -1,0 +1,12 @@
+Repository      : pikvm
+Name            : kvmd
+Version         : 4.238-1
+Download Size   : 1.50 MiB
+Installed Size  : 6.00 MiB
+
+Repository      : core
+Name            : openssl
+Version         : 3.5.0-1
+Download Size   : 512.00 KiB
+Installed Size  : 10.00 MiB
+

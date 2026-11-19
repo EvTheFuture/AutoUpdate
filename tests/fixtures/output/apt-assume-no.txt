@@ -1,0 +1,9 @@
+Reading package lists...
+Building dependency tree...
+Calculating upgrade...
+The following packages will be upgraded:
+  libc6 linux-image-amd64 openssl
+3 upgraded, 1 newly installed, 1 to remove and 0 not upgraded.
+Need to get 112 MB/115 MB of archives.
+After this operation, 412 MB of additional disk space will be used.
+Do you want to continue? [Y/n] Abort.

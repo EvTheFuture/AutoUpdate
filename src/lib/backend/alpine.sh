@@ -115,6 +115,94 @@ alpine_disruptive_default() {
     echo "docker docker-engine containerd"
 }
 
+# Kernel flavor of the running kernel (lts, virt, rpi, stable)
+alpine_flavor() {
+    uname -r | sed 's/.*-//'
+}
+
+# Directory holding the kernel set: /boot, or boot/ on the diskless media
+alpine_boot_dir() {
+    if [ "$AU_BACKEND" = alpine-diskless ]; then
+        printf '%s\n' "$AU_ROOT/media/$AU_ALPINE_MEDIA/boot"
+    else
+        printf '%s\n' "$AU_ROOT/boot"
+    fi
+}
+
+# Size of the current kernel set in KiB
+alpine_kernel_set_kb() {
+    _ak_flavor=$(alpine_flavor)
+    _ak_dir=$(alpine_boot_dir)
+    du -ck "$_ak_dir/vmlinuz-$_ak_flavor" "$_ak_dir/initramfs-$_ak_flavor" "$_ak_dir/modloop-$_ak_flavor" \
+        "$_ak_dir/System.map-$_ak_flavor" "$_ak_dir/config-$_ak_flavor" "$_ak_dir"/xen*.gz \
+        "$_ak_dir/dtbs-$_ak_flavor" 2>/dev/null | awk '$2 == "total" { print $1 }'
+}
+
+# APKINDEX files of the configured repositories (apk v2 index format)
+alpine_index_files() {
+    for _ai_dir in "$AU_ROOT/var/cache/apk" "$AU_ROOT/etc/apk/cache"; do
+
+        for _ai_file in "$_ai_dir"/APKINDEX.*.tar.gz; do
+
+            if [ -f "$_ai_file" ]; then
+                printf '%s\n' "$_ai_file"
+            fi
+        done
+    done | sort -u
+}
+
+# alpine_space_estimate PLANFILE - "download_kb delta_kb" from the S: and
+# I: fields of the new versions in APKINDEX and of the installed versions
+# in the apk database. Fails when a planned package is not in the index.
+alpine_space_estimate() {
+    _ae_files=$(alpine_index_files)
+
+    if [ -z "$_ae_files" ]; then
+        return 1
+    fi
+
+    for _ae_file in $_ae_files; do
+        tar -xzOf "$_ae_file" APKINDEX 2>/dev/null
+        echo
+    done >"$AU_TMP/apkindex"
+
+    awk -F '\t' -v plan="$1" -v index_file="$AU_TMP/apkindex" '
+        FILENAME == plan {
+            if ($1 != "remove") {
+                want[$2] = $4
+                nwant++
+            }
+            if ($1 != "install")
+                old[$2] = 1
+            next
+        }
+
+        # Index and installed database: "X:value" records, blank line ends one
+        /^P:/ { p = substr($0, 3) }
+        /^V:/ { v = substr($0, 3) }
+        /^S:/ { s = substr($0, 3) }
+        /^I:/ { i = substr($0, 3) }
+
+        /^$/ {
+            if (FILENAME == index_file && (p in want) && want[p] == v && !(p in found)) {
+                found[p] = 1
+                nfound++
+                dl += s
+                inst += i
+            } else if (FILENAME != index_file && (p in old)) {
+                oldinst += i
+            }
+            p = v = s = i = ""
+        }
+
+        END {
+            if (nfound < nwant)
+                exit 1
+            printf "%d %d\n", dl / 1024, (inst - oldinst) / 1024
+        }
+    ' "$1" "$AU_TMP/apkindex" "$AU_ROOT/lib/apk/db/installed"
+}
+
 # True if this package is part of the boot loader chain
 alpine_is_bootloader_pkg() {
     case "$1" in

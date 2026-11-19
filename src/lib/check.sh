@@ -153,6 +153,7 @@ check_pending() {
         return 0
     fi
 
+    AU_PLAN_COUNT=$_ck_count
     check_item info "$_ck_count package change(s) pending"
     _ck_kernel=""
     _ck_boot=""
@@ -186,8 +187,10 @@ check_pending() {
 
     if [ -n "$_ck_kernel" ]; then
         check_item info "kernel set would change (reboot needed):$_ck_kernel"
+        AU_PLAN_KERNEL=1
     else
         check_item info "kernel set unchanged"
+        AU_PLAN_KERNEL=0
     fi
 
     if [ -n "$_ck_boot" ]; then
@@ -264,14 +267,24 @@ check_run() {
     check_space
     report_line ""
     report_line "Packages"
+    AU_PLAN_COUNT=0
     check_pending
     report_line ""
+
+    if [ "$AU_PLAN_COUNT" -gt 0 ]; then
+        report_line "Disk space for this upgrade"
+        space_need_reset
+        space_plan "$AU_TMP/plan" "$AU_PLAN_KERNEL"
+        space_evaluate
+        report_line ""
+    fi
+
     report_line "Notifications"
     check_notify
     report_line ""
-    report_line "Not checked by this build yet: plan based space estimate, boot target"
-    report_line "kernel and initramfs/modloop verification, fallback kernel, stale"
-    report_line "services, newer release."
+    report_line "Not checked by this build yet: boot target kernel and"
+    report_line "initramfs/modloop verification, fallback kernel, stale services,"
+    report_line "newer release."
     report_line ""
     report_line "Result: $AU_CHECK_FAILS failure(s), $AU_CHECK_WARNS warning(s). Log: $AU_LOG_FILE"
 

@@ -48,6 +48,47 @@ pikvm_disruptive_default() {
     echo "kvmd kvmd-platform-*"
 }
 
+# pikvm_parse_sizes FIELD - sum a "Download Size" or "Installed Size"
+# field of pacman -Si/-Qi output (stdin) in KiB
+pikvm_parse_sizes() {
+    awk -v field="$1" '
+        index($0, field) == 1 {
+            n = $(NF - 1)
+            u = $NF
+            if (u == "B") n = n / 1024
+            else if (u == "MiB") n = n * 1024
+            else if (u == "GiB") n = n * 1048576
+            sum += n
+        }
+        END { printf "%d\n", sum }
+    '
+}
+
+# pikvm_space_estimate PLANFILE - "download_kb delta_kb"
+pikvm_space_estimate() {
+    _pe_names=$(awk -F '\t' '$1 != "remove" { print $2 }' "$1")
+
+    if [ -z "$_pe_names" ]; then
+        echo "0 0"
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    LC_ALL=C pacman -Si --dbpath "$(pikvm_dbpath)" $_pe_names 2>/dev/null >"$AU_TMP/pacman-si"
+    # shellcheck disable=SC2086
+    LC_ALL=C pacman -Qi $_pe_names 2>/dev/null >"$AU_TMP/pacman-qi"
+    _pe_dl=$(pikvm_parse_sizes "Download Size" <"$AU_TMP/pacman-si")
+    _pe_new=$(pikvm_parse_sizes "Installed Size" <"$AU_TMP/pacman-si")
+    _pe_old=$(pikvm_parse_sizes "Installed Size" <"$AU_TMP/pacman-qi")
+    printf '%s %s\n' "$_pe_dl" "$((_pe_new - _pe_old))"
+}
+
+# Size of the kernel set (kernel images, device trees, overlays) in KiB
+pikvm_kernel_set_kb() {
+    du -ck "$AU_ROOT"/boot/kernel*.img "$AU_ROOT"/boot/initramfs* "$AU_ROOT"/boot/*.dtb \
+        "$AU_ROOT/boot/overlays" 2>/dev/null | awk '$2 == "total" { print $1 }'
+}
+
 # True if a change of this package changes the kernel set
 pikvm_is_kernel_pkg() {
     case "$1" in

@@ -4,6 +4,9 @@
 case " $* " in
 *" update "*) echo "Reading package lists..." ;;
 *" check "*) echo "Reading package lists..." ;;
+*" --assume-no "*" full-upgrade "*)
+    cat "$AU_FIXTURES/output/apt-assume-no.txt"
+    ;;
 *" full-upgrade "*)
 
     if [ -f "$AU_ROOT/.fixture/apt-simulate.txt" ]; then
