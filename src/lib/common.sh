@@ -102,6 +102,7 @@ config_defaults() {
     BOOT_MIN_MB=100
     LOG_MIN_MB=50
     REBOOT_WINDOW="03:00-05:00"
+    DISRUPTIVE_PKGS="auto"
 }
 
 # Load the config file on top of the defaults
@@ -258,6 +259,21 @@ state_clear() {
     rm -f -- "$AU_STATE_DIR/state/$1"
 }
 
+# pkg_in_list NAME LIST - true if NAME matches one of the shell patterns in
+# the space separated LIST (docker-ce, linux-*, ...)
+pkg_in_list() {
+    for _pl_pat in $2; do
+
+        # The pattern is unquoted on purpose so that globs match
+        # shellcheck disable=SC2254
+        case "$1" in
+        $_pl_pat) return 0 ;;
+        esac
+    done
+
+    return 1
+}
+
 # time_in_window "HH:MM-HH:MM" [HHMM]
 # Returns 0 if the given (default: current) time is inside the window,
 # 1 if outside, 2 if the window is malformed. An empty window always
@@ -272,7 +288,8 @@ time_in_window() {
     *) return 2 ;;
     esac
 
-    _tw_now=${2:-$(date +%H%M)}
+    # AU_NOW_HHMM fixes the clock for the test suite
+    _tw_now=${2:-${AU_NOW_HHMM:-$(date +%H%M)}}
     _tw_start=$(printf '%s' "${1%-*}" | tr -d ':')
     _tw_end=$(printf '%s' "${1#*-}" | tr -d ':')
 

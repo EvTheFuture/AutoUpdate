@@ -144,7 +144,7 @@ assert_contains "apk install" "$apk_plan" "install${tab}libfoo${tab}-${tab}2.1.0
 assert_contains "apk remove" "$apk_plan" "remove${tab}oldlib${tab}0.9-r3${tab}-"
 
 apt_plan=$(debian_parse_simulate <"$AU_FIXTURES/output/apt-simulate.txt")
-assert_eq "apt plan lines" "5" "$(printf '%s\n' "$apt_plan" | wc -l | tr -d ' ')"
+assert_eq "apt plan lines" "6" "$(printf '%s\n' "$apt_plan" | wc -l | tr -d ' ')"
 assert_contains "apt upgrade" "$apt_plan" "upgrade${tab}libc6${tab}2.41-12${tab}2.41-12+deb13u1"
 assert_contains "apt install" "$apt_plan" "install${tab}linux-image-6.12.57+deb13-amd64${tab}-${tab}6.12.57-1"
 assert_contains "apt remove" "$apt_plan" "remove${tab}oldthing${tab}1.0-2${tab}-"
@@ -178,6 +178,20 @@ assert_eq "proxmox kernel" yes "$(kernel_pkg proxmox_is_kernel_pkg proxmox-kerne
 assert_eq "proxmox zfsutils" yes "$(kernel_pkg proxmox_is_kernel_pkg zfsutils-linux)"
 assert_eq "proxmox falls back to debian list" yes "$(kernel_pkg proxmox_is_kernel_pkg linux-image-amd64)"
 assert_eq "proxmox pve-manager" no "$(kernel_pkg proxmox_is_kernel_pkg pve-manager)"
+
+# ---- package lists ----
+in_list() {
+    if pkg_in_list "$1" "$2"; then
+        echo yes
+    else
+        echo no
+    fi
+}
+
+assert_eq "list exact match" yes "$(in_list docker-ce "docker-ce containerd.io")"
+assert_eq "list no partial match" no "$(in_list docker-ce-cli "docker-ce containerd.io")"
+assert_eq "list glob match" yes "$(in_list kvmd-platform-v3-hdmi-rpi4 "kvmd kvmd-platform-*")"
+assert_eq "list empty" no "$(in_list docker-ce "")"
 
 # ---- time window ----
 window() {
@@ -235,7 +249,7 @@ e2e() {
     e2e_stubs=$2
     shift 2
     out=$(
-        AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$e2e_root" \
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$e2e_root" \
             PATH="$AU_FIXTURES/bin/$e2e_stubs:$PATH" \
             AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
             AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
@@ -280,6 +294,14 @@ assert_contains "check debian platform" "$out" "debian - Debian 13.2 (trixie)"
 assert_contains "check debian esp" "$out" "[ok]   /boot/efi mounted (vfat)"
 assert_contains "check debian esp space" "$out" "[ok]   /boot/efi:"
 assert_contains "check debian kernel" "$out" "linux-image-6.12.57+deb13-amd64 linux-image-amd64"
+assert_contains "check debian disruptive" "$out" "disruptive (restart services), held until the 03:00-05:00 window: docker-ce"
+out=$(
+    AU_NOW_HHMM=0330 AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --check 2>&1
+)
+assert_contains "check debian disruptive in window" "$out" "upgraded now as the window is open: docker-ce"
 
 e2e pikvm pikvm --check
 assert_rc "check pikvm exit" 0
@@ -292,7 +314,7 @@ e2e_proxmox() {
     e2e_px_root=$1
     shift
     out=$(
-        AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$e2e_px_root" \
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$e2e_px_root" \
             PATH="$AU_FIXTURES/bin/proxmox:$AU_FIXTURES/bin/debian:$PATH" \
             AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
             AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
@@ -344,7 +366,7 @@ assert_contains "status log" "$out" "Last run log:  $AU_LOG_DIR/"
 mkdir -p "$work/run/log" "$work/run/state" "$work/no-log"
 : >"$work/run/log/20261119-180324-1.log"
 out=$(
-    AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/pikvm" PATH="$AU_FIXTURES/bin/pikvm:$PATH" \
+    AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/pikvm" PATH="$AU_FIXTURES/bin/pikvm:$PATH" \
         AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/no-state" AU_LOG_DIR="$work/no-log" \
         AU_RUN_DIR="$work/run" AU_LOCK_FILE="$AU_LOCK_FILE" \
         $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --status 2>&1

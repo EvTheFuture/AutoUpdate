@@ -43,6 +43,11 @@ pikvm_plan() {
     pacman -Qu --dbpath "$(pikvm_dbpath)" 2>>"$AU_LOG_FILE" | pikvm_parse_qu
 }
 
+# A kvmd upgrade restarts kvmd and drops open remote console sessions
+pikvm_disruptive_default() {
+    echo "kvmd kvmd-platform-*"
+}
+
 # True if a change of this package changes the kernel set
 pikvm_is_kernel_pkg() {
     case "$1" in

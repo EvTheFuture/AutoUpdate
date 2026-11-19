@@ -14,3 +14,11 @@ LOG_MIN_MB=50
 # Reboots are only done inside this window, empty means any time.
 # The window may wrap around midnight, e.g. "22:00-02:00".
 REBOOT_WINDOW="03:00-05:00"
+
+# Packages whose upgrade restarts something users notice (Docker restarts
+# all containers, kvmd drops remote console sessions). Outside the reboot
+# window they are held back and upgraded by the next run inside it.
+# "auto" uses the platform default: Debian/Proxmox "docker-ce containerd.io",
+# Alpine "docker docker-engine containerd", PiKVM "kvmd kvmd-platform-*".
+# Shell patterns are allowed, empty disables holding back.
+DISRUPTIVE_PKGS="auto"

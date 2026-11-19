@@ -69,6 +69,11 @@ debian_plan() {
     printf '%s\n' "$_dp_out" | debian_parse_simulate
 }
 
+# Upgrading these restarts the Docker daemon and with it every container
+debian_disruptive_default() {
+    echo "docker-ce containerd.io"
+}
+
 # True if this package is part of the boot loader chain
 debian_is_bootloader_pkg() {
     case "$1" in

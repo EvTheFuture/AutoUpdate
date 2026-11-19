@@ -73,6 +73,16 @@ backend_detect() {
     esac
 }
 
+# Packages whose upgrade itself restarts something users notice (all
+# containers, the remote console). Held back outside the reboot window.
+disruptive_list() {
+    if [ "$DISRUPTIVE_PKGS" != auto ]; then
+        printf '%s\n' "$DISRUPTIVE_PKGS"
+    elif be_has disruptive_default; then
+        be disruptive_default
+    fi
+}
+
 # be_fn NAME - print the function implementing NAME for this backend
 be_fn() {
     for _bf_prefix in $AU_BACKEND_PREFIXES; do

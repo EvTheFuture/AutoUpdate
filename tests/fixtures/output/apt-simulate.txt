@@ -14,3 +14,4 @@ Inst linux-image-6.12.57+deb13-amd64 (6.12.57-1 Debian-Security:13/stable-securi
 Inst linux-image-amd64 [6.12.48-1] (6.12.57-1 Debian-Security:13/stable-security [amd64])
 Inst openssl [3.5.1-1] (3.5.1-1+deb13u1 Debian:13.2/stable [amd64])
 Conf linux-image-6.12.57+deb13-amd64 (6.12.57-1 Debian-Security:13/stable-security [amd64])
+Inst docker-ce [5:29.9.3-1~debian.12~bookworm] (5:29.10.0-1~debian.12~bookworm Docker CE:bookworm [amd64])

@@ -156,6 +156,8 @@ check_pending() {
     check_item info "$_ck_count package change(s) pending"
     _ck_kernel=""
     _ck_boot=""
+    _ck_disruptive=""
+    _ck_disruptive_list=$(disruptive_list)
     _ck_removes=0
 
     while IFS="$AU_TAB" read -r _ck_action _ck_name _ck_old _ck_new; do
@@ -172,6 +174,10 @@ check_pending() {
         if be_has is_bootloader_pkg && be is_bootloader_pkg "$_ck_name"; then
             _ck_boot="$_ck_boot $_ck_name"
         fi
+
+        if pkg_in_list "$_ck_name" "$_ck_disruptive_list"; then
+            _ck_disruptive="$_ck_disruptive $_ck_name"
+        fi
     done <"$AU_TMP/plan"
 
     if [ "$_ck_removes" -gt 0 ]; then
@@ -186,6 +192,16 @@ check_pending() {
 
     if [ -n "$_ck_boot" ]; then
         check_item info "boot loader would change:$_ck_boot"
+    fi
+
+    if [ -z "$_ck_disruptive" ]; then
+        return 0
+    fi
+
+    if time_in_window "$REBOOT_WINDOW"; then
+        check_item info "disruptive (restart services), upgraded now as the window is open:$_ck_disruptive"
+    else
+        check_item info "disruptive (restart services), held until the $REBOOT_WINDOW window:$_ck_disruptive"
     fi
 }
 

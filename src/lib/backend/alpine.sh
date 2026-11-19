@@ -115,6 +115,11 @@ alpine_plan() {
     printf '%s\n' "$_ap_out" | alpine_parse_simulate
 }
 
+# Upgrading these restarts the Docker daemon and with it every container
+alpine_disruptive_default() {
+    echo "docker docker-engine containerd"
+}
+
 # True if this package is part of the boot loader chain
 alpine_is_bootloader_pkg() {
     case "$1" in
