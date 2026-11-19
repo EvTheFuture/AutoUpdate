@@ -81,6 +81,17 @@ RESTART_FAIL_ACTION="report"
 # Upgrading these needs a reboot instead of service restarts
 REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
 
+# Keep the running kernel bootable before a kernel upgrade ("last known
+# good"), taken only from the kernel running now:
+#   Alpine  copies *-<flavor> to *-<flavor>-lkg in /boot (update-extlinux
+#           and grub-mkconfig show them as their own entry) and puts the
+#           running kernel's modules back after apk removed them
+#   PiKVM   copies kernel, device trees, overlays, cmdline.txt and
+#           config.txt to FALLBACK_DIR (os_prefix layout) and the modules
+#   Debian  keeps the running kernel package from autoremove
+FALLBACK="yes"
+FALLBACK_DIR="/boot/backup"
+
 # Before a reboot into a new kernel its modules and initramfs are checked:
 # modules for the root filesystem (type, LVM/dm-crypt/md/ZFS, disk drivers)
 # must exist and be in the initramfs, and every module loaded now must

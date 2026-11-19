@@ -551,6 +551,66 @@ esac
 printf 'upgrade\tmusl\t1\t2\nupgrade\tcurl\t1\t2\n' >"$work/rplan"
 assert_eq "reboot packages" "musl" "$(restart_reboot_pkgs "$work/rplan")"
 
+# ---- fallback kernel ----
+lroot="$work/lroot"
+mkdir -p "$lroot/boot" "$lroot/usr/share/kernel/lts" "$lroot/lib/modules/6.12.48-0-lts/kernel" "$lroot/etc/apt/apt.conf.d"
+for f in vmlinuz initramfs config System.map; do
+    printf '%s old\n' "$f" >"$lroot/boot/$f-lts"
+done
+echo 6.12.48-0-lts >"$lroot/usr/share/kernel/lts/kernel.release"
+: >"$lroot/lib/modules/6.12.48-0-lts/modules.dep"
+echo ko >"$lroot/lib/modules/6.12.48-0-lts/kernel/ext4.ko"
+
+# lkg_env CMD... - run with the fixture root as an Alpine sys host
+lkg_env() {
+    (
+        AU_ROOT="$lroot"
+        AU_BACKEND=alpine-sys
+        AU_BACKEND_PREFIXES=alpine
+        AU_TEST_UNAME_R=6.12.48-0-lts
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_LOG_FILE="$work/lkg.log"
+        FALLBACK=yes
+        "$@"
+    )
+}
+
+assert_contains "lkg snapshot" "$(lkg_env lkg_snapshot)" "[ok]   fallback kernel: 6.12.48-0-lts saved"
+assert_eq "lkg files" "vmlinuz old" "$(cat "$lroot/boot/vmlinuz-lts-lkg")"
+assert_eq "lkg initramfs" yes "$([ -f "$lroot/boot/initramfs-lts-lkg" ] && echo yes || echo no)"
+assert_eq "lkg modules copy" ko "$(cat "$lroot/lib/modules/.autoupgrade/6.12.48-0-lts/kernel/ext4.ko")"
+assert_eq "lkg info release" "6.12.48-0-lts" "$(lkg_env lkg_release)"
+assert_contains "lkg check ok" "$(lkg_env lkg_check)" "[ok]   fallback kernel 6.12.48-0-lts"
+
+# The upgrade replaces the kernel and removes the running modules
+echo 6.12.52-0-lts >"$lroot/usr/share/kernel/lts/kernel.release"
+printf 'vmlinuz new\n' >"$lroot/boot/vmlinuz-lts"
+rm -rf "$lroot/lib/modules/6.12.48-0-lts"
+assert_contains "lkg restore modules" "$(lkg_env lkg_restore_modules)" "modules of the running kernel 6.12.48-0-lts restored"
+assert_eq "lkg restored marker" yes "$([ -f "$lroot/lib/modules/6.12.48-0-lts/.autoupgrade-restored" ] && echo yes || echo no)"
+assert_contains "lkg pending reboot keeps set" "$(lkg_env lkg_snapshot)" "a reboot is pending, the fallback kernel stays 6.12.48-0-lts"
+assert_eq "lkg not overwritten" "vmlinuz old" "$(cat "$lroot/boot/vmlinuz-lts-lkg")"
+
+echo changed >"$lroot/boot/initramfs-lts-lkg"
+assert_contains "lkg check detects change" "$(lkg_env lkg_check)" "fallback file /boot/initramfs-lts-lkg missing or changed"
+
+# Debian: the running kernel package is kept from autoremove
+cat >"$work/pbin/dpkg" <<'STUB'
+#!/bin/sh
+echo "linux-image-6.1.0-54-amd64: /boot/vmlinuz-6.1.0-54-amd64"
+STUB
+chmod 755 "$work/pbin/dpkg"
+(
+    AU_ROOT="$lroot"
+    AU_BACKEND=debian
+    AU_TEST_UNAME_R=6.1.0-54-amd64
+    PATH="$work/pbin:$PATH"
+    AU_CHECK_FAILS=0
+    lkg_pin_debian >/dev/null
+)
+assert_contains "debian lkg pin" "$(cat "$lroot/etc/apt/apt.conf.d/50autoupgrade-lkg")" 'APT::NeverAutoRemove { "^linux-image-6\.1\.0-54-amd64$"; };'
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"

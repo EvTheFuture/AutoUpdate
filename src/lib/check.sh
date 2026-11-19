@@ -279,7 +279,7 @@ check_run() {
 
     report_line "autoupgrade $AU_VERSION check on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
     report_line "Platform: $AU_BACKEND - $(be release)"
-    report_line "Kernel:   $(uname -r) (running)"
+    report_line "Kernel:   $(kernel_running) (running)"
     report_line ""
     report_line "Pre-flight"
     check_boot_mounts
@@ -307,12 +307,13 @@ check_run() {
 
     report_line "Boot target"
     kernel_section 0
+    lkg_check
     report_line ""
     report_line "Notifications"
     check_notify
     report_line ""
-    report_line "Not checked by this build yet: modloop of diskless hosts, fallback"
-    report_line "kernel, stale services, newer release."
+    report_line "Not checked by this build yet: modloop of diskless hosts, newer"
+    report_line "release."
     report_line ""
     report_line "Result: $AU_CHECK_FAILS failure(s), $AU_CHECK_WARNS warning(s). Log: $AU_LOG_FILE"
 
@@ -328,7 +329,7 @@ status_report() {
     printf 'autoupgrade %s (%s)\n' "$AU_VERSION" "$AU_GITREV"
     printf 'Host:          %s\n' "$(uname -n)"
     printf 'Platform:      %s - %s\n' "$AU_BACKEND" "$(be release)"
-    printf 'Kernel:        %s (running)\n' "$(uname -r)"
+    printf 'Kernel:        %s (running)\n' "$(kernel_running)"
 
     if [ -f "$AU_CONFIG" ]; then
         printf 'Config:        %s\n' "$AU_CONFIG"

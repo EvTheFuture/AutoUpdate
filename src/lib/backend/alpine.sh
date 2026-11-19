@@ -229,7 +229,7 @@ alpine_conffile_patterns() {
 
 # True if the running kernel's modules were removed by the upgrade
 alpine_reboot_flagged() {
-    [ ! -d "$AU_ROOT/lib/modules/$(uname -r)" ]
+    [ ! -d "$AU_ROOT/lib/modules/$(kernel_running)" ]
 }
 
 # Upgrading these restarts the Docker daemon and with it every container
@@ -239,7 +239,7 @@ alpine_disruptive_default() {
 
 # Kernel flavor of the running kernel (lts, virt, rpi, stable)
 alpine_flavor() {
-    uname -r | sed 's/.*-//'
+    kernel_running | sed 's/.*-//'
 }
 
 # Directory holding the kernel set: /boot, or boot/ on the diskless media
@@ -414,8 +414,8 @@ alpine_diskless_upgrade() {
 # The kernel set on the boot media is not replaced by apk, so the next
 # boot runs the same kernel
 alpine_diskless_kernel_target() {
-    if kmod_dir "$(uname -r)" >/dev/null; then
-        uname -r
+    if kmod_dir "$(kernel_running)" >/dev/null; then
+        kernel_running
     fi
 }
 

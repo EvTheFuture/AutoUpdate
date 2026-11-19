@@ -10,6 +10,15 @@ AU_EXIT_ACTION=30
 
 AU_TAB=$(printf '\t')
 
+# Release of the running kernel (AU_TEST_UNAME_R for the test suite)
+kernel_running() {
+    if [ -n "${AU_TEST_UNAME_R:-}" ]; then
+        printf '%s\n' "$AU_TEST_UNAME_R"
+    else
+        uname -r
+    fi
+}
+
 # True if a command exists
 have() {
     command -v "$1" >/dev/null 2>&1
@@ -120,6 +129,8 @@ config_defaults() {
     PROTECTED_PKGS="auto"
     MAX_REMOVALS=5
     LBU_COMMIT="auto"
+    FALLBACK="yes"
+    FALLBACK_DIR="/boot/backup"
     INITRAMFS_FIX="yes"
     INITRAMFS_EXTRA_MODULES=""
     CRITICAL_MODULES=""
@@ -183,6 +194,7 @@ config_validate() {
     config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no
     config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
     config_check_enum INITRAMFS_FIX "$INITRAMFS_FIX" yes no
+    config_check_enum FALLBACK "$FALLBACK" yes no
     config_check_enum REBOOT "$REBOOT" auto notify never
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot

@@ -10,7 +10,7 @@ webhook_build() {
     printf '"summary":%s,' "$(printf '%s' "$3" | json_string)"
     printf '"run_id":%s,' "$(printf '%s' "$AU_RUN_ID" | json_string)"
     printf '"platform":%s,' "$(printf '%s' "${AU_BACKEND:-unknown}" | json_string)"
-    printf '"kernel_running":%s,' "$(uname -r | json_string)"
+    printf '"kernel_running":%s,' "$(kernel_running | json_string)"
     printf '"version":%s,' "$(printf '%s' "$AU_VERSION" | json_string)"
     printf '"timestamp":%s,' "$(date -u +%Y-%m-%dT%H:%M:%SZ | json_string)"
     printf '"body":%s' "$(json_string <"$4")"

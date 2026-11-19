@@ -176,7 +176,7 @@ notify_test() {
     _tn_rc=0
     AU_NOTIFY_VERBOSE=1
     printf 'This is a test message from autoupgrade %s on %s.\n\nPlatform: %s - %s\nKernel:   %s\n' \
-        "$AU_VERSION" "$(host_fqdn)" "$AU_BACKEND" "$(be release)" "$(uname -r)" >"$AU_TMP/test-body"
+        "$AU_VERSION" "$(host_fqdn)" "$AU_BACKEND" "$(be release)" "$(kernel_running)" >"$AU_TMP/test-body"
 
     if [ -z "$MAIL_TO" ] && [ -z "$WEBHOOK_URL" ]; then
         report_line "No channel configured: set MAIL_TO and/or WEBHOOK_URL."

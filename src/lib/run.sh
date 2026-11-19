@@ -114,7 +114,7 @@ run_main() {
     fi
 
     report_line "Platform: $AU_BACKEND - $(be release)"
-    report_line "Kernel:   $(uname -r) (running)"
+    report_line "Kernel:   $(kernel_running) (running)"
     _rm_pending=""
 
     if _rm_pending=$(run_pending_reboot); then
@@ -203,6 +203,11 @@ run_main() {
         return
     fi
 
+    if [ "$AU_PLAN_KERNEL" = 1 ] && ! lkg_snapshot; then
+        run_finish "ACTION NEEDED" "the fallback kernel could not be saved" "$AU_EXIT_ACTION"
+        return
+    fi
+
     log INFO "upgrading $AU_PLAN_COUNT package(s)${_rm_held:+, holding $_rm_held}"
 
     if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
@@ -214,6 +219,10 @@ run_main() {
 
     cleanup_run
     check_item ok "upgraded${_rm_held:+, held until the $REBOOT_WINDOW window: $_rm_held}"
+
+    if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$FALLBACK" = yes ]; then
+        lkg_restore_modules
+    fi
 
     if [ -n "$AU_RUN_NOTES" ]; then
         printf '%s' "$AU_RUN_NOTES" | while IFS= read -r _rm_note; do

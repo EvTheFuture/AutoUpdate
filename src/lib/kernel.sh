@@ -453,10 +453,10 @@ kernel_section() {
         return 0
     fi
 
-    if [ "$_ks_target" = "$(uname -r)" ]; then
+    if [ "$_ks_target" = "$(kernel_running)" ]; then
         check_item info "boots next: $_ks_target (running)"
     else
-        check_item info "boots next: $_ks_target (running $(uname -r), reboot pending)"
+        check_item info "boots next: $_ks_target (running $(kernel_running), reboot pending)"
     fi
 
     kernel_verify "$_ks_target" "$1"

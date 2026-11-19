@@ -171,7 +171,7 @@ space_plan() {
         ;;
     alpine-sys | pikvm)
         space_need /boot "$((_sp_new + _sp_set))" "new kernel set + fallback copy"
-        _sp_mod=$(du -sk "$AU_ROOT/lib/modules/$(uname -r)" 2>/dev/null | awk '{ print $1 }')
+        _sp_mod=$(du -sk "$AU_ROOT/lib/modules/$(kernel_running)" 2>/dev/null | awk '{ print $1 }')
         space_need /lib/modules "${_sp_mod:-0}" "fallback copy of modules"
         ;;
     *)

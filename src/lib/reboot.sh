@@ -101,8 +101,8 @@ reboot_phase() {
     _rb_tried=$(state_get reboot_tried 2>/dev/null)
 
     if [ -n "$AU_KERNEL_TARGET" ] && [ "$_rb_tried" = "$AU_KERNEL_TARGET" ] &&
-        [ "$(uname -r)" != "$AU_KERNEL_TARGET" ]; then
-        check_item fail "booting $AU_KERNEL_TARGET was tried and the system came back on $(uname -r); not trying again (remove $AU_STATE_DIR/state/reboot_tried to retry)"
+        [ "$(kernel_running)" != "$AU_KERNEL_TARGET" ]; then
+        check_item fail "booting $AU_KERNEL_TARGET was tried and the system came back on $(kernel_running); not trying again (remove $AU_STATE_DIR/state/reboot_tried to retry)"
         run_finish "ACTION NEEDED" "$_rb_summary, earlier boot into $AU_KERNEL_TARGET failed" "$AU_EXIT_ACTION"
         return
     fi
@@ -132,8 +132,8 @@ reboot_phase() {
         return
     fi
 
-    state_set reboot_expected "${AU_KERNEL_TARGET:-$(uname -r)}"
-    state_set reboot_tried "${AU_KERNEL_TARGET:-$(uname -r)}"
+    state_set reboot_expected "${AU_KERNEL_TARGET:-$(kernel_running)}"
+    state_set reboot_tried "${AU_KERNEL_TARGET:-$(kernel_running)}"
     state_set reboot_run_id "$AU_RUN_ID"
     state_set reboot_zpools "$(reboot_zpools)"
     check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
@@ -181,7 +181,7 @@ postboot_main() {
     report_line "Platform: $AU_BACKEND - $(be release)"
     report_line ""
     report_line "Boot"
-    _pb_running=$(uname -r)
+    _pb_running=$(kernel_running)
     _pb_fell_back=0
 
     if [ "$_pb_running" = "$_pb_expected" ]; then

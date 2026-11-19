@@ -99,7 +99,7 @@ pikvm_conffile_patterns() {
 
 # True if the running kernel's modules were removed by the upgrade
 pikvm_reboot_flagged() {
-    [ ! -d "$AU_ROOT/lib/modules/$(uname -r)" ] && [ ! -d "$AU_ROOT/usr/lib/modules/$(uname -r)" ]
+    [ ! -d "$AU_ROOT/lib/modules/$(kernel_running)" ] && [ ! -d "$AU_ROOT/usr/lib/modules/$(kernel_running)" ]
 }
 
 # A kvmd upgrade restarts kvmd and drops open remote console sessions
