@@ -235,12 +235,12 @@ alpine_diskless_verify_set() {
 
     # kernel_verify with the new modloop as modules directory and the
     # staged initramfs; both are called through the backend dispatcher
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     alpine_diskless_initramfs_file() {
         printf '%s\n' "$AU_DISKLESS_STAGING/initramfs-$(alpine_flavor)"
     }
 
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     alpine_diskless_kernel_image() {
         printf '%s\n' "$AU_DISKLESS_STAGING/vmlinuz-$(alpine_flavor)"
     }

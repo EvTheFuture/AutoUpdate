@@ -754,11 +754,13 @@ assert_contains "third-party reported" "$(cat "$work/release.out")" "third-party
 
 assert_eq "codename index" 4 "$(debian_codename_index trixie)"
 assert_eq "next codename" forky "$(
+    # shellcheck disable=SC2317,SC2329
     debian_stable_codename() { echo forky; }
     AU_OS_CODENAME=trixie
     debian_release_next
 )"
 assert_eq "never beyond stable" "" "$(
+    # shellcheck disable=SC2317,SC2329
     debian_stable_codename() { echo trixie; }
     AU_OS_CODENAME=trixie
     debian_release_next
@@ -1246,6 +1248,7 @@ out=$(kimg_decompress "$work/vmlinuz-text")
 assert_contains "kimg unknown" "$out" "not a kernel image with a known compression"
 
 # Which systems unpack (XEN_GUEST_KERNEL); auto is for x86 guests
+# shellcheck disable=SC2317,SC2329
 uname() {
     if [ "${1:-}" = -m ]; then
         echo x86_64
