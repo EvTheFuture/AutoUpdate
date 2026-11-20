@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stub for sudo: runs the command as the current user
+exec "$@"

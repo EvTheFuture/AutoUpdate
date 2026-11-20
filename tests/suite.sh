@@ -1126,6 +1126,37 @@ assert_eq "configure rejects broken syntax" 1 \
     "$(DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1; echo $?)"
 assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep '^MAIL_TO=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
 
+# Deploy --configure: reads the host's values, refuses invalid answers,
+# sends only the changes and keeps an unchanged secret
+droot="$work/droot"
+rm -rf "$droot"
+mkdir -p "$droot/etc/autoupgrade"
+sed 's/^MAIL_TO=.*/MAIL_TO="old@example.org"/; s/^REBOOT=.*/REBOOT="auto"/' \
+    "$top/etc/autoupgrade.conf.example" >"$droot/etc/autoupgrade/autoupgrade.conf"
+printf 'SMTP_PASSWORD="old"\n' >"$droot/etc/autoupgrade/secrets"
+{
+    printf 'n\ny\nmaybe\nnotify\n'
+    i=0
+
+    while [ $i -lt 300 ]; do
+        echo
+        i=$((i + 1))
+    done
+} >"$work/answers"
+dout=$(
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$droot" \
+        DESTDIR="$droot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
+)
+rc=$?
+assert_rc "deploy configure exit" 0
+assert_contains "deploy configure shows current value" "$dout" "REBOOT [auto]:"
+assert_contains "deploy configure refuses invalid value" "$dout" "not accepted: REBOOT must be one of"
+assert_contains "deploy configure lists changes" "$dout" "Changed: REBOOT"
+assert_eq "deploy configure applied change" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+assert_eq "deploy configure kept other value" 'MAIL_TO="old@example.org"' "$(grep '^MAIL_TO=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+# shellcheck source=/dev/null
+assert_eq "deploy configure kept secret" old "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
+
 # A held lock makes a second run exit with code 2
 (
     exec 9>"$AU_LOCK_FILE"

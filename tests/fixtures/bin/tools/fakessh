@@ -1,0 +1,13 @@
+#!/bin/sh
+# Test stub for ssh: drops the options and the host, runs the command
+# locally. The sudo stub next to it runs commands as the current user.
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+PATH="$here/sudo-stub:$PATH"
+export PATH
+
+while [ $# -gt 2 ]; do
+    shift
+done
+
+shift
+exec sh -c "$1"
