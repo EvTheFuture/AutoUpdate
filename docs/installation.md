@@ -83,7 +83,8 @@ host has not set yet). Enter keeps the value, `-` empties it, and
 `WEBHOOK_HEADERS` takes `\n` between headers. Each answer is checked with
 autoupgrade's own validation and asked again when it is refused.
 `SMTP_PASSWORD` is asked without echo; Enter keeps the stored one and `-`
-removes it. At the end the changed keys are listed and nothing is sent
+removes it. Colors are used on a terminal unless `NO_COLOR` is set. At
+the end every change is listed as old -> new and nothing is sent
 until you confirm; only the changes are applied, the same way as `--set`.
 Installation options such as `--schedule-time` work together with it.
 

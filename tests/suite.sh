@@ -1152,7 +1152,7 @@ rc=$?
 assert_rc "deploy configure exit" 0
 assert_contains "deploy configure shows current value" "$dout" "REBOOT [auto]:"
 assert_contains "deploy configure refuses invalid value" "$dout" "not accepted: REBOOT must be one of"
-assert_contains "deploy configure lists changes" "$dout" "Changed: REBOOT"
+assert_contains "deploy configure lists changes" "$dout" "REBOOT: auto -> notify"
 assert_eq "deploy configure applied change" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
 assert_eq "deploy configure kept other value" 'MAIL_TO="old@example.org"' "$(grep '^MAIL_TO=' "$droot/etc/autoupgrade/autoupgrade.conf")"
 # shellcheck source=/dev/null

@@ -128,11 +128,47 @@ open_tty() {
     fi
 }
 
+# Colors for the questions, only on a terminal and without NO_COLOR
+setup_colors() {
+    c_head=""
+    c_bold=""
+    c_dim=""
+    c_val=""
+    c_err=""
+    c_ok=""
+    c_off=""
+
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+        esc=$(printf '\033')
+        c_head="$esc[1;36m"
+        c_bold="$esc[1m"
+        c_dim="$esc[2m"
+        c_val="$esc[33m"
+        c_err="$esc[31m"
+        c_ok="$esc[32m"
+        c_off="$esc[0m"
+    fi
+}
+
+# show_value VALUE - a value for display; empty shows as (empty)
+show_value() {
+    if [ -z "$1" ]; then
+        printf '%s(empty)%s' "$c_dim" "$c_off"
+    else
+        printf '%s%s%s' "$c_val" "$1" "$c_off"
+    fi
+}
+
 # ask PROMPT - read one answer from the terminal into $answer
 ask() {
     printf '%s' "$1" >&2
     answer=""
     IFS= read -r answer <&4 || true
+
+    # Answers from a file are not echoed, end the line ourselves
+    if [ ! -t 4 ]; then
+        printf '\n' >&2
+    fi
 }
 
 # ask_hidden PROMPT - like ask, without echo on a terminal
@@ -232,8 +268,9 @@ valid_value() {
 # interactive_configure HOST - ask for every setting and stage the changes
 interactive_configure() {
     open_tty
+    setup_colors
     keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
-    echo "Reading the current configuration of $1 ..." >&2
+    printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
 
     # The remote command is expanded on the host, not here
     # shellcheck disable=SC2086,SC2016
@@ -245,30 +282,36 @@ interactive_configure() {
     fi
 
     if grep -qx '#config' "$stage/current"; then
-        echo "Current values are the defaults. Enter keeps a value, \"-\" empties it." >&2
+        printf '\nThe value in [brackets] is what the host uses now.\n' >&2
     else
-        echo "No configuration on $1 yet: defaults come from the example." >&2
+        printf '\nNo configuration on %s yet: [brackets] show the defaults.\n' "$1" >&2
     fi
+
+    printf '%sEnter%s keeps it, %s-%s empties it, anything else replaces it.\n' \
+        "$c_bold" "$c_off" "$c_bold" "$c_off" >&2
 
     sed -n '/^#secrets$/,$p' "$stage/current" | sed 1d >"$stage/current-secrets"
     example_records >"$stage/records"
     asked=0
     skip=0
+    fresh=1
     section=""
     changes=""
+    : >"$stage/changes"
 
     while IFS="$(printf '\t')" read -r kind text; do
 
         case "$kind" in
         S)
-            printf '\n== %s ==\n' "$text" >&2
+            printf '\n\n%s== %s %s%s\n' "$c_head" "$text" \
+                "$(printf '%*s' $((60 - ${#text})) '' | tr ' ' '=')" "$c_off" >&2
             section=$text
             asked=0
             skip=0
             continue
             ;;
         D)
-            printf '%s\n' "$text" >&2
+            printf '%s\n' "${text:+  $text}" >&2
             continue
             ;;
         esac
@@ -276,7 +319,9 @@ interactive_configure() {
         # The section question comes before its first setting
         if [ "$asked" = 0 ]; then
             asked=1
-            ask "Change settings in \"$section\"? [Y/n] "
+            fresh=1
+            printf '\n' >&2
+            ask "${c_bold}Change settings in \"$section\"? [Y/n]${c_off} "
 
             case "$answer" in
             n | N | no) skip=1 ;;
@@ -287,10 +332,18 @@ interactive_configure() {
             continue
         fi
 
+        # A blank line before each setting and its comment
+        if [ "$fresh" = 1 ]; then
+            printf '\n' >&2
+            fresh=0
+        fi
+
         if [ "$kind" = C ]; then
-            printf '  # %s\n' "$text" >&2
+            printf '  %s%s%s\n' "$c_dim" "$text" "$c_off" >&2
             continue
         fi
+
+        fresh=1
 
         current=$(sed -n "s/^$text=//p" "$stage/current" | head -n 1)
 
@@ -299,7 +352,7 @@ interactive_configure() {
         fi
 
         while :; do
-            ask "$text [$current]: "
+            ask "  ${c_bold}$text${c_off} [$(show_value "$current")]: "
 
             case "$answer" in
             '')
@@ -320,21 +373,25 @@ interactive_configure() {
                 break
             fi
 
-            printf '  not accepted: %s\n' "$reason" >&2
+            printf '  %snot accepted: %s%s\n' "$c_err" "$reason" "$c_off" >&2
         done
 
         if [ "$new" != "$current" ]; then
             stage_key settings "$text" "$new"
             changes="$changes $text"
+            printf '  %s: %s -> %s\n' "$text" "$(show_value "$current")" "$(show_value "$new")" >>"$stage/changes"
         fi
     done <"$stage/records"
 
-    printf '\n== Secrets (not shown) ==\n' >&2
+    printf '\n\n%s== Secrets %s%s\n' "$c_head" "$(printf '%*s' 53 '' | tr ' ' '=')" "$c_off" >&2
+    printf '  Stored in /etc/autoupgrade/secrets (mode 600). Typing is not shown;\n' >&2
+    printf '  spaces are removed, so an app password can be pasted as shown.\n\n' >&2
+    printf '  %sPassword for SMTP_USER at SMTP_URL (submission)%s\n' "$c_dim" "$c_off" >&2
 
     if grep -qx SMTP_PASSWORD "$stage/current-secrets"; then
-        ask_hidden "SMTP_PASSWORD [set - Enter keeps it, \"-\" removes it]: "
+        ask_hidden "  ${c_bold}SMTP_PASSWORD${c_off} [${c_val}set${c_off}, Enter keeps it, - removes it]: "
     else
-        ask_hidden "SMTP_PASSWORD [not set - Enter leaves it unset]: "
+        ask_hidden "  ${c_bold}SMTP_PASSWORD${c_off} [$(show_value "")]: "
     fi
 
     case "$answer" in
@@ -342,20 +399,26 @@ interactive_configure() {
     -)
         stage_key secret SMTP_PASSWORD ""
         changes="$changes SMTP_PASSWORD"
+        printf '  SMTP_PASSWORD: removed\n' >>"$stage/changes"
         ;;
     *)
         stage_key secret SMTP_PASSWORD "$answer"
         changes="$changes SMTP_PASSWORD"
+        printf '  SMTP_PASSWORD: new value (hidden)\n' >>"$stage/changes"
         ;;
     esac
 
+    printf '\n\n%s== Summary %s%s\n' "$c_head" "$(printf '%*s' 53 '' | tr ' ' '=')" "$c_off" >&2
+
     if [ -z "$changes" ]; then
-        echo "No changes." >&2
+        printf '  No changes; the configuration on %s stays as it is.\n' "$1" >&2
     else
-        printf '\nChanged:%s\n' "$changes" >&2
+        printf '  %sChanges:%s\n' "$c_ok" "$c_off" >&2
+        sed 's/^/  /' "$stage/changes" >&2
     fi
 
-    ask "Install and apply on $1 now? [Y/n] "
+    printf '\n' >&2
+    ask "${c_bold}Install and apply on $1 now? [Y/n]${c_off} "
 
     case "$answer" in
     n | N | no)
