@@ -2,7 +2,11 @@
 # install.sh - install or remove autoupgrade on Alpine (OpenRC, sys or
 # diskless), Debian/Proxmox (systemd) and PiKVM (systemd, read-only root)
 #
-# Usage: tools/install.sh [--uninstall] [--no-schedule]
+# Usage: tools/install.sh [--uninstall] [--no-schedule] [--schedule-time HH:MM]
+#
+# The daily run is scheduled at 03:15 (systemd timer or root crontab) unless
+# --no-schedule is given, which also removes an existing schedule.
+# --schedule-time sets another time; keep it inside REBOOT_WINDOW.
 # Run "make dist" first. The config is never overwritten.
 # DESTDIR stages the files without enabling anything; INIT=systemd|openrc
 # picks the init system for a staged install.
@@ -15,17 +19,37 @@ PREFIX=${PREFIX:-/usr/local}
 action=install
 schedule=1
 
-for arg in "$@"; do
+sched_time="03:15"
 
-    case "$arg" in
+while [ $# -gt 0 ]; do
+
+    case "$1" in
     --uninstall) action=uninstall ;;
     --no-schedule) schedule=0 ;;
+    --schedule) schedule=1 ;;
+    --schedule-time)
+
+        case "${2:-}" in
+        [0-2][0-9]:[0-5][0-9]) sched_time=$2 ;;
+        *)
+            echo "install.sh: --schedule-time needs HH:MM" >&2
+            exit 1
+            ;;
+        esac
+
+        shift
+        ;;
     *)
-        echo "usage: $0 [--uninstall] [--no-schedule]" >&2
+        echo "usage: $0 [--uninstall] [--no-schedule] [--schedule-time HH:MM]" >&2
         exit 1
         ;;
     esac
+
+    shift
 done
+
+sched_hour=${sched_time%:*}
+sched_min=${sched_time#*:}
 
 if [ "$(id -u)" != 0 ] && [ -z "$DESTDIR" ]; then
     echo "install.sh: run as root" >&2
@@ -70,7 +94,7 @@ bin="$DESTDIR$PREFIX/sbin/autoupgrade"
 conf_dir="$DESTDIR/etc/autoupgrade"
 unit_dir="$DESTDIR/etc/systemd/system"
 crontab="$DESTDIR/etc/crontabs/root"
-cron_line="15 3 * * * $PREFIX/sbin/autoupgrade >/dev/null 2>&1"
+cron_line="$((1$sched_min - 100)) $((1$sched_hour - 100)) * * * $PREFIX/sbin/autoupgrade >/dev/null 2>&1"
 
 if [ "$action" = uninstall ]; then
 
@@ -142,12 +166,19 @@ systemd)
         chmod 644 "$unit_dir/$unit"
     done
 
+    sed -i "s|^OnCalendar=.*|OnCalendar=*-*-* $sched_time:00|" "$unit_dir/autoupgrade.timer"
+
     if [ -z "$DESTDIR" ]; then
         systemctl daemon-reload
         systemctl enable autoupgrade-postboot.service
 
         if [ "$schedule" = 1 ]; then
-            systemctl enable --now autoupgrade.timer
+            systemctl enable autoupgrade.timer
+            systemctl restart autoupgrade.timer
+            echo "scheduled daily at $sched_time (autoupgrade.timer)"
+        else
+            systemctl disable --now autoupgrade.timer >/dev/null 2>&1 || true
+            echo "not scheduled (--no-schedule)"
         fi
     fi
     ;;
@@ -168,17 +199,25 @@ openrc)
         rc-update add autoupgrade-postboot default >/dev/null 2>&1 || true
     fi
 
+    # Any earlier autoupgrade line is replaced, so the time can change
+    if [ -f "$crontab" ]; then
+        grep -v "$PREFIX/sbin/autoupgrade" "$crontab" >"$crontab.tmp" || true
+        cat "$crontab.tmp" >"$crontab"
+        rm -f "$crontab.tmp"
+    fi
+
     if [ "$schedule" = 1 ]; then
         mkdir -p "${crontab%/*}"
         touch "$crontab"
-
-        if ! grep -q "$PREFIX/sbin/autoupgrade" "$crontab"; then
-            printf '%s\n' "$cron_line" >>"$crontab"
-        fi
+        printf '%s\n' "$cron_line" >>"$crontab"
+        echo "scheduled daily at $sched_time (root crontab)"
 
         if [ -z "$DESTDIR" ]; then
             rc-update add crond default >/dev/null 2>&1 || true
+            rc-service crond start >/dev/null 2>&1 || true
         fi
+    else
+        echo "not scheduled (--no-schedule)"
     fi
     ;;
 *)

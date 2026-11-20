@@ -31,7 +31,8 @@ make deploy HOST="root@10.0.0.5" ARGS="--check"
 
 | Option | Effect |
 |---|---|
-| `--no-schedule` | no daily timer / cron entry (good while testing) |
+| `--schedule-time HH:MM` | daily run at this time, default 03:15; keep it inside `REBOOT_WINDOW` |
+| `--no-schedule` | no daily timer / cron entry, an existing one is removed (good while testing) |
 | `--check` | run `autoupgrade --check` on the host afterwards |
 | `--uninstall` | remove autoupgrade from the host |
 | `-p`, `--port N` | ssh port |

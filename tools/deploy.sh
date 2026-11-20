@@ -4,7 +4,9 @@
 # Usage: tools/deploy.sh [options] [user@]host [[user@]host ...]
 #
 # Installation:
-#   --no-schedule          no daily timer / cron entry
+#   --schedule-time HH:MM  daily run at this time (default 03:15, keep it
+#                          inside REBOOT_WINDOW); replaces an earlier entry
+#   --no-schedule          no daily timer / cron entry, removes an existing one
 #   --uninstall            remove autoupgrade from the host instead
 #   --check                run "autoupgrade --check" afterwards
 #   -p, --port N           ssh port
@@ -45,7 +47,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -108,6 +110,16 @@ while [ $# -gt 0 ]; do
 
     case "$1" in
     --no-schedule) install_args="$install_args $1" ;;
+    --schedule-time)
+        need_arg $# "$1"
+
+        case "$2" in
+        [0-2][0-9]:[0-5][0-9]) install_args="$install_args --schedule-time $2" ;;
+        *) fail "--schedule-time needs HH:MM" ;;
+        esac
+
+        shift
+        ;;
     --uninstall)
         install_args="$install_args $1"
         uninstall=1

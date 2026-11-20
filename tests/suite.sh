@@ -1093,6 +1093,16 @@ assert_eq "install keeps config mode" yes \
 assert_eq "install keeps conf.d" "POSTBOOT_DELAY=5" "$(cat "$stage/etc/conf.d/autoupgrade-postboot")"
 assert_contains "install refreshes example" "$(cat "$stage/etc/autoupgrade/autoupgrade.conf.example")" "DOCKER_COMPOSE_DIRS"
 assert_eq "install one cron line" 1 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
+DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" --schedule-time 04:05 >/dev/null 2>&1
+assert_eq "install schedule time replaces the line" "5 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+    "$(grep autoupgrade "$stage/etc/crontabs/root")"
+DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" --no-schedule >/dev/null 2>&1
+assert_eq "install no-schedule removes the line" 0 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
+sstage="$work/sdstage"
+rm -rf "$sstage"
+DESTDIR="$sstage" INIT=systemd $AU_TEST_SHELL "$top/tools/install.sh" --schedule-time 03:40 >/dev/null 2>&1
+assert_eq "install systemd timer time" "OnCalendar=*-*-* 03:40:00" \
+    "$(grep '^OnCalendar=' "$sstage/etc/systemd/system/autoupgrade.timer")"
 
 # Deploy configuration: keys set in place, secrets 600, restore on errors
 cfg="$work/cfgstage"
