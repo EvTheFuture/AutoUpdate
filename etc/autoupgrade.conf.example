@@ -144,6 +144,20 @@ XEN_SHUTDOWN_FAIL="abort"
 XEN_AUTO_DIR=""
 
 # ===========================================================================
+# Xen guest
+# ===========================================================================
+# Xen starts a PV or PVH guest's kernel itself (pygrub, direct boot,
+# grub-xen), and a dom0 built without zstd cannot unpack a zstd compressed
+# kernel (Debian trixie). The guest then unpacks its own kernel image:
+# from the kernel install hook (Debian, also for a manual apt upgrade) and
+# before every reboot into a new kernel; a failure blocks the reboot.
+# Needs the unpacker of the kernel's compression (zstd, xz-utils, ...).
+#   auto        on PV and PVH guests, not HVM or bare metal
+#   decompress  always
+#   keep        never
+XEN_GUEST_KERNEL="auto"
+
+# ===========================================================================
 # Packages
 # ===========================================================================
 # Packages whose upgrade restarts something users notice (Docker restarts

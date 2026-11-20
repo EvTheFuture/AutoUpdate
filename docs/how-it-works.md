@@ -220,6 +220,31 @@ guest and are not handled separately.
 - a reboot from inside the guest is a normal guest reboot (dom0 restarts it
   with `on_reboot = "restart"`)
 
+### Xen guests: uncompressed kernels
+
+Xen starts a PV or PVH guest's kernel itself, also with pygrub (which only
+takes the kernel and initrd out of the guest's disk) and grub-xen. A dom0
+whose Xen tools were built without zstd cannot unpack a zstd compressed
+kernel, so a Debian trixie guest stops booting after a kernel update. The
+fix is done inside the guest, with standard tools only:
+
+- the Debian kernel install hook `/etc/kernel/postinst.d/zz-autoupgrade-xen-kernel`
+  runs `autoupgrade --decompress-kernel /boot/vmlinuz-<version>` for every
+  installed kernel, also for a manual `apt upgrade`; it never fails the
+  installation
+- before a reboot into a new kernel (also one installed by hand, and on
+  Alpine guests) the verification unpacks it again if needed; when that
+  fails, the reboot is blocked (ACTION NEEDED)
+
+The payload is found from the bzImage boot header, unpacked with the
+matching tool (`gzip`, `xz`, `bzip2`, `lzop`, `lz4` or `zstd`; install the
+one the kernel uses, `zstd` on trixie) and accepted only when the result
+is an ELF kernel of exactly the size recorded in the image. The image is
+replaced in place (about 40-70 MB instead of 10). `XEN_GUEST_KERNEL=auto`
+does this on x86 PV and PVH guests (`/sys/hypervisor/guest_type`), not on
+HVM guests or other systems. `--check` shows whether a kernel would be
+unpacked.
+
 ## Docker containers
 
 Container images are updated only for what is opted in:
