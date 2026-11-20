@@ -94,7 +94,8 @@ as the f5rbac BIG-IP tool: the title sits in the top border (with
 `[2 changed]` once something is changed), the key help in the footer, the
 selected row in reverse video and changed settings in green. Up/Down,
 PgUp/PgDn and Home/End move, Enter opens, `q` or Esc goes back (quits in
-the main menu), `/` jumps to a setting by name. Questions such as Apply and
+the main menu), `/` jumps to a setting by name. Esc also goes back from a
+value being typed, without changing it. Questions such as Apply and
 Quit come up as boxes answered with `y` or `n`. Only the rows that changed
 are written to the terminal, so it stays quick over a slow link. Box
 drawing characters are used in a UTF-8 locale, plain ASCII otherwise or
@@ -104,6 +105,11 @@ When the input is not a terminal (or with `DEPLOY_PLAIN=1`) the same menus
 are numbered lists read line by line, which also makes them scriptable; `a`
 applies there without a question.
 
+- the host is looked at first: the main screen says what it is (for
+  example "Alpine Linux v3.24, root on disk, Xen guest (PVH)") and leaves
+  out the settings that cannot apply there, the Diskless Alpine section
+  on a host with its root on disk, Xen dom0 on a guest or bare metal, Xen
+  guest on a dom0 or bare metal, and lists what it left out
 - the current values are read from the host first (example defaults for
   keys it has not set); every list shows them, changed ones with `*`
 - Reporting has submenus (Email, Mail server with the password, Webhook,
