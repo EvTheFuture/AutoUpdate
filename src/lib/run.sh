@@ -99,6 +99,14 @@ run_summary() {
         _rs_text="$_rs_text, $(printf '%s\n' "$2" | wc -w | tr -d ' ') held"
     fi
 
+    if [ "${AU_DOCKER_UPDATED:-0}" -gt 0 ]; then
+        _rs_text="$_rs_text, $AU_DOCKER_UPDATED containers updated"
+    fi
+
+    if [ "${AU_DOCKER_FAILED:-0}" = 1 ]; then
+        _rs_text="$_rs_text, container update rolled back"
+    fi
+
     printf '%s\n' "$_rs_text"
 }
 
@@ -107,6 +115,8 @@ run_main() {
     AU_CHECK_WARNS=0
     AU_RUN_NOTES=""
     AU_DISKLESS_NEW_KVER=""
+    AU_DOCKER_UPDATED=0
+    AU_DOCKER_FAILED=0
     AU_REPORT="$AU_TMP/report"
     : >"$AU_REPORT"
     : >"$AU_TMP/start"
@@ -171,13 +181,21 @@ run_main() {
 
     if [ "$AU_PLAN_COUNT" = 0 ]; then
         check_item ok "nothing to upgrade"
+        docker_phase
 
         if [ -n "$_rm_pending" ]; then
             reboot_phase "$_rm_pending" "nothing new, reboot pending"
             return
         fi
 
-        run_finish OK "nothing to upgrade" "$AU_EXIT_OK"
+        if [ "$AU_DOCKER_FAILED" = 1 ]; then
+            run_finish "ACTION NEEDED" "$AU_DOCKER_UPDATED containers updated, a container update was rolled back" "$AU_EXIT_ACTION"
+        elif [ "$AU_DOCKER_UPDATED" -gt 0 ]; then
+            run_finish OK "$AU_DOCKER_UPDATED containers updated" "$AU_EXIT_UPGRADED"
+        else
+            run_finish OK "nothing to upgrade" "$AU_EXIT_OK"
+        fi
+
         return
     fi
 
@@ -304,12 +322,20 @@ run_main() {
         fi
     fi
 
+    docker_phase
+    _rm_summary=$(run_summary "$AU_PLAN_COUNT" "$_rm_held")
+
     if ! hooks_run post-upgrade; then
         check_item warn "a post-upgrade hook failed"
     fi
 
     if [ -n "$_rm_reboot" ] || [ -n "$_rm_pending" ]; then
         reboot_phase "${_rm_reboot:-$_rm_pending}" "$_rm_summary"
+        return
+    fi
+
+    if [ "$AU_DOCKER_FAILED" = 1 ]; then
+        run_finish "ACTION NEEDED" "$_rm_summary" "$AU_EXIT_ACTION"
         return
     fi
 

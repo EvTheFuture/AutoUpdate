@@ -720,6 +720,103 @@ assert_eq "never beyond stable" "" "$(
     debian_release_next
 )"
 
+# ---- Docker container updates ----
+# docker_reset - two compose projects, a plain labelled container and a
+# Supervisor container
+docker_reset() {
+    rm -rf "$work/dk" "$work/cmd.log"
+    mkdir -p "$work/dk/containers" "$work/dk/images" "$work/dk/remote" "$work/stacks/web" "$work/stacks/mon"
+    w="$work/stacks/web"
+    m="$work/stacks/mon"
+    echo "c1|/web-app-1|nginx:1|sha256:aaa1|running||$w|app||0" >"$work/dk/containers/c1"
+    echo "c2|/web-db-1|postgres:16|sha256:bbb1|running|healthy|$w|db||0" >"$work/dk/containers/c2"
+    echo "c3|/mon-grafana-1|grafana/grafana|sha256:ccc1|running||$m|grafana||1" >"$work/dk/containers/c3"
+    echo "c4|/plain|redis:7|sha256:ddd1|running|||||1" >"$work/dk/containers/c4"
+    echo "c5|/homeassistant|ghcr.io/home-assistant/qemux86-64-homeassistant|sha256:eee1|running||||homeassistant|1" >"$work/dk/containers/c5"
+    echo "sha256:aaa1" >"$work/dk/images/nginx_1"
+    echo "sha256:bbb1" >"$work/dk/images/postgres_16"
+    echo "sha256:ccc1" >"$work/dk/images/grafana_grafana"
+    echo "sha256:ddd1" >"$work/dk/images/redis_7"
+    echo "sha256:aaa2" >"$work/dk/remote/nginx_1"
+    echo "sha256:bbb2" >"$work/dk/remote/postgres_16"
+    echo "sha256:ddd2" >"$work/dk/remote/redis_7"
+}
+
+# docker_env CMD... - run with the docker stub
+docker_env() {
+    (
+        PATH="$AU_FIXTURES/bin/docker:$PATH"
+        AU_DOCKER_DIR="$work/dk"
+        AU_CMD_LOG="$work/cmd.log"
+        export AU_DOCKER_DIR AU_CMD_LOG AU_DOCKER_BROKEN
+        AU_LOG_FILE="$work/docker.log"
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_DOCKER_UPDATED=0
+        AU_DOCKER_FAILED=0
+        AU_DRY_RUN=0
+        AU_REBOOT_OVERRIDE=""
+        AU_DOCKER_POLL=1
+        DOCKER_COMPOSE_DIRS="$work/stacks/web"
+        DOCKER_LABEL="autoupgrade.enable"
+        DOCKER_IN_WINDOW=no
+        DOCKER_SETTLE=0
+        DOCKER_HEALTH_TIMEOUT=1
+        DOCKER_PRUNE=yes
+        "$@"
+        echo "updated=$AU_DOCKER_UPDATED failed=$AU_DOCKER_FAILED"
+    )
+}
+
+docker_reset
+AU_DOCKER_BROKEN=""
+assert_eq "docker project dirs: configured and labelled" "$work/stacks/web $work/stacks/mon" \
+    "$(docker_env docker_project_dirs | grep -v updated= | words_line)"
+dout=$(docker_env docker_phase)
+assert_contains "docker app updated" "$dout" "[ok]   web/app: nginx:1 updated (aaa1 -> aaa2)"
+assert_contains "docker db updated" "$dout" "[ok]   web/db: postgres:16 updated (bbb1 -> bbb2)"
+assert_contains "docker unchanged project" "$dout" "[ok]   mon: images up to date"
+assert_contains "docker plain container reported" "$dout" "plain: new image for redis:7 (ddd2); not a Compose service, recreate it by hand"
+assert_contains "docker counters" "$dout" "updated=2 failed=0"
+dcmds=$(cat "$work/cmd.log")
+assert_contains "docker previous image kept" "$dcmds" "docker tag sha256:aaa1 autoupgrade/rollback:web-app"
+assert_contains "docker recreate changed only" "$dcmds" "docker compose up -d --no-deps app db"
+assert_contains "docker prune" "$dcmds" "docker image prune -f"
+case "$dcmds" in
+*homeassistant*) assert_eq "supervisor container untouched" no yes ;;
+*) assert_eq "supervisor container untouched" no no ;;
+esac
+
+docker_reset
+dout=$(AU_DOCKER_BROKEN=db docker_env docker_phase)
+assert_contains "docker broken image rolled back" "$dout" "[FAIL] web/db: new image bbb2 was restarting, rolled back to bbb1"
+assert_contains "docker rollback counters" "$dout" "updated=1 failed=1"
+assert_eq "docker rollback image back" "sha256:bbb1" "$(cut -d'|' -f4 "$work/dk/containers/c2")"
+assert_eq "docker rollback running" "running" "$(cut -d'|' -f5 "$work/dk/containers/c2")"
+
+docker_reset
+dout=$(
+    PATH="$AU_FIXTURES/bin/docker:$PATH"
+    AU_DOCKER_DIR="$work/dk"
+    export AU_DOCKER_DIR
+    DOCKER_COMPOSE_DIRS=""
+    DOCKER_LABEL=""
+    DOCKER_IN_WINDOW=yes
+    REBOOT_WINDOW="03:00-05:00"
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    docker_check
+)
+assert_contains "docker check supervisor" "$dout" "1 container(s) managed by the Home Assistant Supervisor: never touched"
+
+docker_reset
+dout=$(
+    AU_NOW_HHMM=1200
+    docker_env eval 'DOCKER_IN_WINDOW=yes; REBOOT_WINDOW="03:00-05:00"; docker_phase'
+)
+assert_contains "docker waits for the window" "$dout" "container images are updated inside the 03:00-05:00 window"
+assert_contains "docker nothing done outside window" "$dout" "updated=0 failed=0"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"
@@ -1402,6 +1499,24 @@ if have cpio; then
     )
     assert_contains "check shows external kernel" "$out" "[warn] kernel 9.9.9-pve was installed outside autoupgrade"
 fi
+
+# A run with no package updates that updates containers
+docker_reset
+cp "$work/run.conf" "$work/run-docker.conf"
+printf 'DOCKER_COMPOSE_DIRS="%s"\nDOCKER_SETTLE=0\nDOCKER_HEALTH_TIMEOUT=1\n' "$work/stacks/web" >>"$work/run-docker.conf"
+rm -rf "$work/rs"
+out=$(
+    AU_NOW_HHMM=0330 AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/proxmox8-norepo" AU_DOCKER_DIR="$work/dk" \
+        AU_DOCKER_POLL=1 PATH="$AU_FIXTURES/bin/docker:$AU_FIXTURES/bin/proxmox:$AU_FIXTURES/bin/notify:$AU_FIXTURES/bin/debian:$PATH" \
+        AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl-docker.log" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/run-docker.conf" 2>&1
+)
+rc=$?
+assert_rc "docker only run exit" 10
+assert_contains "docker only run result" "$out" "Result: OK - 2 containers updated"
+assert_contains "docker only run notified" "$(cat "$work/curl-docker.log.upload.1" 2>/dev/null)" '"summary":"2 containers updated"'
 
 rm -f "$work/curl.log"*
 run_e2e proxmox8-norepo proxmox "$work/run.conf"

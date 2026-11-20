@@ -215,6 +215,38 @@ guest and are not handled separately.
 - a reboot from inside the guest is a normal guest reboot (dom0 restarts it
   with `on_reboot = "restart"`)
 
+## Docker containers
+
+Container images are updated only for what is opted in:
+
+- the Compose projects in `DOCKER_COMPOSE_DIRS`
+- the Compose projects of containers labelled `<DOCKER_LABEL>=true` (found
+  through their `com.docker.compose.project.working_dir` label)
+- labelled plain `docker run` containers are only checked: a newer image is
+  pulled and reported, the container is not recreated, because its options
+  cannot be reproduced safely
+- containers of the Home Assistant Supervisor (`io.hass.*` labels) are never
+  touched, the Supervisor updates them itself
+
+By default this happens inside `REBOOT_WINDOW` only, after the package
+upgrade (a held docker-ce update comes first). Per project:
+
+1. `docker compose pull` for the running services
+2. services whose image reference now points to another image are changed;
+   their previous image is tagged `autoupgrade/rollback:<project>-<service>`
+3. `docker compose up -d --no-deps <changed services>`
+4. after `DOCKER_SETTLE` seconds each service must be running, and healthy
+   when it has a health check, within `DOCKER_HEALTH_TIMEOUT`; restarting,
+   exited or unhealthy fails at once
+5. a failed service gets its previous image back under the same reference
+   and is recreated; the run reports ACTION NEEDED
+6. dangling images are pruned (`DOCKER_PRUNE`); the rollback tags keep the
+   previous image of every updated service
+
+The report lists every updated service with old and new image ids; a run
+with only container updates ends as OK "N containers updated" (exit 10).
+`--check` lists the managed projects without pulling anything.
+
 ## Service restarts
 
 After the upgrade every process whose executable or a mapped library under

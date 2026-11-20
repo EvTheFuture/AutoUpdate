@@ -135,6 +135,12 @@ config_defaults() {
     XEN_SHUTDOWN_TIMEOUT=300
     XEN_SHUTDOWN_FAIL="abort"
     XEN_AUTO_DIR=""
+    DOCKER_COMPOSE_DIRS=""
+    DOCKER_LABEL=""
+    DOCKER_IN_WINDOW="yes"
+    DOCKER_HEALTH_TIMEOUT=120
+    DOCKER_SETTLE=10
+    DOCKER_PRUNE="yes"
     THIRD_PARTY_REPOS="disable"
     HOLD_ALLOW=""
     RESTART_SERVICES="yes"
@@ -193,7 +199,7 @@ config_check_enum() {
 # Validate the values that the rest of the code relies on
 config_validate() {
     for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS REBOOT_DELAY_MIN RESTART_SETTLE \
-        XEN_SHUTDOWN_TIMEOUT; do
+        XEN_SHUTDOWN_TIMEOUT DOCKER_HEALTH_TIMEOUT DOCKER_SETTLE; do
         _cv_val=""
         eval "_cv_val=\${$_cv_key}"
 
@@ -224,6 +230,8 @@ config_validate() {
     config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
     config_check_enum XEN_SHUTDOWN "$XEN_SHUTDOWN" yes no
     config_check_enum XEN_SHUTDOWN_FAIL "$XEN_SHUTDOWN_FAIL" abort continue
+    config_check_enum DOCKER_IN_WINDOW "$DOCKER_IN_WINDOW" yes no
+    config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot

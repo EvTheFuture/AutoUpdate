@@ -335,6 +335,7 @@ check_run() {
     report_line ""
     report_line "Release"
     release_check
+    docker_check
     report_line ""
     report_line "Notifications"
     check_notify

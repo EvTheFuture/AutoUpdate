@@ -21,3 +21,4 @@ xen.sh
 reboot.sh
 restart.sh
 release.sh
+docker.sh

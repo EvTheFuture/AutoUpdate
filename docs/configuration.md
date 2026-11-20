@@ -68,6 +68,26 @@ entry run at 03:15), otherwise `REBOOT=auto` never finds the window open.
 | `RESTART_SETTLE` | `5` | seconds before the status check |
 | `RESTART_FAIL_ACTION` | `report` | `reboot` turns a failed restart into a reboot |
 
+### Docker containers
+
+| Key | Default | Notes |
+|---|---|---|
+| `DOCKER_COMPOSE_DIRS` | empty | Compose project directories to update |
+| `DOCKER_LABEL` | empty | e.g. `autoupgrade.enable`: containers with `autoupgrade.enable=true` opt in |
+| `DOCKER_IN_WINDOW` | `yes` | recreate only inside `REBOOT_WINDOW` |
+| `DOCKER_SETTLE` / `DOCKER_HEALTH_TIMEOUT` | `10` / `120` | seconds before / limit for running and healthy |
+| `DOCKER_PRUNE` | `yes` | remove dangling images after updates |
+
+In a compose file:
+
+```yaml
+services:
+  app:
+    image: nginx:1
+    labels:
+      autoupgrade.enable: "true"
+```
+
 ### Kernel and boot safety
 
 | Key | Default | Notes |
@@ -145,6 +165,10 @@ MAIL_TO="admin@example.com"
 WEBHOOK_URL="http://homeassistant.lan:8123/api/webhook/autoupgrade-xyz"
 DISRUPTIVE_PKGS="auto"
 REBOOT="notify"
+# Your own Compose stacks; a Home Assistant Supervised installation keeps
+# updating its own containers and is never touched
+DOCKER_COMPOSE_DIRS="/opt/stacks/monitoring /opt/stacks/mqtt"
+DOCKER_LABEL="autoupgrade.enable"
 ```
 
 ### PiKVM

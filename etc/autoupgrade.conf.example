@@ -143,6 +143,28 @@ RESTART_SETTLE=5
 RESTART_FAIL_ACTION="report"
 
 # ===========================================================================
+# Docker container images (opt-in)
+# ===========================================================================
+# Compose projects whose images are pulled and whose changed services are
+# recreated. The previous image is kept; a service that does not reach
+# "running" (and "healthy" with a health check) is rolled back to it.
+# Space separated project directories (where compose.yaml lives)
+DOCKER_COMPOSE_DIRS=""
+# Also update the Compose projects of containers carrying the label
+# <DOCKER_LABEL>=true. Labelled plain "docker run" containers are only
+# checked and reported, not recreated. Empty disables label discovery.
+# Containers of the Home Assistant Supervisor (io.hass.* labels) are never
+# touched.
+DOCKER_LABEL=""
+# Recreate containers only inside REBOOT_WINDOW (yes) or in every run (no)
+DOCKER_IN_WINDOW="yes"
+# Seconds to wait after recreating, and the limit for running/healthy
+DOCKER_SETTLE=10
+DOCKER_HEALTH_TIMEOUT=120
+# Remove dangling images after updates (the kept previous image stays)
+DOCKER_PRUNE="yes"
+
+# ===========================================================================
 # Kernel and boot safety
 # ===========================================================================
 # Before a reboot into a new kernel: the modules for the root filesystem

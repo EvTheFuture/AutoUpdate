@@ -1,0 +1,132 @@
+#!/bin/sh
+# Test stub for docker and docker compose. State in $AU_DOCKER_DIR:
+#   containers/<id>  id|/name|ref|imageid|status|health|workdir|service|hass|labelled
+#   images/<ref>     local image id of a reference ('/' and ':' as '_')
+#   remote/<ref>     image id a pull brings
+# Services named in $AU_DOCKER_BROKEN fail to start on a new image.
+
+d=$AU_DOCKER_DIR
+echo "docker $*" >>"${AU_CMD_LOG:-/dev/null}"
+
+key() {
+    printf '%s\n' "$1" | tr '/:' '__'
+}
+
+field() {
+    cut -d'|' -f"$2" "$d/containers/$1"
+}
+
+# Recreate the containers of SERVICES in the project at $PWD
+compose_up() {
+    for c in "$d"/containers/*; do
+        id=${c##*/}
+        [ "$(field "$id" 7)" = "$PWD" ] || continue
+
+        case " $* " in
+        *" $(field "$id" 8) "*) ;;
+        *) continue ;;
+        esac
+
+        ref=$(field "$id" 3)
+        img=$(cat "$d/images/$(key "$ref")")
+        status=running
+        health=$(field "$id" 6)
+
+        if [ -n "$health" ]; then
+            health=healthy
+        fi
+
+        case " ${AU_DOCKER_BROKEN:-} " in
+        *" $(field "$id" 8) "*)
+
+            if [ "$img" = "$(cat "$d/remote/$(key "$ref")" 2>/dev/null)" ]; then
+                status=restarting
+                health=""
+            fi
+            ;;
+        esac
+
+        awk -F '|' -v OFS='|' -v i="$img" -v s="$status" -v h="$health" \
+            '{ $4 = i; $5 = s; $6 = h; print }' "$c" >"$c.new" && mv "$c.new" "$c"
+    done
+}
+
+case "$1" in
+info) exit 0 ;;
+compose)
+    shift
+
+    case "$1" in
+    version) echo "Docker Compose version v2.30.0" ;;
+    ps)
+        shift
+        shift
+
+        for c in "$d"/containers/*; do
+            id=${c##*/}
+            [ "$(field "$id" 7)" = "$PWD" ] || continue
+
+            if [ -n "${1:-}" ] && [ "$(field "$id" 8)" != "$1" ]; then
+                continue
+            fi
+
+            echo "$id"
+        done
+        ;;
+    pull)
+        shift
+        shift
+
+        for c in "$d"/containers/*; do
+            id=${c##*/}
+            [ "$(field "$id" 7)" = "$PWD" ] || continue
+            ref=$(field "$id" 3)
+
+            if [ -f "$d/remote/$(key "$ref")" ]; then
+                cp "$d/remote/$(key "$ref")" "$d/images/$(key "$ref")"
+            fi
+        done
+        ;;
+    up)
+        shift 3
+        compose_up "$@"
+        ;;
+    esac
+    ;;
+ps)
+    for c in "$d"/containers/*; do
+        id=${c##*/}
+
+        case "$*" in
+        *label=io.hass.type*) [ -n "$(field "$id" 9)" ] && echo "$id" ;;
+        *label=*) [ "$(field "$id" 10)" = 1 ] && echo "$id" ;;
+        esac
+    done
+    ;;
+inspect)
+    cut -d'|' -f1-9 "$d/containers/$4"
+    ;;
+image)
+
+    case "$2" in
+    inspect) cat "$d/images/$(key "$5")" 2>/dev/null || exit 1 ;;
+    prune) ;;
+    esac
+    ;;
+tag)
+
+    case "$2" in
+    sha256:*) echo "$2" >"$d/images/$(key "$3")" ;;
+    *) cp "$d/images/$(key "$2")" "$d/images/$(key "$3")" ;;
+    esac
+    ;;
+pull)
+    ref=$3
+
+    if [ -f "$d/remote/$(key "$ref")" ]; then
+        cp "$d/remote/$(key "$ref")" "$d/images/$(key "$ref")"
+    fi
+    ;;
+esac
+
+exit 0

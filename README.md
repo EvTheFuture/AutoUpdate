@@ -17,6 +17,8 @@ self-contained script.
 - restarts services that still run replaced code, holds Docker and kvmd
   updates until the reboot window, reboots only when and where allowed and
   reports how the next boot went
+- updates opted-in Docker Compose projects with health checks and rollback
+  to the previous image; Home Assistant Supervisor containers are left alone
 - reports by email (direct MX delivery or discovered SMTP submission) and
   JSON webhook
 
