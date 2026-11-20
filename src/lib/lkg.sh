@@ -283,6 +283,19 @@ lkg_check() {
     _lc_rel=$(lkg_release)
 
     if [ -z "$_lc_rel" ]; then
+
+        # Debian keeps older kernels by itself; elsewhere a pending kernel
+        # without a saved fallback has nothing to fall back to
+        case "$AU_BACKEND" in
+        alpine-sys | pikvm)
+
+            if ! lkg_set_is_running; then
+                check_item warn "no fallback kernel: the running kernel $(kernel_running) was replaced before autoupgrade could save it; if $(be kernel_target) does not boot, there is no older boot entry"
+                return 0
+            fi
+            ;;
+        esac
+
         check_item info "no fallback kernel saved yet (taken before the next kernel upgrade)"
         return 0
     fi

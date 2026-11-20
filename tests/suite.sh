@@ -634,6 +634,12 @@ assert_eq "lkg restored marker" yes "$([ -f "$lroot/lib/modules/6.12.48-0-lts/.a
 assert_contains "lkg pending reboot keeps set" "$(lkg_env lkg_snapshot)" "a reboot is pending, the fallback kernel stays 6.12.48-0-lts"
 assert_eq "lkg not overwritten" "vmlinuz old" "$(cat "$lroot/boot/vmlinuz-lts-lkg")"
 
+mv "$lroot/boot/autoupgrade-lkg.info" "$lroot/boot/info.saved"
+lout=$(lkg_env lkg_check)
+mv "$lroot/boot/info.saved" "$lroot/boot/autoupgrade-lkg.info"
+assert_contains "lkg check no fallback with pending kernel" "$lout" \
+    "[warn] no fallback kernel: the running kernel 6.12.48-0-lts was replaced before autoupgrade could save it; if 6.12.52-0-lts does not boot"
+
 echo changed >"$lroot/boot/initramfs-lts-lkg"
 assert_contains "lkg check detects change" "$(lkg_env lkg_check)" "fallback file /boot/initramfs-lts-lkg missing or changed"
 
