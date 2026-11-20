@@ -141,6 +141,7 @@ alpine_diskless_build() {
 alpine_diskless_verify_set() {
     _dv_flavor=$(alpine_flavor)
     _dv_mnt="$AU_TMP/modloop-new"
+    _dv_mounted=0
 
     for _dv_name in "vmlinuz-$_dv_flavor" "initramfs-$_dv_flavor" "modloop-$_dv_flavor"; do
 
@@ -160,6 +161,7 @@ alpine_diskless_verify_set() {
             return 1
         fi
 
+        _dv_mounted=1
         cleanup_add "umount '$_dv_mnt' 2>/dev/null"
     fi
 
@@ -200,7 +202,13 @@ alpine_diskless_verify_set() {
     AU_KMOD_DIR=""
     AU_BACKEND_PREFIXES=$_dv_save_backend
     unset -f alpine_diskless_initramfs_file alpine_diskless_kernel_image
-    cleanup_run
+
+    # Only the new modloop is unmounted here; the staging directory and the
+    # media state are cleaned up by the run
+    if [ "$_dv_mounted" = 1 ]; then
+        umount "$_dv_mnt" 2>/dev/null
+    fi
+
     return "$_dv_rc"
 }
 
