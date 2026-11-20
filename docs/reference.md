@@ -12,9 +12,11 @@ autoupgrade --release-upgrade       one release step, then a run (by hand only)
 autoupgrade --test-notify           send a test email/webhook, show each step
 
   --no-reboot      never reboot in this run
-  --force-reboot   maintenance now: reboot if one is needed, regardless of
+  --reboot-if-needed
+                   maintenance now: reboot if one is needed, regardless of
                    REBOOT and REBOOT_WINDOW; held packages and containers
-                   are upgraded now too
+                   are upgraded now too. Nothing pending, no reboot.
+                   --force-reboot is the old name and still works
   --no-notify      do not send this run's notification
   --config FILE    use another configuration file
   --verbose        log lines on the terminal

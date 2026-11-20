@@ -90,7 +90,7 @@ SPOOL_MAX_DAYS=7
 #           window reboots
 #   notify  report REBOOT PENDING and leave the reboot to you
 #   never   only record it
-# "autoupgrade --force-reboot" reboots now when needed, whatever this says
+# "autoupgrade --reboot-if-needed" reboots now when needed, whatever this says
 REBOOT="notify"
 
 # Reboots, disruptive packages and container updates only inside this

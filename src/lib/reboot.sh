@@ -1,7 +1,7 @@
 #!/bin/sh
 # reboot.sh - hooks, reboot decision, delayed reboot, post-boot report
 #
-# REBOOT=auto reboots inside REBOOT_WINDOW (or with --force-reboot) after
+# REBOOT=auto reboots inside REBOOT_WINDOW (or with --reboot-if-needed) after
 # the boot target passed verification; notify and never only report.
 # State across the reboot: reboot_expected (kernel), reboot_tried (loop
 # guard), reboot_zpools. --post-boot compares, reports and clears it.
@@ -125,9 +125,9 @@ reboot_phase() {
     esac
 
     # A kernel installed by someone else may be one the admin chose not to
-    # boot; it is only rebooted into by hand or with --force-reboot
+    # boot; it is only rebooted into by hand or with --reboot-if-needed
     if [ "${AU_EXTERNAL_KERNEL:-0}" = 1 ] && [ "$AU_REBOOT_OVERRIDE" != force ] && [ "$_rb_mode" = auto ]; then
-        check_item warn "the pending kernel was not installed by autoupgrade: no automatic reboot (reboot by hand or run with --force-reboot)"
+        check_item warn "the pending kernel was not installed by autoupgrade: no automatic reboot (reboot by hand or run with --reboot-if-needed)"
         run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
         return
     fi

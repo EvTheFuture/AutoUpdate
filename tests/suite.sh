@@ -1389,7 +1389,7 @@ case "$cmds" in
 *) assert_eq "no reboot outside window" no no ;;
 esac
 
-run_e2e debian debian "$work/run-auto.conf" --force-reboot
+run_e2e debian debian "$work/run-auto.conf" --reboot-if-needed
 assert_contains "force reboot outside window" "$cmds" "reboot-stub 2"
 
 RUN_NOW=0330 run_e2e debian debian "$work/run-auto.conf" --no-reboot
@@ -1398,11 +1398,12 @@ assert_contains "no-reboot overrides" "$out" "Result: REBOOT PENDING"
 run_e2e debian debian "$work/run.conf"
 assert_contains "notify mode does not reboot" "$out" "not rebooting (REBOOT=notify): reboot by hand"
 
+# The old option name --force-reboot still works
 AU_REBOOT_CMD="$work/reboot-stub"
 export AU_REBOOT_CMD
 run_e2e debian debian "$work/run.conf" --force-reboot
 unset AU_REBOOT_CMD
-assert_contains "force reboot overrides notify" "$cmds" "reboot-stub 2"
+assert_contains "reboot-if-needed (old name) overrides notify" "$cmds" "reboot-stub 2"
 case "$(cat "$work/cmd.log.prefs" 2>/dev/null)" in
 *docker-ce*) assert_eq "force reboot releases held packages" none held ;;
 *) assert_eq "force reboot releases held packages" none none ;;
@@ -1614,7 +1615,7 @@ if have cpio; then
     *) assert_eq "external kernel not rebooted" no no ;;
     esac
 
-    ext_run --force-reboot
+    ext_run --reboot-if-needed
     assert_contains "external kernel force reboot" "$(cat "$work/cmd.log" 2>/dev/null)" "reboot-stub"
     assert_eq "pending reason keeps one run id" 1 \
         "$(grep -o '[0-9]\{8\}-[0-9]\{6\}-[0-9]*:' "$work/rs/state/pending_reboot" | wc -l | tr -d ' ')"

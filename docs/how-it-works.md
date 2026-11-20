@@ -113,10 +113,10 @@ Any failure leaves the media as it was.
 | `REBOOT` | Behaviour |
 |---|---|
 | `notify` (default) | REBOOT PENDING is reported, you reboot |
-| `auto` | inside `REBOOT_WINDOW` (or with `--force-reboot`): REBOOTING is sent, `pre-reboot.d` hooks run (a failure cancels), the reboot follows after `REBOOT_DELAY_MIN` minutes. Outside the window the next run inside it reboots, also when nothing new is pending. |
+| `auto` | inside `REBOOT_WINDOW` (or with `--reboot-if-needed`): REBOOTING is sent, `pre-reboot.d` hooks run (a failure cancels), the reboot follows after `REBOOT_DELAY_MIN` minutes. Outside the window the next run inside it reboots, also when nothing new is pending. |
 | `never` | the pending reboot is only recorded |
 
-`--no-reboot` turns a run into `never`. `--force-reboot` turns it into
+`--no-reboot` turns a run into `never`. `--reboot-if-needed` turns it into
 `auto` with the window open: when a reboot is needed it happens now, even
 with `REBOOT=notify`, and held packages and container updates are done now
 as well. Verification, the loop guard, hooks and the Xen domain shutdown
@@ -129,7 +129,7 @@ booted yet, a modloop replaced on diskless boot media, or a pending reboot
 flag (`/run/reboot-required`, missing modules of the running kernel) is
 reported as REBOOT PENDING and verified like any other boot target. It is
 never rebooted into automatically, as it may be a kernel the admin chose not
-to boot: reboot by hand or run `autoupgrade --force-reboot`. If the running
+to boot: reboot by hand or run `autoupgrade --reboot-if-needed`. If the running
 kernel's files were already overwritten before autoupgrade could save them
 (Alpine, PiKVM), the report says that no fallback kernel exists.
 

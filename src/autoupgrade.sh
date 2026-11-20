@@ -66,7 +66,7 @@ autoupgrade $AU_VERSION ($AU_GITREV)
 
 Usage:
   autoupgrade [--check] [--dry-run] [--release-upgrade]
-              [--no-reboot | --force-reboot] [--no-notify]
+              [--no-reboot | --reboot-if-needed] [--no-notify]
               [--config FILE] [--verbose]
   autoupgrade --status
   autoupgrade --post-boot
@@ -75,15 +75,17 @@ Usage:
   autoupgrade --version | --help
 
 Implemented in this build: runs (in-release upgrades, reboot policy),
---dry-run, --no-reboot, --force-reboot, --release-upgrade (Alpine, Debian),
+--dry-run, --no-reboot, --reboot-if-needed, --release-upgrade (Alpine, Debian),
 --check, --status, --post-boot, --test-notify
 
 Options:
   --dry-run       all checks, no changes
   --no-reboot     never reboot in this run
-  --force-reboot  maintenance now: reboot if one is needed regardless of
+  --reboot-if-needed
+                  maintenance now: reboot if one is needed regardless of
                   REBOOT and REBOOT_WINDOW, upgrade held packages and
-                  containers now (checks and verification still apply)
+                  containers now (checks and verification still apply);
+                  no reboot when nothing needs it. Old name: --force-reboot
   --no-notify     do not send this run's notification
   --config FILE   another configuration file
 
@@ -107,7 +109,8 @@ parse_args() {
         --no-notify) AU_NO_NOTIFY=1 ;;
         --dry-run) AU_DRY_RUN=1 ;;
         --no-reboot) AU_REBOOT_OVERRIDE=no ;;
-        --force-reboot) AU_REBOOT_OVERRIDE=force ;;
+        # --force-reboot is the old name, kept for existing scripts
+        --reboot-if-needed | --force-reboot) AU_REBOOT_OVERRIDE=force ;;
         --release-upgrade) AU_MODE="release-upgrade" ;;
         --once)
             AU_RUN_OPTS="$AU_RUN_OPTS $1"
