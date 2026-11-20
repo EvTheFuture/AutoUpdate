@@ -1052,7 +1052,8 @@ echo "old example" >"$stage/etc/autoupgrade/autoupgrade.conf.example"
 iout=$(DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" 2>&1)
 assert_contains "install reports kept config" "$iout" "kept $stage/etc/autoupgrade/autoupgrade.conf"
 assert_eq "install keeps config content" 'MAIL_TO="me@example.org"' "$(cat "$stage/etc/autoupgrade/autoupgrade.conf")"
-assert_eq "install keeps config mode" "-rw-------" "$(ls -l "$stage/etc/autoupgrade/autoupgrade.conf" | cut -c1-10)"
+assert_eq "install keeps config mode" yes \
+    "$([ -n "$(find "$stage/etc/autoupgrade/autoupgrade.conf" -perm 600)" ] && echo yes || echo no)"
 assert_eq "install keeps conf.d" "POSTBOOT_DELAY=5" "$(cat "$stage/etc/conf.d/autoupgrade-postboot")"
 assert_contains "install refreshes example" "$(cat "$stage/etc/autoupgrade/autoupgrade.conf.example")" "DOCKER_COMPOSE_DIRS"
 assert_eq "install one cron line" 1 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
