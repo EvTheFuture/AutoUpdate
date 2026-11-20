@@ -86,21 +86,54 @@ mail_curl() {
     verify) set -- "$@" --ssl-reqd ;;
     esac
 
+    # The SMTP conversation is traced into the log, but never for
+    # submission, where it would contain the login
     if [ -n "$_mc_netrc" ]; then
         set -- "$@" --netrc-file "$_mc_netrc"
+    else
+        set -- "$@" -v
     fi
 
     au_curl "$@" >/dev/null 2>"$AU_TMP/curl.err"
+    _mc_rc=$?
+
+    if [ -z "$_mc_netrc" ] && [ -n "$AU_LOG_FILE" ]; then
+        mail_trace | sed 's/^/    smtp: /' >>"$AU_LOG_FILE"
+    fi
+
+    return "$_mc_rc"
+}
+
+# The SMTP exchange and connection notes of the last curl call
+mail_trace() {
+    grep -E '^[<>*] ' "$AU_TMP/curl.err" 2>/dev/null |
+        grep -v -e '^\* *[A-Za-z-]*: ' -e '^> *$' -e '^\* TLSv' -e '^\* (' |
+        tr -d '\r'
 }
 
 # True if the last curl error is a permanent SMTP rejection (5xx)
 mail_curl_permanent() {
-    grep -Eq 'failed: 5[0-9][0-9]' "$AU_TMP/curl.err" 2>/dev/null
+    grep -Eq 'curl: \([0-9]+\).*failed: 5[0-9][0-9]' "$AU_TMP/curl.err" 2>/dev/null
 }
 
 # Last curl error as one line
 mail_curl_error() {
-    tr '\n' ' ' <"$AU_TMP/curl.err" 2>/dev/null | sed 's/ *$//'
+    _me_line=$(grep 'curl: (' "$AU_TMP/curl.err" 2>/dev/null | tail -n 1)
+
+    if [ -n "$_me_line" ]; then
+        printf '%s\n' "$_me_line"
+    else
+        grep -v -E '^[<>*{}] ' "$AU_TMP/curl.err" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//'
+    fi
+}
+
+# --test-notify: show where the SMTP exchange stopped
+mail_show_trace() {
+    if [ "${AU_NOTIFY_VERBOSE:-0}" = 1 ]; then
+        mail_trace | tail -n 8 | while IFS= read -r _ms_line; do
+            report_line "      $_ms_line"
+        done
+    fi
 }
 
 # mail_deliver MSGFILE "RCPT..." - deliver with the configured transport.
@@ -172,6 +205,7 @@ mail_deliver_mx() {
 
             if mail_curl_permanent; then
                 notify_step "$_mx_domain: rejected by $_mx_host: $(mail_curl_error)"
+                mail_show_trace
                 log ERROR "mail for$_mx_rcpts rejected by $_mx_host: $(mail_curl_error)"
                 MAIL_REJECTED="$MAIL_REJECTED$_mx_rcpts"
                 _mx_done=1
@@ -179,6 +213,7 @@ mail_deliver_mx() {
             fi
 
             notify_step "$_mx_domain: $_mx_host failed: $(mail_curl_error)"
+            mail_show_trace
             log WARN "mail via $_mx_host failed: $(mail_curl_error)"
         done
 
