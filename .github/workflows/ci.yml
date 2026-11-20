@@ -8,7 +8,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build
         run: make dist
       - name: shellcheck
@@ -17,7 +17,7 @@ jobs:
   test-debian-shells:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install dash
         run: sudo apt-get update -q && sudo apt-get install -y -q dash cpio
       - name: Test under dash and bash --posix
@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install build tools
         run: apk add --no-cache make
       - name: Test under busybox ash
