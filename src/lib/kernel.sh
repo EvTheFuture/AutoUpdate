@@ -443,6 +443,35 @@ kernel_verify_zfs() {
     check_item ok "$1: zfs module matches the zfs tools ($_kz_user)"
 }
 
+# Describe a kernel change made outside autoupgrade that has not been
+# booted yet; fails when there is none. Only meaningful when no reboot was
+# recorded by autoupgrade itself.
+kernel_external_change() {
+    if be_has modloop_replaced && be modloop_replaced; then
+        printf 'the kernel set on the boot media was replaced outside autoupgrade and has not been booted\n'
+        return 0
+    fi
+
+    _ke_target=""
+
+    if be_has kernel_target; then
+        _ke_target=$(be kernel_target 2>/dev/null)
+    fi
+
+    if [ -n "$_ke_target" ] && [ "$_ke_target" != "$(kernel_running)" ]; then
+        printf 'kernel %s was installed outside autoupgrade and has not been booted (running %s)\n' \
+            "$_ke_target" "$(kernel_running)"
+        return 0
+    fi
+
+    if be_has reboot_flagged && be reboot_flagged; then
+        printf 'the system reports a pending reboot from changes made outside autoupgrade\n'
+        return 0
+    fi
+
+    return 1
+}
+
 # Report section for --check and runs: the boot target and its check.
 # FIX 1 lets the backend rebuild an incomplete initramfs. Returns 1 when
 # the boot target must not be booted.

@@ -124,8 +124,15 @@ run_main() {
     report_line "Kernel:   $(kernel_running) (running)"
     _rm_pending=""
 
+    AU_EXTERNAL_KERNEL=0
+
     if _rm_pending=$(run_pending_reboot); then
         report_line "Reboot:   pending since an earlier run ($_rm_pending)"
+    elif _rm_pending=$(kernel_external_change); then
+        AU_EXTERNAL_KERNEL=1
+        report_line "Reboot:   pending, $_rm_pending"
+    else
+        _rm_pending=""
     fi
 
     report_line ""

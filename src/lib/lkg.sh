@@ -96,7 +96,13 @@ lkg_snapshot() {
     esac
 
     if ! lkg_set_is_running; then
-        check_item info "a reboot is pending, the fallback kernel stays $(lkg_release)"
+
+        if [ -n "$(lkg_release)" ]; then
+            check_item info "a reboot is pending, the fallback kernel stays $(lkg_release)"
+        else
+            check_item warn "no fallback kernel: the running kernel $(kernel_running) was replaced before autoupgrade could save it"
+        fi
+
         return 0
     fi
 

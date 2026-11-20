@@ -113,6 +113,14 @@ reboot_phase() {
         _rb_mode=never
     fi
 
+    # A kernel installed by someone else may be one the admin chose not to
+    # boot; it is only rebooted into by hand or with --force-reboot
+    if [ "${AU_EXTERNAL_KERNEL:-0}" = 1 ] && [ "$AU_REBOOT_OVERRIDE" != force ] && [ "$_rb_mode" = auto ]; then
+        check_item warn "the pending kernel was not installed by autoupgrade: no automatic reboot (reboot by hand or run with --force-reboot)"
+        run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
+        return
+    fi
+
     case "$_rb_mode" in
     never | notify)
         check_item warn "not rebooting (REBOOT=$_rb_mode${AU_REBOOT_OVERRIDE:+, --no-reboot}): reboot by hand"

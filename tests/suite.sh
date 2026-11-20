@@ -1334,6 +1334,75 @@ assert_contains "dom0 run plan" "$out" "Xen: shutting down domains: web db; then
 assert_contains "dom0 run order, then reboot at once" "$(paste -s -d '|' "$work/cmd.log")" \
     "xl shutdown web|xl shutdown db|xl shutdown storedd|xl shutdown netdd|reboot-stub 0"
 
+# ---- kernel changed outside autoupgrade ----
+dlr="$work/dlroot"
+rm -rf "$dlr"
+cp -R "$AU_FIXTURES/roots/alpine-diskless" "$dlr"
+mkdir -p "$dlr/sys/block/loop0/loop"
+echo "/media/usb/boot/modloop-lts" >"$dlr/sys/block/loop0/loop/backing_file"
+replaced() {
+    (
+        AU_ROOT="$dlr"
+        AU_ALPINE_MEDIA=usb
+        AU_TEST_UNAME_R=6.12.48-0-lts
+        alpine_diskless_modloop_replaced && echo yes || echo no
+    )
+}
+assert_eq "modloop in place" no "$(replaced)"
+echo "/media/usb/boot/modloop-lts (deleted)" >"$dlr/sys/block/loop0/loop/backing_file"
+assert_eq "modloop replaced outside autoupgrade" yes "$(replaced)"
+mkdir -p "$dlr/media/usb/boot"
+printf 'release=6.12.52-0-lts\nverified=yes\n' >"$dlr/media/usb/boot/autoupgrade-set.info"
+assert_eq "modloop replaced by autoupgrade itself" no "$(replaced)"
+
+if have cpio; then
+    xk="$work/extroot"
+    rm -rf "$xk" "$work/rs"
+    cp -R "$AU_FIXTURES/roots/proxmox8-norepo" "$xk"
+    mkdir -p "$xk/boot" "$xk/lib/modules/9.9.9-pve"
+    echo kernel >"$xk/boot/vmlinuz-9.9.9-pve"
+    cp "$AU_FIXTURES/output/initrd-sample.gz" "$xk/boot/initrd.img-9.9.9-pve"
+    : >"$xk/lib/modules/9.9.9-pve/modules.dep"
+    echo kernel/fs/ext4/ext4.ko >"$xk/lib/modules/9.9.9-pve/modules.builtin"
+
+    # ext_run args... - a run on a Proxmox node with a manually installed kernel
+    ext_run() {
+        rm -f "$work/cmd.log"
+        out=$(
+            AU_NOW_HHMM=0330 AU_TEST_SOURCE=0 AU_ROOT="$xk" AU_TEST_UNAME_R=6.8.12-9-pve \
+                AU_TEST_REQUIRED_MODULES=ext4 AU_TEST_NO_LSINITRAMFS=1 \
+                PATH="$AU_FIXTURES/bin/proxmox:$AU_FIXTURES/bin/notify:$AU_FIXTURES/bin/debian:$PATH" \
+                AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl.log" AU_REBOOT_CMD="$work/reboot-stub" \
+                AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+                AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+                $AU_TEST_SHELL "$AU_BIN" --config "$work/run-auto.conf" "$@" 2>&1
+        )
+        rc=$?
+    }
+
+    ext_run
+    assert_rc "external kernel exit" 20
+    assert_contains "external kernel detected" "$out" "kernel 9.9.9-pve was installed outside autoupgrade and has not been booted (running 6.8.12-9-pve)"
+    assert_contains "external kernel verified" "$out" "9.9.9-pve: root filesystem modules available: ext4"
+    assert_contains "external kernel no auto reboot" "$out" "the pending kernel was not installed by autoupgrade: no automatic reboot"
+    case "$(cat "$work/cmd.log" 2>/dev/null)" in
+    *reboot-stub*) assert_eq "external kernel not rebooted" no yes ;;
+    *) assert_eq "external kernel not rebooted" no no ;;
+    esac
+
+    ext_run --force-reboot
+    assert_contains "external kernel force reboot" "$(cat "$work/cmd.log" 2>/dev/null)" "reboot-stub"
+
+    out=$(
+        AU_TEST_SOURCE=0 AU_ROOT="$xk" AU_TEST_UNAME_R=6.8.12-9-pve AU_TEST_REQUIRED_MODULES=ext4 \
+            AU_TEST_NO_LSINITRAMFS=1 PATH="$AU_FIXTURES/bin/proxmox:$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs2" AU_LOG_DIR="$work/rs2/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --check 2>&1
+    )
+    assert_contains "check shows external kernel" "$out" "[warn] kernel 9.9.9-pve was installed outside autoupgrade"
+fi
+
 rm -f "$work/curl.log"*
 run_e2e proxmox8-norepo proxmox "$work/run.conf"
 assert_rc "nothing to upgrade exit" 0

@@ -44,6 +44,17 @@ alpine_diskless_kernel_target() {
 # alpine_diskless_verify_target KVER FIX - the running set is verified as
 # usual; a new set was verified when it was built
 alpine_diskless_verify_target() {
+    # A set written to the media outside autoupgrade: verify it in place
+    if alpine_diskless_modloop_replaced; then
+
+        if alpine_diskless_verify_set "$(alpine_diskless_media)/boot"; then
+            check_item ok "${AU_DISKLESS_NEW_KVER:-the new set}: the externally written kernel set passed verification"
+            return 0
+        fi
+
+        return 1
+    fi
+
     if [ "$1" = "$(kernel_running)" ]; then
         kernel_verify "$1" 0
         return
@@ -286,6 +297,22 @@ alpine_diskless_install_set() {
 
     sync
     check_item ok "kernel set $2 installed on the boot media"
+}
+
+# True if the modloop file the running system uses was replaced on the
+# media (the loop device's backing file is marked deleted) by something
+# other than autoupgrade (whose own sets are recorded in the set info)
+alpine_diskless_modloop_replaced() {
+    _dm_loop=$(awk '$2 == "/.modloop" { print $1 }' "$AU_ROOT/proc/mounts" | head -n 1)
+    _dm_loop=${_dm_loop##*/}
+
+    case "$(cat "$AU_ROOT/sys/block/$_dm_loop/loop/backing_file" 2>/dev/null)" in
+    *" (deleted)") ;;
+    *) return 1 ;;
+    esac
+
+    _dm_rel=$(alpine_diskless_set_release)
+    [ -z "$_dm_rel" ] || [ "$_dm_rel" = "$(kernel_running)" ]
 }
 
 # Called by the run after apk upgraded kernel packages

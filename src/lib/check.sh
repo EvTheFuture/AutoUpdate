@@ -325,6 +325,11 @@ check_run() {
     fi
 
     report_line "Boot target"
+
+    if ! state_get pending_reboot >/dev/null 2>&1 && _ck_ext=$(kernel_external_change); then
+        check_item warn "$_ck_ext"
+    fi
+
     kernel_section 0
     lkg_check
     report_line ""

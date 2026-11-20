@@ -118,6 +118,17 @@ Any failure leaves the media as it was.
 
 `--no-reboot` turns a run into `never`.
 
+**Kernels installed outside autoupgrade**: every run and `--check` compares
+the kernel that boots next with the running one even when autoupgrade did
+not record a reboot. A kernel installed by hand (or by another tool) and not
+booted yet, a modloop replaced on diskless boot media, or a pending reboot
+flag (`/run/reboot-required`, missing modules of the running kernel) is
+reported as REBOOT PENDING and verified like any other boot target. It is
+never rebooted into automatically, as it may be a kernel the admin chose not
+to boot: reboot by hand or run `autoupgrade --force-reboot`. If the running
+kernel's files were already overwritten before autoupgrade could save them
+(Alpine, PiKVM), the report says that no fallback kernel exists.
+
 **Loop guard**: when the system comes back on another kernel than the one it
 rebooted into, that kernel is not tried again automatically. Remove
 `/var/lib/autoupgrade/state/reboot_tried` to allow another attempt.
