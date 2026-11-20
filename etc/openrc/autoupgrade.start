@@ -1,5 +1,0 @@
-#!/bin/sh
-# /etc/local.d/autoupgrade.start - report on the boot after an autoupgrade
-# reboot. Runs in the background so a slow network does not delay booting.
-
-(sleep 60; /usr/local/sbin/autoupgrade --post-boot) >/dev/null 2>&1 &

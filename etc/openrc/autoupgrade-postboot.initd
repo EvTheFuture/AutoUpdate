@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# /etc/init.d/autoupgrade-postboot - report on the boot after an
+# autoupgrade reboot (BOOT OK, BOOT FELL BACK, BOOT PROBLEM) and send
+# notifications that are still spooled. Does nothing on ordinary boots.
+#
+# The report runs in the background after POSTBOOT_DELAY seconds, so a
+# slow network or mail server never delays the boot.
+
+description="Post-boot report for autoupgrade"
+
+: "${AUTOUPGRADE:=/usr/local/sbin/autoupgrade}"
+: "${POSTBOOT_DELAY:=60}"
+
+depend() {
+    need net
+    after firewall ntpd chronyd local
+}
+
+start() {
+    ebegin "Scheduling the autoupgrade post-boot report"
+    (
+        sleep "$POSTBOOT_DELAY"
+        "$AUTOUPGRADE" --post-boot
+    ) >/dev/null 2>&1 &
+    eend 0
+}

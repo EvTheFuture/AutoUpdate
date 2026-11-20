@@ -1,0 +1,7 @@
+# /etc/conf.d/autoupgrade-postboot
+
+# Seconds after boot before the report runs (services settle, network up)
+POSTBOOT_DELAY=60
+
+# Path of the autoupgrade script
+#AUTOUPGRADE=/usr/local/sbin/autoupgrade

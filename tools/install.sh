@@ -78,8 +78,13 @@ if [ "$action" = uninstall ]; then
         systemctl disable --now autoupgrade.timer autoupgrade-postboot.service 2>/dev/null || true
     fi
 
+    if [ "$init" = openrc ] && [ -z "$DESTDIR" ]; then
+        rc-update del autoupgrade-postboot default >/dev/null 2>&1 || true
+    fi
+
     rm -f "$bin" "$unit_dir/autoupgrade.service" "$unit_dir/autoupgrade.timer" \
-        "$unit_dir/autoupgrade-postboot.service" "$DESTDIR/etc/local.d/autoupgrade.start"
+        "$unit_dir/autoupgrade-postboot.service" "$DESTDIR/etc/local.d/autoupgrade.start" \
+        "$DESTDIR/etc/init.d/autoupgrade-postboot" "$DESTDIR/etc/conf.d/autoupgrade-postboot"
 
     if [ -f "$crontab" ]; then
         grep -v "$PREFIX/sbin/autoupgrade" "$crontab" >"$crontab.tmp" || true
@@ -104,6 +109,7 @@ install -D -m 755 "$top/dist/autoupgrade" "$bin" 2>/dev/null || {
 mkdir -p "$conf_dir/hooks/pre-upgrade.d" "$conf_dir/hooks/post-upgrade.d" \
     "$conf_dir/hooks/pre-reboot.d" "$conf_dir/hooks/post-boot.d"
 cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf.example"
+cp "$top/etc/secrets.example" "$conf_dir/secrets.example"
 
 if [ ! -f "$conf_dir/autoupgrade.conf" ]; then
     cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf"
@@ -111,6 +117,7 @@ if [ ! -f "$conf_dir/autoupgrade.conf" ]; then
 fi
 
 chmod 644 "$conf_dir/autoupgrade.conf" "$conf_dir/autoupgrade.conf.example"
+chmod 600 "$conf_dir/secrets.example"
 chmod 755 "$conf_dir" "$conf_dir/hooks" "$conf_dir"/hooks/*.d
 
 case "$init" in
@@ -133,13 +140,20 @@ systemd)
     fi
     ;;
 openrc)
-    mkdir -p "$DESTDIR/etc/local.d"
+    mkdir -p "$DESTDIR/etc/init.d" "$DESTDIR/etc/conf.d"
     sed "s|/usr/local/sbin/autoupgrade|$PREFIX/sbin/autoupgrade|" \
-        "$top/etc/openrc/autoupgrade.start" >"$DESTDIR/etc/local.d/autoupgrade.start"
-    chmod 755 "$DESTDIR/etc/local.d/autoupgrade.start"
+        "$top/etc/openrc/autoupgrade-postboot.initd" >"$DESTDIR/etc/init.d/autoupgrade-postboot"
+    chmod 755 "$DESTDIR/etc/init.d/autoupgrade-postboot"
+
+    if [ ! -f "$DESTDIR/etc/conf.d/autoupgrade-postboot" ]; then
+        cp "$top/etc/openrc/autoupgrade-postboot.confd" "$DESTDIR/etc/conf.d/autoupgrade-postboot"
+    fi
+
+    # Replaced by the init script in 0.3.1
+    rm -f "$DESTDIR/etc/local.d/autoupgrade.start"
 
     if [ -z "$DESTDIR" ]; then
-        rc-update add local default >/dev/null 2>&1 || true
+        rc-update add autoupgrade-postboot default >/dev/null 2>&1 || true
     fi
 
     if [ "$schedule" = 1 ]; then
