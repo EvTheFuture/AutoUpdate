@@ -1153,8 +1153,9 @@ assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep
 
 # u32le N - four bytes, little endian
 u32le() {
-    printf "\\$(printf '%03o' $(($1 & 255)))\\$(printf '%03o' $((($1 >> 8) & 255)))"
-    printf "\\$(printf '%03o' $((($1 >> 16) & 255)))\\$(printf '%03o' $((($1 >> 24) & 255)))"
+    for _u_shift in 0 8 16 24; do
+        printf '%b' "\\0$(printf '%03o' $((($1 >> _u_shift) & 255)))"
+    done
 }
 
 # make_bzimage FORMAT OUT - a bzImage like the kernel build makes it: boot
@@ -1213,7 +1214,7 @@ for fmt in gzip xz zstd; do
     assert_rc "kimg $fmt unpack exit" 0
     assert_eq "kimg $fmt unpack format" "$fmt" "$out"
     assert_eq "kimg $fmt unpacked is the kernel" "$(cksum <"$work/kimg.elf")" "$(cksum <"$work/vmlinuz-$fmt")"
-    assert_eq "kimg $fmt no temp file" "" "$(ls "$work" | grep autoupgrade-tmp)"
+    assert_eq "kimg $fmt no temp file" "" "$(find "$work" -maxdepth 1 -name '*autoupgrade-tmp')"
 done
 
 # An uncompressed kernel stays as it is
@@ -1318,7 +1319,7 @@ if command -v xz >/dev/null 2>&1; then
     make_bzimage xz "$work/vmlinuz-hook"
     printf 'MAIL_TO=""\n' >"$work/hook.conf"
     chmod 644 "$work/hook.conf"
-    out=$(AU_TEST_SOURCE=0 AU_ROOT=$xg $AU_TEST_SHELL "$AU_BIN" --config "$work/hook.conf" --decompress-kernel "$work/vmlinuz-hook" 2>&1)
+    out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 AU_ROOT=$xg $AU_TEST_SHELL "$AU_BIN" --config "$work/hook.conf" --decompress-kernel "$work/vmlinuz-hook" 2>&1)
     rc=$?
     assert_rc "xen hook exit" 0
     assert_contains "xen hook message" "$out" "unpacked (xz) for Xen"
