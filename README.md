@@ -30,6 +30,7 @@ a daemon.
 ```sh
 make dist                       # build dist/autoupgrade
 make install                    # as root: script, config, timer or cron
+tools/deploy.sh root@HOST       # or: build here, install there over ssh
 vi /etc/autoupgrade/autoupgrade.conf
 autoupgrade --check             # report, change nothing
 autoupgrade --test-notify       # test email / webhook

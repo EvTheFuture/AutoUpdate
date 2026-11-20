@@ -18,7 +18,31 @@ logging.
 curl is only needed for email and webhooks. The script refuses Raspberry Pi
 OS and other Debian derivatives.
 
-## Build
+## Deploy from your workstation
+
+`tools/deploy.sh` builds once and installs on one or more hosts over ssh:
+
+```sh
+tools/deploy.sh root@10.0.0.5
+tools/deploy.sh --check --no-schedule root@10.0.0.5 root@pikvm.lan
+make deploy HOST="root@10.0.0.5" ARGS="--check"
+```
+
+| Option | Effect |
+|---|---|
+| `--no-schedule` | install without the daily timer / cron entry (good while testing) |
+| `--check` | run `autoupgrade --check` on the host afterwards |
+| `--uninstall` | remove autoupgrade from the host |
+| `-p`, `--port N` | ssh port |
+
+The script, example files, init files and installer go as a tar stream
+through one ssh connection into a temporary directory on the host, where
+`tools/install.sh` runs; the directory is removed afterwards. The host only
+needs `sh` and `tar` (busybox is enough). The remote user is root or a user
+allowed to use sudo. Run it again to update: the script and example files
+are replaced, `autoupgrade.conf` and the secrets are kept.
+
+## Build by hand
 
 On any machine with the repository:
 

@@ -1,7 +1,7 @@
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-.PHONY: all dist lint test check install uninstall clean FORCE
+.PHONY: all dist lint test check install uninstall deploy clean FORCE
 
 all: dist
 
@@ -16,7 +16,7 @@ FORCE:
 
 # shellcheck is run on the merged file, so cross-library use is checked too
 lint: dist
-	shellcheck -s sh dist/autoupgrade tools/build.sh tools/install.sh etc/openrc/autoupgrade-postboot.initd tests/run.sh tests/suite.sh
+	shellcheck -s sh dist/autoupgrade tools/build.sh tools/deploy.sh tools/install.sh etc/openrc/autoupgrade-postboot.initd tests/run.sh tests/suite.sh
 
 test: dist
 	tests/run.sh
@@ -28,6 +28,10 @@ install: dist
 
 uninstall:
 	tools/install.sh --uninstall
+
+# make deploy HOST="root@10.0.0.5 root@pikvm" [ARGS="--check --no-schedule"]
+deploy:
+	tools/deploy.sh $(ARGS) $(HOST)
 
 clean:
 	rm -rf dist
