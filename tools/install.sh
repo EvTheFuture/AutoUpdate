@@ -18,16 +18,23 @@ DESTDIR=${DESTDIR:-}
 PREFIX=${PREFIX:-/usr/local}
 action=install
 schedule=1
-
+sched_given=0
 sched_time="03:15"
 
 while [ $# -gt 0 ]; do
 
     case "$1" in
     --uninstall) action=uninstall ;;
-    --no-schedule) schedule=0 ;;
-    --schedule) schedule=1 ;;
+    --no-schedule)
+        schedule=0
+        sched_given=1
+        ;;
+    --schedule)
+        schedule=1
+        sched_given=1
+        ;;
     --schedule-time)
+        sched_given=1
 
         case "${2:-}" in
         [0-2][0-9]:[0-5][0-9]) sched_time=$2 ;;
@@ -47,6 +54,23 @@ while [ $# -gt 0 ]; do
 
     shift
 done
+
+# Without a schedule option an update keeps the current schedule: the time
+# of the crontab line or timer, and no schedule when there was none
+old_cron="$DESTDIR/etc/crontabs/root"
+old_timer="$DESTDIR/etc/systemd/system/autoupgrade.timer"
+
+if [ "$sched_given" = 0 ] && [ -x "$DESTDIR$PREFIX/sbin/autoupgrade" ]; then
+
+    if [ -f "$old_cron" ] && grep -q "$PREFIX/sbin/autoupgrade" "$old_cron"; then
+        sched_time=$(grep "$PREFIX/sbin/autoupgrade" "$old_cron" | awk 'NR == 1 { printf "%02d:%02d", $2, $1 }')
+    elif [ -f "$old_timer" ] && [ -e "$DESTDIR/etc/systemd/system/timers.target.wants/autoupgrade.timer" ]; then
+        sched_time=$(sed -n 's/^OnCalendar=[^ ]* \([0-9][0-9]:[0-9][0-9]\).*/\1/p' "$old_timer")
+        sched_time=${sched_time:-03:15}
+    else
+        schedule=0
+    fi
+fi
 
 sched_hour=${sched_time%:*}
 sched_min=${sched_time#*:}
