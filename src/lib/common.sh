@@ -119,6 +119,8 @@ config_defaults() {
     REBOOT_DELAY_MIN=2
     CONFIRM_SERVICES=""
     TRIAL_BOOT="auto"
+    THIRD_PARTY_REPOS="disable"
+    HOLD_ALLOW=""
     RESTART_SERVICES="yes"
     RESTART_DENY=""
     RESTART_ALLOW=""
@@ -203,6 +205,7 @@ config_validate() {
     config_check_enum DISKLESS_STAGING "$DISKLESS_STAGING" ram media
     config_check_enum REBOOT "$REBOOT" auto notify never
     config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
+    config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot
 }

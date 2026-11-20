@@ -309,11 +309,11 @@ check_run() {
     kernel_section 0
     lkg_check
     report_line ""
+    report_line "Release"
+    release_check
+    report_line ""
     report_line "Notifications"
     check_notify
-    report_line ""
-    report_line "Not checked by this build yet: modloop of diskless hosts, newer"
-    report_line "release."
     report_line ""
     report_line "Result: $AU_CHECK_FAILS failure(s), $AU_CHECK_WARNS warning(s). Log: $AU_LOG_FILE"
 

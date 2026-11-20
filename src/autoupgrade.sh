@@ -75,8 +75,8 @@ Usage:
   autoupgrade --version | --help
 
 Implemented in this build: runs (in-release upgrades, reboot policy),
---dry-run, --no-reboot, --force-reboot, --check, --status, --post-boot,
---test-notify
+--dry-run, --no-reboot, --force-reboot, --release-upgrade (Alpine, Debian),
+--check, --status, --post-boot, --test-notify
 
 Exit codes:
   0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
@@ -99,7 +99,8 @@ parse_args() {
         --dry-run) AU_DRY_RUN=1 ;;
         --no-reboot) AU_REBOOT_OVERRIDE=no ;;
         --force-reboot) AU_REBOOT_OVERRIDE=force ;;
-        --release-upgrade | --once)
+        --release-upgrade) AU_MODE="release-upgrade" ;;
+        --once)
             AU_RUN_OPTS="$AU_RUN_OPTS $1"
             die "$1 is not implemented in this build"
             ;;
@@ -152,7 +153,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | post-boot) ;;
+    run | check | status | test-notify | post-boot | release-upgrade) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -199,6 +200,11 @@ main() {
     post-boot)
         secrets_load
         postboot_main
+        exit $?
+        ;;
+    release-upgrade)
+        secrets_load
+        release_main
         exit $?
         ;;
     esac

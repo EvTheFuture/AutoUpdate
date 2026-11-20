@@ -19,3 +19,4 @@ check.sh
 run.sh
 reboot.sh
 restart.sh
+release.sh

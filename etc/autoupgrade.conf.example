@@ -110,6 +110,15 @@ INITRAMFS_EXTRA_MODULES=""
 # device mapper, md and Xen backends are critical already when loaded)
 CRITICAL_MODULES=""
 
+# Release upgrades only run by hand: autoupgrade --release-upgrade does one
+# step (Alpine: next published branch for the untagged repositories,
+# Debian: next codename, never beyond stable) and then a normal run.
+# Proxmox VE (pveXtoY checklist) and PiKVM (rolling) are refused.
+# Debian: third-party sources are disabled for the step (disable) or kept
+# on the old codename (keep); held packages stop it unless listed here.
+THIRD_PARTY_REPOS="disable"
+HOLD_ALLOW=""
+
 # ---- Notifications ----
 # Email and webhook are both optional; empty MAIL_TO / WEBHOOK_URL disables
 # them. Results always go to the run log and syslog.

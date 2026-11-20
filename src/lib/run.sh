@@ -87,6 +87,10 @@ run_conffiles() {
 run_summary() {
     _rs_text="$1 pkgs"
 
+    if [ -n "${AU_RELEASE_TARGET:-}" ]; then
+        _rs_text="release upgrade to $AU_RELEASE_TARGET, $_rs_text"
+    fi
+
     if [ "$AU_PLAN_KERNEL" = 1 ]; then
         _rs_text="$_rs_text, kernel change"
     fi
@@ -107,7 +111,9 @@ run_main() {
     : >"$AU_REPORT"
     : >"$AU_TMP/start"
 
-    if [ "$AU_DRY_RUN" = 1 ]; then
+    if [ -n "${AU_RELEASE_TARGET:-}" ]; then
+        report_line "autoupgrade $AU_VERSION RELEASE UPGRADE to $AU_RELEASE_TARGET on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    elif [ "$AU_DRY_RUN" = 1 ]; then
         report_line "autoupgrade $AU_VERSION DRY RUN on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
     else
         report_line "autoupgrade $AU_VERSION run on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
@@ -210,6 +216,7 @@ run_main() {
     fi
 
     log INFO "upgrading $AU_PLAN_COUNT package(s)${_rm_held:+, holding $_rm_held}"
+    AU_UPGRADE_STARTED=1
 
     if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
         cleanup_run

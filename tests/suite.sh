@@ -645,6 +645,44 @@ assert_eq "trial boot armed and confirmed" "armed confirmed" "$(printf '%s\n' "$
 assert_eq "trial boot commands" "proxmox-boot-tool kernel pin 6.8.12-9-pve|proxmox-boot-tool kernel pin 6.8.12-43-pve --next-boot|proxmox-boot-tool kernel unpin" \
     "$(paste -s -d '|' "$work/cmd.log")"
 
+# ---- release upgrades ----
+rroot="$work/rroot"
+mkdir -p "$rroot/etc/apk" "$rroot/etc/apt/sources.list.d"
+printf '/media/sda1/apks\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n@edge http://dl-cdn.alpinelinux.org/alpine/edge/community\n@old http://dl-cdn.alpinelinux.org/alpine/v3.24/testing\n' >"$rroot/etc/apk/repositories"
+assert_eq "alpine mirror base" "http://dl-cdn.alpinelinux.org/alpine" "$(AU_ROOT="$rroot" alpine_mirror_base)"
+(AU_ROOT="$rroot" alpine_release_switch v3.25)
+assert_eq "alpine release switch untagged only" "/media/sda1/apks|http://dl-cdn.alpinelinux.org/alpine/v3.25/main|http://dl-cdn.alpinelinux.org/alpine/v3.25/community|@edge http://dl-cdn.alpinelinux.org/alpine/edge/community|@old http://dl-cdn.alpinelinux.org/alpine/v3.24/testing" \
+    "$(paste -s -d '|' "$rroot/etc/apk/repositories")"
+
+printf 'deb http://deb.debian.org/debian bookworm main contrib\ndeb http://deb.debian.org/debian bookworm-updates main\ndeb http://security.debian.org/debian-security bookworm-security main\n' >"$rroot/etc/apt/sources.list"
+printf 'Types: deb\nURIs: https://deb.debian.org/debian\nSuites: bookworm bookworm-backports\nComponents: main\n' >"$rroot/etc/apt/sources.list.d/debian.sources"
+printf 'deb [arch=amd64] https://download.docker.com/linux/debian bookworm stable\n' >"$rroot/etc/apt/sources.list.d/docker.list"
+(
+    AU_ROOT="$rroot"
+    AU_OS_CODENAME=bookworm
+    THIRD_PARTY_REPOS=disable
+    AU_CHECK_FAILS=0
+    AU_LOG_FILE="$work/release.log"
+    debian_release_switch trixie >"$work/release.out"
+)
+assert_eq "debian release switch" "deb http://deb.debian.org/debian trixie main contrib|deb http://deb.debian.org/debian trixie-updates main|deb http://security.debian.org/debian-security trixie-security main" \
+    "$(paste -s -d '|' "$rroot/etc/apt/sources.list")"
+assert_contains "debian deb822 suites" "$(cat "$rroot/etc/apt/sources.list.d/debian.sources")" "Suites: trixie trixie-backports"
+assert_eq "third-party disabled" yes "$([ -f "$rroot/etc/apt/sources.list.d/docker.list.autoupgrade-disabled" ] && echo yes || echo no)"
+assert_contains "third-party reported" "$(cat "$work/release.out")" "third-party source /etc/apt/sources.list.d/docker.list disabled"
+
+assert_eq "codename index" 4 "$(debian_codename_index trixie)"
+assert_eq "next codename" forky "$(
+    debian_stable_codename() { echo forky; }
+    AU_OS_CODENAME=trixie
+    debian_release_next
+)"
+assert_eq "never beyond stable" "" "$(
+    debian_stable_codename() { echo trixie; }
+    AU_OS_CODENAME=trixie
+    debian_release_next
+)"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"
@@ -879,6 +917,10 @@ assert_contains "readable secrets message" "$out" "must be owned by root with mo
 )
 assert_eq "second run is locked out" 2 "$(cat "$work/locked-rc")"
 assert_contains "status sees the lock" "$(cat "$work/locked-status")" "Run lock:      held"
+
+e2e proxmox debian --release-upgrade
+assert_rc "proxmox release upgrade refused" 1
+assert_contains "proxmox release upgrade message" "$out" "pveXtoY checklist"
 
 e2e debian debian --boot-previous
 assert_rc "unimplemented mode exit" 1

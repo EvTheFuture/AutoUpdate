@@ -102,7 +102,7 @@ alpine_parse_simulate() {
 
 # Print the pending changes as plan lines
 alpine_plan() {
-    if ! _ap_out=$(apk upgrade --simulate 2>&1); then
+    if ! _ap_out=$(apk upgrade ${AU_RELEASE_TARGET:+--available} --simulate 2>&1); then
         log ERROR "apk upgrade --simulate failed: $_ap_out"
         return 1
     fi
@@ -118,6 +118,13 @@ alpine_protected_default() {
 # alpine_upgrade HELD PLANFILE - apk upgrade; with HELD packages only the
 # other planned packages are named, so apk leaves the held ones alone
 alpine_upgrade() {
+    # A release upgrade updates apk itself first, then everything
+    if [ -n "${AU_RELEASE_TARGET:-}" ]; then
+        apk add --upgrade apk-tools >>"$AU_LOG_FILE" 2>&1 || return 1
+        apk upgrade --available >>"$AU_LOG_FILE" 2>&1
+        return
+    fi
+
     if [ -z "$1" ]; then
         apk upgrade >>"$AU_LOG_FILE" 2>&1
         return

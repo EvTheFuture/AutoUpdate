@@ -102,6 +102,14 @@ debian_upgrade() {
     fi
 
     shift
+
+    # A release upgrade goes in two steps, as the release notes describe
+    if [ -n "${AU_RELEASE_TARGET:-}" ]; then
+        DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 \
+            APT_LISTCHANGES_FRONTEND=none LC_ALL=C \
+            apt-get "$@" upgrade --without-new-pkgs >>"$AU_LOG_FILE" 2>&1 || return 1
+    fi
+
     DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 \
         APT_LISTCHANGES_FRONTEND=none LC_ALL=C \
         apt-get "$@" full-upgrade >>"$AU_LOG_FILE" 2>&1
