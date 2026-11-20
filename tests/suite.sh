@@ -1098,6 +1098,7 @@ DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2
 assert_eq "configure sets keys in place" '# Recipients|MAIL_TO="a@example.org"|REBOOT="notify"|IP_VERSION="4"' \
     "$(paste -s -d '|' "$cfg/etc/autoupgrade/autoupgrade.conf")"
 assert_eq "configure secrets mode" yes "$([ -n "$(find "$cfg/etc/autoupgrade/secrets" -perm 600)" ] && echo yes || echo no)"
+# shellcheck source=/dev/null
 assert_eq "configure secret value" 'p"w' "$(. "$cfg/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 rm -rf "$work/dep"/settings/* "$work/dep"/secret/*
 printf 'MAIL_TO="broken\n' >"$work/dep/settings/MAIL_TO"
