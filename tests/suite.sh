@@ -1411,25 +1411,33 @@ assert_eq "redeploy keeps schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/de
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
 # Full screen menus on a terminal (arrow keys), through script(1): Down to
-# Schedule and reboots, Down to REBOOT, Down to notify, Left back, "/" and
-# a setting name for the password, "a" applies
+# Schedule and reboots, Down to REBOOT, Down to notify, q back, "/" and a
+# setting name for the password, End and Up to Apply, y in the box
 if script -qec true /dev/null >/dev/null 2>&1; then
     printf 'REBOOT="auto"\n' >"$work/tui.conf"
     sed -i 's/^REBOOT=.*/REBOOT="auto"/' "$droot/etc/autoupgrade/autoupgrade.conf"
+
     # Keys come in steps, as typed: a key typed ahead of a line read may
     # be taken by some shells' read
     (
         sleep 1
-        printf '\033[B\r\033[B\r\033[B\r\033[Db/smtp_password\n'
+        printf '\033[B\r\033[B\r\033[B\rq/'
+        sleep 1
+        printf 'smtp_password\n'
         sleep 1
         printf 'xy z\r'
         sleep 1
-        printf 'a'
+        printf '\033[F\033[A\r'
+        sleep 1
+        printf 'y'
     ) | TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
         INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
         /dev/null >"$work/tui.out" 2>&1
-    assert_contains "tui alternate screen" "$(cat "$work/tui.out")" "$(printf '\033[?1049h')"
-    assert_contains "tui applied" "$(sed 's/\x1b\[[0-9;]*m//g' "$work/tui.out")" "REBOOT: auto -> notify"
+    tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui.out")
+    assert_contains "tui frame title" "$tui_plain" "+- autoupgrade on root@test --"
+    assert_contains "tui changed count in title" "$tui_plain" "Reboots [1 changed]"
+    assert_contains "tui confirm box" "$tui_plain" "y to confirm, n or Esc to cancel"
+    assert_contains "tui applied" "$tui_plain" "REBOOT: auto -> notify"
     assert_eq "tui reboot" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
     # shellcheck source=/dev/null
     assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
