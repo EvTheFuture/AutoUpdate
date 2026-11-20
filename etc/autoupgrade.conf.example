@@ -27,6 +27,8 @@
 # example "warning" sends ACTION NEEDED, BOOT FELL BACK, FAILED and BOOT
 # PROBLEM, but nothing for a normal run (OK) or a reboot (REBOOTING).
 
+# --- Email ---
+
 # Space separated recipients
 MAIL_TO=""
 
@@ -48,6 +50,15 @@ MAIL_LEVEL="info"
 #   sendmail    hand the message to a local MTA
 MAIL_TRANSPORT="auto"
 
+# --- Mail server ---
+
+# Submission only, normally discovered: smtps://host:465 or smtp://host:587.
+# The password goes in the secrets file (SMTP_PASSWORD)
+SMTP_URL=""
+
+# Submission login. Empty: the MAIL_FROM address
+SMTP_USER=""
+
 # EHLO name. Empty: the host's FQDN
 MAIL_HELO=""
 
@@ -56,19 +67,7 @@ MAIL_HELO=""
 # with a valid certificate) or none
 MAIL_MX_TLS="opportunistic"
 
-# IP version for mail, webhook and other HTTP(S) requests: auto, 4 or 6.
-# Use 4 when IPv6 is configured but does not reach the mail servers.
-IP_VERSION="auto"
-
-# Submission only, normally discovered: smtps://host:465 or smtp://host:587
-SMTP_URL=""
-
-# Submission login. Empty: the MAIL_FROM address
-SMTP_USER=""
-
-# DNS over HTTPS for MX/SRV lookups on hosts without dig, drill, host or
-# nslookup, e.g. "https://cloudflare-dns.com/dns-query"
-DOH_URL=""
+# --- Webhook ---
 
 # JSON POST to any URL (Home Assistant webhook trigger, n8n, ...):
 # {"host","status","level","summary","run_id","platform","kernel_running",
@@ -80,6 +79,16 @@ WEBHOOK_LEVEL="warning"
 
 # Extra headers, one "Name: value" per line (tokens: use the secrets file)
 WEBHOOK_HEADERS=""
+
+# --- Network and delivery ---
+
+# IP version for mail, webhook and other HTTP(S) requests: auto, 4 or 6.
+# Use 4 when IPv6 is configured but does not reach the mail servers.
+IP_VERSION="auto"
+
+# DNS over HTTPS for MX/SRV lookups on hosts without dig, drill, host or
+# nslookup, e.g. "https://cloudflare-dns.com/dns-query"
+DOH_URL=""
 
 # Also notify when there was nothing to upgrade
 NOTIFY_NOOP="no"
