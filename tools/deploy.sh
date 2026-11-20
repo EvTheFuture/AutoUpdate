@@ -10,6 +10,11 @@
 #   --no-schedule          no daily timer / cron entry, removes an existing one
 #   --uninstall            remove autoupgrade from the host instead
 #   --check                run "autoupgrade --check" afterwards
+#   --list                 the machines it was installed on: the latest run
+#                          of each host from hosts/deployments.log (every
+#                          install and uninstall is noted there, with the
+#                          version and the kind of system; DEPLOY_LOG
+#                          moves the file)
 #   -p, --port N           ssh port
 #
 # Interactive:
@@ -58,7 +63,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -221,9 +226,64 @@ example_records() {
     ' "$top/etc/autoupgrade.conf.example" | awk -F '\t' '!(NR == 1 && $1 == "D")'
 }
 
+# remote_host_script - shell code for the host that prints one "#host"
+# line: the system, Alpine root on disk or in RAM, the Xen role and guest
+# type, the same detection autoupgrade itself uses. $ROOT is a test root
+remote_host_script() {
+    cat <<'SCRIPT'
+# What kind of host: autoupgrade's own detection, so the menus can leave out
+# what does not apply (diskless Alpine, Xen dom0 or guest)
+os=$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')
+name=$(sed -n 's/^PRETTY_NAME=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')
+mode=""
+if [ "$os" = alpine ]; then
+    mode=sys
+    if [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
+        mode=diskless
+    fi
+fi
+xen=none
+if grep -q control_d "$ROOT/proc/xen/capabilities" 2>/dev/null; then
+    xen=dom0
+elif [ -d "$ROOT/proc/xen" ] || [ "$(cat "$ROOT/sys/hypervisor/type" 2>/dev/null)" = xen ]; then
+    xen=domU
+fi
+guest=$(cat "$ROOT/sys/hypervisor/guest_type" 2>/dev/null)
+if [ -z "$os" ]; then
+    xen=""
+fi
+echo "#host os=$os mode=$mode xen=$xen guest=$guest name=$name"
+SCRIPT
+}
+
+# host_describe HOSTLINE - the "#host" line in words: "Alpine Linux v3.24,
+# root on disk, Xen guest (PVH)"
+host_describe() {
+    _hd_line=${1#\#host }
+    _hd_name=$(printf '%s' "$_hd_line" | sed -n 's/.* name=//p')
+    _hd_os=$(printf '%s' "$_hd_line" | tr ' ' '\n' | sed -n 's/^os=//p')
+    _hd_mode=$(printf '%s' "$_hd_line" | tr ' ' '\n' | sed -n 's/^mode=//p')
+    _hd_xen=$(printf '%s' "$_hd_line" | tr ' ' '\n' | sed -n 's/^xen=//p')
+    _hd_guest=$(printf '%s' "$_hd_line" | tr ' ' '\n' | sed -n 's/^guest=//p')
+    _hd=${_hd_name:-$_hd_os}
+
+    case "$_hd_mode" in
+    sys) _hd="$_hd, root on disk" ;;
+    diskless) _hd="$_hd, diskless (root in RAM)" ;;
+    esac
+
+    case "$_hd_xen" in
+    dom0) _hd="$_hd, Xen dom0" ;;
+    domU) _hd="$_hd, Xen guest${_hd_guest:+ ($_hd_guest)}" ;;
+    esac
+
+    printf '%s' "$_hd"
+}
+
 # Script run on the host: current values (newlines as \n) and the names
-# of the keys in the secrets file
+# of the keys in the secrets file, after the "#host" line
 remote_read_script() {
+    remote_host_script
     cat <<'SCRIPT'
 conf=$ROOT/etc/autoupgrade/autoupgrade.conf
 secrets=$ROOT/etc/autoupgrade/secrets
@@ -250,28 +310,6 @@ elif [ -x "$ROOT$PREFIX/sbin/autoupgrade" ]; then
     sched=off
 fi
 echo "#schedule $sched"
-# What kind of host: autoupgrade's own detection, so the menus can leave out
-# what does not apply (diskless Alpine, Xen dom0 or guest)
-os=$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')
-name=$(sed -n 's/^PRETTY_NAME=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')
-mode=""
-if [ "$os" = alpine ]; then
-    mode=sys
-    if [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
-        mode=diskless
-    fi
-fi
-xen=none
-if grep -q control_d "$ROOT/proc/xen/capabilities" 2>/dev/null; then
-    xen=dom0
-elif [ -d "$ROOT/proc/xen" ] || [ "$(cat "$ROOT/sys/hypervisor/type" 2>/dev/null)" = xen ]; then
-    xen=domU
-fi
-guest=$(cat "$ROOT/sys/hypervisor/guest_type" 2>/dev/null)
-if [ -z "$os" ]; then
-    xen=""
-fi
-echo "#host os=$os mode=$mode xen=$xen guest=$guest name=$name"
 echo "#secrets"
 if [ -f "$secrets" ]; then
     sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$secrets"
@@ -351,8 +389,6 @@ host_filter() {
     _hf_os=$(host_field os)
     _hf_mode=$(host_field mode)
     _hf_xen=$(host_field xen)
-    _hf_guest=$(host_field guest)
-    _hf_name=$(sed -n 's/^#host .* name=//p' "$stage/current" | head -n 1)
     : >"$stage/hostinfo"
 
     # Nothing known (an old or unusual host): every section stays
@@ -375,17 +411,7 @@ host_filter() {
         _hf_drop="$_hf_drop|Xen guest"
     fi
 
-    _hf_desc=${_hf_name:-$_hf_os}
-
-    case "$_hf_mode" in
-    sys) _hf_desc="$_hf_desc, root on disk" ;;
-    diskless) _hf_desc="$_hf_desc, diskless (root in RAM)" ;;
-    esac
-
-    case "$_hf_xen" in
-    dom0) _hf_desc="$_hf_desc, Xen dom0" ;;
-    domU) _hf_desc="$_hf_desc, Xen guest${_hf_guest:+ ($_hf_guest)}" ;;
-    esac
+    _hf_desc=$(host_describe "$(sed -n 's/^#host //p' "$stage/current" | head -n 1)")
 
     printf '  This host: %s\n' "$_hf_desc" >"$stage/hostinfo"
 
@@ -2102,9 +2128,66 @@ need_arg() {
     fi
 }
 
+# Where every install and uninstall is noted: hosts/deployments.log in the
+# checkout (git ignores hosts/), or DEPLOY_LOG. A staged test install
+# (DESTDIR) is only noted when DEPLOY_LOG is set
+deploy_log_file() {
+    printf '%s' "${DEPLOY_LOG:-$top/hosts/deployments.log}"
+}
+
+# deploy_log HOST ACTION RESULT - one line per host and run: when (UTC),
+# host, action, result, version, the kind of system
+deploy_log() {
+    if [ -n "${DESTDIR:-}" ] && [ -z "${DEPLOY_LOG:-}" ]; then
+        return 0
+    fi
+
+    _dl_file=$(deploy_log_file)
+    mkdir -p "$(dirname "$_dl_file")"
+    _dl_kind=""
+
+    if [ -s "$stage/hostline" ]; then
+        _dl_kind=$(host_describe "$(head -n 1 "$stage/hostline")")
+    fi
+
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" "$1" "$2" "$3" \
+        "$version${gitrev:+ ($gitrev)}" "$_dl_kind" >>"$_dl_file"
+}
+
+# --list: the latest entry of every host in the log, the ones whose last
+# successful action removed autoupgrade marked as such
+deploy_list() {
+    _ls_file=$(deploy_log_file)
+
+    if [ ! -s "$_ls_file" ]; then
+        echo "No deployments noted yet ($_ls_file)."
+        return 0
+    fi
+
+    printf '%-24s %-20s %-18s %-7s %-18s %s\n' HOST "LAST RUN" ACTION RESULT VERSION SYSTEM
+
+    # One line per host, the latest run, in the order they were last run
+    awk -F '\t' '
+        { last[$2] = $0; order[$2] = NR }
+        END {
+            for (h in last) {
+                split(last[h], f, "\t")
+                state = f[4]
+                if (f[3] == "uninstall" && f[4] == "ok") state = "removed"
+                printf "%09d\t%-24s %-20s %-18s %-7s %-18s %s\n", order[h], h, f[1], f[3], state, f[5], f[6]
+            }
+        }' "$_ls_file" | sort | sed 's/^[0-9]*\t//'
+    echo
+    echo "Every run: $_ls_file"
+}
+
 while [ $# -gt 0 ]; do
 
     case "$1" in
+    --list)
+        deploy_list
+        exit 0
+        ;;
     --no-schedule) install_args="$install_args $1" ;;
     --schedule-time)
         need_arg $# "$1"
@@ -2220,6 +2303,15 @@ if [ $run_check = 1 ] && [ $uninstall = 0 ] && [ -z '${DESTDIR:-}' ]; then
     \$as_root /usr/local/sbin/autoupgrade --check || true
 fi"
 
+# What kind of host it is, for the deployment log (a "#host" line that is
+# taken out of the output here)
+remote_script="$remote_script
+(
+set +e
+ROOT='${DEPLOY_REMOTE_ROOT:-}'
+$(remote_host_script)
+)"
+
 set --
 
 if [ -n "$port" ]; then
@@ -2227,14 +2319,36 @@ if [ -n "$port" ]; then
 fi
 
 rc=0
+version=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
+gitrev=$(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
+action=install
+
+if [ "$uninstall" = 1 ]; then
+    action=uninstall
+elif [ "$configure" = 1 ]; then
+    action=install+configure
+fi
 
 for host in $hosts; do
     echo "==> $host"
+    : >"$stage/hostline"
 
-    if (cd "$stage" && tar -cf - dist etc tools deploy) | $ssh_cmd "$@" "$host" "$remote_script"; then
+    # The output is shown as it comes, the "#host" line kept aside; the exit
+    # status of ssh is kept in a file, a pipe would lose it
+    {
+        if (cd "$stage" && tar -cf - dist etc tools deploy) | $ssh_cmd "$@" "$host" "$remote_script"; then
+            echo 0 >"$stage/host.rc"
+        else
+            echo 1 >"$stage/host.rc"
+        fi
+    } | awk -v f="$stage/hostline" '/^#host / { print > f; next } { print; fflush() }'
+
+    if [ "$(cat "$stage/host.rc")" = 0 ]; then
         echo "==> $host: done"
+        deploy_log "$host" "$action" ok
     else
         echo "==> $host: FAILED" >&2
+        deploy_log "$host" "$action" FAILED
         rc=1
     fi
 done
