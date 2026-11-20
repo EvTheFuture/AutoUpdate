@@ -111,13 +111,47 @@ mail_trace() {
         tr -d '\r'
 }
 
-# True if the last curl error is a permanent SMTP rejection (5xx)
+# The server's last reply in the trace as "code text", multi-line replies
+# joined; empty when there is no trace (submission) or no reply
+mail_last_reply() {
+    awk '
+        /^< [0-9][0-9][0-9][ -]/ {
+            if (done) {
+                text = ""
+                done = 0
+            }
+            code = substr($0, 3, 3)
+            line = substr($0, 7)
+            sub(/\r$/, "", line)
+            text = (text == "" ? line : text " " line)
+            if (substr($0, 6, 1) == " ") {
+                done = 1
+                last = code " " text
+            }
+        }
+        END { if (last != "") print last }
+    ' "$AU_TMP/curl.err" 2>/dev/null
+}
+
+# True if the last curl error is a permanent SMTP rejection (5xx), also
+# after DATA, which curl only reports as "Weird server reply"
 mail_curl_permanent() {
+    case "$(mail_last_reply)" in
+    5[0-9][0-9]" "*) return 0 ;;
+    esac
+
     grep -Eq 'curl: \([0-9]+\).*failed: 5[0-9][0-9]' "$AU_TMP/curl.err" 2>/dev/null
 }
 
-# Last curl error as one line
+# Last curl error as one line: the server's refusal when there is one
 mail_curl_error() {
+    case "$(mail_last_reply)" in
+    [45][0-9][0-9]" "*)
+        mail_last_reply
+        return 0
+        ;;
+    esac
+
     _me_line=$(grep 'curl: (' "$AU_TMP/curl.err" 2>/dev/null | tail -n 1)
 
     if [ -n "$_me_line" ]; then

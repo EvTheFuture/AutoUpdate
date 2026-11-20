@@ -258,6 +258,21 @@ assert_contains "mail body after blank line" "$msg" "X-Autoupgrade-Status: REBOO
 
 line one"
 
+# Refusal after DATA, which curl reports as "Weird server reply"
+cat >"$AU_TMP/curl.err" <<'TRACE'
+> DATA
+< 354 Go ahead x - gsmtp
+< 550-5.7.26 Your email has been blocked because the sender is
+< 550 5.7.26 unauthenticated. x - gsmtp
+curl: (8) Weird server reply
+TRACE
+assert_eq "last reply joined" "550 5.7.26 Your email has been blocked because the sender is 5.7.26 unauthenticated. x - gsmtp" "$(mail_last_reply)"
+assert_eq "data refusal is permanent" yes "$(mail_curl_permanent && echo yes || echo no)"
+assert_contains "data refusal text" "$(mail_curl_error)" "550 5.7.26 Your email has been blocked"
+printf '< 220 mx ready\n> EHLO x\ncurl: (28) Operation timed out\n' >"$AU_TMP/curl.err"
+assert_eq "timeout not permanent" no "$(mail_curl_permanent && echo yes || echo no)"
+assert_eq "timeout text" "curl: (28) Operation timed out" "$(mail_curl_error)"
+
 # notify_env CMD... - run with the curl and dig stubs, curl calls logged
 notify_env() {
     rm -f "$work/curl.log"*

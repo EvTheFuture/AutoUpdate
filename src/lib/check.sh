@@ -260,6 +260,11 @@ check_notify() {
         _cn_transport=$(mail_transport)
         check_item info "email: to $MAIL_TO from $(mail_from_addr), level >= $MAIL_LEVEL, transport $_cn_transport$([ "$IP_VERSION" = auto ] || printf ', IPv%s only' "$IP_VERSION")"
 
+        case "$(mail_from_addr)" in
+        *@*.*) ;;
+        *) check_item warn "sender $(mail_from_addr) has no proper domain, many mail servers refuse it: set MAIL_FROM" ;;
+        esac
+
         if [ "$_cn_transport" != sendmail ] && ! have curl; then
             check_item fail "email needs curl, which is not installed"
         fi
