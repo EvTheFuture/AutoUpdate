@@ -1,107 +1,141 @@
-# autoupgrade.conf - shell syntax, KEY="value"
-# Must be owned by root and not writable by group or others.
-# Only the keys understood by this build are listed; more are added as the
-# features from the design plan land.
+# /etc/autoupgrade/autoupgrade.conf
+#
+# Shell syntax: KEY="value", comments with #. The file must be owned by root
+# and not writable by group or others. Every key is optional; the values
+# below are the defaults. Passwords and tokens belong in
+# /etc/autoupgrade/secrets (see secrets.example).
+#
+# Check the result with:  autoupgrade --check
+# Test notifications:     autoupgrade --test-notify
 
-# Number of run logs to keep in /var/log/autoupgrade
-LOG_KEEP=30
+# ===========================================================================
+# Notifications
+# ===========================================================================
+# Email and webhook are both optional; an empty MAIL_TO / WEBHOOK_URL turns
+# the channel off. Results always go to the run log and syslog.
+#
+# Levels:  info      OK, BOOT OK
+#          notice    REBOOTING, REBOOT PENDING
+#          warning   ACTION NEEDED, BOOT FELL BACK
+#          critical  FAILED, BOOT PROBLEM
+# Each channel sends what reaches its minimum level.
 
-# Minimum free space in MiB before a run may start
-ROOT_MIN_MB=1024
-BOOT_MIN_MB=100
-LOG_MIN_MB=50
+# Space separated recipients
+MAIL_TO=""
+# Sender, "Name <addr>" allowed. Empty: autoupgrade@<fqdn>
+MAIL_FROM=""
+MAIL_LEVEL="info"
 
-# Extra free space required on top of the estimated installed size, and the
-# minimum number of free inodes on every filesystem an upgrade writes to
-SPACE_MARGIN_MB=200
-MIN_FREE_INODES=2000
+# How mail leaves the host:
+#   auto        submission when SMTP_PASSWORD is set in the secrets file,
+#               otherwise mx
+#   mx          straight to the recipient domain's mail servers (MX
+#               records) on port 25, no account needed; the receiving server
+#               must accept mail from this host
+#   submission  log in at the MAIL_FROM domain's provider; the server comes
+#               from SMTP_URL, DNS SRV (_submissions/_submission) or Mozilla
+#               autoconfig
+#   sendmail    hand the message to a local MTA
+MAIL_TRANSPORT="auto"
+# EHLO name. Empty: the host's FQDN
+MAIL_HELO=""
+# TLS towards MX hosts: opportunistic (STARTTLS when offered, certificate not
+# checked, as mail servers do among themselves), verify (STARTTLS required
+# with a valid certificate) or none
+MAIL_MX_TLS="opportunistic"
+# Submission only, normally discovered: smtps://host:465 or smtp://host:587
+SMTP_URL=""
+# Submission login. Empty: the MAIL_FROM address
+SMTP_USER=""
+# DNS over HTTPS for MX/SRV lookups on hosts without dig, drill, host or
+# nslookup, e.g. "https://cloudflare-dns.com/dns-query"
+DOH_URL=""
 
-# What to do when an upgrade needs a reboot (new kernel set, the system
-# asks for it). The new kernel's modules and initramfs are verified first;
-# a failed check never reboots.
-#   auto    reboot inside REBOOT_WINDOW (or with --force-reboot); outside
-#           it the next run inside the window reboots
-#   notify  only report REBOOT PENDING (default until fallback kernels and
-#           trial boots are in place)
+# JSON POST to any URL (Home Assistant webhook trigger, n8n, ...):
+# {"host","status","level","summary","run_id","platform","kernel_running",
+#  "version","timestamp","body"}
+WEBHOOK_URL=""
+WEBHOOK_LEVEL="warning"
+# Extra headers, one "Name: value" per line (tokens: use the secrets file)
+WEBHOOK_HEADERS=""
+
+# Also notify when there was nothing to upgrade
+NOTIFY_NOOP="no"
+# Undelivered notifications are resent by later runs for this many days
+SPOOL_MAX_DAYS=7
+
+# ===========================================================================
+# Reboots
+# ===========================================================================
+# What to do when an upgrade needs a reboot (new kernel set, a package in
+# REBOOT_IF_UPGRADED, /run/reboot-required). The new kernel is verified
+# first; a failed check never reboots.
+#   auto    reboot inside REBOOT_WINDOW (or with --force-reboot); outside it
+#           the next run inside the window reboots
+#   notify  report REBOOT PENDING and leave the reboot to you
 #   never   only record it
 REBOOT="notify"
-# Reboots are only done inside this window, empty means any time.
-# The window may wrap around midnight, e.g. "22:00-02:00".
+# Reboots and disruptive packages only inside this window. Empty: any time.
+# May wrap around midnight, e.g. "22:00-02:00".
 REBOOT_WINDOW="03:00-05:00"
-# Minutes between the notification and the reboot
+# Minutes between the REBOOTING notification and the reboot
 REBOOT_DELAY_MIN=2
-# Trial boot (auto: where the platform supports it, currently Proxmox VE
-# with proxmox-boot-tool): the new kernel boots once and the running one
-# stays the default until --post-boot confirms BOOT OK. A panic, or a
-# reset from the console after a hang, comes back on the old kernel.
+# Trial boot where the platform supports it (Proxmox VE with
+# proxmox-boot-tool): the new kernel boots once, the running one stays the
+# default until --post-boot reports BOOT OK. "no" turns it off.
 TRIAL_BOOT="auto"
 # Services that must be running after the reboot for BOOT OK
 CONFIRM_SERVICES=""
 
-# Hooks: executables (root owned, not group/world writable) in
-# /etc/autoupgrade/hooks/<name>.d/, run in name order with AU_HOOK,
-# AU_RUN_ID, AU_BACKEND and AU_KERNEL_TARGET set:
-#   pre-upgrade   non-zero exit stops the run (e.g. a snapshot failed)
-#   post-upgrade  after the upgrade, failures are reported
-#   pre-reboot    non-zero exit cancels the reboot (e.g. stop Xen guests)
-#   post-boot     after the reboot, failures make it BOOT PROBLEM
-
+# ===========================================================================
+# Packages
+# ===========================================================================
 # Packages whose upgrade restarts something users notice (Docker restarts
 # all containers, kvmd drops remote console sessions). Outside the reboot
 # window they are held back and upgraded by the next run inside it.
-# "auto" uses the platform default: Debian/Proxmox "docker-ce containerd.io",
-# Alpine "docker docker-engine containerd", PiKVM "kvmd kvmd-platform-*".
-# Shell patterns are allowed, empty disables holding back.
+# "auto": Debian/Proxmox "docker-ce containerd.io", Alpine "docker
+# docker-engine containerd", PiKVM "kvmd kvmd-platform-*". Shell patterns
+# allowed, empty disables holding back.
 DISRUPTIVE_PKGS="auto"
 
-# Packages whose removal stops a run (shell patterns). "auto" uses the
-# platform default, e.g. Debian "openssh-server sudo systemd ... apt dpkg",
-# Alpine "alpine-base apk-tools busybox openrc openssh ... musl".
+# Packages whose removal stops a run (shell patterns). "auto": the
+# platform's essentials, e.g. Debian "openssh-server sudo systemd
+# systemd-sysv init apt dpkg", Alpine "alpine-base apk-tools busybox openrc
+# openssh openssh-server musl".
 PROTECTED_PKGS="auto"
 # A run that would remove more packages than this stops for a human
 MAX_REMOVALS=5
 
-# Diskless Alpine: run lbu commit after an upgrade. auto commits only when
-# lbu had no uncommitted changes before the run, so nobody's unsaved work
-# is committed by surprise; yes always; no never.
-LBU_COMMIT="auto"
+# Upgrading these needs a reboot instead of service restarts
+REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
 
-# Send a notification also when there was nothing to upgrade
-NOTIFY_NOOP="no"
-
-# After an upgrade, services whose processes still run replaced binaries
-# or libraries are restarted (yes), only reported (report) or ignored (no).
-# VMs, containers, login sessions and the services on the built-in deny
-# list (dbus, logind, udev, getty, display managers, networking, docker,
-# containerd, pve-cluster, corosync, pve-ha-*) are reported, never
-# restarted. Restarts are skipped when a reboot follows right away.
+# ===========================================================================
+# Service restarts
+# ===========================================================================
+# Services whose processes still run replaced binaries or libraries are
+# restarted (yes), only reported (report) or ignored (no). VMs, containers,
+# login sessions and a built-in deny list (dbus, logind, udev, getty,
+# display managers, networking, docker, containerd, pve-cluster, corosync,
+# pve-ha-*) are reported, never restarted. Restarts are skipped when a
+# reboot follows right away.
 RESTART_SERVICES="yes"
 # More services never to restart, and exceptions from the deny list
+# (shell patterns, systemd unit names like "nginx.service")
 RESTART_DENY=""
 RESTART_ALLOW=""
 # Seconds to wait before checking that a restarted service runs
 RESTART_SETTLE=5
-# report, or reboot when a restart failed
+# "report", or "reboot" to reboot when a restart failed
 RESTART_FAIL_ACTION="report"
-# Upgrading these needs a reboot instead of service restarts
-REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
 
-# Keep the running kernel bootable before a kernel upgrade ("last known
-# good"), taken only from the kernel running now:
-#   Alpine  copies *-<flavor> to *-<flavor>-lkg in /boot (update-extlinux
-#           and grub-mkconfig show them as their own entry) and puts the
-#           running kernel's modules back after apk removed them
-#   PiKVM   copies kernel, device trees, overlays, cmdline.txt and
-#           config.txt to FALLBACK_DIR (os_prefix layout) and the modules
-#   Debian  keeps the running kernel package from autoremove
-FALLBACK="yes"
-FALLBACK_DIR="/boot/backup"
-
-# Before a reboot into a new kernel its modules and initramfs are checked:
-# modules for the root filesystem (type, LVM/dm-crypt/md/ZFS, disk drivers)
-# must exist and be in the initramfs, and every module loaded now must
-# exist for the new kernel. INITRAMFS_FIX=yes adds missing modules to the
-# initramfs configuration and rebuilds it once (Debian:
+# ===========================================================================
+# Kernel and boot safety
+# ===========================================================================
+# Before a reboot into a new kernel: the modules for the root filesystem
+# (type, LVM, dm-crypt, md, ZFS, disk drivers) must exist and be in its
+# initramfs, every loaded module must exist for it, and the ZFS module must
+# match the ZFS tools. INITRAMFS_FIX=yes adds missing modules to the
+# initramfs configuration and rebuilds once (Debian:
 # /etc/initramfs-tools/modules, Alpine: mkinitfs features).
 INITRAMFS_FIX="yes"
 # Extra modules that must be in the initramfs
@@ -110,56 +144,51 @@ INITRAMFS_EXTRA_MODULES=""
 # device mapper, md and Xen backends are critical already when loaded)
 CRITICAL_MODULES=""
 
-# Release upgrades only run by hand: autoupgrade --release-upgrade does one
-# step (Alpine: next published branch for the untagged repositories,
-# Debian: next codename, never beyond stable) and then a normal run.
-# Proxmox VE (pveXtoY checklist) and PiKVM (rolling) are refused.
-# Debian: third-party sources are disabled for the step (disable) or kept
-# on the old codename (keep); held packages stop it unless listed here.
+# Keep the running kernel bootable before a kernel upgrade (last known
+# good), taken only from the kernel running now:
+#   Alpine  *-<flavor>-lkg files in /boot, listed by update-extlinux and
+#           grub-mkconfig; the running kernel's modules are put back after
+#           apk removed them
+#   PiKVM   kernel, device trees, overlays, cmdline.txt and config.txt to
+#           FALLBACK_DIR (os_prefix layout), plus the modules
+#   Debian  the running kernel package is kept from autoremove
+FALLBACK="yes"
+FALLBACK_DIR="/boot/backup"
+
+# ===========================================================================
+# Diskless Alpine (run from RAM, boot media with modloop and lbu)
+# ===========================================================================
+# Build a new kernel set with update-kernel when kernel packages changed,
+# verify it, move the current set to boot/backup/ on the media and add a
+# "Previous kernel" entry to the syslinux/grub configs there
+DISKLESS_KERNEL="yes"
+# Build the set in RAM (ram) or on the boot media (media, for small RAM)
+DISKLESS_STAGING="ram"
+# Extra packages for the modloop besides the installed *-<flavor> ones
+DISKLESS_MODULE_PKGS=""
+# lbu commit after an upgrade: auto commits only when lbu had no
+# uncommitted changes before the run, yes always, no never
+LBU_COMMIT="auto"
+
+# ===========================================================================
+# Release upgrades (only with autoupgrade --release-upgrade, by hand)
+# ===========================================================================
+# Debian: third-party sources are disabled for the step (disable) or kept on
+# the old codename (keep)
 THIRD_PARTY_REPOS="disable"
+# Held packages allowed during a Debian release upgrade (else it stops)
 HOLD_ALLOW=""
 
-# ---- Notifications ----
-# Email and webhook are both optional; empty MAIL_TO / WEBHOOK_URL disables
-# them. Results always go to the run log and syslog.
-#
-# Levels: info (OK, BOOT OK), notice (REBOOTING, REBOOT PENDING),
-# warning (ACTION NEEDED, BOOT FELL BACK), critical (FAILED, BOOT PROBLEM).
-# Each channel sends what reaches its minimum level.
-
-# Space separated recipients
-MAIL_TO=""
-# Sender, "Name <addr>" allowed; default autoupgrade@<fqdn>
-MAIL_FROM=""
-MAIL_LEVEL="info"
-
-# auto: submission when SMTP_PASSWORD is set in the secrets file, else mx
-# mx: deliver directly to the recipient domains' MX hosts on port 25
-# submission: log in at the MAIL_FROM domain's provider; the server comes
-#   from SMTP_URL, DNS SRV (_submissions/_submission) or Mozilla autoconfig
-# sendmail: hand the message to a local MTA
-MAIL_TRANSPORT="auto"
-# EHLO name, default the host's FQDN
-MAIL_HELO=""
-# TLS towards MX hosts: opportunistic (STARTTLS if offered, certificate not
-# checked, like MTAs do), verify (STARTTLS required with a valid
-# certificate) or none
-MAIL_MX_TLS="opportunistic"
-# Only for submission, normally discovered: smtps://host:465 or
-# smtp://host:587 (STARTTLS required)
-SMTP_URL=""
-# Login, default the MAIL_FROM address. The password goes in the secrets
-# file /etc/autoupgrade/secrets (root, mode 600): SMTP_PASSWORD="..."
-SMTP_USER=""
-# DNS over HTTPS for MX/SRV lookups when no dig/drill/host/nslookup exists,
-# e.g. "https://cloudflare-dns.com/dns-query"
-DOH_URL=""
-
-# JSON POST, e.g. a Home Assistant webhook trigger
-WEBHOOK_URL=""
-WEBHOOK_LEVEL="warning"
-# Extra headers, one "Name: value" per line; tokens better go in secrets
-WEBHOOK_HEADERS=""
-
-# Undelivered notifications are resent by later runs for this many days
-SPOOL_MAX_DAYS=7
+# ===========================================================================
+# Disk space and logs
+# ===========================================================================
+# Minimum free space in MiB before a run starts
+ROOT_MIN_MB=1024
+BOOT_MIN_MB=100
+LOG_MIN_MB=50
+# Extra space on top of the estimated installed size, and the minimum free
+# inodes on every filesystem an upgrade writes to
+SPACE_MARGIN_MB=200
+MIN_FREE_INODES=2000
+# Run logs kept in /var/log/autoupgrade
+LOG_KEEP=30
