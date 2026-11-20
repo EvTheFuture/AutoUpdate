@@ -394,6 +394,14 @@ assert_eq "mail flushed, webhook kept" " webhook" "$spooled"
 notify_env notify_flush_spool
 assert_eq "spool empty after flush" 0 "$(notify_spool_count)"
 
+# Two spooled mails and the server down: only the first one is tried
+AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env notify FAILED "one" "$work/body"
+AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env notify FAILED "two" "$work/body"
+AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env notify_flush_spool
+assert_eq "spool stops after the first failure" 2 "$(grep -c '^CALL' "$work/curl.log")"
+assert_eq "spool keeps both mails" 2 "$(notify_spool_count)"
+rm -f "$AU_STATE_DIR"/spool/*
+
 AU_CURL_FAIL_HOSTS="hook.example" notify_env notify FAILED "broken" "$work/body"
 touch -t 202001010000 "$AU_STATE_DIR"/spool/*.msg
 notify_env notify_flush_spool 2>/dev/null
@@ -1565,6 +1573,8 @@ if have cpio; then
 
     ext_run --force-reboot
     assert_contains "external kernel force reboot" "$(cat "$work/cmd.log" 2>/dev/null)" "reboot-stub"
+    assert_eq "pending reason keeps one run id" 1 \
+        "$(grep -o '[0-9]\{8\}-[0-9]\{6\}-[0-9]*:' "$work/rs/state/pending_reboot" | wc -l | tr -d ' ')"
 
     out=$(
         AU_TEST_SOURCE=0 AU_ROOT="$xk" AU_TEST_UNAME_R=6.8.12-9-pve AU_TEST_REQUIRED_MODULES=ext4 \

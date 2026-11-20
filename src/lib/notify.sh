@@ -56,8 +56,15 @@ json_string() {
 
 # notify_spool_add CHANNEL FILE [RECIPIENTS] - keep a failed delivery
 notify_spool_add() {
-    _sa_id="$1-$AU_RUN_ID-$(date +%s)-$$"
     _sa_dir="$AU_STATE_DIR/spool"
+    _sa_n=1
+
+    # Unique also for several notifications within one second
+    while [ -e "$_sa_dir/$1-$AU_RUN_ID-$(date +%s)-$_sa_n.msg" ]; do
+        _sa_n=$((_sa_n + 1))
+    done
+
+    _sa_id="$1-$AU_RUN_ID-$(date +%s)-$_sa_n"
     cp -- "$2" "$_sa_dir/$_sa_id.tmp" || return 1
 
     if [ -n "${3:-}" ]; then
@@ -94,6 +101,9 @@ notify_flush_spool() {
         rm -f -- "$_fs_old" "${_fs_old%.msg}.rcpt"
     done <"$AU_TMP/spool-old"
 
+    _fs_mail_down=0
+    _fs_hook_down=0
+
     for _fs_msg in "$_fs_dir"/*.msg; do
 
         if [ ! -f "$_fs_msg" ]; then
@@ -104,6 +114,13 @@ notify_flush_spool() {
 
         case "${_fs_msg##*/}" in
         mail-*)
+
+            # After a temporary failure the server is not tried again for
+            # the other spooled mails of this run
+            if [ "$_fs_mail_down" = 1 ]; then
+                continue
+            fi
+
             _fs_rcpt=$(cat -- "$_fs_base.rcpt" 2>/dev/null)
 
             if [ -z "$_fs_rcpt" ]; then
@@ -113,21 +130,27 @@ notify_flush_spool() {
             if mail_deliver "$_fs_msg" "$_fs_rcpt"; then
                 rm -f -- "$_fs_msg" "$_fs_base.rcpt"
                 log INFO "spooled mail delivered: ${_fs_msg##*/}"
-            elif [ -n "$MAIL_FAILED" ] && [ "$MAIL_FAILED" != "$_fs_rcpt" ]; then
-                printf '%s\n' "$MAIL_FAILED" >"$_fs_base.rcpt"
+            elif [ -n "$MAIL_FAILED" ]; then
+                _fs_mail_down=1
+
+                if [ "$MAIL_FAILED" != "$_fs_rcpt" ]; then
+                    printf '%s\n' "$MAIL_FAILED" >"$_fs_base.rcpt"
+                fi
             elif [ -z "$MAIL_FAILED" ]; then
                 rm -f -- "$_fs_msg" "$_fs_base.rcpt"
             fi
             ;;
         webhook-*)
 
-            if [ -z "$WEBHOOK_URL" ]; then
+            if [ -z "$WEBHOOK_URL" ] || [ "$_fs_hook_down" = 1 ]; then
                 continue
             fi
 
             if webhook_send "$_fs_msg"; then
                 rm -f -- "$_fs_msg"
                 log INFO "spooled webhook delivered: ${_fs_msg##*/}"
+            else
+                _fs_hook_down=1
             fi
             ;;
         esac

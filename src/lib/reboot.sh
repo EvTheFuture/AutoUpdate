@@ -90,11 +90,20 @@ reboot_phase() {
 
     state_clear boot_blocked
     AU_KERNEL_TARGET=$(be kernel_target 2>/dev/null)
-    state_set pending_reboot "$AU_RUN_ID: $_rb_why"
+    # The reason of an earlier pending reboot already starts with its run
+    # id; keep the first one instead of stacking more in front
+    case "$_rb_why" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*:*)
+        state_set pending_reboot "$_rb_why"
+        ;;
+    *)
+        state_set pending_reboot "$AU_RUN_ID: $_rb_why"
+        ;;
+    esac
     state_set pending_reboot_boot_id "$(boot_id)"
     report_line ""
     report_line "Reboot"
-    check_item info "reboot needed: $_rb_why"
+    check_item info "reboot needed: $(printf '%s\n' "$_rb_why" | sed 's/^\([0-9]\{8\}-[0-9]\{6\}-[0-9]*: \)*//')"
 
     # Loop guard: a kernel that was tried and did not come up is not
     # tried again automatically
