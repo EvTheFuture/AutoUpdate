@@ -4,21 +4,21 @@
 # Usage: tools/deploy.sh [options] [user@]host [[user@]host ...]
 #
 # Installation:
-#   --schedule-time HH:MM  daily run at this time (default 03:15, keep it
-#                          inside REBOOT_WINDOW); replaces an earlier entry
+#   --schedule-time HH:MM  daily run at this time (keep it inside
+#                          REBOOT_WINDOW); without it a new install runs at
+#                          03:15 and an update keeps the current schedule
 #   --no-schedule          no daily timer / cron entry, removes an existing one
 #   --uninstall            remove autoupgrade from the host instead
 #   --check                run "autoupgrade --check" afterwards
 #   -p, --port N           ssh port
 #
 # Interactive:
-#   --configure            read the host's current settings and ask for every
-#                          setting, section by section, with the current
-#                          value as default (Enter keeps it, "-" empties
-#                          it). Answers are checked before anything is
-#                          sent; secrets are asked without echo and kept
-#                          when left empty. Shows the changes and asks
-#                          before installing. One host only.
+#   --configure            menus over the host's current settings: pick a
+#                          topic (Reporting, Schedule and reboots, ...),
+#                          then a setting, or type a setting name. Values
+#                          are checked before anything is sent; the
+#                          password is typed without echo. "a" applies
+#                          the changes and installs, "q" quits. One host.
 #
 # Configuration (applied in this order, then mode 644 / 600, owner root):
 #   --config FILE          install FILE as /etc/autoupgrade/autoupgrade.conf
@@ -163,7 +163,10 @@ show_value() {
 ask() {
     printf '%s' "$1" >&2
     answer=""
-    IFS= read -r answer <&4 || true
+
+    if ! IFS= read -r answer <&4; then
+        answer_eof=1
+    fi
 
     # Answers from a file are not echoed, end the line ourselves
     if [ ! -t 4 ]; then
@@ -190,11 +193,12 @@ ask_hidden() {
 }
 
 # The example config as records: S<TAB>section title, D<TAB>section text,
-# C<TAB>comment line, K<TAB>key
+# U<TAB>subsection, C<TAB>comment line, K<TAB>key
 example_records() {
     awk -v OFS='\t' '
         /^# =+$/ { rule++; next }
         rule % 2 == 1 && /^# / { title = substr($0, 3); print "S", title; in_desc = 1; next }
+        /^# --- .* ---$/ { name = $0; sub(/^# --- /, "", name); sub(/ ---$/, "", name); print "U", name; n = 0; in_desc = 0; next }
         /^$/ { n = 0; in_desc = 0; next }
         /^#/ {
             line = $0
@@ -234,6 +238,18 @@ for k in $KEYS; do
         printf '%s=%s\n' "$k" "$(printf '%s' "$v" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')"
     fi
 done
+# Daily run: root crontab line (OpenRC) or the enabled systemd timer
+cron=$ROOT/etc/crontabs/root
+timer=$ROOT/etc/systemd/system/autoupgrade.timer
+sched=""
+if [ -f "$cron" ] && grep -q "$PREFIX/sbin/autoupgrade" "$cron"; then
+    sched=$(grep "$PREFIX/sbin/autoupgrade" "$cron" | awk 'NR == 1 { printf "%02d:%02d", $2, $1 }')
+elif [ -e "$ROOT/etc/systemd/system/timers.target.wants/autoupgrade.timer" ]; then
+    sched=$(sed -n 's/^OnCalendar=[^ ]* \([0-9][0-9]:[0-9][0-9]\).*/\1/p' "$timer")
+elif [ -x "$ROOT$PREFIX/sbin/autoupgrade" ]; then
+    sched=off
+fi
+echo "#schedule $sched"
 echo "#secrets"
 if [ -f "$secrets" ]; then
     sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$secrets"
@@ -265,166 +281,593 @@ valid_value() {
     return 0
 }
 
-# interactive_configure HOST - ask for every setting and stage the changes
+# Menu of the configuration: categories, each with the sections of the
+# example config; sections with "# --- Name ---" markers get a submenu
+category_of() {
+    case "$1" in
+    Notifications*) echo "Reporting" ;;
+    Reboots*) echo "Schedule and reboots" ;;
+    Packages* | Service* | Docker* | Release*) echo "Updates" ;;
+    Kernel* | Diskless* | Xen*) echo "Kernel and boot" ;;
+    Disk*) echo "Disk space and logs" ;;
+    *) echo "Other" ;;
+    esac
+}
+
+# Short description of a category for the main menu
+category_hint() {
+    case "$1" in
+    Reporting) echo "email, mail server, webhook" ;;
+    "Schedule and reboots") echo "daily run time, reboot policy and window" ;;
+    Updates) echo "packages, service restarts, Docker, release upgrades" ;;
+    "Kernel and boot") echo "kernel checks, fallback, diskless, Xen" ;;
+    "Disk space and logs") echo "free space limits, log retention" ;;
+    esac
+}
+
+# menu_load - turn the example config into the files the menus read:
+# sections (index, title, category), subs (section, name), keys (key,
+# section, sub), help/KEY (comments) and desc/INDEX (section text)
+menu_load() {
+    mkdir -p "$stage/help" "$stage/desc" "$stage/pending"
+    : >"$stage/sections"
+    : >"$stage/subs"
+    : >"$stage/keys"
+    sec=0
+    sub=""
+    tab=$(printf '\t')
+
+    while IFS="$tab" read -r kind text; do
+
+        case "$kind" in
+        S)
+            sec=$((sec + 1))
+            sub=""
+            printf '%s\t%s\t%s\n' "$sec" "$text" "$(category_of "$text")" >>"$stage/sections"
+            : >"$stage/desc/$sec"
+            : >"$stage/help.next"
+            ;;
+        D) printf '%s\n' "$text" >>"$stage/desc/$sec" ;;
+        U)
+            sub=$text
+            printf '%s\t%s\n' "$sec" "$sub" >>"$stage/subs"
+            ;;
+        C) printf '%s\n' "$text" >>"$stage/help.next" ;;
+        K)
+            mv "$stage/help.next" "$stage/help/$text"
+            : >"$stage/help.next"
+            printf '%s\t%s\t%s\n' "$text" "$sec" "$sub" >>"$stage/keys"
+
+            # The SMTP password belongs next to the login, kept in secrets
+            if [ "$text" = SMTP_USER ]; then
+                printf 'Password for the submission login (secrets file, never shown)\n' \
+                    >"$stage/help/SMTP_PASSWORD"
+                printf 'SMTP_PASSWORD\t%s\t%s\n' "$sec" "$sub" >>"$stage/keys"
+            fi
+            ;;
+        esac
+    done <"$stage/records"
+}
+
+# host_value KEY - the value the host uses now (example default if unset),
+# newlines as \n
+host_value() {
+    if grep -q "^$1=" "$stage/current"; then
+        sed -n "s/^$1=//p" "$stage/current" | head -n 1
+    else
+        example_value "$1" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+    fi
+}
+
+# value_of KEY - the value after this session's changes
+value_of() {
+    if [ -f "$stage/pending/$1" ]; then
+        cat "$stage/pending/$1"
+    else
+        host_value "$1"
+    fi
+}
+
+# Display of a value in a list: changed mark, secrets hidden, long values cut
+value_cell() {
+    _vc_mark=" "
+
+    if [ -f "$stage/pending/$1" ]; then
+        _vc_mark="${c_ok}*${c_off}"
+    fi
+
+    if [ "$1" = SMTP_PASSWORD ]; then
+
+        if [ -s "$stage/pending/$1" ]; then
+            _vc_val="(new, hidden)"
+        elif [ -f "$stage/pending/$1" ]; then
+            _vc_val="(removed)"
+        elif grep -qx SMTP_PASSWORD "$stage/current-secrets"; then
+            _vc_val="(set)"
+        else
+            _vc_val=""
+        fi
+    else
+        _vc_val=$(value_of "$1")
+    fi
+
+    if [ "${#_vc_val}" -gt 44 ]; then
+        _vc_val="$(printf '%s' "$_vc_val" | cut -c1-41)..."
+    fi
+
+    printf '%s %s' "$_vc_mark" "$(show_value "$_vc_val")"
+}
+
+# menu_header TITLE - a coloured title line
+menu_header() {
+    printf '\n%s== %s %s%s\n' "$c_head" "$1" \
+        "$(printf '%*s' $((60 - ${#1})) '' | tr ' ' '=')" "$c_off" >&2
+}
+
+# menu_item KEY TEXT [HINT]
+menu_item() {
+    if [ -n "${3:-}" ]; then
+        printf '  %s%3s)%s %-28s %s%s%s\n' "$c_bold" "$1" "$c_off" "$2" "$c_dim" "$3" "$c_off" >&2
+    else
+        printf '  %s%3s)%s %s\n' "$c_bold" "$1" "$c_off" "$2" >&2
+    fi
+}
+
+# fit TEXT MAX - TEXT cut at a word boundary to MAX characters
+fit() {
+    printf '%s\n' "$1" | awk -v max="$2" '{
+        sub(/ +$/, "")
+        if (length($0) <= max) { print; exit }
+        out = ""
+        for (i = 1; i <= NF; i++) {
+            if (length(out) + length($i) + 4 > max) break
+            out = out (out == "" ? "" : " ") $i
+        }
+        print out " ..."
+    }'
+}
+
+# enum_values KEY - the allowed values of a setting with a fixed choice
+enum_values() {
+    sed -n "s/^ *config_check_enum $1 \"\\\$$1\" //p" "$top/dist/autoupgrade" | head -n 1
+}
+
+# show_desc SECTION - the section text, once per session
+show_desc() {
+    if [ -s "$stage/desc/$1" ] && [ ! -f "$stage/desc/$1.shown" ]; then
+        sed 's/^/  /; s/^  $//' "$stage/desc/$1" >&2
+        printf '\n' >&2
+        : >"$stage/desc/$1.shown"
+    fi
+}
+
+# menu_choose PROMPT - read a menu choice into $answer; the end of the
+# input (a closed terminal or answer file) quits without changes
+menu_choose() {
+    ask "$1"
+
+    if [ "$answer_eof" = 1 ]; then
+        printf '\nInput ended, nothing done.\n' >&2
+        exit 1
+    fi
+}
+
+# count_changes [SECTION...] - changed settings, all or in these sections
+count_changes() {
+    if [ $# = 0 ]; then
+        _cc=$(find "$stage/pending" -type f | wc -l | tr -d ' ')
+    else
+        _cc=0
+
+        for _cc_file in "$stage/pending"/*; do
+            [ -f "$_cc_file" ] || continue
+            _cc_key=${_cc_file##*/}
+            _cc_sec=$(awk -F '\t' -v k="$_cc_key" '$1 == k { print $2 }' "$stage/keys")
+
+            case " $* " in
+            *" $_cc_sec "*) _cc=$((_cc + 1)) ;;
+            esac
+        done
+    fi
+
+    # The daily run time counts with the reboot settings
+    if [ "${schedule_new:-}" != "${schedule_now:-}" ]; then
+
+        case " ${*:-$schedule_section} " in
+        *" $schedule_section "*) _cc=$((_cc + 1)) ;;
+        esac
+    fi
+
+    if [ "$_cc" -gt 0 ]; then
+        printf '(%s changed)' "$_cc"
+    fi
+}
+
+# count_keys_changed KEY... - "(N changed)" for these settings
+count_keys_changed() {
+    _ck=0
+
+    for _ck_key in "$@"; do
+
+        if [ -f "$stage/pending/$_ck_key" ]; then
+            _ck=$((_ck + 1))
+        fi
+    done
+
+    if [ "$_ck" -gt 0 ]; then
+        printf '(%s changed)' "$_ck"
+    fi
+}
+
+# edit_key KEY - show the help and ask for a new value until it is accepted
+edit_key() {
+    menu_header "$1"
+    sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
+
+    if [ "$1" = SMTP_PASSWORD ]; then
+        printf '  Typing is not shown; spaces are removed (app passwords).\n' >&2
+        ask_hidden "  New password (Enter keeps it, - removes it): "
+
+        case "$answer" in
+        '') ;;
+        -) : >"$stage/pending/$1" ;;
+        *) printf '%s' "$answer" | tr -d ' \t' >"$stage/pending/$1" ;;
+        esac
+
+        return 0
+    fi
+
+    printf '\n  Now: %s\n' "$(show_value "$(value_of "$1")")" >&2
+    _ek_enum=$(enum_values "$1")
+    _ek_prompt="  New value (Enter keeps it, - empties it): "
+
+    # A fixed choice is picked by number (or typed)
+    if [ -n "$_ek_enum" ]; then
+        _ek_n=0
+
+        for _ek_val in $_ek_enum; do
+            _ek_n=$((_ek_n + 1))
+            menu_item "$_ek_n" "$_ek_val"
+        done
+
+        _ek_prompt="  Choose (Enter keeps it): "
+    fi
+
+    while :; do
+        menu_choose "$_ek_prompt"
+
+        case "$answer" in
+        '') return 0 ;;
+        -) new="" ;;
+        *) new=$answer ;;
+        esac
+
+        # A number picks from the list, unless it is a value itself (IP_VERSION)
+        if [ -n "$_ek_enum" ]; then
+
+            case " $_ek_enum " in
+            *" $answer "*) ;;
+            *)
+                case "$answer" in
+                *[!0-9]* | -) ;;
+                # shellcheck disable=SC2086
+                *) new=$(printf '%s\n' $_ek_enum | sed -n "${answer}p") ;;
+                esac
+                ;;
+            esac
+        fi
+
+        # Multi-line values are typed with \n
+        if [ "$1" = WEBHOOK_HEADERS ]; then
+            new=$(printf '%s' "$new" | sed 's/\\n/\
+/g')
+        fi
+
+        if reason=$(valid_value "$1" "$new"); then
+            break
+        fi
+
+        printf '  %snot accepted: %s%s\n' "$c_err" "$reason" "$c_off" >&2
+    done
+
+    # Back to the host's value: no change any more
+    if [ "$new" = "$(host_value "$1" | sed 's/\\n/\
+/g')" ]; then
+        rm -f "$stage/pending/$1"
+    else
+        printf '%s' "$new" >"$stage/pending/$1"
+    fi
+}
+
+# edit_schedule - the daily run time (installation option)
+edit_schedule() {
+    menu_header "Daily run"
+    printf '  %sWhen the daily run starts (systemd timer or root crontab). Keep it\n' "$c_dim" >&2
+    printf '  inside REBOOT_WINDOW, or reboots wait for the next run in it.%s\n' "$c_off" >&2
+    printf '\n  Now: %s\n' "$(show_value "$schedule_new")" >&2
+
+    while :; do
+        menu_choose "  New time HH:MM, or off (Enter keeps it): "
+
+        case "$answer" in
+        '') return 0 ;;
+        off | OFF)
+            schedule_new=off
+            return 0
+            ;;
+        [0-2][0-9]:[0-5][0-9])
+            schedule_new=$answer
+            return 0
+            ;;
+        esac
+
+        printf '  %snot accepted: use HH:MM, e.g. 03:15, or off%s\n' "$c_err" "$c_off" >&2
+    done
+}
+
+# settings_menu SECTION SUB - the settings of a section (or subsection)
+settings_menu() {
+    _sm_title=$(awk -F '\t' -v s="$1" '$1 == s { print $2 }' "$stage/sections")
+
+    while :; do
+        menu_header "$_sm_title${2:+ / $2}"
+
+        if [ -z "$2" ]; then
+            show_desc "$1"
+        fi
+
+        awk -F '\t' -v s="$1" -v u="$2" '$2 == s && $3 == u { print $1 }' "$stage/keys" >"$stage/menu"
+        _sm_n=0
+
+        if [ "$1" = "$schedule_section" ] && [ -z "$2" ]; then
+            menu_item s "Daily run time" "$([ "$schedule_new" != "$schedule_now" ] && printf '%s* %s' "$c_ok" "$c_off")$(show_value "$schedule_new")"
+        fi
+
+        while IFS= read -r _sm_key; do
+            _sm_n=$((_sm_n + 1))
+            menu_item "$_sm_n" "$_sm_key" "$(value_cell "$_sm_key")"
+        done <"$stage/menu"
+
+        menu_item b "Back"
+        menu_choose "Choose: "
+
+        case "$answer" in
+        b | B) return 0 ;;
+        s | S)
+            if [ "$1" = "$schedule_section" ]; then
+                edit_schedule
+            fi
+            ;;
+        *[!0-9]*) ;;
+        *)
+            _sm_key=$(sed -n "${answer}p" "$stage/menu")
+
+            if [ -n "$_sm_key" ]; then
+                edit_key "$_sm_key"
+            fi
+            ;;
+        esac
+    done
+}
+
+# section_menu SECTION - subsections when the section has them
+section_menu() {
+    if ! awk -F '\t' -v s="$1" '$1 == s { found = 1 } END { exit !found }' "$stage/subs"; then
+        settings_menu "$1" ""
+        return 0
+    fi
+
+    _se_title=$(awk -F '\t' -v s="$1" '$1 == s { print $2 }' "$stage/sections")
+
+    while :; do
+        menu_header "$_se_title"
+
+        show_desc "$1"
+        awk -F '\t' -v s="$1" '$1 == s { print $2 }' "$stage/subs" >"$stage/submenu"
+        _se_n=0
+
+        while IFS= read -r _se_sub; do
+            _se_n=$((_se_n + 1))
+            _se_keys=$(awk -F '\t' -v s="$1" -v u="$_se_sub" '$2 == s && $3 == u { printf "%s ", $1 }' "$stage/keys")
+            _se_changed=$(count_keys_changed $_se_keys)
+            menu_item "$_se_n" "$_se_sub" "${_se_changed:-$(fit "$_se_keys" 44)}"
+        done <"$stage/submenu"
+
+        menu_item b "Back"
+        menu_choose "Choose: "
+
+        case "$answer" in
+        b | B) return 0 ;;
+        *[!0-9]*) ;;
+        *)
+            _se_sub=$(sed -n "${answer}p" "$stage/submenu")
+
+            if [ -n "$_se_sub" ]; then
+                settings_menu "$1" "$_se_sub"
+            fi
+            ;;
+        esac
+    done
+}
+
+# category_menu CATEGORY - its sections; a single section opens directly
+category_menu() {
+    awk -F '\t' -v c="$1" '$3 == c { print $1 }' "$stage/sections" >"$stage/catmenu.$$"
+
+    if [ "$(wc -l <"$stage/catmenu.$$" | tr -d ' ')" = 1 ]; then
+        section_menu "$(cat "$stage/catmenu.$$")"
+        return 0
+    fi
+
+    while :; do
+        menu_header "$1"
+        _cm_n=0
+
+        while IFS= read -r _cm_sec; do
+            _cm_n=$((_cm_n + 1))
+            _cm_title=$(awk -F '\t' -v s="$_cm_sec" '$1 == s { print $2 }' "$stage/sections")
+            menu_item "$_cm_n" "$(printf '%s' "$_cm_title" | sed 's/ (.*//')" "$(count_changes "$_cm_sec")"
+        done <"$stage/catmenu.$$"
+
+        menu_item b "Back"
+        menu_choose "Choose: "
+
+        case "$answer" in
+        b | B) return 0 ;;
+        *[!0-9]*) ;;
+        *)
+            _cm_sec=$(sed -n "${answer}p" "$stage/catmenu.$$")
+
+            if [ -n "$_cm_sec" ]; then
+                section_menu "$_cm_sec"
+            fi
+            ;;
+        esac
+    done
+}
+
+# review_changes - every change as old -> new
+review_changes() {
+    : >"$stage/changes"
+
+    for _rc_file in "$stage/pending"/*; do
+        [ -f "$_rc_file" ] || continue
+        _rc_key=${_rc_file##*/}
+
+        if [ "$_rc_key" = SMTP_PASSWORD ]; then
+            _rc_new="removed"
+
+            if [ -s "$_rc_file" ]; then
+                _rc_new="new value (hidden)"
+            fi
+
+            printf '  SMTP_PASSWORD: %s\n' "$_rc_new" >>"$stage/changes"
+        else
+            printf '  %s: %s -> %s\n' "$_rc_key" "$(show_value "$(host_value "$_rc_key")")" \
+                "$(show_value "$(cat "$stage/pending/$_rc_key")")" >>"$stage/changes"
+        fi
+    done
+
+    if [ "$schedule_new" != "$schedule_now" ]; then
+        printf '  daily run: %s -> %s\n' "$(show_value "$schedule_now")" "$(show_value "$schedule_new")" >>"$stage/changes"
+    fi
+
+    if [ -s "$stage/changes" ]; then
+        cat "$stage/changes" >&2
+    else
+        printf '  No changes yet.\n' >&2
+    fi
+}
+
+# jump_to KEY - edit a setting by name from the main menu
+jump_to() {
+    _jt_key=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+
+    if awk -F '\t' -v k="$_jt_key" '$1 == k { found = 1 } END { exit !found }' "$stage/keys"; then
+        edit_key "$_jt_key"
+        return 0
+    fi
+
+    printf '  %sno menu item or setting "%s"%s\n' "$c_err" "$1" "$c_off" >&2
+}
+
+# interactive_configure HOST - menus over the host's current settings; the
+# changes are staged like --set and --secret when they are applied
 interactive_configure() {
     open_tty
     setup_colors
+    answer_eof=0
     keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
     printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
 
     # The remote command is expanded on the host, not here
     # shellcheck disable=SC2086,SC2016
-    if ! { printf 'KEYS="%s"\nROOT="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}"; remote_read_script; } |
+    if ! { printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"; remote_read_script; } |
         $ssh_cmd ${port:+-p "$port"} "$1" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
             >"$stage/current" 2>"$stage/current.err"; then
         cat "$stage/current.err" >&2
         fail "cannot read the configuration of $1"
     fi
 
-    if grep -qx '#config' "$stage/current"; then
-        printf '\nThe value in [brackets] is what the host uses now.\n' >&2
-    else
-        printf '\nNo configuration on %s yet: [brackets] show the defaults.\n' "$1" >&2
+    sed -n '/^#secrets$/,$p' "$stage/current" | sed '1d; /^#/d' >"$stage/current-secrets"
+    schedule_now=$(sed -n 's/^#schedule //p' "$stage/current")
+    schedule_now=${schedule_now:-03:15}
+    schedule_new=$schedule_now
+    example_records >"$stage/records"
+    menu_load
+    schedule_section=$(awk -F '\t' '$3 == "Schedule and reboots" { print $1; exit }' "$stage/sections")
+    : >"$stage/categories"
+
+    for _ic_cat in Reporting "Schedule and reboots" Updates "Kernel and boot" "Disk space and logs" Other; do
+
+        if awk -F '\t' -v c="$_ic_cat" '$3 == c { found = 1 } END { exit !found }' "$stage/sections"; then
+            printf '%s\n' "$_ic_cat" >>"$stage/categories"
+        fi
+    done
+
+    if ! grep -qx '#config' "$stage/current"; then
+        printf 'No configuration on %s yet: the values shown are the defaults.\n' "$1" >&2
     fi
 
-    printf '%sEnter%s keeps it, %s-%s empties it, anything else replaces it.\n' \
-        "$c_bold" "$c_off" "$c_bold" "$c_off" >&2
+    while :; do
+        menu_header "autoupgrade on $1"
+        _ic_n=0
 
-    sed -n '/^#secrets$/,$p' "$stage/current" | sed 1d >"$stage/current-secrets"
-    example_records >"$stage/records"
-    asked=0
-    skip=0
-    fresh=1
-    section=""
-    changes=""
-    : >"$stage/changes"
+        while IFS= read -r _ic_cat; do
+            _ic_n=$((_ic_n + 1))
+            # shellcheck disable=SC2046
+            _ic_changed=$(count_changes $(awk -F '\t' -v c="$_ic_cat" '$3 == c { print $1 }' "$stage/sections"))
+            menu_item "$_ic_n" "$_ic_cat" "${_ic_changed:-$(category_hint "$_ic_cat")}"
+        done <"$stage/categories"
 
-    while IFS="$(printf '\t')" read -r kind text; do
+        printf '\n' >&2
+        menu_item r "Review changes" "$(count_changes)"
+        menu_item a "Apply and install"
+        menu_item q "Quit without changes"
+        printf '  %sOr type a setting name, e.g. MAIL_TO%s\n' "$c_dim" "$c_off" >&2
+        menu_choose "Choose: "
 
-        case "$kind" in
-        S)
-            printf '\n\n%s== %s %s%s\n' "$c_head" "$text" \
-                "$(printf '%*s' $((60 - ${#text})) '' | tr ' ' '=')" "$c_off" >&2
-            section=$text
-            asked=0
-            skip=0
-            continue
+        case "$answer" in
+        q | Q)
+            echo "Nothing done." >&2
+            exit 0
             ;;
-        D)
-            printf '%s\n' "${text:+  $text}" >&2
-            continue
+        r | R)
+            menu_header "Changes"
+            review_changes
+            ;;
+        a | A) break ;;
+        '') ;;
+        *[!0-9]*) jump_to "$answer" ;;
+        *)
+            _ic_cat=$(sed -n "${answer}p" "$stage/categories")
+
+            if [ -n "$_ic_cat" ]; then
+                category_menu "$_ic_cat"
+            fi
             ;;
         esac
+    done
 
-        # The section question comes before its first setting
-        if [ "$asked" = 0 ]; then
-            asked=1
-            fresh=1
-            printf '\n' >&2
-            ask "${c_bold}Change settings in \"$section\"? [Y/n]${c_off} "
+    menu_header "Apply on $1"
+    review_changes
 
-            case "$answer" in
-            n | N | no) skip=1 ;;
-            esac
+    # Stage the changes like --set and --secret
+    for _ic_file in "$stage/pending"/*; do
+        [ -f "$_ic_file" ] || continue
+        _ic_key=${_ic_file##*/}
+
+        if [ "$_ic_key" = SMTP_PASSWORD ]; then
+            stage_key secret "$_ic_key" "$(cat "$stage/pending/$_ic_key")"
+        else
+            stage_key settings "$_ic_key" "$(cat "$stage/pending/$_ic_key")"
         fi
+    done
 
-        if [ "$skip" = 1 ]; then
-            continue
-        fi
-
-        # A blank line before each setting and its comment
-        if [ "$fresh" = 1 ]; then
-            printf '\n' >&2
-            fresh=0
-        fi
-
-        if [ "$kind" = C ]; then
-            printf '  %s%s%s\n' "$c_dim" "$text" "$c_off" >&2
-            continue
-        fi
-
-        fresh=1
-
-        current=$(sed -n "s/^$text=//p" "$stage/current" | head -n 1)
-
-        if ! grep -q "^$text=" "$stage/current"; then
-            current=$(example_value "$text" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
-        fi
-
-        while :; do
-            ask "  ${c_bold}$text${c_off} [$(show_value "$current")]: "
-
-            case "$answer" in
-            '')
-                new=$current
-                break
-                ;;
-            -) new="" ;;
-            *) new=$answer ;;
-            esac
-
-            # Multi-line values are typed with \n
-            if [ "$text" = WEBHOOK_HEADERS ]; then
-                new=$(printf '%s' "$new" | sed 's/\\n/\
-/g')
-            fi
-
-            if reason=$(valid_value "$text" "$new"); then
-                break
-            fi
-
-            printf '  %snot accepted: %s%s\n' "$c_err" "$reason" "$c_off" >&2
-        done
-
-        if [ "$new" != "$current" ]; then
-            stage_key settings "$text" "$new"
-            changes="$changes $text"
-            printf '  %s: %s -> %s\n' "$text" "$(show_value "$current")" "$(show_value "$new")" >>"$stage/changes"
-        fi
-    done <"$stage/records"
-
-    printf '\n\n%s== Secrets %s%s\n' "$c_head" "$(printf '%*s' 53 '' | tr ' ' '=')" "$c_off" >&2
-    printf '  Stored in /etc/autoupgrade/secrets (mode 600). Typing is not shown;\n' >&2
-    printf '  spaces are removed, so an app password can be pasted as shown.\n\n' >&2
-    printf '  %sPassword for SMTP_USER at SMTP_URL (submission)%s\n' "$c_dim" "$c_off" >&2
-
-    if grep -qx SMTP_PASSWORD "$stage/current-secrets"; then
-        ask_hidden "  ${c_bold}SMTP_PASSWORD${c_off} [${c_val}set${c_off}, Enter keeps it, - removes it]: "
-    else
-        ask_hidden "  ${c_bold}SMTP_PASSWORD${c_off} [$(show_value "")]: "
-    fi
-
-    case "$answer" in
-    '') ;;
-    -)
-        stage_key secret SMTP_PASSWORD ""
-        changes="$changes SMTP_PASSWORD"
-        printf '  SMTP_PASSWORD: removed\n' >>"$stage/changes"
-        ;;
-    *)
-        stage_key secret SMTP_PASSWORD "$answer"
-        changes="$changes SMTP_PASSWORD"
-        printf '  SMTP_PASSWORD: new value (hidden)\n' >>"$stage/changes"
-        ;;
-    esac
-
-    printf '\n\n%s== Summary %s%s\n' "$c_head" "$(printf '%*s' 53 '' | tr ' ' '=')" "$c_off" >&2
-
-    if [ -z "$changes" ]; then
-        printf '  No changes; the configuration on %s stays as it is.\n' "$1" >&2
-    else
-        printf '  %sChanges:%s\n' "$c_ok" "$c_off" >&2
-        sed 's/^/  /' "$stage/changes" >&2
-    fi
-
-    printf '\n' >&2
-    ask "${c_bold}Install and apply on $1 now? [Y/n]${c_off} "
-
-    case "$answer" in
-    n | N | no)
-        echo "Nothing done." >&2
-        exit 0
-        ;;
+    # The schedule is an installation option; the current one is kept
+    case "$schedule_new" in
+    off) install_args="$install_args --no-schedule" ;;
+    *) install_args="$install_args --schedule-time $schedule_new" ;;
     esac
 }
 

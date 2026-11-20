@@ -1344,36 +1344,68 @@ assert_eq "staging auto valid" yes "$(staging_ok auto)"
 assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
 assert_eq "staging relative path refused" no "$(staging_ok data)"
 
-# Deploy --configure: reads the host's values, refuses invalid answers,
-# sends only the changes and keeps an unchanged secret
+# Deploy --configure: menus over the host's values; invalid answers are
+# refused, only the changes are sent, the daily run time is kept or changed
 droot="$work/droot"
 rm -rf "$droot"
-mkdir -p "$droot/etc/autoupgrade"
+mkdir -p "$droot/etc/autoupgrade" "$droot/etc/crontabs"
 sed 's/^MAIL_TO=.*/MAIL_TO="old@example.org"/; s/^REBOOT=.*/REBOOT="auto"/' \
     "$top/etc/autoupgrade.conf.example" >"$droot/etc/autoupgrade/autoupgrade.conf"
 printf 'SMTP_PASSWORD="old"\n' >"$droot/etc/autoupgrade/secrets"
-{
-    printf 'n\ny\nmaybe\nnotify\n'
-    i=0
-
-    while [ $i -lt 300 ]; do
-        echo
-        i=$((i + 1))
-    done
-} >"$work/answers"
-dout=$(
+echo '20 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1' >"$droot/etc/crontabs/root"
+deploy_configure() {
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$droot" \
         DESTDIR="$droot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
-)
+}
+
+# Leaving without applying changes nothing
+printf '2\n1\n2\nb\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+rc=$?
+assert_rc "deploy configure quit exit" 0
+assert_contains "deploy configure quit" "$dout" "Nothing done."
+assert_eq "deploy configure quit unchanged" 'REBOOT="auto"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+
+# The end of the answers is a quit too
+printf '2\n1\n2\n' >"$work/answers"
+dout=$(deploy_configure)
+rc=$?
+assert_rc "deploy configure input ended exit" 1
+assert_contains "deploy configure input ended" "$dout" "Input ended, nothing done."
+
+# Schedule and reboots > REBOOT: refused value, then a choice by number;
+# the daily run time; then a setting by name
+printf '2\n1\nmaybe\n2\ns\n05:30\nb\nip_version\n4\na\n' >"$work/answers"
+dout=$(deploy_configure)
 rc=$?
 assert_rc "deploy configure exit" 0
-assert_contains "deploy configure shows current value" "$dout" "REBOOT [auto]:"
+assert_contains "deploy configure shows current value" "$dout" "Now: auto"
+assert_contains "deploy configure shows the daily run" "$dout" "Daily run time"
 assert_contains "deploy configure refuses invalid value" "$dout" "not accepted: REBOOT must be one of"
 assert_contains "deploy configure lists changes" "$dout" "REBOOT: auto -> notify"
+assert_contains "deploy configure lists schedule" "$dout" "daily run: 04:20 -> 05:30"
 assert_eq "deploy configure applied change" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+assert_eq "deploy configure setting by name" 'IP_VERSION="4"' "$(grep '^IP_VERSION=' "$droot/etc/autoupgrade/autoupgrade.conf")"
 assert_eq "deploy configure kept other value" 'MAIL_TO="old@example.org"' "$(grep '^MAIL_TO=' "$droot/etc/autoupgrade/autoupgrade.conf")"
 # shellcheck source=/dev/null
 assert_eq "deploy configure kept secret" old "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
+assert_eq "deploy configure new schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+    "$(grep autoupgrade "$droot/etc/crontabs/root")"
+
+# Reporting > Mail server > SMTP_PASSWORD, spaces removed
+printf '1\n2\n3\nab cd\nb\nb\na\n' >"$work/answers"
+dout=$(deploy_configure)
+rc=$?
+assert_rc "deploy configure password exit" 0
+assert_contains "deploy configure password hidden" "$dout" "SMTP_PASSWORD: new value (hidden)"
+# shellcheck source=/dev/null
+assert_eq "deploy configure password" abcd "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
+
+# A plain redeploy keeps the daily run time
+SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
+assert_eq "redeploy keeps schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+    "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \

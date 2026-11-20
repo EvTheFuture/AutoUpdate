@@ -69,24 +69,42 @@ it reads the secrets file.
 
 ### Interactive configuration
 
-`--configure` asks for the settings instead (one host per run):
+`--configure` opens menus over the host's current settings (one host per
+run):
 
 ```sh
 tools/deploy.sh --configure root@10.0.0.5
 ```
 
-It reads the current `autoupgrade.conf` and `secrets` from the host
-first, then goes through `autoupgrade.conf.example` section by section:
-"Change settings in "Reboots"? [Y/n]", then every setting with its
-comment and the current value as default (the example value for keys the
-host has not set yet). Enter keeps the value, `-` empties it, and
-`WEBHOOK_HEADERS` takes `\n` between headers. Each answer is checked with
-autoupgrade's own validation and asked again when it is refused.
-`SMTP_PASSWORD` is asked without echo; Enter keeps the stored one and `-`
-removes it. Colors are used on a terminal unless `NO_COLOR` is set. At
-the end every change is listed as old -> new and nothing is sent
-until you confirm; only the changes are applied, the same way as `--set`.
-Installation options such as `--schedule-time` work together with it.
+```
+== autoupgrade on root@10.0.0.5 ================================
+    1) Reporting                    email, mail server, webhook
+    2) Schedule and reboots         daily run time, reboot policy and window
+    3) Updates                      packages, service restarts, Docker, release upgrades
+    4) Kernel and boot              kernel checks, fallback, diskless, Xen
+    5) Disk space and logs          free space limits, log retention
+
+    r) Review changes
+    a) Apply and install
+    q) Quit without changes
+  Or type a setting name, e.g. MAIL_TO
+```
+
+- the current values are read from the host first (example defaults for
+  keys it has not set); every list shows them, changed ones with `*`
+- Reporting has submenus (Email, Mail server with the password, Webhook,
+  Network and delivery); topics with one section open it directly
+- choosing a setting shows its explanation; Enter keeps the value, `-`
+  empties it, fixed choices (`REBOOT`, `MAIL_LEVEL`, ...) are picked by
+  number, `WEBHOOK_HEADERS` takes `\n` between headers. Values are checked
+  with autoupgrade's own validation and asked again when refused
+- `SMTP_PASSWORD` is typed without echo, spaces are removed
+- "Daily run time" (under Schedule and reboots) changes the cron/timer
+  time or turns it off
+- `r` lists the changes as old -> new; `a` applies only the changes (like
+  `--set`) and installs; `q`, or the end of the input, changes nothing
+
+Colors are used on a terminal unless `NO_COLOR` is set.
 
 Per-host files work well for several hosts. The repository ignores
 `hosts/`, so they are never committed:
