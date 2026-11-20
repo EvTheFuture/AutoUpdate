@@ -647,10 +647,27 @@ tui_select() {
     fi
 
     _tu_top=1
+    _tu_shown=""
 
     while :; do
         tui_size
-        tui_draw "$1"
+
+        # The whole screen when the menu, the scroll position or the size
+        # changed; otherwise only the old and the new selected row
+        _tu_view="$_tu_top $tui_rows $tui_cols"
+
+        if [ "$_tu_view" != "$_tu_shown" ] || ! tui_in_view "$_tu_pos"; then
+            tui_draw "$1"
+            _tu_view="$_tu_top $tui_rows $tui_cols"
+            _tu_shown=$_tu_view
+        elif [ "$_tu_pos" != "$_tu_drawn_pos" ]; then
+            {
+                tui_row "$_tu_drawn_pos"
+                tui_row "$_tu_pos"
+            } >&2
+        fi
+
+        _tu_drawn_pos=$_tu_pos
         _tu_key=$(tui_key)
         _tu_step=0
 
@@ -736,8 +753,39 @@ tui_select() {
     done
 }
 
+# tui_in_view ITEM - whether the item is on screen at the current scroll
+tui_in_view() {
+    [ "$1" -ge "$_tu_top" ] && [ "$1" -lt $((_tu_top + _td_room)) ]
+}
+
+# tui_row ITEM - write one list row at its place on the screen, highlighted
+# when it is the selected item
+tui_row() {
+    printf '\033[%s;1H' $((_td_list_row + $1 - _tu_top))
+    awk -F '\t' -v nr="$1" -v pos="$_tu_pos" -v cols="$tui_cols" \
+        -v rev="$c_rev" -v dim="$c_dim" -v off="$c_off" '
+        NR != nr { next }
+        $1 == "-" { printf "\033[K"; exit }
+        {
+            label = sprintf("%-28s", $2)
+            hint = $3
+            plain = hint
+            gsub(/\033\[[0-9;]*m/, "", plain)
+            if (length(label) + length(plain) + 4 > cols) {
+                hint = substr(plain, 1, cols - length(label) - 7) "..."
+                plain = hint
+            }
+            if (NR == pos)
+                printf "%s> %s %s %s\033[K", rev, label, plain, off
+            else
+                printf "  %s %s%s%s\033[K", label, dim, hint, off
+            exit
+        }' "$stage/items"
+}
+
 # tui_draw TITLE - the whole screen: title, text, the visible part of the
-# list with the selected item highlighted, and the key help
+# list with the selected item highlighted, and the key help. Lines are
+# overwritten in place (no clearing), so the screen does not flicker
 tui_draw() {
     _td_help="Up/Down move   Enter select   Left/Esc back   q quit"
 
@@ -748,9 +796,11 @@ tui_draw() {
     # Text may take up to a third of the screen
     _td_hmax=$((tui_rows / 3))
     _td_hlines=0
+    _td_htotal=0
 
     if [ -s "$stage/header" ]; then
-        _td_hlines=$(wc -l <"$stage/header" | tr -d ' ')
+        _td_htotal=$(wc -l <"$stage/header" | tr -d ' ')
+        _td_hlines=$_td_htotal
     fi
 
     if [ "$_td_hlines" -gt "$_td_hmax" ]; then
@@ -758,7 +808,8 @@ tui_draw() {
     fi
 
     # Rows for the list: title (2), text and a gap, help (2)
-    _td_room=$((tui_rows - 4 - _td_hlines - (_td_hlines > 0 ? 1 : 0)))
+    _td_list_row=$((3 + _td_hlines + (_td_hlines > 0 ? 1 : 0)))
+    _td_room=$((tui_rows - 1 - _td_list_row))
 
     if [ "$_td_room" -lt 3 ]; then
         _td_room=3
@@ -771,36 +822,27 @@ tui_draw() {
     fi
 
     {
-        printf '\033[H\033[2J'
-        printf '%s %s %s\n\n' "$c_rev" "$(printf '%s' "$1" | cut -c1-$((tui_cols - 2)))" "$c_off"
+        printf '\033[H%s %s %s\033[K\n\033[K\n' "$c_rev" "$(printf '%s' "$1" | cut -c1-$((tui_cols - 2)))" "$c_off"
 
         # A long text is cut, the last line says so
-        if [ "$_td_hlines" -gt 0 ] && [ "$_td_hlines" -lt "$(wc -l <"$stage/header")" ]; then
-            head -n $((_td_hlines - 1)) "$stage/header" | cut -c1-"$tui_cols"
-            printf '  %s... (the rest is in autoupgrade.conf.example)%s\n\n' "$c_dim" "$c_off"
+        if [ "$_td_hlines" -gt 0 ] && [ "$_td_hlines" -lt "$_td_htotal" ]; then
+            head -n $((_td_hlines - 1)) "$stage/header" | cut -c1-"$tui_cols" | awk '{ printf "%s\033[K\n", $0 }'
+            printf '  %s... (the rest is in autoupgrade.conf.example)%s\033[K\n\033[K\n' "$c_dim" "$c_off"
         elif [ "$_td_hlines" -gt 0 ]; then
-            head -n "$_td_hlines" "$stage/header" | cut -c1-"$tui_cols"
-            printf '\n'
+            head -n "$_td_hlines" "$stage/header" | cut -c1-"$tui_cols" | awk '{ printf "%s\033[K\n", $0 }'
+            printf '\033[K\n'
         fi
 
-        awk -F '\t' -v top="$_tu_top" -v room="$_td_room" -v pos="$_tu_pos" -v cols="$tui_cols" \
-            -v rev="$c_rev" -v dim="$c_dim" -v off="$c_off" -v more="$c_dim" '
-            NR < top || NR >= top + room { next }
-            $1 == "-" { print ""; next }
-            {
-                label = sprintf("%-28s", $2)
-                hint = $3
-                if (length(label) + length(hint) + 4 > cols)
-                    hint = substr(hint, 1, cols - length(label) - 7) "..."
-                if (NR == pos) {
-                    gsub(/\033\[[0-9;]*m/, "", hint)
-                    printf "%s> %s %s %s\n", rev, label, hint, off
-                }
-                else
-                    printf "  %s %s%s%s\n", label, dim, hint, off
-            }' "$stage/items"
+        _td_i=$_tu_top
 
-        printf '\033[%s;1H%s%s%s' "$tui_rows" "$c_dim" "$(printf '%s' "$_td_help" | cut -c1-"$tui_cols")" "$c_off"
+        while [ "$_td_i" -lt $((_tu_top + _td_room)) ] && [ "$_td_i" -le "$_tu_n" ]; do
+            tui_row "$_td_i"
+            _td_i=$((_td_i + 1))
+        done
+
+        # Clear what an earlier, longer menu left below the list
+        printf '\033[%s;1H\033[J' $((_td_list_row + _td_i - _tu_top))
+        printf '\033[%s;1H%s%s%s\033[K' "$tui_rows" "$c_dim" "$(printf '%s' "$_td_help" | cut -c1-"$tui_cols")" "$c_off"
     } >&2
 }
 
