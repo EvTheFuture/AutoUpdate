@@ -24,12 +24,12 @@ alpine_arch() {
 
 # True if an Alpine branch exists on the mirror
 alpine_branch_exists() {
-    curl -fsSI -m 20 "$(alpine_mirror_base)/$1/main/$(alpine_arch)/APKINDEX.tar.gz" >/dev/null 2>&1
+    au_curl -fsSI -m 20 "$(alpine_mirror_base)/$1/main/$(alpine_arch)/APKINDEX.tar.gz" >/dev/null 2>&1
 }
 
 # Latest stable branch from the mirror (v3.24)
 alpine_latest_stable() {
-    curl -fsS -m 20 "$(alpine_mirror_base)/latest-stable/releases/$(alpine_arch)/latest-releases.yaml" 2>/dev/null |
+    au_curl -fsS -m 20 "$(alpine_mirror_base)/latest-stable/releases/$(alpine_arch)/latest-releases.yaml" 2>/dev/null |
         sed -n 's/^[[:space:]]*branch:[[:space:]]*//p' | head -n 1
 }
 
@@ -75,7 +75,7 @@ alpine_release_paths() {
 
 # Debian stable codename from the archive
 debian_stable_codename() {
-    curl -fsS -m 20 https://deb.debian.org/debian/dists/stable/Release 2>/dev/null |
+    au_curl -fsS -m 20 https://deb.debian.org/debian/dists/stable/Release 2>/dev/null |
         sed -n 's/^Codename:[[:space:]]*//p' | head -n 1
 }
 

@@ -49,6 +49,10 @@ MAIL_HELO=""
 # with a valid certificate) or none
 MAIL_MX_TLS="opportunistic"
 
+# IP version for mail, webhook and other HTTP(S) requests: auto, 4 or 6.
+# Use 4 when IPv6 is configured but does not reach the mail servers.
+IP_VERSION="auto"
+
 # Submission only, normally discovered: smtps://host:465 or smtp://host:587
 SMTP_URL=""
 

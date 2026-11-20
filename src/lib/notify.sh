@@ -184,7 +184,7 @@ notify_test() {
     fi
 
     if [ -n "$MAIL_TO" ]; then
-        report_line "Email to $MAIL_TO, transport $(mail_transport)"
+        report_line "Email to $MAIL_TO, transport $(mail_transport)$([ "$IP_VERSION" = auto ] || printf ', IPv%s only' "$IP_VERSION")"
         mail_build TEST "test message" "$AU_TMP/test-body" >"$AU_TMP/test.msg"
 
         if mail_deliver "$AU_TMP/test.msg" "$MAIL_TO"; then

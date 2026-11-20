@@ -291,6 +291,13 @@ assert_contains "mx second domain" "$calls" "[--url] [smtp://mx1.example.org:25/
 assert_contains "mx opportunistic tls" "$calls" "[--ssl] [--insecure]"
 assert_contains "mx crlf" "$calls" "[--crlf]"
 
+assert_contains "mx ipv4 forced" "$(IP_VERSION=4 notify_env deliver "b@example.org"; cat "$work/curl.log")" "CALL [-4]"
+assert_contains "mx ipv6 forced" "$(IP_VERSION=6 notify_env deliver "b@example.org"; cat "$work/curl.log")" "CALL [-6]"
+case "$(IP_VERSION=auto notify_env deliver "b@example.org"; cat "$work/curl.log")" in
+*"[-4]"* | *"[-6]"*) assert_eq "mx auto ip version" none forced ;;
+*) assert_eq "mx auto ip version" none none ;;
+esac
+
 assert_eq "mx falls back to second server" "0||" \
     "$(AU_CURL_FAIL_HOSTS=mx1.example.org notify_env deliver "b@example.org")"
 assert_contains "mx second server used" "$(cat "$work/curl.log")" "smtp://mx2.example.org:25/"

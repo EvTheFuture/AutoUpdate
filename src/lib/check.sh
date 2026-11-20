@@ -258,7 +258,7 @@ check_notify() {
         check_item info "email: disabled (MAIL_TO is empty)"
     else
         _cn_transport=$(mail_transport)
-        check_item info "email: to $MAIL_TO from $(mail_from_addr), level >= $MAIL_LEVEL, transport $_cn_transport"
+        check_item info "email: to $MAIL_TO from $(mail_from_addr), level >= $MAIL_LEVEL, transport $_cn_transport$([ "$IP_VERSION" = auto ] || printf ', IPv%s only' "$IP_VERSION")"
 
         if [ "$_cn_transport" != sendmail ] && ! have curl; then
             check_item fail "email needs curl, which is not installed"

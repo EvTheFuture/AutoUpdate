@@ -30,6 +30,15 @@ xen_role() {
     fi
 }
 
+# curl with the IP version from IP_VERSION (auto, 4 or 6)
+au_curl() {
+    case "$IP_VERSION" in
+    4) curl -4 "$@" ;;
+    6) curl -6 "$@" ;;
+    *) curl "$@" ;;
+    esac
+}
+
 # True if a command exists
 have() {
     command -v "$1" >/dev/null 2>&1
@@ -163,6 +172,7 @@ config_defaults() {
     INITRAMFS_EXTRA_MODULES=""
     CRITICAL_MODULES=""
 
+    IP_VERSION="auto"
     MAIL_TO=""
     MAIL_FROM=""
     MAIL_LEVEL="info"
@@ -218,6 +228,7 @@ config_validate() {
 
     config_check_enum MAIL_LEVEL "$MAIL_LEVEL" info notice warning critical
     config_check_enum WEBHOOK_LEVEL "$WEBHOOK_LEVEL" info notice warning critical
+    config_check_enum IP_VERSION "$IP_VERSION" auto 4 6
     config_check_enum MAIL_TRANSPORT "$MAIL_TRANSPORT" auto mx submission sendmail
     config_check_enum MAIL_MX_TLS "$MAIL_MX_TLS" opportunistic verify none
     config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no

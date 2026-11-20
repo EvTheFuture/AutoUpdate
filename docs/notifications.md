@@ -38,6 +38,11 @@ Only `MAIL_TO` is required. Mail is sent with curl, no MTA needed:
 | `submission` | login at the provider of the `MAIL_FROM` domain. The server is `SMTP_URL`, or found through DNS SRV (`_submissions._tcp`, port 465; `_submission._tcp`, port 587) or Mozilla autoconfig (the domain's own, then the Thunderbird database). TLS is required, the password is passed in a temporary netrc file. |
 | `sendmail` | handed to the local MTA |
 
+`IP_VERSION` (auto, 4, 6) forces curl to IPv4 or IPv6 for mail, the
+webhook, DNS over HTTPS and autoconfig. Use `4` when the host has an IPv6
+address but no working IPv6 route: delivery then times out on every MX
+host while `telnet <mx> 25` (which falls back to IPv4) works.
+
 Direct `mx` delivery needs outbound port 25 and a receiving server that
 accepts mail from your IP address (your own server, or one whose SPF covers
 it). Large providers often reject mail from home connections; use

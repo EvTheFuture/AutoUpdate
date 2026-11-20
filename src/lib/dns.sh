@@ -31,7 +31,7 @@ dns_raw() {
     drill) drill "$3" "$2" ;;
     host) host -W 5 -t "$2" "$3" ;;
     nslookup) nslookup -type="$2" "$3" ;;
-    doh) curl -fsS -m 15 -H 'accept: application/dns-json' "$DOH_URL?name=$3&type=$2" ;;
+    doh) au_curl -fsS -m 15 -H 'accept: application/dns-json' "$DOH_URL?name=$3&type=$2" ;;
     esac 2>/dev/null
 }
 

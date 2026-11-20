@@ -38,7 +38,7 @@ webhook_send() {
         return 1
     fi
 
-    if curl "$@" "$WEBHOOK_URL" >/dev/null 2>"$AU_TMP/curl.err"; then
+    if au_curl "$@" "$WEBHOOK_URL" >/dev/null 2>"$AU_TMP/curl.err"; then
         log INFO "webhook delivered to $(url_redact "$WEBHOOK_URL")"
         return 0
     fi

@@ -90,7 +90,7 @@ mail_curl() {
         set -- "$@" --netrc-file "$_mc_netrc"
     fi
 
-    curl "$@" >/dev/null 2>"$AU_TMP/curl.err"
+    au_curl "$@" >/dev/null 2>"$AU_TMP/curl.err"
 }
 
 # True if the last curl error is a permanent SMTP rejection (5xx)
@@ -271,7 +271,7 @@ mail_submission_route() {
         for _sr_cfg in \
             "https://autoconfig.$_sr_domain/mail/config-v1.1.xml?emailaddress=$_sr_addr" \
             "https://autoconfig.thunderbird.net/v1.1/$_sr_domain"; do
-            _sr_url=$(curl -fsS -m 20 "$_sr_cfg" 2>/dev/null | mail_parse_autoconfig "$_sr_domain")
+            _sr_url=$(au_curl -fsS -m 20 "$_sr_cfg" 2>/dev/null | mail_parse_autoconfig "$_sr_domain")
 
             if [ -n "$_sr_url" ]; then
                 notify_step "submission server from ${_sr_cfg%%\?*}: $_sr_url"
