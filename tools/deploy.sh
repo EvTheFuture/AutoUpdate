@@ -1406,7 +1406,7 @@ EOF
 
 # ui_read_line [hidden] - a line typed key by key into $answer: Enter ends
 # it, Esc goes back (returns 1, as does the end of the input), Backspace
-# deletes, Ctrl-U clears. Hidden typing is not shown
+# deletes, Ctrl-U clears. Hidden typing shows a * per character
 ui_read_line() {
     answer=""
     ui_term_raw
@@ -1427,20 +1427,14 @@ ui_read_line() {
         backspace)
             if [ -n "$answer" ]; then
                 answer=${answer%?}
-
-                if [ "${1:-}" != hidden ]; then
-                    printf '\b \b' >&2
-                fi
+                printf '\b \b' >&2
             fi
             ;;
         up | down | left | right | home | end | pgup | pgdn | other) ;;
         "$(printf '\025')")
             while [ -n "$answer" ]; do
                 answer=${answer%?}
-
-                if [ "${1:-}" != hidden ]; then
-                    printf '\b \b' >&2
-                fi
+                printf '\b \b' >&2
             done
             ;;
         *)
@@ -1451,7 +1445,9 @@ ui_read_line() {
 
             answer="$answer$_rl"
 
-            if [ "${1:-}" != hidden ]; then
+            if [ "${1:-}" = hidden ]; then
+                printf '*' >&2
+            else
                 printf '%s' "$_rl" >&2
             fi
             ;;
@@ -1482,7 +1478,8 @@ ui_prompt() {
     ui_read_line
 }
 
-# ui_prompt_secret LABEL - a password, not shown; returns 1 when Esc goes back
+# ui_prompt_secret LABEL - a password, a * per character; returns 1 when Esc
+# goes back
 ui_prompt_secret() {
     ui_clear
     printf '%sEsc goes back%s\n\n%s: ' "$S_ID" "$S_OFF" "$1" >&2
@@ -1514,7 +1511,18 @@ edit_key() {
 
         if [ "$tui" = 1 ]; then
 
-            if ! ui_prompt_secret "New SMTP password (Enter keeps it, - removes it, not shown)"; then
+            # Whether one is stored now, the typing itself is masked
+            _ek_state="not set"
+
+            if [ -s "$stage/pending/$1" ]; then
+                _ek_state="changed here, not applied yet"
+            elif [ -f "$stage/pending/$1" ]; then
+                _ek_state="to be removed"
+            elif grep -qx SMTP_PASSWORD "$stage/current-secrets"; then
+                _ek_state="set on the host"
+            fi
+
+            if ! ui_prompt_secret "SMTP password, now $_ek_state (Enter keeps it, - removes it)"; then
                 return 0
             fi
         else
