@@ -136,6 +136,7 @@ reboot_phase() {
     state_set reboot_tried "${AU_KERNEL_TARGET:-$(kernel_running)}"
     state_set reboot_run_id "$AU_RUN_ID"
     state_set reboot_zpools "$(reboot_zpools)"
+    state_set reboot_xen_role "$(xen_role)"
     state_clear reboot_trial
 
     # Trial boot: the new kernel boots once, the running one stays default
@@ -222,6 +223,16 @@ postboot_main() {
         fi
     done
 
+    # A dom0 must come back under the hypervisor, not as plain Linux
+    if [ "$(state_get reboot_xen_role 2>/dev/null)" = dom0 ]; then
+
+        if [ "$(xen_role)" = dom0 ]; then
+            check_item ok "running as Xen dom0"
+        else
+            check_item fail "booted without the Xen hypervisor (the boot entry was not the Xen one)"
+        fi
+    fi
+
     _pb_pools=$(state_get reboot_zpools 2>/dev/null)
     _pb_now=" $(reboot_zpools) "
 
@@ -240,6 +251,7 @@ postboot_main() {
     hooks_run post-boot
     state_clear reboot_expected
     state_clear reboot_zpools
+    state_clear reboot_xen_role
     state_clear pending_reboot
     state_clear pending_reboot_boot_id
     notify_flush_spool

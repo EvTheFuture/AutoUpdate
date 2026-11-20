@@ -498,35 +498,35 @@ assert_contains "verify unknown kernel" "$(AU_ROOT="$kroot" AU_CHECK_FAILS=0 ker
 
 # ---- restart engine ----
 proot="$work/proot"
-mkdir -p "$proot/proc/100" "$proot/proc/200" "$proot/proc/300" "$proot/proc/400" "$proot/proc/500" \
+mkdir -p "$proot/proc/4190100" "$proot/proc/4190200" "$proot/proc/4190300" "$proot/proc/4190400" "$proot/proc/4190500" \
     "$proot/run/systemd/system" "$work/pbin"
-ln -s "/usr/sbin/nginx (deleted)" "$proot/proc/100/exe"
-echo nginx >"$proot/proc/100/comm"
-echo "0::/system.slice/nginx.service" >"$proot/proc/100/cgroup"
-ln -s "/usr/bin/qemu-system-x86_64 (deleted)" "$proot/proc/200/exe"
-echo kvm >"$proot/proc/200/comm"
-echo "0::/qemu.slice/101.scope" >"$proot/proc/200/cgroup"
-ln -s /usr/bin/dbus-daemon "$proot/proc/300/exe"
-echo dbus-daemon >"$proot/proc/300/comm"
-echo "0::/system.slice/dbus.service" >"$proot/proc/300/cgroup"
-printf '7f00-7f01 r-xp 00000000 08:02 123 /usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)\n' >"$proot/proc/300/maps"
-ln -s /usr/bin/bash "$proot/proc/400/exe"
-printf '7f00-7f01 rw-s 00000000 00:01 9 /dev/shm/x (deleted)\n' >"$proot/proc/400/maps"
-ln -s "/usr/bin/tmux (deleted)" "$proot/proc/500/exe"
-echo tmux >"$proot/proc/500/comm"
-echo "0::/user.slice/user-0.slice/session-3.scope" >"$proot/proc/500/cgroup"
+ln -s "/usr/sbin/nginx (deleted)" "$proot/proc/4190100/exe"
+echo nginx >"$proot/proc/4190100/comm"
+echo "0::/system.slice/nginx.service" >"$proot/proc/4190100/cgroup"
+ln -s "/usr/bin/qemu-system-x86_64 (deleted)" "$proot/proc/4190200/exe"
+echo kvm >"$proot/proc/4190200/comm"
+echo "0::/qemu.slice/101.scope" >"$proot/proc/4190200/cgroup"
+ln -s /usr/bin/dbus-daemon "$proot/proc/4190300/exe"
+echo dbus-daemon >"$proot/proc/4190300/comm"
+echo "0::/system.slice/dbus.service" >"$proot/proc/4190300/cgroup"
+printf '7f00-7f01 r-xp 00000000 08:02 123 /usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)\n' >"$proot/proc/4190300/maps"
+ln -s /usr/bin/bash "$proot/proc/4190400/exe"
+printf '7f00-7f01 rw-s 00000000 00:01 9 /dev/shm/x (deleted)\n' >"$proot/proc/4190400/maps"
+ln -s "/usr/bin/tmux (deleted)" "$proot/proc/4190500/exe"
+echo tmux >"$proot/proc/4190500/comm"
+echo "0::/user.slice/user-0.slice/session-3.scope" >"$proot/proc/4190500/cgroup"
 cat >"$work/pbin/systemctl" <<'STUB'
 #!/bin/sh
 echo "systemctl $*" >>"$AU_CMD_LOG"
 STUB
 chmod 755 "$work/pbin/systemctl"
 
-assert_eq "stale pids" "100 200 300 500" "$(AU_ROOT="$proot" restart_stale_pids | cut -f1 | words_line)"
+assert_eq "stale pids" "4190100 4190200 4190300 4190500" "$(AU_ROOT="$proot" restart_stale_pids | cut -f1 | words_line)"
 assert_eq "stale library reason" "library /usr/lib/x86_64-linux-gnu/libssl.so.3" \
-    "$(AU_ROOT="$proot" restart_stale_pids | awk -F '\t' '$1 == 300 { print $3 }')"
-assert_eq "service of pid" "service nginx.service" "$(AU_ROOT="$proot" restart_service_of 100 | tr '\t' ' ')"
-assert_eq "vm of pid" "vm 101.scope" "$(AU_ROOT="$proot" restart_service_of 200 | tr '\t' ' ')"
-assert_eq "session of pid" "session" "$(AU_ROOT="$proot" restart_service_of 500 | cut -f1)"
+    "$(AU_ROOT="$proot" restart_stale_pids | awk -F '\t' '$1 == 4190300 { print $3 }')"
+assert_eq "service of pid" "service nginx.service" "$(AU_ROOT="$proot" restart_service_of 4190100 | tr '\t' ' ')"
+assert_eq "vm of pid" "vm 101.scope" "$(AU_ROOT="$proot" restart_service_of 4190200 | tr '\t' ' ')"
+assert_eq "session of pid" "session" "$(AU_ROOT="$proot" restart_service_of 4190500 | cut -f1)"
 
 rm -f "$work/cmd.log"
 rout=$(
@@ -543,11 +543,14 @@ assert_contains "restart nginx" "$rout" "[ok]   restarted nginx.service"
 assert_contains "restart nginx command" "$(cat "$work/cmd.log")" "systemctl restart nginx.service"
 assert_contains "dbus denied" "$rout" "dbus.service runs old code, not restarted automatically (deny list)"
 assert_contains "vm reported" "$rout" "VM 101.scope (kvm) runs old code: stop/start or migrate it"
-assert_contains "session reported" "$rout" "tmux (pid 500, binary /usr/bin/tmux) needs a manual restart"
+assert_contains "session reported" "$rout" "tmux (pid 4190500, binary /usr/bin/tmux) needs a manual restart"
 case "$(cat "$work/cmd.log")" in
 *dbus*) assert_eq "dbus not restarted" no yes ;;
 *) assert_eq "dbus not restarted" no no ;;
 esac
+
+assert_eq "xenstored never restarted" yes "$(pkg_in_list xenstored.service "$(restart_deny_list)" && echo yes || echo no)"
+assert_eq "xenconsoled never restarted" yes "$(pkg_in_list xenconsoled "$(restart_deny_list)" && echo yes || echo no)"
 
 printf 'upgrade\tmusl\t1\t2\nupgrade\tcurl\t1\t2\n' >"$work/rplan"
 assert_eq "reboot packages" "musl" "$(restart_reboot_pkgs "$work/rplan")"
@@ -627,6 +630,23 @@ chmod 755 "$work/pbin/dpkg"
     lkg_pin_debian >/dev/null
 )
 assert_contains "debian lkg pin" "$(cat "$lroot/etc/apt/apt.conf.d/50autoupgrade-lkg")" 'APT::NeverAutoRemove { "^linux-image-6\.1\.0-54-amd64$"; };'
+
+# Debian dom0: the hypervisor that booted is kept as *-lkg.gz
+mkdir -p "$lroot/proc/xen"
+echo control_d >"$lroot/proc/xen/capabilities"
+echo "xen 4.17 old" >"$lroot/boot/xen-4.17-amd64.gz"
+(
+    AU_ROOT="$lroot"
+    AU_BACKEND=debian
+    AU_TEST_UNAME_R=6.1.0-54-amd64
+    PATH="$work/pbin:$PATH"
+    AU_CHECK_FAILS=0
+    lkg_pin_debian >/dev/null
+)
+assert_eq "debian dom0 xen fallback" "xen 4.17 old" "$(cat "$lroot/boot/xen-4.17-amd64-lkg.gz")"
+assert_contains "debian dom0 xen checksum" "$(cat "$lroot/boot/autoupgrade-lkg.info")" "/boot/xen-4.17-amd64-lkg.gz"
+assert_contains "debian dom0 package recorded" "$(cat "$lroot/boot/autoupgrade-lkg.info")" "package=linux-image-6.1.0-54-amd64"
+rm -rf "$lroot/proc/xen"
 
 # ---- previous kernel boot entries ----
 printf 'set timeout=5\nmenuentry "Xen hypervisor" --id xen {\n  multiboot2 /boot/xen.gz dom0_mem=2G\n  module2 /boot/vmlinuz-lts modloop=/boot/modloop-lts\n  module2 /boot/initramfs-lts\n}\nmenuentry "Linux lts" {\n  linux /boot/vmlinuz-lts\n}\n' >"$work/grub.cfg"
@@ -1185,6 +1205,10 @@ post_boot() {
     mkdir -p "$work/pb/state"
     printf '%s\n' "$1" >"$work/pb/state/reboot_expected"
     printf '%s\n' "$1" >"$work/pb/state/reboot_tried"
+
+    if [ -n "${2:-}" ]; then
+        printf '%s\n' "$2" >"$work/pb/state/reboot_xen_role"
+    fi
     out=$(
         AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
             AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/pb" AU_LOG_DIR="$work/pb/log" \
@@ -1199,6 +1223,11 @@ assert_rc "post-boot ok exit" 0
 assert_contains "post-boot ok" "$out" "Result: BOOT OK"
 assert_eq "post-boot clears state" "no no" \
     "$([ -f "$work/pb/state/reboot_expected" ] && echo yes || echo no) $([ -f "$work/pb/state/reboot_tried" ] && echo yes || echo no)"
+
+post_boot "$(uname -r)" dom0
+assert_rc "post-boot dom0 without xen exit" 30
+assert_contains "post-boot dom0 without xen" "$out" "booted without the Xen hypervisor"
+assert_contains "post-boot dom0 without xen status" "$out" "Result: BOOT PROBLEM"
 
 post_boot 9.9.9-new
 assert_rc "post-boot fell back exit" 30

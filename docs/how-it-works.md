@@ -143,11 +143,14 @@ autoupgrade detects whether it runs in a Xen dom0 (`control_d` in
 `/proc/xen/capabilities`) or a guest (`/proc/xen` without it, or `xen` in
 `/sys/hypervisor/type`) and shows it in the pre-flight section.
 
-**dom0**: the hypervisor belongs to the kernel set.
+**dom0** (Alpine installed or diskless, Debian): the hypervisor belongs to
+the kernel set.
 - an upgrade of `xen-hypervisor` (Alpine) or `xen-hypervisor-*` (Debian)
   counts as a kernel set change and needs a reboot
-- Alpine installed: `xen*.gz` is kept as `xen-lkg.gz` next to the other
-  `-lkg` files; grub-mkconfig lists it as its own Xen entry
+- Alpine installed and Debian: the hypervisor that booted (`xen*.gz`) is
+  kept as `*-lkg.gz` before the upgrade; grub-mkconfig/update-grub list it
+  as its own Xen entry. Debian's hypervisor package replaces its file in
+  place, so this is the only older hypervisor left.
 - diskless Alpine: `xen.gz` is copied from the installed xen-hypervisor
   package into the new set when the media boots Xen. The old one is copied
   to `boot/backup/` and the "Previous kernel" entry uses it (mboot.c32 or
@@ -155,8 +158,14 @@ autoupgrade detects whether it runs in a Xen dom0 (`control_d` in
   `xen.gz` stays in place.
 - the Xen backend modules (`xen_blkback`, `xen_netback`, `xen_gntdev`,
   `xen_evtchn`, `xen_privcmd`, `xenfs`) are critical when loaded
-- stop or migrate guests before a reboot with a `pre-reboot.d` hook (see
-  [reference.md](reference.md))
+- `xenstored`, `xenconsoled`, `xendomains`, `xencommons` and the dom0
+  QEMU services are never restarted after an upgrade (restarting xenstored
+  cuts running guests off); they take effect with the next reboot
+- guests: the `xendomains` service shuts them down (or saves them) when
+  dom0 reboots, if it is enabled; otherwise stop or migrate them with a
+  `pre-reboot.d` hook (see [reference.md](reference.md))
+- after the reboot `--post-boot` reports BOOT PROBLEM when the host came up
+  as plain Linux instead of dom0 (the boot menu picked a non-Xen entry)
 
 **Guest (domU)**, installed or diskless:
 - the disk and network drivers `xen_blkfront` and `xen_netfront` are

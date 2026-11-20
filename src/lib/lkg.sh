@@ -235,12 +235,35 @@ lkg_pin_debian() {
         return 0
     fi
 
+    # Xen dom0: the hypervisor package replaces /boot/xen-*.gz in place, so
+    # the one that booted is kept as *-lkg.gz; update-grub (run by the
+    # kernel and hypervisor packages) lists it as its own Xen entry
+    : >"$AU_TMP/lkg-files"
+
+    if [ "$(xen_role)" = dom0 ]; then
+
+        for _lp_xen in "$AU_ROOT"/boot/xen*.gz; do
+
+            case "$_lp_xen" in
+            *-lkg.gz) continue ;;
+            esac
+
+            if [ -f "$_lp_xen" ]; then
+                _lp_dst="${_lp_xen%.gz}-lkg.gz"
+
+                if cp -p -- "$_lp_xen" "$_lp_dst.tmp" && mv -f -- "$_lp_dst.tmp" "$_lp_dst"; then
+                    printf '%s\t%s\n' "$_lp_xen" "$_lp_dst" >>"$AU_TMP/lkg-files"
+                fi
+            fi
+        done
+    fi
+
     _lp_conf="$AU_ROOT/etc/apt/apt.conf.d/50autoupgrade-lkg"
     _lp_re=$(printf '%s\n' "$_lp_pkg" | sed 's/[.+]/\\&/g')
     printf '// Written by autoupgrade: keep the last known good kernel\nAPT::NeverAutoRemove { "^%s$"; };\n' "$_lp_re" >"$_lp_conf.tmp" &&
         mv -f "$_lp_conf.tmp" "$_lp_conf"
-    printf 'release=%s\nsaved=%s\nbackend=%s\npackage=%s\n' "$(kernel_running)" "$(date '+%Y-%m-%d %H:%M')" \
-        "$AU_BACKEND" "$_lp_pkg" >"$(lkg_info_file)"
+    lkg_write_info "$(kernel_running)"
+    printf 'package=%s\n' "$_lp_pkg" >>"$(lkg_info_file)"
     check_item ok "fallback kernel: $_lp_pkg kept from autoremove"
 }
 

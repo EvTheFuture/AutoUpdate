@@ -123,7 +123,8 @@ restart_service_of() {
 restart_deny_list() {
     printf '%s\n' "dbus* systemd-logind* systemd-udevd* udev* getty@* serial-getty@* user@* \
 display-manager* gdm* sddm* lightdm* networking* NetworkManager* autoupgrade* \
-docker* containerd* pve-cluster* corosync* pve-ha-* $RESTART_DENY"
+docker* containerd* pve-cluster* corosync* pve-ha-* \
+xenstored* xenconsoled* xendomains* xen-init-dom0* xen-qemu-dom0* xencommons* $RESTART_DENY"
 }
 
 # restart_service NAME - restart and check after RESTART_SETTLE seconds
