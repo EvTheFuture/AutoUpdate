@@ -52,9 +52,10 @@ MAIL_TRANSPORT="auto"
 
 # --- Mail server ---
 
-# Submission only, normally discovered: smtps://host:465 or smtp://host:587.
-# The password goes in the secrets file (SMTP_PASSWORD)
-SMTP_URL=""
+# Submission server: smtps://host:465 or smtp://host:587, Gmail by default.
+# Empty: found from the MAIL_FROM domain (DNS SRV, then autoconfig). The
+# password goes in the secrets file (SMTP_PASSWORD)
+SMTP_URL="smtps://smtp.gmail.com:465"
 
 # Submission login. Empty: the MAIL_FROM address
 SMTP_USER=""

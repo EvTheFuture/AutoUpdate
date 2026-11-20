@@ -35,7 +35,7 @@ Only `MAIL_TO` is required. Mail is sent with curl, no MTA needed:
 |---|---|
 | `auto` | `submission` when `SMTP_PASSWORD` is in the secrets file, else `mx` |
 | `mx` | for each recipient domain the MX records are looked up (dig, drill, host, busybox/bind nslookup, or DNS over HTTPS with `DOH_URL`) and the servers tried in preference order on port 25, STARTTLS when offered (`MAIL_MX_TLS`) |
-| `submission` | login at the provider of the `MAIL_FROM` domain. The server is `SMTP_URL`, or found through DNS SRV (`_submissions._tcp`, port 465; `_submission._tcp`, port 587) or Mozilla autoconfig (the domain's own, then the Thunderbird database). TLS is required, the password is passed in a temporary netrc file. |
+| `submission` | login at the provider of the `MAIL_FROM` domain. The server is `SMTP_URL` (default `smtps://smtp.gmail.com:465`), or when it is empty found through DNS SRV (`_submissions._tcp`, port 465; `_submission._tcp`, port 587) or Mozilla autoconfig (the domain's own, then the Thunderbird database). TLS is required, the password is passed in a temporary netrc file. |
 | `sendmail` | handed to the local MTA |
 
 `IP_VERSION` (auto, 4, 6) forces curl to IPv4 or IPv6 for mail, the

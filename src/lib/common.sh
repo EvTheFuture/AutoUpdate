@@ -180,7 +180,7 @@ config_defaults() {
     MAIL_TRANSPORT="auto"
     MAIL_HELO=""
     MAIL_MX_TLS="opportunistic"
-    SMTP_URL=""
+    SMTP_URL="smtps://smtp.gmail.com:465"
     SMTP_USER=""
     SMTP_PASSWORD=""
     DOH_URL=""
