@@ -1379,7 +1379,7 @@ printf '2\n1\nmaybe\n2\ns\n05:30\nb\nip_version\n4\na\n' >"$work/answers"
 dout=$(deploy_configure)
 rc=$?
 assert_rc "deploy configure exit" 0
-assert_contains "deploy configure shows current value" "$dout" "Now: auto"
+assert_contains "deploy configure shows current value" "$dout" "(now)"
 assert_contains "deploy configure shows the daily run" "$dout" "Daily run time"
 assert_contains "deploy configure refuses invalid value" "$dout" "not accepted: REBOOT must be one of"
 assert_contains "deploy configure lists changes" "$dout" "REBOOT: auto -> notify"
@@ -1406,6 +1406,33 @@ SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
 assert_eq "redeploy keeps schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
+
+# Full screen menus on a terminal (arrow keys), through script(1): Down to
+# Schedule and reboots, Down to REBOOT, Down to notify, Left back, "/" and
+# a setting name for the password, "a" applies
+if script -qec true /dev/null >/dev/null 2>&1; then
+    printf 'REBOOT="auto"\n' >"$work/tui.conf"
+    sed -i 's/^REBOOT=.*/REBOOT="auto"/' "$droot/etc/autoupgrade/autoupgrade.conf"
+    # Keys come in steps, as typed: a key typed ahead of a line read may
+    # be taken by some shells' read
+    (
+        sleep 1
+        printf '\033[B\r\033[B\r\033[B\r\033[Db/smtp_password\n'
+        sleep 1
+        printf 'xy z\r'
+        sleep 1
+        printf 'a'
+    ) | TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
+        INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
+        /dev/null >"$work/tui.out" 2>&1
+    assert_contains "tui alternate screen" "$(cat "$work/tui.out")" "$(printf '\033[?1049h')"
+    assert_contains "tui applied" "$(sed 's/\x1b\[[0-9;]*m//g' "$work/tui.out")" "REBOOT: auto -> notify"
+    assert_eq "tui reboot" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+    # shellcheck source=/dev/null
+    assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
+else
+    echo "== script(1) not available, full screen menu test skipped"
+fi
 
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
