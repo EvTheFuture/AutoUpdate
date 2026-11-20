@@ -109,9 +109,11 @@ reboot_phase() {
 
     _rb_mode=$REBOOT
 
-    if [ "$AU_REBOOT_OVERRIDE" = no ]; then
-        _rb_mode=never
-    fi
+    # The command line wins over the configuration
+    case "$AU_REBOOT_OVERRIDE" in
+    no) _rb_mode=never ;;
+    force) _rb_mode=auto ;;
+    esac
 
     # A kernel installed by someone else may be one the admin chose not to
     # boot; it is only rebooted into by hand or with --force-reboot

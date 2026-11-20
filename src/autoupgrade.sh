@@ -78,6 +78,15 @@ Implemented in this build: runs (in-release upgrades, reboot policy),
 --dry-run, --no-reboot, --force-reboot, --release-upgrade (Alpine, Debian),
 --check, --status, --post-boot, --test-notify
 
+Options:
+  --dry-run       all checks, no changes
+  --no-reboot     never reboot in this run
+  --force-reboot  maintenance now: reboot if one is needed regardless of
+                  REBOOT and REBOOT_WINDOW, upgrade held packages and
+                  containers now (checks and verification still apply)
+  --no-notify     do not send this run's notification
+  --config FILE   another configuration file
+
 Exit codes:
   0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
   30 action needed          1 failure                  2 already running

@@ -1299,6 +1299,16 @@ assert_contains "no-reboot overrides" "$out" "Result: REBOOT PENDING"
 run_e2e debian debian "$work/run.conf"
 assert_contains "notify mode does not reboot" "$out" "not rebooting (REBOOT=notify): reboot by hand"
 
+AU_REBOOT_CMD="$work/reboot-stub"
+export AU_REBOOT_CMD
+run_e2e debian debian "$work/run.conf" --force-reboot
+unset AU_REBOOT_CMD
+assert_contains "force reboot overrides notify" "$cmds" "reboot-stub 2"
+case "$(cat "$work/cmd.log.prefs" 2>/dev/null)" in
+*docker-ce*) assert_eq "force reboot releases held packages" none held ;;
+*) assert_eq "force reboot releases held packages" none none ;;
+esac
+
 mkdir -p "$work/hooks/pre-reboot.d"
 printf '#!/bin/sh\necho "VMs still running"\nexit 1\n' >"$work/hooks/pre-reboot.d/10-guests"
 chmod 755 "$work/hooks/pre-reboot.d/10-guests"

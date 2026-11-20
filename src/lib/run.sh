@@ -206,7 +206,8 @@ run_main() {
     # Disruptive packages wait for the reboot window
     _rm_held=""
 
-    if [ -n "$AU_PLAN_DISRUPTIVE_PKGS" ] && ! time_in_window "$REBOOT_WINDOW"; then
+    if [ -n "$AU_PLAN_DISRUPTIVE_PKGS" ] && [ "$AU_REBOOT_OVERRIDE" != force ] &&
+        ! time_in_window "$REBOOT_WINDOW"; then
         _rm_held=${AU_PLAN_DISRUPTIVE_PKGS# }
     fi
 
@@ -309,8 +310,8 @@ run_main() {
     fi
 
     # Restarts are skipped when the reboot follows right away
-    if [ -n "$_rm_reboot" ] && [ "$REBOOT" = auto ] && [ "$AU_REBOOT_OVERRIDE" != no ] &&
-        { [ "$AU_REBOOT_OVERRIDE" = force ] || time_in_window "$REBOOT_WINDOW"; }; then
+    if [ -n "$_rm_reboot" ] && [ "$AU_REBOOT_OVERRIDE" != no ] &&
+        { [ "$AU_REBOOT_OVERRIDE" = force ] || { [ "$REBOOT" = auto ] && time_in_window "$REBOOT_WINDOW"; }; }; then
         log INFO "service restarts skipped, a reboot follows"
     else
         report_line ""

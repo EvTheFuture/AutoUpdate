@@ -116,7 +116,11 @@ Any failure leaves the media as it was.
 | `auto` | inside `REBOOT_WINDOW` (or with `--force-reboot`): REBOOTING is sent, `pre-reboot.d` hooks run (a failure cancels), the reboot follows after `REBOOT_DELAY_MIN` minutes. Outside the window the next run inside it reboots, also when nothing new is pending. |
 | `never` | the pending reboot is only recorded |
 
-`--no-reboot` turns a run into `never`.
+`--no-reboot` turns a run into `never`. `--force-reboot` turns it into
+`auto` with the window open: when a reboot is needed it happens now, even
+with `REBOOT=notify`, and held packages and container updates are done now
+as well. Verification, the loop guard, hooks and the Xen domain shutdown
+still apply; without a needed reboot nothing is rebooted.
 
 **Kernels installed outside autoupgrade**: every run and `--check` compares
 the kernel that boots next with the running one even when autoupgrade did

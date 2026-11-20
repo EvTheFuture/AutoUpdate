@@ -82,10 +82,11 @@ SPOOL_MAX_DAYS=7
 # What to do when an upgrade needs a reboot (new kernel set, a package in
 # REBOOT_IF_UPGRADED, /run/reboot-required). The new kernel is verified
 # first; a failed check never reboots.
-#   auto    reboot inside REBOOT_WINDOW (or with --force-reboot); outside it
-#           the next run inside the window reboots
+#   auto    reboot inside REBOOT_WINDOW; outside it the next run inside the
+#           window reboots
 #   notify  report REBOOT PENDING and leave the reboot to you
 #   never   only record it
+# "autoupgrade --force-reboot" reboots now when needed, whatever this says
 REBOOT="notify"
 
 # Reboots, disruptive packages and container updates only inside this
