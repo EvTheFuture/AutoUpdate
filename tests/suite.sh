@@ -3,8 +3,9 @@
 # and --status against fixture root trees and stubbed package managers
 #
 # The variables set here are read by the sourced script, and subshells are
-# used on purpose to keep test state apart.
-# shellcheck disable=SC2030,SC2031,SC2034
+# used on purpose to keep test state apart. Functions are redefined inside
+# subshells to stub single lookups.
+# shellcheck disable=SC2030,SC2031,SC2034,SC2329
 
 top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 AU_FIXTURES="$top/tests/fixtures"
