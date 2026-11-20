@@ -11,14 +11,21 @@
 # ===========================================================================
 # Notifications
 # ===========================================================================
-# Email and webhook are both optional; an empty MAIL_TO / WEBHOOK_URL turns
-# the channel off. Results always go to the run log and syslog.
+# Email and webhook are both optional: leave MAIL_TO or WEBHOOK_URL empty
+# to turn that channel off. Every result always goes to the run log and
+# syslog.
 #
-# Levels:  info      OK, BOOT OK
-#          notice    REBOOTING, REBOOT PENDING
-#          warning   ACTION NEEDED, BOOT FELL BACK
-#          critical  FAILED, BOOT PROBLEM
-# Each channel sends what reaches its minimum level.
+# Every run ends with a status, and each status has a level (low to high):
+#
+#   Level      Statuses with that level
+#   info       OK, BOOT OK
+#   notice     REBOOTING, REBOOT PENDING
+#   warning    ACTION NEEDED, BOOT FELL BACK
+#   critical   FAILED, BOOT PROBLEM
+#
+# MAIL_LEVEL and WEBHOOK_LEVEL are the lowest level a channel sends. For
+# example "warning" sends ACTION NEEDED, BOOT FELL BACK, FAILED and BOOT
+# PROBLEM, but nothing for a normal run (OK) or a reboot (REBOOTING).
 
 # Space separated recipients
 MAIL_TO=""
@@ -83,14 +90,17 @@ SPOOL_MAX_DAYS=7
 # ===========================================================================
 # Reboots
 # ===========================================================================
-# What to do when an upgrade needs a reboot (new kernel set, a package in
-# REBOOT_IF_UPGRADED, /run/reboot-required). The new kernel is verified
+# What to do when an upgrade needs a reboot (a new kernel, a package in
+# REBOOT_IF_UPGRADED, or /run/reboot-required). The new kernel is verified
 # first; a failed check never reboots.
-#   auto    reboot inside REBOOT_WINDOW; outside it the next run inside the
-#           window reboots
+#
+#   auto    reboot inside REBOOT_WINDOW; outside it, the next run inside
+#           the window reboots
 #   notify  report REBOOT PENDING and leave the reboot to you
 #   never   only record it
-# "autoupgrade --reboot-if-needed" reboots now when needed, whatever this says
+#
+# "autoupgrade --reboot-if-needed" reboots now when one is needed, whatever
+# REBOOT says.
 REBOOT="notify"
 
 # Reboots, disruptive packages and container updates only inside this
