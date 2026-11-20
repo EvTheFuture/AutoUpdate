@@ -210,9 +210,8 @@ example_value() {
 # prints the reason when it is refused
 valid_value() {
     (
-        AU_TEST_SOURCE=1
-        AU_SYSLOG=0
-        AU_LOG_FILE=""
+        # Load the functions only, no logging to syslog or a file
+        export AU_TEST_SOURCE=1 AU_SYSLOG=0 AU_LOG_FILE=""
         # shellcheck source=/dev/null
         . "$top/dist/autoupgrade"
         config_defaults
@@ -228,7 +227,8 @@ interactive_configure() {
     keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
     echo "Reading the current configuration of $1 ..." >&2
 
-    # shellcheck disable=SC2086
+    # The remote command is expanded on the host, not here
+    # shellcheck disable=SC2086,SC2016
     if ! { printf 'KEYS="%s"\nROOT="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}"; remote_read_script; } |
         $ssh_cmd ${port:+-p "$port"} "$1" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
             >"$stage/current" 2>"$stage/current.err"; then
