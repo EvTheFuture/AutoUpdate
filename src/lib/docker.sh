@@ -76,6 +76,7 @@ docker_labelled() {
 # Compose project directories to update: configured plus labelled
 docker_project_dirs() {
     {
+        # shellcheck disable=SC2086
         printf '%s\n' $DOCKER_COMPOSE_DIRS
         docker_labelled | awk -F '|' '$9 == "" && $7 != "" { print $7 }'
     } | awk 'NF && !seen[$0]++'
