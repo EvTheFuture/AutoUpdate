@@ -1,0 +1,14 @@
+#!/bin/sh
+# autoupgrade: unpack a newly installed kernel on a Xen PV/PVH guest, so a
+# dom0 that cannot read its compression (zstd) can still start it. Does
+# nothing on other systems; see XEN_GUEST_KERNEL in autoupgrade.conf.
+# Installed in /etc/kernel/postinst.d, never fails the kernel installation.
+
+version=$1
+image=${2:-/boot/vmlinuz-$version}
+
+if [ -x /usr/local/sbin/autoupgrade ] && [ -f "$image" ]; then
+    /usr/local/sbin/autoupgrade --decompress-kernel "$image" || true
+fi
+
+exit 0

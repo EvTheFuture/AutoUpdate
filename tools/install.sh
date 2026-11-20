@@ -108,7 +108,8 @@ if [ "$action" = uninstall ]; then
 
     rm -f "$bin" "$unit_dir/autoupgrade.service" "$unit_dir/autoupgrade.timer" \
         "$unit_dir/autoupgrade-postboot.service" "$DESTDIR/etc/local.d/autoupgrade.start" \
-        "$DESTDIR/etc/init.d/autoupgrade-postboot" "$DESTDIR/etc/conf.d/autoupgrade-postboot"
+        "$DESTDIR/etc/init.d/autoupgrade-postboot" "$DESTDIR/etc/conf.d/autoupgrade-postboot" \
+        "$DESTDIR/etc/kernel/postinst.d/zz-autoupgrade-xen-kernel"
 
     if [ -f "$crontab" ]; then
         grep -v "$PREFIX/sbin/autoupgrade" "$crontab" >"$crontab.tmp" || true
@@ -224,6 +225,17 @@ openrc)
     echo "no systemd or OpenRC found, schedule $PREFIX/sbin/autoupgrade yourself"
     ;;
 esac
+
+# Debian kernel install hook: unpacks new kernels on Xen PV/PVH guests
+# (does nothing elsewhere)
+hook="$DESTDIR/etc/kernel/postinst.d/zz-autoupgrade-xen-kernel"
+
+if [ -d "$DESTDIR/etc/kernel/postinst.d" ] || { [ -z "$DESTDIR" ] && [ -f /etc/debian_version ]; }; then
+    mkdir -p "${hook%/*}"
+    sed "s|/usr/local/sbin/autoupgrade|$PREFIX/sbin/autoupgrade|" \
+        "$top/etc/kernel/zz-autoupgrade-xen-kernel" >"$hook"
+    chmod 755 "$hook"
+fi
 
 # Diskless Alpine: keep the script in the apkovl (/etc is kept already)
 if [ "$diskless" = 1 ]; then
