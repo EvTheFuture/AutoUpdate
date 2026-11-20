@@ -58,6 +58,19 @@ assert_contains() {
     printf 'FAIL %s\n  missing: %s\n  in:\n%s\n' "$1" "$3" "$2"
 }
 
+# assert_not_contains NAME TEXT PART - TEXT must not hold PART
+assert_not_contains() {
+    case "$2" in
+    *"$3"*)
+        FAIL=$((FAIL + 1))
+        printf 'FAIL %s\n  unexpected: %s\n' "$1" "$3"
+        return 0
+        ;;
+    esac
+
+    PASS=$((PASS + 1))
+}
+
 # Source the built script to reach its functions
 AU_TEST_SOURCE=1
 AU_SYSLOG=0
@@ -1438,12 +1451,54 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_contains "tui changed count in title" "$tui_plain" "Reboots [1 changed]"
     assert_contains "tui confirm box" "$tui_plain" "y to confirm, n or Esc to cancel"
     assert_contains "tui applied" "$tui_plain" "REBOOT: auto -> notify"
+
+    # Esc while typing a value goes back, nothing changed
+    (
+        sleep 1
+        printf '\r'
+        sleep 1
+        printf '\r'
+        sleep 1
+        printf '\r'
+        sleep 1
+        printf 'abc'
+        sleep 1
+        printf '\033'
+        sleep 1
+        printf 'qqq'
+    ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
+        INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
+        /dev/null >"$work/tui-esc.out" 2>&1
+    tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui-esc.out")
+    assert_contains "tui esc prompt" "$tui_plain" "Esc goes back"
+    assert_contains "tui esc nothing done" "$tui_plain" "Nothing done."
+    assert_not_contains "tui esc no change" "$tui_plain" "[1 changed]"
     assert_eq "tui reboot" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
     # shellcheck source=/dev/null
     assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 else
     echo "== script(1) not available, full screen menu test skipped"
 fi
+
+# The menus leave out what cannot apply: an installed Alpine Xen guest
+# shows no diskless or dom0 settings, and says so
+hroot="$work/hroot"
+rm -rf "$hroot"
+mkdir -p "$hroot/etc/autoupgrade" "$hroot/proc/xen" "$hroot/sys/hypervisor"
+cp "$top/etc/autoupgrade.conf.example" "$hroot/etc/autoupgrade/autoupgrade.conf"
+printf 'ID=alpine\nPRETTY_NAME="Alpine Linux v3.24"\n' >"$hroot/etc/os-release"
+echo '/dev/xvda1 / ext4 rw 0 0' >"$hroot/proc/mounts"
+echo PVH >"$hroot/sys/hypervisor/guest_type"
+printf '4\nb\nq\n' >"$work/answers"
+dout=$(
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$hroot" \
+        DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
+)
+assert_contains "configure host kind" "$dout" "This host: Alpine Linux v3.24, root on disk, Xen guest (PVH)"
+assert_contains "configure left out" "$dout" "Not shown, they do not apply here: Xen dom0, Diskless Alpine"
+assert_contains "configure guest section" "$dout" "Xen guest"
+assert_not_contains "configure no diskless section" "$dout" ") Diskless Alpine"
+assert_not_contains "configure no dom0 section" "$dout" ") Xen dom0"
 
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
