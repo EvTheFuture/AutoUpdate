@@ -550,8 +550,7 @@ edit_key() {
             *)
                 case "$answer" in
                 *[!0-9]* | -) ;;
-                # shellcheck disable=SC2086
-                *) new=$(printf '%s\n' $_ek_enum | sed -n "${answer}p") ;;
+                *) new=$(printf '%s\n' "$_ek_enum" | tr ' ' '\n' | sed -n "${answer}p") ;;
                 esac
                 ;;
             esac
