@@ -144,6 +144,7 @@ config_defaults() {
     XEN_SHUTDOWN_TIMEOUT=300
     XEN_SHUTDOWN_FAIL="abort"
     XEN_AUTO_DIR=""
+    XEN_GUEST_KERNEL="auto"
     DOCKER_COMPOSE_DIRS=""
     DOCKER_LABEL=""
     DOCKER_IN_WINDOW="yes"
@@ -244,6 +245,7 @@ config_validate() {
     config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
     config_check_enum XEN_SHUTDOWN "$XEN_SHUTDOWN" yes no
     config_check_enum XEN_SHUTDOWN_FAIL "$XEN_SHUTDOWN_FAIL" abort continue
+    config_check_enum XEN_GUEST_KERNEL "$XEN_GUEST_KERNEL" auto decompress keep
     config_check_enum DOCKER_IN_WINDOW "$DOCKER_IN_WINDOW" yes no
     config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep

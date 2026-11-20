@@ -72,6 +72,7 @@ Usage:
   autoupgrade --post-boot
   autoupgrade --boot-previous [--once]
   autoupgrade --test-notify
+  autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
 
 Implemented in this build: runs (in-release upgrades, reboot policy),
@@ -88,6 +89,10 @@ Options:
                   no reboot when nothing needs it. Old name: --force-reboot
   --no-notify     do not send this run's notification
   --config FILE   another configuration file
+  --decompress-kernel IMAGE
+                  Xen PV/PVH guest: replace a compressed kernel image with
+                  the uncompressed kernel (XEN_GUEST_KERNEL); used by the
+                  kernel install hook, takes no lock
 
 Exit codes:
   0 ok / nothing to do     10 upgraded, no reboot    20 reboot scheduled
@@ -106,6 +111,17 @@ parse_args() {
         --boot-previous) AU_MODE="boot-previous" ;;
         --test-notify) AU_MODE="test-notify" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
+        --decompress-kernel)
+
+            if [ $# -lt 2 ]; then
+                usage >&2
+                exit "$AU_EXIT_FAIL"
+            fi
+
+            AU_MODE="decompress-kernel"
+            AU_KERNEL_IMAGE=$2
+            shift
+            ;;
         --no-notify) AU_NO_NOTIFY=1 ;;
         --dry-run) AU_DRY_RUN=1 ;;
         --no-reboot) AU_REBOOT_OVERRIDE=no ;;
@@ -165,13 +181,21 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | post-boot | release-upgrade) ;;
+    run | check | status | test-notify | post-boot | release-upgrade | decompress-kernel) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
     esac
 
     config_load
+
+    # Called from the kernel install hook, often inside a run that holds
+    # the lock, so no lock and no run log here
+    if [ "$AU_MODE" = decompress-kernel ]; then
+        require_root
+        xen_kernel_hook "$AU_KERNEL_IMAGE"
+        exit $?
+    fi
 
     if [ "$AU_MODE" = status ]; then
         dirs_select_existing

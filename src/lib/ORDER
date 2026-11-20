@@ -13,6 +13,7 @@ backend/debian.sh
 backend/proxmox.sh
 backend/pikvm.sh
 kernel.sh
+xenkernel.sh
 lkg.sh
 bootcfg.sh
 check.sh

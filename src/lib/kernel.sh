@@ -312,6 +312,8 @@ kernel_verify() {
         if [ ! -s "$_kv_image" ]; then
             check_item fail "$_kv_ver: kernel image ${_kv_image#"$AU_ROOT"} missing or empty"
             _kv_rc=1
+        elif ! xen_kernel_verify "$_kv_ver" "$_kv_image"; then
+            _kv_rc=1
         fi
     fi
 
