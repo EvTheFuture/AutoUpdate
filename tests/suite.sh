@@ -1040,6 +1040,23 @@ rc=$?
 assert_rc "readable secrets exit" 1
 assert_contains "readable secrets message" "$out" "must be owned by root with mode 600"
 
+# The installer keeps an existing configuration: content and mode
+stage="$work/stage"
+rm -rf "$stage"
+DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" >/dev/null 2>&1
+assert_eq "install creates config" yes "$([ -f "$stage/etc/autoupgrade/autoupgrade.conf" ] && echo yes || echo no)"
+printf 'MAIL_TO="me@example.org"\n' >"$stage/etc/autoupgrade/autoupgrade.conf"
+chmod 600 "$stage/etc/autoupgrade/autoupgrade.conf"
+printf 'POSTBOOT_DELAY=5\n' >"$stage/etc/conf.d/autoupgrade-postboot"
+echo "old example" >"$stage/etc/autoupgrade/autoupgrade.conf.example"
+iout=$(DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" 2>&1)
+assert_contains "install reports kept config" "$iout" "kept $stage/etc/autoupgrade/autoupgrade.conf"
+assert_eq "install keeps config content" 'MAIL_TO="me@example.org"' "$(cat "$stage/etc/autoupgrade/autoupgrade.conf")"
+assert_eq "install keeps config mode" "-rw-------" "$(ls -l "$stage/etc/autoupgrade/autoupgrade.conf" | cut -c1-10)"
+assert_eq "install keeps conf.d" "POSTBOOT_DELAY=5" "$(cat "$stage/etc/conf.d/autoupgrade-postboot")"
+assert_contains "install refreshes example" "$(cat "$stage/etc/autoupgrade/autoupgrade.conf.example")" "DOCKER_COMPOSE_DIRS"
+assert_eq "install one cron line" 1 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
+
 # A held lock makes a second run exit with code 2
 (
     exec 9>"$AU_LOCK_FILE"

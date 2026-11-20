@@ -106,19 +106,31 @@ install -D -m 755 "$top/dist/autoupgrade" "$bin" 2>/dev/null || {
     chmod 755 "$bin"
 }
 
-mkdir -p "$conf_dir/hooks/pre-upgrade.d" "$conf_dir/hooks/post-upgrade.d" \
-    "$conf_dir/hooks/pre-reboot.d" "$conf_dir/hooks/post-boot.d"
-cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf.example"
-cp "$top/etc/secrets.example" "$conf_dir/secrets.example"
+# Directories are only created; existing ones keep their mode
+for dir in "$conf_dir" "$conf_dir/hooks" "$conf_dir/hooks/pre-upgrade.d" "$conf_dir/hooks/post-upgrade.d" \
+    "$conf_dir/hooks/pre-reboot.d" "$conf_dir/hooks/post-boot.d"; do
 
-if [ ! -f "$conf_dir/autoupgrade.conf" ]; then
+    if [ ! -d "$dir" ]; then
+        mkdir -p "$dir"
+        chmod 755 "$dir"
+    fi
+done
+
+# The example files are always refreshed, they belong to autoupgrade
+cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf.example"
+chmod 644 "$conf_dir/autoupgrade.conf.example"
+cp "$top/etc/secrets.example" "$conf_dir/secrets.example"
+chmod 600 "$conf_dir/secrets.example"
+
+# The configuration is created once and never touched again: not its
+# content, not its mode
+if [ -e "$conf_dir/autoupgrade.conf" ]; then
+    echo "kept $conf_dir/autoupgrade.conf (compare with autoupgrade.conf.example for new settings)"
+else
     cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf"
+    chmod 644 "$conf_dir/autoupgrade.conf"
     echo "created $conf_dir/autoupgrade.conf, edit it (MAIL_TO, REBOOT, ...)"
 fi
-
-chmod 644 "$conf_dir/autoupgrade.conf" "$conf_dir/autoupgrade.conf.example"
-chmod 600 "$conf_dir/secrets.example"
-chmod 755 "$conf_dir" "$conf_dir/hooks" "$conf_dir"/hooks/*.d
 
 case "$init" in
 systemd)
