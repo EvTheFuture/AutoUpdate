@@ -27,19 +27,36 @@ Goals (see the design plan for details):
 
 ## Status
 
-Version 0.2.0:
+Version 0.3.0. Implemented, tested against fixture systems and stubs in CI
+(dash, bash --posix, busybox ash), partly tested on real hosts (`--check`
+on Alpine diskless, Debian, Proxmox VE, PiKVM):
 
-- runs upgrade within the current release on every platform: pre-flight
-  checks, plan, guards (protected packages, maximum removals), disk space
-  estimates, disruptive packages held until the reboot window, report and
-  notification; a needed reboot is recorded and reported but not done yet
-- `--dry-run`, `--check`, `--status`, `--test-notify`
-- email (direct MX delivery or SMTP submission with discovery) and JSON
-  webhook notifications with a retry spool
+- upgrade runs within the current release: pre-flight checks, plan,
+  guards (protected packages, maximum removals), plan based disk space,
+  disruptive packages (Docker, kvmd) held until the reboot window,
+  conffile report, hooks
+- boot verification of the next kernel: root filesystem modules from
+  sysfs (LVM, dm-crypt, md, ZFS, disk drivers) in modules.dep and the
+  initramfs, loaded and critical modules, ZFS module vs tools; optional
+  initramfs fix
+- fallback kernel: Alpine `*-lkg` boot entry and modules restore, PiKVM
+  copy to /boot/backup, Debian/Proxmox autoremove pin
+- diskless Alpine: new kernel set with update-kernel, modloop and
+  initramfs verified before the media is touched, current set moved to
+  boot/backup, "Previous kernel" entry in syslinux/grub configs, guarded
+  lbu commit
+- service restarts for processes running replaced code (VMs, containers,
+  sessions and a deny list are only reported)
+- reboot policy (default notify), window, loop guard, `--post-boot`
+  report, trial boot on Proxmox VE
+- manual `--release-upgrade` for Alpine and Debian
+- email (MX delivery or discovered SMTP submission) and JSON webhook with
+  a retry spool; installer with systemd units and OpenRC integration
 
-Not yet: automatic reboot and trial boot, fallback kernel, initramfs and
-modloop verification, kernel set updates on diskless boot media, service
-restarts, release upgrades.
+Needs testing on real hardware before REBOOT=auto: the upgrade runs, the
+diskless kernel set flow (update-kernel, modloop mount, syslinux/grub on
+the stick), fallback entries, restarts. Not implemented: trial boot for
+grub/syslinux/Pi tryboot, the PiKVM dead man's switch, --boot-previous.
 
 ## Build and test
 
@@ -47,7 +64,8 @@ restarts, release upgrades.
 make dist        # writes dist/autoupgrade
 make test        # test suite under dash, busybox ash and bash --posix
 make lint        # shellcheck on the merged script
-make install     # /usr/local/sbin/autoupgrade + example config
+make install     # script, config, systemd timer or OpenRC cron + boot hook
+make uninstall
 ```
 
 The source is split into libraries under `src/lib`; `tools/build.sh` merges
@@ -62,6 +80,8 @@ autoupgrade --dry-run   # the same without changing anything
 autoupgrade --check     # report only, exit 0 or 30 when action is needed
 autoupgrade --status    # read-only status, no lock, no writes
 autoupgrade --test-notify  # send a test email/webhook, show each step
+autoupgrade --post-boot    # boot report after an autoupgrade reboot
+autoupgrade --release-upgrade   # one release step, by hand only
 ```
 
 Configuration: `/etc/autoupgrade/autoupgrade.conf` (see
