@@ -87,16 +87,22 @@ tools/deploy.sh --configure root@10.0.0.5
     r) Review changes
     a) Apply and install
     q) Quit without changes
-  Or type a setting name, e.g. MAIL_TO
 ```
+
+On a terminal the menus fill the screen and are used with the arrow keys:
+Up/Down move, Enter (or Right) opens, Left/Esc goes back, `q` quits, `/`
+jumps to a setting by name, and the letters (`r`, `a`, `s`) work as
+shortcuts. When the input is not a terminal (or with `DEPLOY_PLAIN=1`)
+the same menus are numbered lists read line by line, which also makes
+them scriptable.
 
 - the current values are read from the host first (example defaults for
   keys it has not set); every list shows them, changed ones with `*`
 - Reporting has submenus (Email, Mail server with the password, Webhook,
   Network and delivery); topics with one section open it directly
 - choosing a setting shows its explanation; Enter keeps the value, `-`
-  empties it, fixed choices (`REBOOT`, `MAIL_LEVEL`, ...) are picked by
-  number, `WEBHOOK_HEADERS` takes `\n` between headers. Values are checked
+  empties it, fixed choices (`REBOOT`, `MAIL_LEVEL`, ...) are a list of
+  their values with the current one selected, `WEBHOOK_HEADERS` takes `\n` between headers. Values are checked
   with autoupgrade's own validation and asked again when refused
 - `SMTP_PASSWORD` is typed without echo, spaces are removed
 - "Daily run time" (under Schedule and reboots) changes the cron/timer

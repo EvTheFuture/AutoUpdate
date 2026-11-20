@@ -13,11 +13,11 @@
 #   -p, --port N           ssh port
 #
 # Interactive:
-#   --configure            menus over the host's current settings: pick a
-#                          topic (Reporting, Schedule and reboots, ...),
-#                          then a setting, or type a setting name. Values
-#                          are checked before anything is sent; the
-#                          password is typed without echo. "a" applies
+#   --configure            menus over the host's current settings (arrow
+#                          keys on a terminal, numbered when the input is
+#                          not one or DEPLOY_PLAIN=1): pick a topic, then
+#                          a setting, or "/" and a setting name. Values are
+#                          checked before anything is sent. "a" applies
 #                          the changes and installs, "q" quits. One host.
 #
 # Configuration (applied in this order, then mode 644 / 600, owner root):
@@ -137,6 +137,7 @@ setup_colors() {
     c_err=""
     c_ok=""
     c_off=""
+    c_rev=""
 
     if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
         esc=$(printf '\033')
@@ -147,6 +148,7 @@ setup_colors() {
         c_err="${esc}[31m"
         c_ok="${esc}[32m"
         c_off="${esc}[0m"
+        c_rev="${esc}[7m"
     fi
 }
 
@@ -432,15 +434,6 @@ enum_values() {
     sed -n "s/^ *config_check_enum $1 \"\\\$$1\" //p" "$top/dist/autoupgrade" | head -n 1
 }
 
-# show_desc SECTION - the section text, once per session
-show_desc() {
-    if [ -s "$stage/desc/$1" ] && [ ! -f "$stage/desc/$1.shown" ]; then
-        sed 's/^/  /; s/^  $//' "$stage/desc/$1" >&2
-        printf '\n' >&2
-        : >"$stage/desc/$1.shown"
-    fi
-}
-
 # menu_choose PROMPT - read a menu choice into $answer; the end of the
 # input (a closed terminal or answer file) quits without changes
 menu_choose() {
@@ -499,14 +492,372 @@ count_keys_changed() {
     fi
 }
 
+# --- Menu engine -----------------------------------------------------------
+#
+# A menu is $stage/items (one item per line: key<TAB>label<TAB>hint, a line
+# "-" is a gap) with optional text in $stage/header. menu_select sets
+# $choice to the key of the picked item, or to "?text" for typed text when
+# $menu_free is 1. On a terminal it is a full screen menu (arrow keys);
+# otherwise, or with DEPLOY_PLAIN=1, a numbered list read line by line.
+
+# tui_on - full screen mode: alternate screen, no cursor, keys unbuffered
+tui_on() {
+    if [ "$tui_active" = 1 ]; then
+        return 0
+    fi
+
+    tui_saved=$(stty -g <&4)
+    stty -icanon -echo min 1 time 0 <&4
+    printf '\033[?1049h\033[?25l' >&2
+    tui_active=1
+}
+
+# tui_off - back to the normal screen and terminal settings
+tui_off() {
+    if [ "$tui_active" != 1 ]; then
+        return 0
+    fi
+
+    stty "$tui_saved" <&4
+    printf '\033[?25h\033[?1049l' >&2
+    tui_active=0
+}
+
+# tui_cooked - line input inside the full screen (cursor on, echo on)
+tui_cooked() {
+    stty "$tui_saved" <&4
+    printf '\033[?25h' >&2
+}
+
+# tui_raw - back to key by key input after tui_cooked
+tui_raw() {
+    stty -icanon -echo min 1 time 0 <&4
+    printf '\033[?25l' >&2
+}
+
+# tui_key - one key press as a name: up down left right enter home end
+# pgup pgdn esc backspace, or the character itself
+tui_key() {
+    _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+
+    case "$_tk" in
+    '' | 0a | 0d) echo enter ;;
+    7f | 08) echo backspace ;;
+    1b)
+        # An escape sequence follows at once; a lone ESC does not
+        stty min 0 time 1 <&4
+        _tk=$(dd bs=1 count=2 <&4 2>/dev/null | od -An -c | tr -d ' \n')
+        stty min 1 time 0 <&4
+
+        case "$_tk" in
+        '[A' | OA) echo up ;;
+        '[B' | OB) echo down ;;
+        '[C' | OC) echo right ;;
+        '[D' | OD) echo left ;;
+        '[H' | OH | '[1') echo home ;;
+        '[F' | OF | '[4') echo end ;;
+        '[5') echo pgup ;;
+        '[6') echo pgdn ;;
+        '') echo esc ;;
+        *) echo other ;;
+        esac
+        ;;
+    *) printf '%b\n' "\\0$(printf '%o' "0x$_tk")" ;;
+    esac
+}
+
+# tui_size - terminal rows and columns into $tui_rows and $tui_cols
+tui_size() {
+    _ts=$(stty size <&4 2>/dev/null)
+    tui_rows=${_ts% *}
+    tui_cols=${_ts#* }
+
+    case "$tui_rows$tui_cols" in
+    '' | *[!0-9]*)
+        tui_rows=24
+        tui_cols=80
+        ;;
+    esac
+}
+
+# Position memory per menu title, so Back returns to the same item
+menu_pos_file() {
+    printf '%s/pos/%s' "$stage" "$(printf '%s' "$1" | cksum | cut -d ' ' -f 1)"
+}
+
+# menu_select TITLE - pick an item; see the engine description above
+menu_select() {
+    if [ "$tui" = 1 ]; then
+        tui_select "$1"
+    else
+        line_select "$1"
+    fi
+}
+
+# line_select TITLE - numbered list, one answer per line
+line_select() {
+    menu_header "$1"
+
+    if [ -s "$stage/header" ]; then
+        cat "$stage/header" >&2
+    fi
+
+    while IFS="$(printf '\t')" read -r _ls_key _ls_label _ls_hint; do
+
+        if [ "$_ls_key" = - ]; then
+            printf '\n' >&2
+        else
+            menu_item "$_ls_key" "$_ls_label" "$_ls_hint"
+        fi
+    done <"$stage/items"
+
+    if [ "$menu_free" = 1 ]; then
+        printf '  %sOr type a setting name, e.g. MAIL_TO%s\n' "$c_dim" "$c_off" >&2
+    fi
+
+    menu_choose "Choose: "
+    choice=""
+
+    if [ -z "$answer" ]; then
+        return 0
+    fi
+
+    _ls_lower=$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')
+    choice=$(awk -F '\t' -v a="$_ls_lower" '$1 != "-" && tolower($1) == a { print $1; exit }' "$stage/items")
+
+    if [ -z "$choice" ] && [ "$menu_free" = 1 ]; then
+        choice="?$answer"
+    fi
+}
+
+# tui_select TITLE - full screen list moved with the arrow keys
+tui_select() {
+    tui_on
+    _tu_posf=$(menu_pos_file "$1")
+    _tu_n=$(wc -l <"$stage/items" | tr -d ' ')
+    _tu_pos=1
+
+    if [ -f "$_tu_posf" ]; then
+        _tu_pos=$(cat "$_tu_posf")
+    fi
+
+    # Never start on a gap line
+    if [ "$(sed -n "${_tu_pos}p" "$stage/items")" = - ] || [ "$_tu_pos" -gt "$_tu_n" ]; then
+        _tu_pos=1
+    fi
+
+    _tu_top=1
+
+    while :; do
+        tui_size
+        tui_draw "$1"
+        _tu_key=$(tui_key)
+        _tu_step=0
+
+        case "$_tu_key" in
+        up | k) _tu_step=-1 ;;
+        down | j) _tu_step=1 ;;
+        home) _tu_pos=1 ;;
+        end) _tu_pos=$_tu_n ;;
+        pgup) _tu_step=-10 ;;
+        pgdn) _tu_step=10 ;;
+        enter | right | ' ')
+            choice=$(sed -n "${_tu_pos}p" "$stage/items" | cut -f 1)
+            echo "$_tu_pos" >"$_tu_posf"
+            return 0
+            ;;
+        left | esc | backspace | b | B)
+            if grep -q '^b	' "$stage/items"; then
+                choice=b
+                return 0
+            fi
+            ;;
+        q | Q)
+            if grep -q '^q	' "$stage/items"; then
+                choice=q
+            else
+                choice=b
+            fi
+
+            return 0
+            ;;
+        /)
+            if [ "$menu_free" = 1 ]; then
+                printf '\033[%s;1H\033[2K  Setting name: ' "$tui_rows" >&2
+                tui_cooked
+                IFS= read -r _tu_text <&4 || _tu_text=""
+                tui_raw
+                choice=""
+
+                if [ -n "$_tu_text" ]; then
+                    choice="?$_tu_text"
+                fi
+
+                return 0
+            fi
+            ;;
+        *)
+            # A hotkey: the key of an item (r, a, s, ...)
+            _tu_hot=$(awk -F '\t' -v k="$_tu_key" '$1 != "-" && length($1) == 1 && $1 !~ /^[0-9]$/ && $1 == k { print NR; exit }' "$stage/items")
+
+            if [ -n "$_tu_hot" ]; then
+                _tu_pos=$_tu_hot
+                choice=$(sed -n "${_tu_pos}p" "$stage/items" | cut -f 1)
+                echo "$_tu_pos" >"$_tu_posf"
+                return 0
+            fi
+            ;;
+        esac
+
+        # Move, skipping gap lines and staying inside the list
+        _tu_dir=1
+        _tu_count=$_tu_step
+
+        if [ "$_tu_step" -lt 0 ]; then
+            _tu_dir=-1
+            _tu_count=$((0 - _tu_step))
+        fi
+
+        while [ "$_tu_count" -gt 0 ]; do
+            _tu_next=$((_tu_pos + _tu_dir))
+
+            while [ "$_tu_next" -ge 1 ] && [ "$_tu_next" -le "$_tu_n" ] &&
+                [ "$(sed -n "${_tu_next}p" "$stage/items")" = - ]; do
+                _tu_next=$((_tu_next + _tu_dir))
+            done
+
+            if [ "$_tu_next" -lt 1 ] || [ "$_tu_next" -gt "$_tu_n" ]; then
+                break
+            fi
+
+            _tu_pos=$_tu_next
+            _tu_count=$((_tu_count - 1))
+        done
+    done
+}
+
+# tui_draw TITLE - the whole screen: title, text, the visible part of the
+# list with the selected item highlighted, and the key help
+tui_draw() {
+    _td_help="Up/Down move   Enter select   Left/Esc back   q quit"
+
+    if [ "$menu_free" = 1 ]; then
+        _td_help="$_td_help   / setting name"
+    fi
+
+    # Text may take up to a third of the screen
+    _td_hmax=$((tui_rows / 3))
+    _td_hlines=0
+
+    if [ -s "$stage/header" ]; then
+        _td_hlines=$(wc -l <"$stage/header" | tr -d ' ')
+    fi
+
+    if [ "$_td_hlines" -gt "$_td_hmax" ]; then
+        _td_hlines=$_td_hmax
+    fi
+
+    # Rows for the list: title (2), text and a gap, help (2)
+    _td_room=$((tui_rows - 4 - _td_hlines - (_td_hlines > 0 ? 1 : 0)))
+
+    if [ "$_td_room" -lt 3 ]; then
+        _td_room=3
+    fi
+
+    if [ "$_tu_pos" -lt "$_tu_top" ]; then
+        _tu_top=$_tu_pos
+    elif [ "$_tu_pos" -ge $((_tu_top + _td_room)) ]; then
+        _tu_top=$((_tu_pos - _td_room + 1))
+    fi
+
+    {
+        printf '\033[H\033[2J'
+        printf '%s %s %s\n\n' "$c_rev" "$(printf '%s' "$1" | cut -c1-$((tui_cols - 2)))" "$c_off"
+
+        # A long text is cut, the last line says so
+        if [ "$_td_hlines" -gt 0 ] && [ "$_td_hlines" -lt "$(wc -l <"$stage/header")" ]; then
+            head -n $((_td_hlines - 1)) "$stage/header" | cut -c1-"$tui_cols"
+            printf '  %s... (the rest is in autoupgrade.conf.example)%s\n\n' "$c_dim" "$c_off"
+        elif [ "$_td_hlines" -gt 0 ]; then
+            head -n "$_td_hlines" "$stage/header" | cut -c1-"$tui_cols"
+            printf '\n'
+        fi
+
+        awk -F '\t' -v top="$_tu_top" -v room="$_td_room" -v pos="$_tu_pos" -v cols="$tui_cols" \
+            -v rev="$c_rev" -v dim="$c_dim" -v off="$c_off" -v more="$c_dim" '
+            NR < top || NR >= top + room { next }
+            $1 == "-" { print ""; next }
+            {
+                label = sprintf("%-28s", $2)
+                hint = $3
+                if (length(label) + length(hint) + 4 > cols)
+                    hint = substr(hint, 1, cols - length(label) - 7) "..."
+                if (NR == pos) {
+                    gsub(/\033\[[0-9;]*m/, "", hint)
+                    printf "%s> %s %s %s\n", rev, label, hint, off
+                }
+                else
+                    printf "  %s %s%s%s\n", label, dim, hint, off
+            }' "$stage/items"
+
+        printf '\033[%s;1H%s%s%s' "$tui_rows" "$c_dim" "$(printf '%s' "$_td_help" | cut -c1-"$tui_cols")" "$c_off"
+    } >&2
+}
+
+# tui_screen TITLE - a cleared screen with a title, for editing a value
+tui_screen() {
+    printf '\033[H\033[2J%s %s %s\n\n' "$c_rev" "$1" "$c_off" >&2
+}
+
+# screen_title TITLE - start a screen for editing a value
+screen_title() {
+    if [ "$tui" = 1 ]; then
+        tui_on
+        tui_screen "$1"
+    else
+        menu_header "$1"
+    fi
+}
+
+# input_line PROMPT - read a line of text into $answer (also full screen)
+input_line() {
+    if [ "$tui" != 1 ]; then
+        menu_choose "$1"
+        return 0
+    fi
+
+    tui_cooked
+    printf '%s' "$1" >&2
+    answer=""
+
+    if ! IFS= read -r answer <&4; then
+        tui_off
+        printf 'Input ended, nothing done.\n' >&2
+        exit 1
+    fi
+
+    tui_raw
+}
+
 # edit_key KEY - show the help and ask for a new value until it is accepted
 edit_key() {
-    menu_header "$1"
-    sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
+    _ek_now=$(value_of "$1")
+    _ek_enum=$(enum_values "$1")
 
     if [ "$1" = SMTP_PASSWORD ]; then
-        printf '  Typing is not shown; spaces are removed (app passwords).\n' >&2
+        screen_title "$1"
+        sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
+        printf '  Typing is not shown; spaces are removed (app passwords).\n\n' >&2
+
+        if [ "$tui" = 1 ]; then
+            tui_cooked
+        fi
+
         ask_hidden "  New password (Enter keeps it, - removes it): "
+
+        if [ "$tui" = 1 ]; then
+            tui_raw
+        fi
 
         case "$answer" in
         '') ;;
@@ -517,57 +868,81 @@ edit_key() {
         return 0
     fi
 
-    printf '\n  Now: %s\n' "$(show_value "$(value_of "$1")")" >&2
-    _ek_enum=$(enum_values "$1")
-    _ek_prompt="  New value (Enter keeps it, - empties it): "
-
-    # A fixed choice is picked by number (or typed)
+    # A fixed choice is a menu of its values, the current one selected
     if [ -n "$_ek_enum" ]; then
         _ek_n=0
+        : >"$stage/items"
 
         for _ek_val in $_ek_enum; do
             _ek_n=$((_ek_n + 1))
-            menu_item "$_ek_n" "$_ek_val"
+            _ek_mark=""
+
+            if [ "$_ek_val" = "$_ek_now" ]; then
+                _ek_mark="(now)"
+                echo "$_ek_n" >"$(menu_pos_file "$1")"
+            fi
+
+            printf '%s\t%s\t%s\n' "$_ek_n" "$_ek_val" "$_ek_mark" >>"$stage/items"
         done
 
-        _ek_prompt="  Choose (Enter keeps it): "
-    fi
+        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        sed 's/^/  /' "$stage/help/$1" >"$stage/header"
 
-    while :; do
-        menu_choose "$_ek_prompt"
+        while :; do
+            menu_free=0
+            menu_select "$1"
 
-        case "$answer" in
-        '') return 0 ;;
-        -) new="" ;;
-        *) new=$answer ;;
-        esac
+            case "$choice" in
+            b) return 0 ;;
+            '')
+                # Enter keeps the value; a typed value of the list is taken
+                if [ -z "$answer" ] || [ "$tui" = 1 ]; then
+                    return 0
+                fi
 
-        # A number picks from the list, unless it is a value itself (IP_VERSION)
-        if [ -n "$_ek_enum" ]; then
-
-            case " $_ek_enum " in
-            *" $answer "*) ;;
-            *)
-                case "$answer" in
-                *[!0-9]* | -) ;;
-                *) new=$(printf '%s\n' "$_ek_enum" | tr ' ' '\n' | sed -n "${answer}p") ;;
+                case " $_ek_enum " in
+                *" $answer "*)
+                    new=$answer
+                    break
+                    ;;
                 esac
+
+                printf '  %snot accepted: %s must be one of: %s%s\n' "$c_err" "$1" "$_ek_enum" "$c_off" >&2
+                : >"$stage/header"
+                ;;
+            *)
+                new=$(sed -n "${choice}p" "$stage/items" | cut -f 2)
+                break
                 ;;
             esac
-        fi
+        done
+    else
+        screen_title "$1"
+        sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
+        printf '\n  Now: %s\n\n' "$(show_value "$_ek_now")" >&2
 
-        # Multi-line values are typed with \n
-        if [ "$1" = WEBHOOK_HEADERS ]; then
-            new=$(printf '%s' "$new" | sed 's/\\n/\
+        while :; do
+            input_line "  New value (Enter keeps it, - empties it): "
+
+            case "$answer" in
+            '') return 0 ;;
+            -) new="" ;;
+            *) new=$answer ;;
+            esac
+
+            # Multi-line values are typed with \n
+            if [ "$1" = WEBHOOK_HEADERS ]; then
+                new=$(printf '%s' "$new" | sed 's/\\n/\
 /g')
-        fi
+            fi
 
-        if reason=$(valid_value "$1" "$new"); then
-            break
-        fi
+            if reason=$(valid_value "$1" "$new"); then
+                break
+            fi
 
-        printf '  %snot accepted: %s%s\n' "$c_err" "$reason" "$c_off" >&2
-    done
+            printf '  %snot accepted: %s%s\n' "$c_err" "$reason" "$c_off" >&2
+        done
+    fi
 
     # Back to the host's value: no change any more
     if [ "$new" = "$(host_value "$1" | sed 's/\\n/\
@@ -580,13 +955,13 @@ edit_key() {
 
 # edit_schedule - the daily run time (installation option)
 edit_schedule() {
-    menu_header "Daily run"
+    screen_title "Daily run time"
     printf '  %sWhen the daily run starts (systemd timer or root crontab). Keep it\n' "$c_dim" >&2
     printf '  inside REBOOT_WINDOW, or reboots wait for the next run in it.%s\n' "$c_off" >&2
-    printf '\n  Now: %s\n' "$(show_value "$schedule_new")" >&2
+    printf '\n  Now: %s\n\n' "$(show_value "$schedule_new")" >&2
 
     while :; do
-        menu_choose "  New time HH:MM, or off (Enter keeps it): "
+        input_line "  New time HH:MM, or off (Enter keeps it): "
 
         case "$answer" in
         '') return 0 ;;
@@ -604,42 +979,59 @@ edit_schedule() {
     done
 }
 
+# section_text SECTION - its description as menu text
+section_text() {
+    : >"$stage/header"
+
+    # Shown every time in full screen, once in the line by line menus
+    if [ -s "$stage/desc/$1" ] && { [ "$tui" = 1 ] || [ ! -f "$stage/desc/$1.shown" ]; }; then
+        sed 's/^/  /; s/^  $//' "$stage/desc/$1" >"$stage/header"
+        printf '\n' >>"$stage/header"
+        : >"$stage/desc/$1.shown"
+    fi
+}
+
 # settings_menu SECTION SUB - the settings of a section (or subsection)
 settings_menu() {
     _sm_title=$(awk -F '\t' -v s="$1" '$1 == s { print $2 }' "$stage/sections")
 
     while :; do
-        menu_header "$_sm_title${2:+ / $2}"
+        : >"$stage/header"
 
         if [ -z "$2" ]; then
-            show_desc "$1"
+            section_text "$1"
+        fi
+
+        : >"$stage/items"
+
+        if [ "$1" = "$schedule_section" ] && [ -z "$2" ]; then
+            _sm_mark=" "
+
+            if [ "$schedule_new" != "$schedule_now" ]; then
+                _sm_mark="*"
+            fi
+
+            printf 's\tDaily run time\t%s %s\n' "$_sm_mark" "$schedule_new" >>"$stage/items"
         fi
 
         awk -F '\t' -v s="$1" -v u="$2" '$2 == s && $3 == u { print $1 }' "$stage/keys" >"$stage/menu"
         _sm_n=0
 
-        if [ "$1" = "$schedule_section" ] && [ -z "$2" ]; then
-            menu_item s "Daily run time" "$([ "$schedule_new" != "$schedule_now" ] && printf '%s* %s' "$c_ok" "$c_off")$(show_value "$schedule_new")"
-        fi
-
         while IFS= read -r _sm_key; do
             _sm_n=$((_sm_n + 1))
-            menu_item "$_sm_n" "$_sm_key" "$(value_cell "$_sm_key")"
+            printf '%s\t%s\t%s\n' "$_sm_n" "$_sm_key" "$(value_cell "$_sm_key")" >>"$stage/items"
         done <"$stage/menu"
 
-        menu_item b "Back"
-        menu_choose "Choose: "
+        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        menu_free=0
+        menu_select "$_sm_title${2:+ / $2}"
 
-        case "$answer" in
-        b | B) return 0 ;;
-        s | S)
-            if [ "$1" = "$schedule_section" ]; then
-                edit_schedule
-            fi
-            ;;
-        *[!0-9]*) ;;
+        case "$choice" in
+        b) return 0 ;;
+        s) edit_schedule ;;
+        '') ;;
         *)
-            _sm_key=$(sed -n "${answer}p" "$stage/menu")
+            _sm_key=$(sed -n "${choice}p" "$stage/menu")
 
             if [ -n "$_sm_key" ]; then
                 edit_key "$_sm_key"
@@ -659,10 +1051,9 @@ section_menu() {
     _se_title=$(awk -F '\t' -v s="$1" '$1 == s { print $2 }' "$stage/sections")
 
     while :; do
-        menu_header "$_se_title"
-
-        show_desc "$1"
+        section_text "$1"
         awk -F '\t' -v s="$1" '$1 == s { print $2 }' "$stage/subs" >"$stage/submenu"
+        : >"$stage/items"
         _se_n=0
 
         while IFS= read -r _se_sub; do
@@ -671,17 +1062,18 @@ section_menu() {
             # The key names are words on purpose
             # shellcheck disable=SC2086
             _se_changed=$(count_keys_changed $_se_keys)
-            menu_item "$_se_n" "$_se_sub" "${_se_changed:-$(fit "$_se_keys" 44)}"
+            printf '%s\t%s\t%s\n' "$_se_n" "$_se_sub" "${_se_changed:-$(fit "$_se_keys" 44)}" >>"$stage/items"
         done <"$stage/submenu"
 
-        menu_item b "Back"
-        menu_choose "Choose: "
+        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        menu_free=0
+        menu_select "$_se_title"
 
-        case "$answer" in
-        b | B) return 0 ;;
-        *[!0-9]*) ;;
+        case "$choice" in
+        b) return 0 ;;
+        '') ;;
         *)
-            _se_sub=$(sed -n "${answer}p" "$stage/submenu")
+            _se_sub=$(sed -n "${choice}p" "$stage/submenu")
 
             if [ -n "$_se_sub" ]; then
                 settings_menu "$1" "$_se_sub"
@@ -701,23 +1093,26 @@ category_menu() {
     fi
 
     while :; do
-        menu_header "$1"
+        : >"$stage/header"
+        : >"$stage/items"
         _cm_n=0
 
         while IFS= read -r _cm_sec; do
             _cm_n=$((_cm_n + 1))
             _cm_title=$(awk -F '\t' -v s="$_cm_sec" '$1 == s { print $2 }' "$stage/sections")
-            menu_item "$_cm_n" "$(printf '%s' "$_cm_title" | sed 's/ (.*//')" "$(count_changes "$_cm_sec")"
+            printf '%s\t%s\t%s\n' "$_cm_n" "$(printf '%s' "$_cm_title" | sed 's/ (.*//')" \
+                "$(count_changes "$_cm_sec")" >>"$stage/items"
         done <"$stage/catmenu.$$"
 
-        menu_item b "Back"
-        menu_choose "Choose: "
+        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        menu_free=0
+        menu_select "$1"
 
-        case "$answer" in
-        b | B) return 0 ;;
-        *[!0-9]*) ;;
+        case "$choice" in
+        b) return 0 ;;
+        '') ;;
         *)
-            _cm_sec=$(sed -n "${answer}p" "$stage/catmenu.$$")
+            _cm_sec=$(sed -n "${choice}p" "$stage/catmenu.$$")
 
             if [ -n "$_cm_sec" ]; then
                 section_menu "$_cm_sec"
@@ -727,7 +1122,7 @@ category_menu() {
     done
 }
 
-# review_changes - every change as old -> new
+# review_changes - every change as old -> new into $stage/changes
 review_changes() {
     : >"$stage/changes"
 
@@ -753,10 +1148,23 @@ review_changes() {
         printf '  daily run: %s -> %s\n' "$(show_value "$schedule_now")" "$(show_value "$schedule_new")" >>"$stage/changes"
     fi
 
-    if [ -s "$stage/changes" ]; then
-        cat "$stage/changes" >&2
+    if [ ! -s "$stage/changes" ]; then
+        printf '  No changes yet.\n' >"$stage/changes"
+    fi
+}
+
+# show_changes - the review as its own screen
+show_changes() {
+    review_changes
+
+    if [ "$tui" = 1 ]; then
+        cp "$stage/changes" "$stage/header"
+        printf 'b\tBack\t\n' >"$stage/items"
+        menu_free=0
+        menu_select "Changes"
     else
-        printf '  No changes yet.\n' >&2
+        menu_header "Changes"
+        cat "$stage/changes" >&2
     fi
 }
 
@@ -769,7 +1177,9 @@ jump_to() {
         return 0
     fi
 
-    printf '  %sno menu item or setting "%s"%s\n' "$c_err" "$1" "$c_off" >&2
+    if [ "$tui" != 1 ]; then
+        printf '  %sno menu item or setting "%s"%s\n' "$c_err" "$1" "$c_off" >&2
+    fi
 }
 
 # interactive_configure HOST - menus over the host's current settings; the
@@ -778,6 +1188,17 @@ interactive_configure() {
     open_tty
     setup_colors
     answer_eof=0
+    tui_active=0
+    tui=0
+    mkdir -p "$stage/pos"
+
+    # Full screen on a real terminal, numbered menus otherwise
+    if [ -t 4 ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${DEPLOY_PLAIN:-}" ]; then
+        tui=1
+        trap 'tui_off; rm -rf "$stage"' EXIT
+        trap 'exit 1' INT TERM
+    fi
+
     keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
     printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
 
@@ -806,42 +1227,41 @@ interactive_configure() {
         fi
     done
 
+    _ic_note=""
+
     if ! grep -qx '#config' "$stage/current"; then
-        printf 'No configuration on %s yet: the values shown are the defaults.\n' "$1" >&2
+        _ic_note="No configuration on $1 yet: the values shown are the defaults."
     fi
 
     while :; do
-        menu_header "autoupgrade on $1"
+        printf '%s\n' "${_ic_note:+  $_ic_note}" | sed '/^$/d' >"$stage/header"
+        : >"$stage/items"
         _ic_n=0
 
         while IFS= read -r _ic_cat; do
             _ic_n=$((_ic_n + 1))
             # shellcheck disable=SC2046
             _ic_changed=$(count_changes $(awk -F '\t' -v c="$_ic_cat" '$3 == c { print $1 }' "$stage/sections"))
-            menu_item "$_ic_n" "$_ic_cat" "${_ic_changed:-$(category_hint "$_ic_cat")}"
+            printf '%s\t%s\t%s\n' "$_ic_n" "$_ic_cat" "${_ic_changed:-$(category_hint "$_ic_cat")}" >>"$stage/items"
         done <"$stage/categories"
 
-        printf '\n' >&2
-        menu_item r "Review changes" "$(count_changes)"
-        menu_item a "Apply and install"
-        menu_item q "Quit without changes"
-        printf '  %sOr type a setting name, e.g. MAIL_TO%s\n' "$c_dim" "$c_off" >&2
-        menu_choose "Choose: "
+        printf -- '-\nr\tReview changes\t%s\na\tApply and install\t\nq\tQuit without changes\t\n' \
+            "$(count_changes)" >>"$stage/items"
+        menu_free=1
+        menu_select "autoupgrade on $1"
 
-        case "$answer" in
-        q | Q)
+        case "$choice" in
+        q)
+            tui_off
             echo "Nothing done." >&2
             exit 0
             ;;
-        r | R)
-            menu_header "Changes"
-            review_changes
-            ;;
-        a | A) break ;;
+        r) show_changes ;;
+        a) break ;;
         '') ;;
-        *[!0-9]*) jump_to "$answer" ;;
+        \?*) jump_to "${choice#?}" ;;
         *)
-            _ic_cat=$(sed -n "${answer}p" "$stage/categories")
+            _ic_cat=$(sed -n "${choice}p" "$stage/categories")
 
             if [ -n "$_ic_cat" ]; then
                 category_menu "$_ic_cat"
@@ -850,8 +1270,10 @@ interactive_configure() {
         esac
     done
 
+    tui_off
     menu_header "Apply on $1"
     review_changes
+    cat "$stage/changes" >&2
 
     # Stage the changes like --set and --secret
     for _ic_file in "$stage/pending"/*; do
