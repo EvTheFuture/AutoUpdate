@@ -107,6 +107,18 @@ LBU_COMMIT="auto"
 CONFIRM_SERVICES="xenstored xenconsoled"
 ```
 
+### Xen guest (domU) booted with pvgrub or its own grub
+
+```sh
+MAIL_TO="admin@example.com"
+REBOOT="auto"
+REBOOT_WINDOW="03:30-04:30"
+```
+
+Stagger the guests' windows after dom0's, so dom0 reboots first. A guest
+started with a kernel from dom0 (`kernel=` in its config) gets
+`REBOOT="never"`.
+
 ### Proxmox VE node
 
 ```sh

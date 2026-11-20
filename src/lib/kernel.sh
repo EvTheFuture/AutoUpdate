@@ -251,6 +251,7 @@ kernel_critical_modules() {
 
     for _kc_mod in zfs spl dm_mod dm_crypt md_mod raid0 raid1 raid10 raid456 \
         xen_blkback xen_netback xen_gntdev xen_gntalloc xen_evtchn xen_privcmd xenfs \
+        xen_blkfront xen_netfront \
         $CRITICAL_MODULES; do
 
         case "$_kc_loaded" in

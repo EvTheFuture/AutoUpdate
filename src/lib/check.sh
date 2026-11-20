@@ -79,6 +79,22 @@ check_boot_mounts() {
     fi
 }
 
+# Xen dom0 or guest: what that means for kernel updates
+check_xen() {
+    case "$(xen_role)" in
+    dom0)
+        if ls "$AU_ROOT"/boot/xen*.gz "$AU_ROOT/media/${AU_ALPINE_MEDIA:-none}"/boot/xen*.gz >/dev/null 2>&1; then
+            check_item info "Xen dom0: the hypervisor (xen*.gz) is part of the kernel set and its fallback"
+        else
+            check_item info "Xen dom0"
+        fi
+        ;;
+    domU)
+        check_item info "Xen guest: kernel updates only take effect if the guest boots its own /boot (pvgrub, pygrub, PVH/HVM grub), not a kernel given by dom0"
+        ;;
+    esac
+}
+
 # Package manager health as reported by the backend
 check_pm_health() {
     if ! be_has health; then
@@ -284,6 +300,7 @@ check_run() {
     report_line "Pre-flight"
     check_boot_mounts
     check_pm_health
+    check_xen
 
     if be_has check_extra; then
         be check_extra

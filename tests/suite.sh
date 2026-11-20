@@ -552,6 +552,19 @@ esac
 printf 'upgrade\tmusl\t1\t2\nupgrade\tcurl\t1\t2\n' >"$work/rplan"
 assert_eq "reboot packages" "musl" "$(restart_reboot_pkgs "$work/rplan")"
 
+# ---- Xen ----
+xroot="$work/xroot"
+mkdir -p "$xroot/proc/xen" "$xroot/sys/hypervisor"
+assert_eq "xen domU (PV)" domU "$(AU_ROOT="$xroot" xen_role)"
+echo "control_d" >"$xroot/proc/xen/capabilities"
+assert_eq "xen dom0" dom0 "$(AU_ROOT="$xroot" xen_role)"
+rm -rf "$xroot/proc/xen"
+echo xen >"$xroot/sys/hypervisor/type"
+assert_eq "xen domU (PVH/HVM)" domU "$(AU_ROOT="$xroot" xen_role)"
+assert_eq "not on xen" "" "$(AU_ROOT="$work/nothing" xen_role)"
+printf 'xen_blkfront 1 0 - Live\nxen_netfront 1 0 - Live\nfloppy 1 0 - Live\n' >"$xroot/proc/modules"
+assert_eq "guest drivers are critical" "xen_blkfront xen_netfront" "$(AU_ROOT="$xroot" CRITICAL_MODULES="" kernel_critical_modules | words_line)"
+
 # ---- fallback kernel ----
 lroot="$work/lroot"
 mkdir -p "$lroot/boot" "$lroot/usr/share/kernel/lts" "$lroot/lib/modules/6.12.48-0-lts/kernel" "$lroot/etc/apt/apt.conf.d"
@@ -559,6 +572,7 @@ for f in vmlinuz initramfs config System.map; do
     printf '%s old\n' "$f" >"$lroot/boot/$f-lts"
 done
 echo 6.12.48-0-lts >"$lroot/usr/share/kernel/lts/kernel.release"
+echo "xen old" >"$lroot/boot/xen.gz"
 : >"$lroot/lib/modules/6.12.48-0-lts/modules.dep"
 echo ko >"$lroot/lib/modules/6.12.48-0-lts/kernel/ext4.ko"
 
@@ -580,6 +594,8 @@ lkg_env() {
 assert_contains "lkg snapshot" "$(lkg_env lkg_snapshot)" "[ok]   fallback kernel: 6.12.48-0-lts saved"
 assert_eq "lkg files" "vmlinuz old" "$(cat "$lroot/boot/vmlinuz-lts-lkg")"
 assert_eq "lkg initramfs" yes "$([ -f "$lroot/boot/initramfs-lts-lkg" ] && echo yes || echo no)"
+assert_eq "lkg xen hypervisor" "xen old" "$(cat "$lroot/boot/xen-lkg.gz")"
+assert_contains "lkg xen checksum" "$(cat "$lroot/boot/autoupgrade-lkg.info")" "/boot/xen-lkg.gz"
 assert_eq "lkg modules copy" ko "$(cat "$lroot/lib/modules/.autoupgrade/6.12.48-0-lts/kernel/ext4.ko")"
 assert_eq "lkg info release" "6.12.48-0-lts" "$(lkg_env lkg_release)"
 assert_contains "lkg check ok" "$(lkg_env lkg_check)" "[ok]   fallback kernel 6.12.48-0-lts"
@@ -1033,6 +1049,8 @@ if have cpio; then
     for f in vmlinuz initramfs modloop System.map; do
         echo "$f old" >"$dl/media/usb/boot/$f-lts"
     done
+
+    echo "xen old" >"$dl/media/usb/boot/xen.gz"
     printf 'DEFAULT lts\nLABEL lts\n  MENU LABEL Linux lts\n  KERNEL /boot/vmlinuz-lts\n  INITRD /boot/initramfs-lts\n  APPEND modules=loop,squashfs modloop=/boot/modloop-lts quiet\n' \
         >"$dl/media/usb/boot/syslinux/syslinux.cfg"
     printf 'kernel/fs/fat/vfat.ko.gz: kernel/fs/fat/fat.ko.gz\nkernel/fs/fat/fat.ko.gz:\nkernel/drivers/block/loop.ko.gz:\nkernel/fs/squashfs/squashfs.ko.gz:\n' \
@@ -1054,6 +1072,8 @@ if have cpio; then
     assert_eq "diskless new kernel in place" "kernel new" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
     assert_eq "diskless old kernel in backup" "vmlinuz old" "$(cat "$dl/media/usb/boot/backup/vmlinuz-lts")"
     assert_eq "diskless backup release" "release=6.12.48-0-lts" "$(cat "$dl/media/usb/boot/backup/autoupgrade-set.info")"
+    assert_eq "diskless xen kept without a new one" "xen old" "$(cat "$dl/media/usb/boot/xen.gz")"
+    assert_eq "diskless xen in backup" "xen old" "$(cat "$dl/media/usb/boot/backup/xen.gz")"
     assert_contains "diskless previous entry" "$(cat "$dl/media/usb/boot/syslinux/syslinux.cfg")" "LABEL autoupgrade-previous
   MENU LABEL Previous kernel (6.12.48-0-lts)
   KERNEL /boot/backup/vmlinuz-lts
@@ -1080,6 +1100,25 @@ if have cpio; then
     assert_rc "diskless missing zfs exit" 30
     assert_contains "diskless missing zfs" "$out" "critical modules loaded now are missing: zfs"
     assert_eq "diskless media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+
+    # dom0 with xen-hypervisor in RAM: the new xen.gz replaces the old one
+    : >"$dl/proc/modules"
+    mkdir -p "$dl/boot"
+    echo "xen new" >"$dl/boot/xen.gz"
+    rm -rf "$dl/media/usb/boot/backup"
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
+            AU_TEST_MODLOOP_DIR="$work/modloop" \
+            PATH="$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run.conf" 2>&1
+    )
+    rc=$?
+    assert_rc "diskless dom0 run exit" 20
+    assert_eq "diskless dom0 new xen" "xen new" "$(cat "$dl/media/usb/boot/xen.gz")"
+    assert_eq "diskless dom0 old xen in backup" "xen old" "$(cat "$dl/media/usb/boot/backup/xen.gz")"
 else
     echo "(cpio not installed, diskless kernel set tests skipped)"
 fi

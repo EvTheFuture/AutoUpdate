@@ -19,6 +19,17 @@ kernel_running() {
     fi
 }
 
+# Xen role of this system: dom0, domU or empty when not on Xen. A dom0 has
+# "control_d" in /proc/xen/capabilities; a guest has /proc/xen without it
+# (PV) or reports xen in /sys/hypervisor/type (PVH, HVM).
+xen_role() {
+    if grep -q control_d "$AU_ROOT/proc/xen/capabilities" 2>/dev/null; then
+        echo dom0
+    elif [ -d "$AU_ROOT/proc/xen" ] || [ "$(cat "$AU_ROOT/sys/hypervisor/type" 2>/dev/null)" = xen ]; then
+        echo domU
+    fi
+}
+
 # True if a command exists
 have() {
     command -v "$1" >/dev/null 2>&1

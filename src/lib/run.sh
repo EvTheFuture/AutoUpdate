@@ -132,6 +132,7 @@ run_main() {
     report_line "Pre-flight"
     check_boot_mounts
     check_pm_health
+    check_xen
 
     if be_has check_extra; then
         be check_extra

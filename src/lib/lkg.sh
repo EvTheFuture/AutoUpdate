@@ -45,6 +45,20 @@ lkg_files() {
                 printf '%s\t%s\n' "$AU_ROOT/boot/$_lf_name-$_lf_flavor" "$AU_ROOT/boot/$_lf_name-$_lf_flavor-lkg"
             fi
         done
+
+        # Xen dom0: the hypervisor that booted with this kernel, as
+        # xen-lkg.gz (grub's 20_linux_xen lists xen-*.gz as its own entry)
+        for _lf_xen in "$AU_ROOT"/boot/xen*.gz; do
+
+            case "$_lf_xen" in
+            *-lkg.gz) continue ;;
+            esac
+
+            if [ -f "$_lf_xen" ]; then
+                _lf_base=${_lf_xen##*/}
+                printf '%s\t%s\n' "$_lf_xen" "$AU_ROOT/boot/${_lf_base%.gz}-lkg.gz"
+            fi
+        done
         ;;
     pikvm)
 

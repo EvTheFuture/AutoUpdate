@@ -137,6 +137,40 @@ pools that were imported before, runs `post-boot.d` hooks and reports:
 | BOOT FELL BACK | another kernel runs (e.g. the previous entry was chosen) |
 | BOOT PROBLEM | expected kernel, but failed services, missing pools or hook failures |
 
+## Xen
+
+autoupgrade detects whether it runs in a Xen dom0 (`control_d` in
+`/proc/xen/capabilities`) or a guest (`/proc/xen` without it, or `xen` in
+`/sys/hypervisor/type`) and shows it in the pre-flight section.
+
+**dom0**: the hypervisor belongs to the kernel set.
+- an upgrade of `xen-hypervisor` (Alpine) or `xen-hypervisor-*` (Debian)
+  counts as a kernel set change and needs a reboot
+- Alpine installed: `xen*.gz` is kept as `xen-lkg.gz` next to the other
+  `-lkg` files; grub-mkconfig lists it as its own Xen entry
+- diskless Alpine: `xen.gz` is copied from the installed xen-hypervisor
+  package into the new set when the media boots Xen. The old one is copied
+  to `boot/backup/` and the "Previous kernel" entry uses it (mboot.c32 or
+  multiboot2). When the package is not installed in RAM the current
+  `xen.gz` stays in place.
+- the Xen backend modules (`xen_blkback`, `xen_netback`, `xen_gntdev`,
+  `xen_evtchn`, `xen_privcmd`, `xenfs`) are critical when loaded
+- stop or migrate guests before a reboot with a `pre-reboot.d` hook (see
+  [reference.md](reference.md))
+
+**Guest (domU)**, installed or diskless:
+- the disk and network drivers `xen_blkfront` and `xen_netfront` are
+  critical when loaded as modules; the disk driver is found in sysfs and
+  must be in the initramfs like any other disk driver
+- kernel updates only take effect when the guest boots the kernel from its
+  own disk: PV with pvgrub/pygrub, or PVH/HVM with grub or syslinux in the
+  guest. When dom0 starts the guest with `kernel=` from its own
+  filesystem, update that kernel on dom0; inside the guest set
+  `REBOOT="never"`, because a reboot brings back the dom0-supplied kernel
+  (reported as BOOT FELL BACK)
+- a reboot from inside the guest is a normal guest reboot (dom0 restarts it
+  with `on_reboot = "restart"`)
+
 ## Service restarts
 
 After the upgrade every process whose executable or a mapped library under
