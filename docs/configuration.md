@@ -103,7 +103,7 @@ services:
 | Key | Default | Notes |
 |---|---|---|
 | `DISKLESS_KERNEL` | `yes` | build and install new kernel sets on the boot media |
-| `DISKLESS_STAGING` | `ram` | `media` builds on the stick (little RAM) |
+| `DISKLESS_STAGING` | `auto` | where update-kernel builds the new set (about 5x the current set): `auto` (RAM if it has room, else the boot media), `ram`, `media` or a directory on a disk such as `/mnt/data` |
 | `DISKLESS_MODULE_PKGS` | empty | extra modloop packages besides the installed `*-<flavor>` |
 | `LBU_COMMIT` | `auto` | commit only when nothing else was uncommitted |
 

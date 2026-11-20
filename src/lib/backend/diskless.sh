@@ -4,8 +4,10 @@
 # A diskless host boots vmlinuz, initramfs and modloop from the media and
 # apk never touches them. When the kernel packages change:
 #   1. update-kernel builds a new set (kernel, initramfs, modloop with the
-#      installed <name>-<flavor> module packages, e.g. zfs-lts) in staging;
-#      xen.gz is copied from the installed xen-hypervisor package
+#      installed <name>-<flavor> module packages, e.g. zfs-lts) in staging
+#      (DISKLESS_STAGING: RAM, the boot media or a directory on a disk;
+#      update-kernel's own scratch files go there too); xen.gz is copied
+#      from the installed xen-hypervisor package
 #   2. the set is verified before it goes near the media: the modloop must
 #      hold every loaded and every critical module (ZFS, LVM, Xen
 #      backends), the initramfs every module needed to reach the media
@@ -18,6 +20,48 @@
 # Root of the boot media
 alpine_diskless_media() {
     printf '%s/media/%s\n' "$AU_ROOT" "$AU_ALPINE_MEDIA"
+}
+
+# Space for building a kernel set in KiB, an estimate: update-kernel unpacks
+# the kernel, modules and firmware (about three times the compressed
+# modloop), then writes the new set next to it
+alpine_diskless_staging_kb() {
+    _dsk_set=$(alpine_kernel_set_kb)
+    printf '%s\n' "$((${_dsk_set:-0} * 5))"
+}
+
+# Free RAM for staging in KiB: the filesystem of the run's temporary
+# directory (never inside AU_ROOT)
+alpine_diskless_ram_free_kb() {
+    df -Pk "${AU_TMP:-${TMPDIR:-/tmp}}" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+# Where the kernel set is built, as a path inside AU_ROOT: DISKLESS_STAGING
+# as configured, or for auto RAM when it has room, else the boot media
+alpine_diskless_staging_base() {
+    case "$DISKLESS_STAGING" in
+    ram)
+        printf '%s\n' "${TMPDIR:-/tmp}"
+        ;;
+    media)
+        printf '/media/%s\n' "$AU_ALPINE_MEDIA"
+        ;;
+    /*)
+        printf '%s\n' "$DISKLESS_STAGING"
+        ;;
+    *)
+        _dsb_need=$(alpine_diskless_staging_kb)
+        _dsb_ram=$(alpine_diskless_ram_free_kb)
+        _dsb_media=$(space_free_kb "/media/$AU_ALPINE_MEDIA")
+
+        # The media also needs room for the new set and the fallback copy
+        if [ "${_dsb_ram:-0}" -ge "$_dsb_need" ] || [ "${_dsb_media:-0}" -lt "$((_dsb_need * 2))" ]; then
+            printf '%s\n' "${TMPDIR:-/tmp}"
+        else
+            printf '/media/%s\n' "$AU_ALPINE_MEDIA"
+        fi
+        ;;
+    esac
 }
 
 # Info file of a kernel set directory
@@ -111,12 +155,17 @@ alpine_diskless_build() {
 
     _dk_dir=$1
     shift
-    log INFO "update-kernel $* $_dk_dir"
-    mkdir -p "$_dk_dir"
+    _dk_work="${_dk_dir%/*}/work"
+    log INFO "update-kernel $* $_dk_dir (scratch in $_dk_work)"
+    mkdir -p "$_dk_dir" "$_dk_work"
 
-    if ! update-kernel "$@" "$_dk_dir" >>"$AU_LOG_FILE" 2>&1; then
+    # update-kernel keeps its scratch files in TMPDIR, by default RAM
+    if ! TMPDIR=$_dk_work update-kernel "$@" "$_dk_dir" >>"$AU_LOG_FILE" 2>&1; then
+        rm -rf -- "${_dk_work:?}"
         return 1
     fi
+
+    rm -rf -- "${_dk_work:?}"
 
     # Xen is not handled by update-kernel; take it from the installed
     # xen-hypervisor package when the media boots Xen
@@ -330,12 +379,28 @@ alpine_diskless_kernel_update() {
         return 0
     fi
 
-    _du_staging="$AU_TMP/kernel-set"
+    _du_base=$(alpine_diskless_staging_base)
 
-    if [ "$DISKLESS_STAGING" = media ]; then
-        _du_staging="$(alpine_diskless_media)/boot/.autoupgrade-staging"
-        cleanup_add "rm -rf '$_du_staging'"
+    if [ "$_du_base" = "/media/$AU_ALPINE_MEDIA" ]; then
+        alpine_diskless_media_rw || return 1
     fi
+
+    # RAM: inside the run's own temporary directory
+    if [ "$_du_base" = "${TMPDIR:-/tmp}" ]; then
+        _du_top="$AU_TMP/kernel"
+        mkdir -p "$_du_top"
+    elif [ ! -d "$AU_ROOT$_du_base" ]; then
+        check_item fail "DISKLESS_STAGING directory $_du_base does not exist (is the disk mounted?)"
+        return 1
+    elif ! _du_top=$(mktemp -d "$AU_ROOT$_du_base/.autoupgrade-kernel.XXXXXX"); then
+        check_item fail "cannot create a staging directory in $_du_base"
+        return 1
+    else
+        cleanup_add "rm -rf '$_du_top'"
+    fi
+
+    _du_staging="$_du_top/set"
+    check_item info "building the new kernel set in $_du_base"
 
     if ! alpine_diskless_build "$_du_staging"; then
         check_item fail "update-kernel failed, see $AU_LOG_FILE"

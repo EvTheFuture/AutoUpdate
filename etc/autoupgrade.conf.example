@@ -261,8 +261,15 @@ FALLBACK_DIR="/boot/backup"
 # "Previous kernel" entry to the syslinux/grub configs there
 DISKLESS_KERNEL="yes"
 
-# Build the set in RAM (ram) or on the boot media (media, for small RAM)
-DISKLESS_STAGING="ram"
+# Where the new kernel set is built. update-kernel unpacks the kernel,
+# modules and firmware there, roughly 5 times the size of the current set
+# (vmlinuz + initramfs + modloop), and removes it all afterwards.
+#   auto     RAM when it has room, otherwise the boot media
+#   ram      always RAM (/tmp)
+#   media    always the boot media (small RAM, slow on SD cards)
+#   /path    a directory on a mounted disk, e.g. "/mnt/data"; a missing
+#            directory stops the kernel update before the media is touched
+DISKLESS_STAGING="auto"
 
 # Extra packages for the modloop besides the installed *-<flavor> ones
 DISKLESS_MODULE_PKGS=""

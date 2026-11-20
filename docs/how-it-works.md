@@ -88,9 +88,10 @@ apk does not touch the kernel, initramfs and modloop on the boot media. When
 kernel packages changed:
 
 1. `update-kernel -f <flavor> -p <installed *-<flavor> packages>` builds a
-   new set in RAM (or on the media with `DISKLESS_STAGING=media`); `xen.gz`
-   is copied from the installed xen-hypervisor package when the media boots
-   Xen.
+   new set in `DISKLESS_STAGING` (RAM when it has room, else the media, or
+   a directory on a disk), with update-kernel's scratch files there too;
+   `xen.gz` is copied from the installed xen-hypervisor package when the
+   media boots Xen.
 2. The new modloop is mounted and checked: every loaded module and every
    critical one (ZFS, LVM, Xen backends) must be in it. The new initramfs
    must hold what is needed to reach the boot media (vfat and codepages, the

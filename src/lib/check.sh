@@ -132,6 +132,36 @@ check_space_row() {
     fi
 }
 
+# Where a new diskless kernel set would be built, and whether it fits
+check_diskless_staging() {
+    if [ "$DISKLESS_KERNEL" != yes ]; then
+        return 0
+    fi
+
+    _cds_base=$(alpine_diskless_staging_base)
+    _cds_where="kernel set builds in $_cds_base (DISKLESS_STAGING=$DISKLESS_STAGING)"
+
+    _cds_need=$(($(alpine_diskless_staging_kb) / 1024))
+
+    if [ "$_cds_base" = "${TMPDIR:-/tmp}" ]; then
+        _cds_where="kernel set builds in RAM (DISKLESS_STAGING=$DISKLESS_STAGING)"
+        _cds_free=$(alpine_diskless_ram_free_kb)
+        _cds_free=$((${_cds_free:-0} / 1024))
+    elif [ ! -d "$AU_ROOT$_cds_base" ]; then
+        check_item warn "$_cds_where: the directory does not exist, a kernel update would stop"
+        return 0
+    else
+        _cds_free=$(space_free_mb "$_cds_base")
+        _cds_free=${_cds_free:-0}
+    fi
+
+    if [ "$_cds_free" -ge "$_cds_need" ]; then
+        check_item ok "$_cds_where: about $_cds_need MB needed, $_cds_free MB free"
+    else
+        check_item warn "$_cds_where: about $_cds_need MB needed, only $_cds_free MB free; set DISKLESS_STAGING to a directory on a disk"
+    fi
+}
+
 # Baseline free space floors
 check_space() {
     if [ "$AU_BACKEND" = alpine-diskless ]; then
@@ -140,6 +170,7 @@ check_space() {
 
         if [ -n "$AU_ALPINE_MEDIA" ]; then
             check_space_row "/media/$AU_ALPINE_MEDIA" "$BOOT_MIN_MB"
+            check_diskless_staging
         fi
     else
         check_space_row / "$ROOT_MIN_MB"

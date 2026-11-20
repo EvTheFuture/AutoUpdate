@@ -168,6 +168,10 @@ space_plan() {
     case "$AU_BACKEND" in
     alpine-diskless)
         space_need "/media/$AU_ALPINE_MEDIA" "$((_sp_new + _sp_set))" "new kernel set + fallback copy"
+
+        if [ "$DISKLESS_KERNEL" = yes ]; then
+            space_need "$(alpine_diskless_staging_base)" "$(alpine_diskless_staging_kb)" "building the kernel set (DISKLESS_STAGING)"
+        fi
         ;;
     alpine-sys | pikvm)
         space_need /boot "$((_sp_new + _sp_set))" "new kernel set + fallback copy"

@@ -3,6 +3,7 @@
 # set with the diskless test initramfs
 
 printf 'update-kernel %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+printf 'update-kernel TMPDIR=%s\n' "${TMPDIR:-}" >>"${AU_CMD_LOG:-/dev/null}"
 flavor=lts
 
 while [ $# -gt 1 ]; do

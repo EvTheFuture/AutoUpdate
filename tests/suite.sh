@@ -12,8 +12,13 @@ AU_FIXTURES="$top/tests/fixtures"
 AU_BIN="$top/dist/autoupgrade"
 export AU_FIXTURES
 
-work=$(mktemp -d)
+# AU_TEST_WORK and AU_TEST_KEEP=1 keep the files of a run for debugging
+work=${AU_TEST_WORK:-$(mktemp -d)}
 trap 'rm -rf "$work"' EXIT
+
+if [ -n "${AU_TEST_KEEP:-}" ]; then
+    trap - EXIT
+fi
 
 PASS=0
 FAIL=0
@@ -950,6 +955,7 @@ e2e alpine-diskless alpine --check
 assert_rc "check diskless exit" 0
 assert_contains "check diskless media" "$out" "[ok]   boot media /media/usb mounted (vfat)"
 assert_contains "check diskless modloop" "$out" "[ok]   modloop mounted"
+assert_contains "check diskless staging" "$out" "kernel set builds in RAM (DISKLESS_STAGING=auto)"
 
 e2e debian debian --check
 assert_rc "check debian exit" 0
@@ -1126,6 +1132,22 @@ printf 'MAIL_TO="broken\n' >"$work/dep/settings/MAIL_TO"
 assert_eq "configure rejects broken syntax" 1 \
     "$(DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1; echo $?)"
 assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep '^MAIL_TO=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+
+# DISKLESS_STAGING takes auto, ram, media or an absolute path
+staging_ok() {
+    if (
+        config_defaults
+        DISKLESS_STAGING=$1
+        config_validate
+    ) >/dev/null 2>&1; then
+        echo yes
+    else
+        echo no
+    fi
+}
+assert_eq "staging auto valid" yes "$(staging_ok auto)"
+assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
+assert_eq "staging relative path refused" no "$(staging_ok data)"
 
 # Deploy --configure: reads the host's values, refuses invalid answers,
 # sends only the changes and keeps an unchanged secret
@@ -1323,6 +1345,7 @@ if have cpio; then
     assert_contains "diskless default entry kept" "$(cat "$dl/media/usb/boot/syslinux/syslinux.cfg")" "DEFAULT lts"
     assert_contains "diskless boot target verified" "$out" "6.12.52-0-lts: kernel set on the boot media was verified when it was built"
     assert_contains "diskless reboot pending" "$out" "Result: REBOOT PENDING"
+    assert_contains "diskless update-kernel scratch in staging" "$(cat "$work/cmd.log")" "/kernel/work"
 
     # A modloop without zfs while zfs is loaded must stop before the media
     printf 'zfs 1 0 - Live\n' >"$dl/proc/modules"
@@ -1360,6 +1383,51 @@ if have cpio; then
     assert_rc "diskless dom0 run exit" 20
     assert_eq "diskless dom0 new xen" "xen new" "$(cat "$dl/media/usb/boot/xen.gz")"
     assert_eq "diskless dom0 old xen in backup" "xen old" "$(cat "$dl/media/usb/boot/backup/xen.gz")"
+
+    # DISKLESS_STAGING on a disk: update-kernel works there, cleaned up after
+    mkdir -p "$dl/data"
+    cp "$work/run.conf" "$work/run-staging.conf"
+    printf 'DISKLESS_STAGING="/data"\n' >>"$work/run-staging.conf"
+    echo "kernel old" >"$dl/media/usb/boot/vmlinuz-lts"
+    rm -f "$dl/media/usb/boot/autoupgrade-set.info"
+    : >"$work/cmd.log"
+    diskless_staging_run() {
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
+            AU_TEST_MODLOOP_DIR="$work/modloop" \
+            PATH="$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run-staging.conf" 2>&1
+    }
+    out=$(diskless_staging_run)
+    rc=$?
+    assert_rc "diskless staging dir exit" 20
+    assert_contains "diskless staging dir used" "$out" "building the new kernel set in /data"
+    assert_contains "diskless staging dir scratch" "$(cat "$work/cmd.log")" "TMPDIR=$dl/data/.autoupgrade-kernel."
+    assert_eq "diskless staging dir cleaned" "" "$(ls -A "$dl/data")"
+    assert_eq "diskless staging dir new kernel" "kernel new" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+
+    # Staging on the boot media: the new set must survive the modloop check
+    printf 'DISKLESS_STAGING="media"\n' >>"$work/run-staging.conf"
+    echo "kernel old" >"$dl/media/usb/boot/vmlinuz-lts"
+    rm -f "$dl/media/usb/boot/autoupgrade-set.info"
+    out=$(diskless_staging_run)
+    rc=$?
+    assert_rc "diskless staging media exit" 20
+    assert_contains "diskless staging media used" "$out" "building the new kernel set in /media/usb"
+    assert_eq "diskless staging media new kernel" "kernel new" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+    assert_eq "diskless staging media cleaned" "" "$(find "$dl/media/usb" -name '.autoupgrade-*')"
+    printf 'DISKLESS_STAGING="/data"\n' >>"$work/run-staging.conf"
+
+    # A missing staging directory stops before the media is touched
+    rmdir "$dl/data"
+    echo "kernel old" >"$dl/media/usb/boot/vmlinuz-lts"
+    rm -f "$dl/media/usb/boot/autoupgrade-set.info"
+    out=$(diskless_staging_run)
+    rc=$?
+    assert_contains "diskless staging dir missing" "$out" "DISKLESS_STAGING directory /data does not exist"
+    assert_eq "diskless staging dir missing media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
 else
     echo "(cpio not installed, diskless kernel set tests skipped)"
 fi
