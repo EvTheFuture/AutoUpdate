@@ -140,13 +140,13 @@ setup_colors() {
 
     if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
         esc=$(printf '\033')
-        c_head="$esc[1;36m"
-        c_bold="$esc[1m"
-        c_dim="$esc[2m"
-        c_val="$esc[33m"
-        c_err="$esc[31m"
-        c_ok="$esc[32m"
-        c_off="$esc[0m"
+        c_head="${esc}[1;36m"
+        c_bold="${esc}[1m"
+        c_dim="${esc}[2m"
+        c_val="${esc}[33m"
+        c_err="${esc}[31m"
+        c_ok="${esc}[32m"
+        c_off="${esc}[0m"
     fi
 }
 
