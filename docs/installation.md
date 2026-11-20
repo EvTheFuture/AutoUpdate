@@ -20,7 +20,8 @@ OS and other Debian derivatives.
 
 ## Deploy from your workstation
 
-`tools/deploy.sh` builds once and installs on one or more hosts over ssh:
+`tools/deploy.sh` builds once, then installs and configures one or more
+hosts over ssh:
 
 ```sh
 tools/deploy.sh root@10.0.0.5
@@ -30,17 +31,53 @@ make deploy HOST="root@10.0.0.5" ARGS="--check"
 
 | Option | Effect |
 |---|---|
-| `--no-schedule` | install without the daily timer / cron entry (good while testing) |
+| `--no-schedule` | no daily timer / cron entry (good while testing) |
 | `--check` | run `autoupgrade --check` on the host afterwards |
 | `--uninstall` | remove autoupgrade from the host |
 | `-p`, `--port N` | ssh port |
+| `--config FILE` | install FILE as `/etc/autoupgrade/autoupgrade.conf` |
+| `--set KEY=VALUE` | set one key in `autoupgrade.conf`, repeatable |
+| `--secrets FILE` | install FILE as `/etc/autoupgrade/secrets` |
+| `--secret KEY=VALUE` | set one key in the secrets file, repeatable |
+| `--ask-secret KEY` | prompt for a secret without echo, repeatable |
 
-The script, example files, init files and installer go as a tar stream
-through one ssh connection into a temporary directory on the host, where
-`tools/install.sh` runs; the directory is removed afterwards. The host only
-needs `sh` and `tar` (busybox is enough). The remote user is root or a user
-allowed to use sudo. Run it again to update: the script and example files
-are replaced, `autoupgrade.conf` and the secrets are kept.
+Configuration is applied in that order: whole files first, then single keys.
+A key that already exists is replaced in place (its comment stays), a
+missing one is appended; unknown keys are refused before anything is sent.
+Afterwards both files are owned by root, `autoupgrade.conf` gets mode 644
+and `secrets` 600, the syntax is checked and autoupgrade loads the
+configuration once; on any error the previous files are put back. Without
+configuration options an existing configuration is not touched.
+
+```sh
+tools/deploy.sh --no-schedule --check \
+    --set MAIL_TO="you@example.com" \
+    --set MAIL_FROM="autoupgrade@host.example.com" \
+    --set SMTP_URL="smtps://smtp.gmail.com:465" \
+    --set SMTP_USER="you@gmail.com" \
+    --ask-secret SMTP_PASSWORD \
+    root@10.0.0.5
+```
+
+Values travel inside the tar stream, never on a command line on the host.
+`--secret KEY=VALUE` leaves the value in your shell history and the local
+process list; prefer `--ask-secret` or a file.
+
+Per-host files work well for several hosts. The repository ignores
+`hosts/`, so they are never committed:
+
+```sh
+mkdir -p hosts && chmod 700 hosts
+# hosts/eaglesoft.conf      full autoupgrade.conf for that host
+# hosts/eaglesoft.secrets   SMTP_PASSWORD="..."  (chmod 600)
+tools/deploy.sh --config hosts/eaglesoft.conf --secrets hosts/eaglesoft.secrets root@eaglesoft
+```
+
+The script, example files, init files and the tools go as a tar stream
+through one ssh connection into a private temporary directory on the host,
+where `tools/install.sh` and `tools/configure.sh` run; the directory is
+removed afterwards. The host only needs `sh` and `tar` (busybox is enough).
+The remote user is root or a user allowed to use sudo.
 
 ## Build by hand
 

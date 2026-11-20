@@ -1086,6 +1086,25 @@ assert_eq "install keeps conf.d" "POSTBOOT_DELAY=5" "$(cat "$stage/etc/conf.d/au
 assert_contains "install refreshes example" "$(cat "$stage/etc/autoupgrade/autoupgrade.conf.example")" "DOCKER_COMPOSE_DIRS"
 assert_eq "install one cron line" 1 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
 
+# Deploy configuration: keys set in place, secrets 600, restore on errors
+cfg="$work/cfgstage"
+rm -rf "$cfg" "$work/dep"
+mkdir -p "$cfg/etc/autoupgrade" "$work/dep/settings" "$work/dep/secret"
+printf '# Recipients\nMAIL_TO=""\nREBOOT="notify"\n' >"$cfg/etc/autoupgrade/autoupgrade.conf"
+printf 'MAIL_TO="a@example.org"\n' >"$work/dep/settings/MAIL_TO"
+printf 'IP_VERSION="4"\n' >"$work/dep/settings/IP_VERSION"
+printf 'SMTP_PASSWORD="p\\"w"\n' >"$work/dep/secret/SMTP_PASSWORD"
+DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
+assert_eq "configure sets keys in place" '# Recipients|MAIL_TO="a@example.org"|REBOOT="notify"|IP_VERSION="4"' \
+    "$(paste -s -d '|' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+assert_eq "configure secrets mode" yes "$([ -n "$(find "$cfg/etc/autoupgrade/secrets" -perm 600)" ] && echo yes || echo no)"
+assert_eq "configure secret value" 'p"w' "$(. "$cfg/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
+rm -rf "$work/dep"/settings/* "$work/dep"/secret/*
+printf 'MAIL_TO="broken\n' >"$work/dep/settings/MAIL_TO"
+assert_eq "configure rejects broken syntax" 1 \
+    "$(DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1; echo $?)"
+assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep '^MAIL_TO=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+
 # A held lock makes a second run exit with code 2
 (
     exec 9>"$AU_LOCK_FILE"

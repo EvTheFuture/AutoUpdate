@@ -1,2 +1,4 @@
 /dist/
 *.tmp
+# Per-host configuration and secrets for tools/deploy.sh
+/hosts/
