@@ -1,0 +1,102 @@
+# Reference
+
+## Command line
+
+```
+autoupgrade                         upgrade run
+autoupgrade --dry-run               all checks, no changes
+autoupgrade --check                 report, no changes, no notification
+autoupgrade --status                read-only summary, no lock
+autoupgrade --post-boot             report on the boot after an autoupgrade reboot
+autoupgrade --release-upgrade       one release step, then a run (by hand only)
+autoupgrade --test-notify           send a test email/webhook, show each step
+
+  --no-reboot      never reboot in this run
+  --force-reboot   reboot outside REBOOT_WINDOW (REBOOT=auto)
+  --no-notify      do not send this run's notification
+  --config FILE    use another configuration file
+  --verbose        log lines on the terminal
+  --version, --help
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | OK, nothing to upgrade (or `--check` without failures) |
+| 10 | upgraded, no reboot needed |
+| 20 | reboot pending or scheduled |
+| 30 | action needed (also `--check` with failures, BOOT FELL BACK, BOOT PROBLEM) |
+| 1 | failure |
+| 2 | another run holds the lock |
+
+## Files
+
+| Path | Content |
+|---|---|
+| `/etc/autoupgrade/autoupgrade.conf` | configuration |
+| `/etc/autoupgrade/secrets` | passwords, tokens (mode 600) |
+| `/etc/autoupgrade/hooks/<name>.d/` | hooks |
+| `/var/lib/autoupgrade/state/` | state between runs (below) |
+| `/var/lib/autoupgrade/spool/` | undelivered notifications |
+| `/var/lib/autoupgrade/backup/` | package sources saved by `--release-upgrade` |
+| `/var/log/autoupgrade/<run id>.log` | one log per run, `LOG_KEEP` kept |
+| `/run/autoupgrade.lock` | run lock |
+| `/boot/autoupgrade-lkg.info` | fallback kernel: release, date, checksums |
+| `/boot/*-<flavor>-lkg` | Alpine fallback kernel files |
+| `<media>/boot/backup/`, `<media>/boot/autoupgrade-set.info` | diskless kernel sets |
+
+When `/var/lib` is read-only (PiKVM) state and logs go to `/run/autoupgrade`
+for `--check`; `--status` finds them there.
+
+### State keys
+
+| Key | Meaning |
+|---|---|
+| `pending_reboot`, `pending_reboot_boot_id` | a reboot is needed; cleared when the boot id changes |
+| `reboot_expected` | kernel the reboot should bring up; read by `--post-boot` |
+| `reboot_tried` | loop guard: kernel already tried; remove the file to allow a retry |
+| `reboot_trial` | a trial boot was armed |
+| `reboot_zpools` | ZFS pools imported before the reboot |
+| `boot_blocked` | the boot target failed verification |
+| `smtp_route_<domain>` | discovered submission server |
+
+## Hooks
+
+Executables in `/etc/autoupgrade/hooks/<name>.d/`, run in name order. They
+must be owned by root and not group/world writable, else they are not run
+and the step fails. Output (first 20 lines) goes into the report.
+
+| Hook | When | Non-zero exit |
+|---|---|---|
+| `pre-upgrade` | before the upgrade | stops the run (ACTION NEEDED) |
+| `post-upgrade` | after the upgrade and restarts | warning |
+| `pre-reboot` | before an automatic reboot | cancels the reboot (ACTION NEEDED) |
+| `post-boot` | in `--post-boot` | BOOT PROBLEM |
+
+Environment: `AU_HOOK`, `AU_RUN_ID`, `AU_BACKEND` (alpine-sys,
+alpine-diskless, debian, proxmox, pikvm), `AU_KERNEL_TARGET`.
+
+Example, shut down Xen guests before a reboot:
+
+```sh
+#!/bin/sh
+# /etc/autoupgrade/hooks/pre-reboot.d/10-xen-guests
+xl list | awk 'NR > 2 { print $1 }' | while read -r dom; do
+    xl shutdown -w "$dom" || exit 1
+done
+```
+
+## Troubleshooting
+
+| Situation | What to do |
+|---|---|
+| ACTION NEEDED "new kernel failed boot verification" | read the Boot target section of the report; fix the initramfs config or `CRITICAL_MODULES`, then run again |
+| BOOT FELL BACK | the old kernel runs; the report of the failed boot is in the console; after fixing, remove `state/reboot_tried` |
+| REBOOT PENDING every day | `REBOOT=notify`, or the run is scheduled outside `REBOOT_WINDOW` |
+| "another autoupgrade run holds the lock" | a run is in progress; `--status` shows it |
+| notifications not arriving | `autoupgrade --test-notify`; `--check` shows spooled ones |
+| diskless: "lbu had uncommitted changes" | your own changes were not committed by autoupgrade; review and run `lbu commit` |
+
+Every run writes its full log to `/var/log/autoupgrade/`; `--status` shows
+the latest one.

@@ -1,19 +1,49 @@
 # autoupgrade
 
-Unattended system upgrades for Alpine Linux (installed and diskless), Debian,
-Proxmox VE and PiKVM, written in POSIX `sh` and shipped as one self-contained script.
+Unattended system upgrades for Alpine Linux (installed and diskless),
+Debian, Proxmox VE and PiKVM, written in POSIX `sh` and shipped as one
+self-contained script.
 
-Goals (see the design plan for details):
+- upgrades within the current release every day; release upgrades only when
+  started by hand
+- checks before it changes anything: boot mounts, package manager health,
+  disk space per filesystem, protected packages, number of removals
+- verifies the next kernel before any reboot: root filesystem modules (LVM,
+  dm-crypt, md, ZFS, disk drivers) in its initramfs, every loaded and every
+  critical module available, ZFS module matching the tools
+- keeps the running kernel as a bootable fallback; on diskless Alpine builds
+  and verifies the new kernel set before it touches the boot media and adds
+  a "Previous kernel" boot entry
+- restarts services that still run replaced code, holds Docker and kvmd
+  updates until the reboot window, reboots only when and where allowed and
+  reports how the next boot went
+- reports by email (direct MX delivery or discovered SMTP submission) and
+  JSON webhook
 
-- upgrade within the current release; release upgrades only when started by
-  hand (`--release-upgrade`)
-- check disk space, boot mounts and package manager health before changing
-  anything
-- keep a last known good kernel set in `/boot/backup` with its own boot entry
-- verify initramfs and modloop contents (LVM, ZFS, Xen modules) before any
-  reboot, and trial boot new kernels so a failed boot falls back
-- restart services running outdated code, reboot only inside a time window
-- optional email (direct MX delivery or SMTP submission) and webhook reports
+It runs from the system scheduler once a day (systemd timer or cron), not as
+a daemon.
+
+## Quick start
+
+```sh
+make dist                       # build dist/autoupgrade
+make install                    # as root: script, config, timer or cron
+vi /etc/autoupgrade/autoupgrade.conf
+autoupgrade --check             # report, change nothing
+autoupgrade --test-notify       # test email / webhook
+autoupgrade --dry-run           # a full run without the upgrade
+```
+
+## Documentation
+
+| Page | Content |
+|---|---|
+| [docs/installation.md](docs/installation.md) | requirements, install, scheduling, PiKVM and diskless notes, first steps |
+| [docs/configuration.md](docs/configuration.md) | settings by topic, secrets, example configurations |
+| [docs/how-it-works.md](docs/how-it-works.md) | the run, boot verification, fallback kernel, diskless kernel sets, reboots, restarts, release upgrades |
+| [docs/notifications.md](docs/notifications.md) | statuses and levels, email transports, webhook payload, Home Assistant example, spool |
+| [docs/reference.md](docs/reference.md) | command line, exit codes, files, state, hooks, troubleshooting |
+| [etc/autoupgrade.conf.example](etc/autoupgrade.conf.example) | every setting with its default |
 
 ## Platforms
 
@@ -22,74 +52,30 @@ Goals (see the design plan for details):
 | Alpine (installed) | `ID=alpine`, root on disk | apk, OpenRC |
 | Alpine (diskless) | `ID=alpine`, root on tmpfs | boot media from `LBU_MEDIA` |
 | Debian | `ID=debian` | Raspberry Pi OS and derivatives are refused |
-| Proxmox VE | `ID=debian` + `pveversion` | Debian backend plus enterprise repository and subscription check, proxmox-boot-tool status, running guests; no release upgrades |
+| Proxmox VE | `ID=debian` + `pveversion` | repository and subscription check, trial boot; no release upgrades |
 | PiKVM | `/etc/kvmd` + `kvmd` | pacman, read-only root |
 
 ## Status
 
-Version 0.3.0. Implemented, tested against fixture systems and stubs in CI
-(dash, bash --posix, busybox ash), partly tested on real hosts (`--check`
-on Alpine diskless, Debian, Proxmox VE, PiKVM):
+Version 0.3.x. Tested against fixture systems and stubbed package managers in
+CI (shellcheck; dash, bash --posix, busybox ash). `--check` is tested on real
+Alpine diskless, Debian, Proxmox VE and PiKVM hosts. The upgrade runs, the
+diskless kernel set flow, fallback entries and reboots still need testing on
+real hardware; keep `REBOOT="notify"` until they are.
 
-- upgrade runs within the current release: pre-flight checks, plan,
-  guards (protected packages, maximum removals), plan based disk space,
-  disruptive packages (Docker, kvmd) held until the reboot window,
-  conffile report, hooks
-- boot verification of the next kernel: root filesystem modules from
-  sysfs (LVM, dm-crypt, md, ZFS, disk drivers) in modules.dep and the
-  initramfs, loaded and critical modules, ZFS module vs tools; optional
-  initramfs fix
-- fallback kernel: Alpine `*-lkg` boot entry and modules restore, PiKVM
-  copy to /boot/backup, Debian/Proxmox autoremove pin
-- diskless Alpine: new kernel set with update-kernel, modloop and
-  initramfs verified before the media is touched, current set moved to
-  boot/backup, "Previous kernel" entry in syslinux/grub configs, guarded
-  lbu commit
-- service restarts for processes running replaced code (VMs, containers,
-  sessions and a deny list are only reported)
-- reboot policy (default notify), window, loop guard, `--post-boot`
-  report, trial boot on Proxmox VE
-- manual `--release-upgrade` for Alpine and Debian
-- email (MX delivery or discovered SMTP submission) and JSON webhook with
-  a retry spool; installer with systemd units and OpenRC integration
+Not implemented yet: trial boot for grub, syslinux and the Pi, the PiKVM
+reset watchdog, `--boot-previous`.
 
-Needs testing on real hardware before REBOOT=auto: the upgrade runs, the
-diskless kernel set flow (update-kernel, modloop mount, syslinux/grub on
-the stick), fallback entries, restarts. Not implemented: trial boot for
-grub/syslinux/Pi tryboot, the PiKVM dead man's switch, --boot-previous.
-
-## Build and test
+## Development
 
 ```sh
-make dist        # writes dist/autoupgrade
-make test        # test suite under dash, busybox ash and bash --posix
-make lint        # shellcheck on the merged script
-make install     # script, config, systemd timer or OpenRC cron + boot hook
-make uninstall
+make test        # test suite under every POSIX shell found
+make lint        # shellcheck on the merged script and the tools
 ```
 
-The source is split into libraries under `src/lib`; `tools/build.sh` merges
-them into `dist/autoupgrade`. In a source checkout `src/autoupgrade.sh` can be
-run directly and loads the libraries from `src/lib`.
-
-## Usage
-
-```sh
-autoupgrade             # upgrade run (schedule this)
-autoupgrade --dry-run   # the same without changing anything
-autoupgrade --check     # report only, exit 0 or 30 when action is needed
-autoupgrade --status    # read-only status, no lock, no writes
-autoupgrade --test-notify  # send a test email/webhook, show each step
-autoupgrade --post-boot    # boot report after an autoupgrade reboot
-autoupgrade --release-upgrade   # one release step, by hand only
-```
-
-Configuration: `/etc/autoupgrade/autoupgrade.conf` (see
-`etc/autoupgrade.conf.example`). The file must be owned by root and not
-writable by group or others.
-
-Exit codes: 0 ok, 10 upgraded without reboot, 20 reboot scheduled, 30 action
-needed, 1 failure, 2 another run holds the lock.
+The source is split into libraries under `src/lib` (order in
+`src/lib/ORDER`); `tools/build.sh` merges them into `dist/autoupgrade`. In a
+checkout `src/autoupgrade.sh` runs directly from the libraries.
 
 ## License
 

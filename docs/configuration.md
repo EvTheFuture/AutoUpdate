@@ -1,0 +1,138 @@
+# Configuration
+
+The configuration is `/etc/autoupgrade/autoupgrade.conf`, shell syntax
+(`KEY="value"`). Every key is optional. The installed
+`autoupgrade.conf.example` lists all of them with their defaults and an
+explanation; this page explains how to choose values.
+
+The file must be owned by root and not writable by group or others,
+otherwise autoupgrade refuses to run (it is loaded as root).
+
+Check the effect of a change with `autoupgrade --check`. Use another file
+with `--config FILE`.
+
+## Secrets
+
+Passwords and tokens go in `/etc/autoupgrade/secrets`, mode 600, owned by
+root. autoupgrade refuses to run when the file is readable by anyone else.
+
+```sh
+install -m 600 /etc/autoupgrade/secrets.example /etc/autoupgrade/secrets
+```
+
+| Key | Use |
+|---|---|
+| `SMTP_PASSWORD` | SMTP submission login; setting it switches `MAIL_TRANSPORT=auto` to submission |
+| `WEBHOOK_HEADERS` | e.g. `Authorization: Bearer ...` |
+
+## Settings by topic
+
+### Notifications
+
+`MAIL_TO`, `MAIL_FROM`, `MAIL_LEVEL`, `MAIL_TRANSPORT`, `WEBHOOK_URL`,
+`WEBHOOK_LEVEL`. See [notifications.md](notifications.md).
+
+### Reboots
+
+| Key | Default | Notes |
+|---|---|---|
+| `REBOOT` | `notify` | `auto` reboots inside the window after the new kernel passed verification |
+| `REBOOT_WINDOW` | `03:00-05:00` | also when held packages are upgraded; empty = any time |
+| `REBOOT_DELAY_MIN` | `2` | time between the REBOOTING notification and the reboot |
+| `TRIAL_BOOT` | `auto` | Proxmox VE only for now |
+| `CONFIRM_SERVICES` | empty | must run after the reboot for BOOT OK |
+
+Schedule the daily run inside `REBOOT_WINDOW` (the installed timer and cron
+entry run at 03:15), otherwise `REBOOT=auto` never finds the window open.
+
+### Packages
+
+| Key | Default | Notes |
+|---|---|---|
+| `DISRUPTIVE_PKGS` | `auto` | held back outside the window: Docker, kvmd |
+| `PROTECTED_PKGS` | `auto` | a run that would remove one stops |
+| `MAX_REMOVALS` | `5` | more removals stop the run |
+| `REBOOT_IF_UPGRADED` | `musl libc6 glibc systemd` | these need a reboot rather than restarts |
+
+### Service restarts
+
+| Key | Default | Notes |
+|---|---|---|
+| `RESTART_SERVICES` | `yes` | `report` only lists, `no` skips |
+| `RESTART_DENY` / `RESTART_ALLOW` | empty | add to / except from the built-in deny list |
+| `RESTART_SETTLE` | `5` | seconds before the status check |
+| `RESTART_FAIL_ACTION` | `report` | `reboot` turns a failed restart into a reboot |
+
+### Kernel and boot safety
+
+| Key | Default | Notes |
+|---|---|---|
+| `INITRAMFS_FIX` | `yes` | add missing modules to the initramfs config and rebuild once |
+| `INITRAMFS_EXTRA_MODULES` | empty | modules that must be in the initramfs |
+| `CRITICAL_MODULES` | empty | more modules whose absence blocks a reboot |
+| `FALLBACK` | `yes` | keep the running kernel bootable |
+| `FALLBACK_DIR` | `/boot/backup` | PiKVM fallback location |
+
+### Diskless Alpine
+
+| Key | Default | Notes |
+|---|---|---|
+| `DISKLESS_KERNEL` | `yes` | build and install new kernel sets on the boot media |
+| `DISKLESS_STAGING` | `ram` | `media` builds on the stick (little RAM) |
+| `DISKLESS_MODULE_PKGS` | empty | extra modloop packages besides the installed `*-<flavor>` |
+| `LBU_COMMIT` | `auto` | commit only when nothing else was uncommitted |
+
+### Release upgrades
+
+`THIRD_PARTY_REPOS` (`disable`/`keep`) and `HOLD_ALLOW`, used only by
+`--release-upgrade`.
+
+### Disk space and logs
+
+`ROOT_MIN_MB`, `BOOT_MIN_MB`, `LOG_MIN_MB` are floors checked before
+anything else; `SPACE_MARGIN_MB` and `MIN_FREE_INODES` apply to the plan
+based estimate; `LOG_KEEP` run logs are kept.
+
+## Examples
+
+### Diskless Alpine with Xen, ZFS and LVM
+
+```sh
+MAIL_TO="admin@example.com"
+REBOOT="notify"
+# Xen domU guests: stop them in a pre-reboot hook before using REBOOT=auto
+CRITICAL_MODULES="xen_blkback xen_netback"
+DISKLESS_KERNEL="yes"
+LBU_COMMIT="auto"
+CONFIRM_SERVICES="xenstored xenconsoled"
+```
+
+### Proxmox VE node
+
+```sh
+MAIL_TO="admin@example.com"
+REBOOT="auto"
+REBOOT_WINDOW="03:00-05:00"
+TRIAL_BOOT="auto"
+CONFIRM_SERVICES="pveproxy pvedaemon"
+```
+
+Running VMs keep their old QEMU binary after a `pve-qemu-kvm` upgrade; the
+report lists them by VMID.
+
+### Debian host running Docker (e.g. Home Assistant)
+
+```sh
+MAIL_TO="admin@example.com"
+WEBHOOK_URL="http://homeassistant.lan:8123/api/webhook/autoupgrade-xyz"
+DISRUPTIVE_PKGS="auto"
+REBOOT="notify"
+```
+
+### PiKVM
+
+```sh
+MAIL_TO="admin@example.com"
+REBOOT="notify"
+DISRUPTIVE_PKGS="auto"
+```

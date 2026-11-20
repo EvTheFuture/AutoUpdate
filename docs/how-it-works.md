@@ -1,0 +1,170 @@
+# How it works
+
+## A run
+
+`autoupgrade` without options:
+
+1. **Start**: takes the lock (a second run exits with 2), loads config and
+   secrets, detects the platform, resends spooled notifications.
+2. **Pre-flight**: `/boot` (and `/boot/efi`, `/boot/firmware`) mounted as in
+   fstab, or the diskless boot media and modloop; package manager healthy;
+   free space floors; platform extras (Proxmox: repositories, subscription,
+   ESPs). A failure ends the run with ACTION NEEDED before anything changed.
+3. **Plan**: package lists refreshed, the upgrade simulated. Nothing to do:
+   OK, no notification unless `NOTIFY_NOOP=yes`.
+4. **Guards**: a planned removal of a protected package, or more than
+   `MAX_REMOVALS` removals, stops the run.
+5. **Disk space**: downloads, installed size growth plus a margin, a new
+   kernel set and its fallback copy, summed per filesystem.
+6. **Hooks**: `pre-upgrade.d`; a failure stops the run.
+7. **Fallback kernel** when the kernel set changes (see below).
+8. **Upgrade**, non-interactive, keeping existing config files.
+   `DISRUPTIVE_PKGS` are held back outside the reboot window.
+9. **After**: new config files to merge are listed; diskless hosts get a
+   new kernel set on the boot media; services running replaced code are
+   restarted; `post-upgrade.d` hooks.
+10. **Reboot** if needed: the next kernel is verified, then the reboot
+    policy decides.
+11. **Report**: printed, logged and sent as the notification body.
+
+`--dry-run` goes through steps 1-5 and stops. `--check` reports everything
+including the boot target and the fallback without changing anything.
+
+| Platform | Upgrade command |
+|---|---|
+| Debian, Proxmox VE | `apt-get full-upgrade` with `--force-confdef --force-confold`; held packages pinned at their version in a temporary preferences file |
+| Alpine | `apk upgrade` (only the other packages named when holding some) |
+| Alpine diskless | the boot media is remounted read-write, `apk upgrade`, `apk cache download`, `lbu commit` (see `LBU_COMMIT`), read-only again |
+| PiKVM | `rw`, `pacman -Syu --noconfirm --ignore <held>`, `ro` |
+
+## When is a reboot needed
+
+- the kernel set changed (kernel, module packages such as `zfs-lts`, Xen,
+  firmware, initramfs tools)
+- a package in `REBOOT_IF_UPGRADED` was upgraded (musl, libc6, glibc, systemd)
+- Debian/Proxmox: `/run/reboot-required` exists
+- Alpine installed and PiKVM: the running kernel's modules were removed
+- `RESTART_FAIL_ACTION=reboot` and a restart failed
+
+## Boot verification
+
+Before any reboot the kernel that boots next is checked:
+
+- its modules directory and kernel image exist
+- the modules needed for the root filesystem exist for it and are in its
+  initramfs. They are found from the filesystem type and the block device
+  stack in sysfs: partitions, dm-crypt, LVM, md RAID levels, ZFS pool
+  vdevs, and the driver of every disk (ahci, nvme, virtio, usb-storage,
+  ...). Dependencies come from `modules.dep`, built-in modules from
+  `modules.builtin`.
+- every module loaded now exists for the new kernel. Missing ZFS, device
+  mapper, md or Xen backend modules (and `CRITICAL_MODULES`) block the
+  reboot, others give a warning.
+- the ZFS module version equals the installed ZFS tools
+
+With `INITRAMFS_FIX=yes` missing initramfs modules are added (Debian:
+`/etc/initramfs-tools/modules`, Alpine: mkinitfs features `lvm`,
+`cryptsetup`, `zfs`, `raid` or a feature `autoupgrade` listing the modules)
+and the initramfs is rebuilt once. Any remaining failure ends the run with
+ACTION NEEDED and no reboot.
+
+## Fallback kernel
+
+Before a kernel upgrade the running kernel, which is proven to boot, is kept:
+
+| Platform | How |
+|---|---|
+| Alpine installed | `vmlinuz`, `initramfs`, `System.map` and `config` of the running flavor copied to `*-<flavor>-lkg` in `/boot`. update-extlinux and grub-mkconfig list them as their own entry. The modules directory, which apk deletes, is copied and put back after the upgrade, so modules still load until the reboot and the fallback entry has its modules. |
+| PiKVM | kernel images, device trees, overlays, `cmdline.txt`, `config.txt` to `/boot/backup` (usable with `os_prefix=backup/`), modules as on Alpine |
+| Debian, Proxmox VE | apt keeps old kernels; the running one is added to `APT::NeverAutoRemove` in `/etc/apt/apt.conf.d/50autoupgrade-lkg` |
+
+The fallback is never taken while a reboot is pending, so a kernel that never
+booted cannot replace it. `/boot/autoupgrade-lkg.info` records release, date
+and checksums; `--check` verifies them.
+
+## Diskless Alpine kernel sets
+
+apk does not touch the kernel, initramfs and modloop on the boot media. When
+kernel packages changed:
+
+1. `update-kernel -f <flavor> -p <installed *-<flavor> packages>` builds a
+   new set in RAM (or on the media with `DISKLESS_STAGING=media`); `xen.gz`
+   is copied from the installed xen-hypervisor package when the media boots
+   Xen.
+2. The new modloop is mounted and checked: every loaded module and every
+   critical one (ZFS, LVM, Xen backends) must be in it. The new initramfs
+   must hold what is needed to reach the boot media (vfat and codepages, the
+   USB driver chain, loop, squashfs). Missing initramfs modules turn on the
+   matching mkinitfs feature and the set is built again once.
+3. Only then is the media remounted read-write. The set is copied and
+   checksummed, the current set moves to `boot/backup/` (only if it is the
+   one running), the new set takes its place and
+   `boot/autoupgrade-set.info` records release and verification.
+4. Every syslinux/extlinux/grub configuration on the media gets an entry
+   "Previous kernel (<release>)" pointing to `boot/backup/` (kernel,
+   initramfs, `modloop=`, `xen.gz` for mboot.c32 or multiboot2). It sits
+   between marker lines, the default entry stays the default, nothing else
+   in the file changes.
+
+Any failure leaves the media as it was.
+
+## Reboots
+
+| `REBOOT` | Behaviour |
+|---|---|
+| `notify` (default) | REBOOT PENDING is reported, you reboot |
+| `auto` | inside `REBOOT_WINDOW` (or with `--force-reboot`): REBOOTING is sent, `pre-reboot.d` hooks run (a failure cancels), the reboot follows after `REBOOT_DELAY_MIN` minutes. Outside the window the next run inside it reboots, also when nothing new is pending. |
+| `never` | the pending reboot is only recorded |
+
+`--no-reboot` turns a run into `never`.
+
+**Loop guard**: when the system comes back on another kernel than the one it
+rebooted into, that kernel is not tried again automatically. Remove
+`/var/lib/autoupgrade/state/reboot_tried` to allow another attempt.
+
+**Trial boot** (Proxmox VE): the running kernel is pinned as default and the
+new one pinned for one boot (`proxmox-boot-tool kernel pin <new>
+--next-boot`). BOOT OK unpins, so the newest kernel is the default again. A
+panic, or a reset from the console after a hang, returns to the old kernel.
+
+**After the reboot** `--post-boot` compares the running kernel with the
+expected one, lists failed services, checks `CONFIRM_SERVICES` and the ZFS
+pools that were imported before, runs `post-boot.d` hooks and reports:
+
+| Status | Meaning |
+|---|---|
+| BOOT OK | the expected kernel runs, no problems |
+| BOOT FELL BACK | another kernel runs (e.g. the previous entry was chosen) |
+| BOOT PROBLEM | expected kernel, but failed services, missing pools or hook failures |
+
+## Service restarts
+
+After the upgrade every process whose executable or a mapped library under
+`/usr`, `/lib`, `/bin`, `/sbin` or `/opt` was replaced is mapped to its
+owner: systemd unit from the cgroup; OpenRC service from the cgroup or a
+pidfile in `/run`. On Debian `needrestart -b` adds its findings.
+
+- services are restarted one at a time and checked after `RESTART_SETTLE`
+  seconds
+- VMs (`qemu.slice`), LXC and Docker containers and login sessions are
+  reported, never restarted
+- the deny list (dbus, logind, udev, getty, display managers, networking,
+  docker, containerd, pve-cluster, corosync, pve-ha-*) plus `RESTART_DENY`
+  is reported instead
+- restarts are skipped when a reboot follows right away
+
+## Release upgrades
+
+Only by hand: `autoupgrade --release-upgrade` does one step and then a normal
+run.
+
+| Platform | Step |
+|---|---|
+| Alpine | next published branch (vX.Y+1, else vX+1.0, never beyond latest-stable) for the untagged repository lines; tagged lines (`@edge ...`) stay; apk-tools first, then `apk upgrade --available` |
+| Debian | next codename, never beyond stable; Debian archive lines in `.list` and `.sources` files (with -updates, -security, -backports); third-party sources disabled or kept (`THIRD_PARTY_REPOS`); held packages stop it unless in `HOLD_ALLOW`; `apt-get upgrade --without-new-pkgs`, then `full-upgrade` |
+| Proxmox VE, PiKVM | refused |
+
+It refuses to start while upgrades within the current release or a reboot are
+pending. `/etc/apk` or `/etc/apt` is saved to `/var/lib/autoupgrade/backup/`
+first and restored if the run stops before the upgrade began. Run it again
+for the next step.
