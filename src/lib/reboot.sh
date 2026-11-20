@@ -151,9 +151,37 @@ reboot_phase() {
         fi
     fi
 
-    check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
+    # Xen dom0: the domains are shut down after the notification went out,
+    # as a driver domain may carry the network
+    _rb_xen=""
+
+    if [ "$XEN_SHUTDOWN" = yes ] && [ "$(xen_role)" = dom0 ] && _rb_xen=$(xen_shutdown_plan); then
+        check_item info "Xen: shutting down $_rb_xen; then rebooting into ${AU_KERNEL_TARGET:-the current kernel}"
+    else
+        _rb_xen=""
+        check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
+    fi
+
     run_finish REBOOTING "$_rb_summary" "$AU_EXIT_REBOOT"
     _rb_rc=$?
+
+    if [ -n "$_rb_xen" ]; then
+        report_line ""
+        report_line "Xen domains"
+
+        if ! xen_domains_shutdown; then
+            state_clear reboot_expected
+            state_clear reboot_tried
+            state_clear reboot_trial
+            report_line ""
+            report_line "Result: ACTION NEEDED - a Xen domain did not shut down, reboot cancelled; domains already stopped stay down"
+            notify "ACTION NEEDED" "a Xen domain did not shut down, reboot cancelled" "$AU_REPORT"
+            return "$AU_EXIT_ACTION"
+        fi
+
+        # The guests are down, do not wait any longer
+        REBOOT_DELAY_MIN=0
+    fi
     log INFO "scheduling reboot in $REBOOT_DELAY_MIN minute(s)"
     reboot_schedule
     return "$_rb_rc"

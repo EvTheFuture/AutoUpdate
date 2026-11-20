@@ -161,11 +161,35 @@ the kernel set.
 - `xenstored`, `xenconsoled`, `xendomains`, `xencommons` and the dom0
   QEMU services are never restarted after an upgrade (restarting xenstored
   cuts running guests off); they take effect with the next reboot
-- guests: the `xendomains` service shuts them down (or saves them) when
-  dom0 reboots, if it is enabled; otherwise stop or migrate them with a
-  `pre-reboot.d` hook (see [reference.md](reference.md))
+- guests are shut down in order before an automatic reboot, see below
 - after the reboot `--post-boot` reports BOOT PROBLEM when the host came up
   as plain Linux instead of dom0 (the boot menu picked a non-Xen entry)
+
+**Domain shutdown before a dom0 reboot** (`XEN_SHUTDOWN=yes`):
+
+1. Every run (and `--check`) compares the running domains with the configs
+   in the auto start directory (`XEN_AUTO_DIR`, else `XENDOMAINS_AUTO` or
+   `AUTODIR` from `/etc/conf.d/xendomains` or `/etc/default/xendomains`,
+   else `/etc/xen/auto`). A running domain without a config there gets a
+   warning in the report and the email: it will not come back by itself.
+2. The REBOOTING notification is sent first, because a driver domain may
+   carry the network.
+3. All normal domains are asked to shut down and each one is waited for.
+4. The driver domains in `XEN_DRIVER_DOMAINS` are shut down one at a time,
+   in the listed order, each waited for before the next.
+5. The reboot follows at once (no `REBOOT_DELAY_MIN` wait with guests down).
+
+Domains are listed and watched through xenstore. The request is sent with
+`xl shutdown`; when that fails, as it can after the Xen tools were upgraded
+under a still running older hypervisor, `poweroff` is written to
+`/local/domain/<id>/control/shutdown` in xenstore, which is what xl does
+itself. The report says when that path was used.
+
+A domain that is still there after `XEN_SHUTDOWN_TIMEOUT` seconds either
+cancels the reboot (`XEN_SHUTDOWN_FAIL=abort`: ACTION NEEDED, the remaining
+domains keep running, the ones already stopped stay down) or is ignored
+(`continue`). Device model stub domains (`<name>-dm`) go away with their
+guest and are not handled separately.
 
 **Guest (domU)**, installed or diskless:
 - the disk and network drivers `xen_blkfront` and `xen_netfront` are

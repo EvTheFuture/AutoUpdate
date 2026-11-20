@@ -130,6 +130,11 @@ config_defaults() {
     REBOOT_DELAY_MIN=2
     CONFIRM_SERVICES=""
     TRIAL_BOOT="auto"
+    XEN_SHUTDOWN="yes"
+    XEN_DRIVER_DOMAINS=""
+    XEN_SHUTDOWN_TIMEOUT=300
+    XEN_SHUTDOWN_FAIL="abort"
+    XEN_AUTO_DIR=""
     THIRD_PARTY_REPOS="disable"
     HOLD_ALLOW=""
     RESTART_SERVICES="yes"
@@ -187,7 +192,8 @@ config_check_enum() {
 
 # Validate the values that the rest of the code relies on
 config_validate() {
-    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS REBOOT_DELAY_MIN RESTART_SETTLE; do
+    for _cv_key in LOG_KEEP ROOT_MIN_MB BOOT_MIN_MB LOG_MIN_MB SPOOL_MAX_DAYS SPACE_MARGIN_MB MIN_FREE_INODES MAX_REMOVALS REBOOT_DELAY_MIN RESTART_SETTLE \
+        XEN_SHUTDOWN_TIMEOUT; do
         _cv_val=""
         eval "_cv_val=\${$_cv_key}"
 
@@ -216,6 +222,8 @@ config_validate() {
     config_check_enum DISKLESS_STAGING "$DISKLESS_STAGING" ram media
     config_check_enum REBOOT "$REBOOT" auto notify never
     config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
+    config_check_enum XEN_SHUTDOWN "$XEN_SHUTDOWN" yes no
+    config_check_enum XEN_SHUTDOWN_FAIL "$XEN_SHUTDOWN_FAIL" abort continue
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot

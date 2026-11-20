@@ -1,0 +1,11 @@
+#!/bin/sh
+# Test stub: a shutdown request removes the domain unless its name is in
+# $AU_XS_STUCK
+echo "xenstore-write $*" >>"${AU_CMD_LOG:-/dev/null}"
+id=${1#/local/domain/}
+id=${id%%/*}
+
+case " ${AU_XS_STUCK:-} " in
+*" $(cat "$AU_XS_DIR/$id") "*) ;;
+*) rm -f "$AU_XS_DIR/$id" ;;
+esac

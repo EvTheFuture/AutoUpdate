@@ -1245,6 +1245,95 @@ rc=$?
 assert_rc "post-boot without pending reboot" 0
 assert_eq "post-boot without pending reboot is silent" "" "$out"
 
+# ---- Xen domain shutdown ----
+# xs_reset - five domains: two driver domains, two guests, a stub domain
+xs_reset() {
+    rm -rf "$work/xs" "$work/cmd.log"
+    mkdir -p "$work/xs" "$work/xenroot/etc/xen/auto" "$work/xenroot/etc/conf.d"
+    echo Domain-0 >"$work/xs/0"
+    echo netdd >"$work/xs/1"
+    echo storedd >"$work/xs/2"
+    echo web >"$work/xs/3"
+    echo db >"$work/xs/4"
+    echo web-dm >"$work/xs/5"
+}
+
+# xen_env CMD... - run with the Xen stubs
+xen_env() {
+    (
+        PATH="$AU_FIXTURES/bin/xen:$PATH"
+        AU_ROOT="$work/xenroot"
+        AU_XS_DIR="$work/xs"
+        AU_CMD_LOG="$work/cmd.log"
+        AU_LOG_FILE="$work/xen.log"
+        AU_XEN_POLL=1
+        export AU_XS_DIR AU_CMD_LOG AU_XL_BROKEN AU_XS_STUCK
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        XEN_DRIVER_DOMAINS="storedd netdd"
+        XEN_SHUTDOWN_TIMEOUT=1
+        "$@"
+    )
+}
+
+xs_reset
+printf 'name = "web"\nmemory = 1024\n' >"$work/xenroot/etc/xen/auto/web.cfg"
+printf "name='netdd'\n" >"$work/xenroot/etc/xen/auto/netdd.cfg"
+printf 'name = "storedd"\n' >"$work/xenroot/etc/xen/auto/storedd.cfg"
+AU_XL_BROKEN=0
+AU_XS_STUCK=""
+assert_eq "xen running skips dom0 and stub domains" "netdd storedd web db" "$(xen_env xen_running | cut -f2 | words_line)"
+assert_eq "xen auto names" "netdd storedd web" "$(xen_env xen_auto_names | words_line)"
+assert_contains "xen domain not in auto dir" "$(xen_env xen_check_auto)" "[warn] Xen domain(s) running but not in /etc/xen/auto, not started again after a reboot: db"
+echo 'XENDOMAINS_AUTO="/etc/xen/boot"' >"$work/xenroot/etc/conf.d/xendomains"
+assert_eq "xen auto dir from xendomains config" "/etc/xen/boot" "$(xen_env xen_auto_dir)"
+rm -f "$work/xenroot/etc/conf.d/xendomains"
+assert_eq "xen shutdown plan" "domains: web db; then driver domains in order: storedd netdd" "$(xen_env xen_shutdown_plan)"
+
+xen_env xen_domains_shutdown >/dev/null
+assert_eq "xen shutdown order with xl" "xl shutdown web|xl shutdown db|xl shutdown storedd|xl shutdown netdd" \
+    "$(paste -s -d '|' "$work/cmd.log")"
+
+xs_reset
+xout=$(AU_XL_BROKEN=1 xen_env xen_domains_shutdown)
+assert_eq "xen shutdown through xenstore" "xenstore-write /local/domain/3/control/shutdown poweroff|xenstore-write /local/domain/4/control/shutdown poweroff|xenstore-write /local/domain/2/control/shutdown poweroff|xenstore-write /local/domain/1/control/shutdown poweroff" \
+    "$(paste -s -d '|' "$work/cmd.log")"
+assert_contains "xen xenstore fallback reported" "$xout" "xl was not usable (upgraded tools), shutdown requests went through xenstore"
+
+xs_reset
+xout=$(
+    AU_XS_STUCK=db xen_env xen_domains_shutdown
+    echo "rc=$?"
+)
+assert_contains "xen stuck domain" "$xout" "[FAIL] Xen domain db still running after 1 s"
+assert_contains "xen stuck domain aborts" "$xout" "rc=1"
+assert_eq "xen driver domains left running on abort" "yes yes" \
+    "$([ -f "$work/xs/1" ] && echo yes) $([ -f "$work/xs/2" ] && echo yes)"
+
+# A run on a dom0 that reboots: warning, ordered shutdown, immediate reboot
+xs_reset
+rm -rf "$work/dom0root" "$work/rs"
+cp -R "$AU_FIXTURES/roots/debian" "$work/dom0root"
+mkdir -p "$work/dom0root/proc/xen" "$work/dom0root/etc/xen"
+echo control_d >"$work/dom0root/proc/xen/capabilities"
+cp -R "$work/xenroot/etc/xen/auto" "$work/dom0root/etc/xen/auto"
+cp "$work/run-auto.conf" "$work/run-xen.conf"
+printf 'XEN_DRIVER_DOMAINS="storedd netdd"\n' >>"$work/run-xen.conf"
+out=$(
+    AU_NOW_HHMM=0330 AU_TEST_SOURCE=0 AU_ROOT="$work/dom0root" AU_XS_DIR="$work/xs" \
+        PATH="$AU_FIXTURES/bin/xen:$AU_FIXTURES/bin/notify:$AU_FIXTURES/bin/debian:$PATH" \
+        AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl.log" AU_REBOOT_CMD="$work/reboot-stub" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/run-xen.conf" 2>&1
+)
+rc=$?
+assert_rc "dom0 reboot run exit" 20
+assert_contains "dom0 run warns about db" "$out" "not started again after a reboot: db"
+assert_contains "dom0 run plan" "$out" "Xen: shutting down domains: web db; then driver domains in order: storedd netdd"
+assert_contains "dom0 run order, then reboot at once" "$(paste -s -d '|' "$work/cmd.log")" \
+    "xl shutdown web|xl shutdown db|xl shutdown storedd|xl shutdown netdd|reboot-stub 0"
+
 rm -f "$work/curl.log"*
 run_e2e proxmox8-norepo proxmox "$work/run.conf"
 assert_rc "nothing to upgrade exit" 0

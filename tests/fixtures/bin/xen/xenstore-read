@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stub: /local/domain/<id>/name is the content of $AU_XS_DIR/<id>
+id=${1#/local/domain/}
+cat "$AU_XS_DIR/${id%%/*}" 2>/dev/null

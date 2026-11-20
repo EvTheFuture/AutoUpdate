@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stub: domain ids are the file names in $AU_XS_DIR
+ls "$AU_XS_DIR"

@@ -17,6 +17,7 @@ lkg.sh
 bootcfg.sh
 check.sh
 run.sh
+xen.sh
 reboot.sh
 restart.sh
 release.sh

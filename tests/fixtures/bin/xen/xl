@@ -1,0 +1,20 @@
+#!/bin/sh
+# Test stub: "xl shutdown NAME" removes the domain; AU_XL_BROKEN=1 acts
+# like upgraded tools on an older hypervisor
+if [ "${AU_XL_BROKEN:-0}" = 1 ]; then
+    echo "libxl: error: version mismatch" >&2
+    exit 1
+fi
+
+echo "xl $*" >>"${AU_CMD_LOG:-/dev/null}"
+
+for f in "$AU_XS_DIR"/*; do
+
+    case " ${AU_XS_STUCK:-} " in
+    *" $2 "*) continue ;;
+    esac
+
+    if [ "$(cat "$f")" = "$2" ]; then
+        rm -f "$f"
+    fi
+done

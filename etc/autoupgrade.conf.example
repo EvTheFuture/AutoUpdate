@@ -84,6 +84,20 @@ REBOOT_DELAY_MIN=2
 # proxmox-boot-tool): the new kernel boots once, the running one stays the
 # default until --post-boot reports BOOT OK. "no" turns it off.
 TRIAL_BOOT="auto"
+# Xen dom0: shut the domains down before an automatic reboot. First all
+# normal domains (each is waited for), then the driver domains listed here,
+# one at a time in this order (e.g. storage before network). When xl no
+# longer works after a tools upgrade, the request goes through xenstore.
+XEN_SHUTDOWN="yes"
+XEN_DRIVER_DOMAINS=""
+# Seconds to wait for each domain; then abort (cancel the reboot, domains
+# already stopped stay down) or continue with the reboot
+XEN_SHUTDOWN_TIMEOUT=300
+XEN_SHUTDOWN_FAIL="abort"
+# Auto start directory; running domains without a config there give a
+# warning. Empty: XENDOMAINS_AUTO/AUTODIR from the xendomains config, else
+# /etc/xen/auto
+XEN_AUTO_DIR=""
 # Services that must be running after the reboot for BOOT OK
 CONFIRM_SERVICES=""
 
