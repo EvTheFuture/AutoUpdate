@@ -1112,6 +1112,22 @@ rm -rf "$sstage"
 DESTDIR="$sstage" INIT=systemd $AU_TEST_SHELL "$top/tools/install.sh" --schedule-time 03:40 >/dev/null 2>&1
 assert_eq "install systemd timer time" "OnCalendar=*-*-* 03:40:00" \
     "$(grep '^OnCalendar=' "$sstage/etc/systemd/system/autoupgrade.timer")"
+assert_eq "install no kernel hook without postinst.d" no \
+    "$([ -e "$sstage/etc/kernel/postinst.d/zz-autoupgrade-xen-kernel" ] && echo yes || echo no)"
+
+# Debian kernel install hook, with the installed path
+mkdir -p "$sstage/etc/kernel/postinst.d"
+PREFIX=/usr DESTDIR="$sstage" INIT=systemd $AU_TEST_SHELL "$top/tools/install.sh" >/dev/null 2>&1
+khook="$sstage/etc/kernel/postinst.d/zz-autoupgrade-xen-kernel"
+assert_eq "install kernel hook executable" yes "$([ -x "$khook" ] && echo yes || echo no)"
+assert_contains "install kernel hook path" "$(cat "$khook")" "/usr/sbin/autoupgrade --decompress-kernel"
+PREFIX=/usr DESTDIR="$sstage" INIT=systemd $AU_TEST_SHELL "$top/tools/install.sh" --uninstall >/dev/null 2>&1
+assert_eq "uninstall removes kernel hook" no "$([ -e "$khook" ] && echo yes || echo no)"
+
+# The hook never fails a kernel installation
+out=$(sh "$top/etc/kernel/zz-autoupgrade-xen-kernel" 6.12.0-1-amd64 "$work/no-such-image" 2>&1)
+rc=$?
+assert_rc "kernel hook missing image exit" 0
 
 # Deploy configuration: keys set in place, secrets 600, restore on errors
 cfg="$work/cfgstage"
@@ -1132,6 +1148,184 @@ printf 'MAIL_TO="broken\n' >"$work/dep/settings/MAIL_TO"
 assert_eq "configure rejects broken syntax" 1 \
     "$(DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1; echo $?)"
 assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep '^MAIL_TO=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+
+# --- Xen guest kernels ---------------------------------------------------
+
+# u32le N - four bytes, little endian
+u32le() {
+    printf "\\$(printf '%03o' $(($1 & 255)))\\$(printf '%03o' $((($1 >> 8) & 255)))"
+    printf "\\$(printf '%03o' $((($1 >> 16) & 255)))\\$(printf '%03o' $((($1 >> 24) & 255)))"
+}
+
+# make_bzimage FORMAT OUT - a bzImage like the kernel build makes it: boot
+# header with setup_sects, payload_offset and payload_length, the payload
+# compressed with FORMAT followed by the uncompressed size
+make_bzimage() {
+    _mb_elf="$work/kimg.elf"
+    {
+        printf '\177ELF'
+        i=0
+
+        while [ $i -lt 4000 ]; do
+            echo "fake kernel line $i"
+            i=$((i + 1))
+        done
+    } >"$_mb_elf"
+    _mb_size=$(wc -c <"$_mb_elf" | tr -d ' ')
+
+    case "$1" in
+    gzip) gzip -9c "$_mb_elf" ;;
+    xz) xz -c --check=crc32 "$_mb_elf" ;;
+    zstd) zstd -qc "$_mb_elf" ;;
+    lz4) printf '\002!L\030payload' ;;
+    junk) printf '\037\213\010junk-that-is-no-gzip' ;;
+    esac >"$work/kimg.payload"
+    u32le "$_mb_size" >>"$work/kimg.payload"
+    _mb_len=$(wc -c <"$work/kimg.payload" | tr -d ' ')
+    {
+        # 0..496, setup_sects=1 at 497, filler up to "HdrS" at 514
+        head -c 497 /dev/zero
+        printf '\001'
+        head -c 16 /dev/zero
+        printf 'HdrS'
+        # up to payload_offset (584) and payload_length (588)
+        head -c 66 /dev/zero
+        u32le 16
+        u32le "$_mb_len"
+        # rest of the 1024 byte setup, then 16 bytes before the payload
+        head -c 432 /dev/zero
+        head -c 16 /dev/zero
+        cat "$work/kimg.payload"
+    } >"$2"
+}
+
+for fmt in gzip xz zstd; do
+
+    if ! command -v "$fmt" >/dev/null 2>&1; then
+        echo "== $fmt not installed, kernel unpack test skipped"
+        continue
+    fi
+
+    make_bzimage "$fmt" "$work/vmlinuz-$fmt"
+    assert_eq "kimg $fmt detected" "$fmt" "$(kimg_payload "$work/vmlinuz-$fmt" | awk '{ print $3 }')"
+    out=$(kimg_decompress "$work/vmlinuz-$fmt")
+    rc=$?
+    assert_rc "kimg $fmt unpack exit" 0
+    assert_eq "kimg $fmt unpack format" "$fmt" "$out"
+    assert_eq "kimg $fmt unpacked is the kernel" "$(cksum <"$work/kimg.elf")" "$(cksum <"$work/vmlinuz-$fmt")"
+    assert_eq "kimg $fmt no temp file" "" "$(ls "$work" | grep autoupgrade-tmp)"
+done
+
+# An uncompressed kernel stays as it is
+cp "$work/kimg.elf" "$work/vmlinuz-elf"
+out=$(kimg_decompress "$work/vmlinuz-elf")
+rc=$?
+assert_rc "kimg elf exit" 0
+assert_eq "kimg elf nothing done" "" "$out"
+
+# A broken payload changes nothing
+make_bzimage junk "$work/vmlinuz-junk"
+before=$(cksum <"$work/vmlinuz-junk")
+out=$(kimg_decompress "$work/vmlinuz-junk")
+rc=$?
+assert_rc "kimg junk exit" 1
+assert_contains "kimg junk reason" "$out" "unpacking the gzip payload failed"
+assert_eq "kimg junk unchanged" "$before" "$(cksum <"$work/vmlinuz-junk")"
+
+# A missing unpacker is named with its package
+if ! command -v lz4 >/dev/null 2>&1; then
+    make_bzimage lz4 "$work/vmlinuz-lz4"
+    out=$(kimg_decompress "$work/vmlinuz-lz4")
+    assert_contains "kimg missing tool" "$out" "lz4 is not installed (package lz4)"
+fi
+
+# Not a kernel at all
+echo "hello" >"$work/vmlinuz-text"
+out=$(kimg_decompress "$work/vmlinuz-text")
+assert_contains "kimg unknown" "$out" "not a kernel image with a known compression"
+
+# Which systems unpack (XEN_GUEST_KERNEL); auto is for x86 guests
+uname() {
+    if [ "${1:-}" = -m ]; then
+        echo x86_64
+    else
+        command uname "$@"
+    fi
+}
+xg="$work/xenguest"
+mkdir -p "$xg/proc/xen" "$xg/sys/hypervisor"
+: >"$xg/proc/xen/capabilities"
+xen_wanted() {
+    (
+        AU_ROOT=$1
+        XEN_GUEST_KERNEL=$2
+        xen_kernel_wanted && echo yes || echo no
+    )
+}
+
+for gt in PV PVH HVM; do
+    echo "$gt" >"$xg/sys/hypervisor/guest_type"
+    want=yes
+
+    if [ "$gt" = HVM ]; then
+        want=no
+    fi
+
+    assert_eq "xen kernel auto $gt" "$want" "$(xen_wanted "$xg" auto)"
+done
+
+echo PV >"$xg/sys/hypervisor/guest_type"
+assert_eq "xen kernel keep" no "$(xen_wanted "$xg" keep)"
+assert_eq "xen kernel auto bare metal" no "$(xen_wanted "$work/no-such-root" auto)"
+assert_eq "xen kernel decompress bare metal" yes "$(xen_wanted "$work/no-such-root" decompress)"
+
+# The verification before a reboot unpacks it, --check only reports
+if command -v xz >/dev/null 2>&1; then
+    make_bzimage xz "$work/vmlinuz-verify"
+    out=$(
+        AU_ROOT=$xg
+        AU_MODE=check
+        xen_kernel_verify 6.12.0-1-amd64 "$work/vmlinuz-verify"
+    )
+    assert_contains "xen verify check reports" "$out" "is xz compressed, it is unpacked before a reboot"
+    assert_eq "xen verify check leaves it" xz "$(kimg_payload "$work/vmlinuz-verify" | awk '{ print $3 }')"
+    out=$(
+        AU_ROOT=$xg
+        AU_MODE=run
+        xen_kernel_verify 6.12.0-1-amd64 "$work/vmlinuz-verify"
+    )
+    assert_contains "xen verify run unpacks" "$out" "kernel image for Xen (PV) unpacked (xz)"
+    make_bzimage junk "$work/vmlinuz-verify"
+    out=$(
+        AU_ROOT=$xg
+        AU_MODE=run
+        xen_kernel_verify 6.12.0-1-amd64 "$work/vmlinuz-verify"
+    )
+    rc=$?
+    assert_rc "xen verify failure blocks" 1
+    assert_contains "xen verify failure reason" "$out" "[FAIL] 6.12.0-1-amd64: kernel image for Xen (PV): unpacking the gzip payload failed"
+    echo "not a bzImage" >"$work/vmlinuz-verify"
+    out=$(
+        AU_ROOT=$xg
+        AU_MODE=run
+        xen_kernel_verify 6.12.0-1-amd64 "$work/vmlinuz-verify"
+    )
+    rc=$?
+    assert_rc "xen verify unknown format does not block" 0
+    assert_contains "xen verify unknown format" "$out" "unknown format, left as it is"
+
+    # The hook mode of the built script
+    make_bzimage xz "$work/vmlinuz-hook"
+    printf 'MAIL_TO=""\n' >"$work/hook.conf"
+    chmod 644 "$work/hook.conf"
+    out=$(AU_TEST_SOURCE=0 AU_ROOT=$xg $AU_TEST_SHELL "$AU_BIN" --config "$work/hook.conf" --decompress-kernel "$work/vmlinuz-hook" 2>&1)
+    rc=$?
+    assert_rc "xen hook exit" 0
+    assert_contains "xen hook message" "$out" "unpacked (xz) for Xen"
+    assert_eq "xen hook unpacked" "$(cksum <"$work/kimg.elf")" "$(cksum <"$work/vmlinuz-hook")"
+fi
+
+unset -f uname
 
 # DISKLESS_STAGING takes auto, ram, media or an absolute path
 staging_ok() {
