@@ -11,6 +11,15 @@
 #   --check                run "autoupgrade --check" afterwards
 #   -p, --port N           ssh port
 #
+# Interactive:
+#   --configure            read the host's current settings and ask for every
+#                          setting, section by section, with the current
+#                          value as default (Enter keeps it, "-" empties
+#                          it). Answers are checked before anything is
+#                          sent; secrets are asked without echo and kept
+#                          when left empty. Shows the changes and asks
+#                          before installing. One host only.
+#
 # Configuration (applied in this order, then mode 644 / 600, owner root):
 #   --config FILE          install FILE as /etc/autoupgrade/autoupgrade.conf
 #   --set KEY=VALUE        set one key in autoupgrade.conf (repeatable)
@@ -38,6 +47,7 @@ uninstall=0
 port=""
 hosts=""
 configure=0
+interactive=0
 
 # Local staging area for the configuration, readable by us only
 umask 077
@@ -47,7 +57,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -99,6 +109,254 @@ ask_secret() {
     stage_key secret "$1" "$value"
 }
 
+# The input for questions: the terminal, or DEPLOY_TTY (tests)
+open_tty() {
+    if [ -n "${DEPLOY_TTY:-}" ]; then
+        exec 4<"$DEPLOY_TTY"
+    elif [ -r /dev/tty ]; then
+        exec 4</dev/tty
+    else
+        fail "--configure needs a terminal"
+    fi
+}
+
+# ask PROMPT - read one answer from the terminal into $answer
+ask() {
+    printf '%s' "$1" >&2
+    answer=""
+    IFS= read -r answer <&4 || true
+}
+
+# ask_hidden PROMPT - like ask, without echo on a terminal
+ask_hidden() {
+    printf '%s' "$1" >&2
+
+    if [ -t 4 ]; then
+        stty -echo <&4
+    fi
+
+    answer=""
+    IFS= read -r answer <&4 || true
+
+    if [ -t 4 ]; then
+        stty echo <&4
+    fi
+
+    printf '\n' >&2
+}
+
+# The example config as records: S<TAB>section title, D<TAB>section text,
+# C<TAB>comment line, K<TAB>key
+example_records() {
+    awk -v OFS='\t' '
+        /^# =+$/ { rule++; next }
+        rule % 2 == 1 && /^# / { title = substr($0, 3); print "S", title; in_desc = 1; next }
+        /^$/ { n = 0; in_desc = 0; next }
+        /^#/ {
+            line = $0
+            sub(/^# ?/, "", line)
+            if (in_desc)
+                print "D", line
+            else
+                buf[++n] = line
+            next
+        }
+        /^[A-Z][A-Z0-9_]*=/ {
+            key = $0
+            sub(/=.*/, "", key)
+            for (i = 1; i <= n; i++)
+                print "C", buf[i]
+            print "K", key
+            n = 0
+            in_desc = 0
+        }
+    ' "$top/etc/autoupgrade.conf.example" | awk -F '\t' '!(NR == 1 && $1 == "D")'
+}
+
+# Script run on the host: current values (newlines as \n) and the names
+# of the keys in the secrets file
+remote_read_script() {
+    cat <<'SCRIPT'
+conf=$ROOT/etc/autoupgrade/autoupgrade.conf
+secrets=$ROOT/etc/autoupgrade/secrets
+if [ -f "$conf" ]; then
+    echo "#config"
+    . "$conf"
+fi
+for k in $KEYS; do
+    eval "isset=\${$k+x}"
+    if [ "$isset" = x ]; then
+        eval "v=\$$k"
+        printf '%s=%s\n' "$k" "$(printf '%s' "$v" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')"
+    fi
+done
+echo "#secrets"
+if [ -f "$secrets" ]; then
+    sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$secrets"
+fi
+SCRIPT
+}
+
+# The default value of KEY from the example file
+example_value() {
+    (
+        # shellcheck source=/dev/null
+        . "$top/etc/autoupgrade.conf.example"
+        eval "printf '%s' \"\${$1}\""
+    )
+}
+
+# valid_value KEY VALUE - check one value with autoupgrade's own rules;
+# prints the reason when it is refused
+valid_value() {
+    (
+        AU_TEST_SOURCE=1
+        AU_SYSLOG=0
+        AU_LOG_FILE=""
+        # shellcheck source=/dev/null
+        . "$top/dist/autoupgrade"
+        config_defaults
+        eval "$1=\$2"
+        config_validate
+    ) 2>&1 | sed -n 's/.*\[ERROR\] //p' | grep . && return 1
+    return 0
+}
+
+# interactive_configure HOST - ask for every setting and stage the changes
+interactive_configure() {
+    open_tty
+    keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
+    echo "Reading the current configuration of $1 ..." >&2
+
+    # shellcheck disable=SC2086
+    if ! { printf 'KEYS="%s"\nROOT="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}"; remote_read_script; } |
+        $ssh_cmd ${port:+-p "$port"} "$1" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
+            >"$stage/current" 2>"$stage/current.err"; then
+        cat "$stage/current.err" >&2
+        fail "cannot read the configuration of $1"
+    fi
+
+    if grep -qx '#config' "$stage/current"; then
+        echo "Current values are the defaults. Enter keeps a value, \"-\" empties it." >&2
+    else
+        echo "No configuration on $1 yet: defaults come from the example." >&2
+    fi
+
+    sed -n '/^#secrets$/,$p' "$stage/current" | sed 1d >"$stage/current-secrets"
+    example_records >"$stage/records"
+    asked=0
+    skip=0
+    section=""
+    changes=""
+
+    while IFS="$(printf '\t')" read -r kind text; do
+
+        case "$kind" in
+        S)
+            printf '\n== %s ==\n' "$text" >&2
+            section=$text
+            asked=0
+            skip=0
+            continue
+            ;;
+        D)
+            printf '%s\n' "$text" >&2
+            continue
+            ;;
+        esac
+
+        # The section question comes before its first setting
+        if [ "$asked" = 0 ]; then
+            asked=1
+            ask "Change settings in \"$section\"? [Y/n] "
+
+            case "$answer" in
+            n | N | no) skip=1 ;;
+            esac
+        fi
+
+        if [ "$skip" = 1 ]; then
+            continue
+        fi
+
+        if [ "$kind" = C ]; then
+            printf '  # %s\n' "$text" >&2
+            continue
+        fi
+
+        current=$(sed -n "s/^$text=//p" "$stage/current" | head -n 1)
+
+        if ! grep -q "^$text=" "$stage/current"; then
+            current=$(example_value "$text" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
+        fi
+
+        while :; do
+            ask "$text [$current]: "
+
+            case "$answer" in
+            '')
+                new=$current
+                break
+                ;;
+            -) new="" ;;
+            *) new=$answer ;;
+            esac
+
+            # Multi-line values are typed with \n
+            if [ "$text" = WEBHOOK_HEADERS ]; then
+                new=$(printf '%s' "$new" | sed 's/\\n/\
+/g')
+            fi
+
+            if reason=$(valid_value "$text" "$new"); then
+                break
+            fi
+
+            printf '  not accepted: %s\n' "$reason" >&2
+        done
+
+        if [ "$new" != "$current" ]; then
+            stage_key settings "$text" "$new"
+            changes="$changes $text"
+        fi
+    done <"$stage/records"
+
+    printf '\n== Secrets (not shown) ==\n' >&2
+
+    if grep -qx SMTP_PASSWORD "$stage/current-secrets"; then
+        ask_hidden "SMTP_PASSWORD [set - Enter keeps it, \"-\" removes it]: "
+    else
+        ask_hidden "SMTP_PASSWORD [not set - Enter leaves it unset]: "
+    fi
+
+    case "$answer" in
+    '') ;;
+    -)
+        stage_key secret SMTP_PASSWORD ""
+        changes="$changes SMTP_PASSWORD"
+        ;;
+    *)
+        stage_key secret SMTP_PASSWORD "$answer"
+        changes="$changes SMTP_PASSWORD"
+        ;;
+    esac
+
+    if [ -z "$changes" ]; then
+        echo "No changes." >&2
+    else
+        printf '\nChanged:%s\n' "$changes" >&2
+    fi
+
+    ask "Install and apply on $1 now? [Y/n] "
+
+    case "$answer" in
+    n | N | no)
+        echo "Nothing done." >&2
+        exit 0
+        ;;
+    esac
+}
+
 # Next argument of an option, or fail
 need_arg() {
     if [ "$1" -lt 2 ]; then
@@ -125,6 +383,7 @@ while [ $# -gt 0 ]; do
         uninstall=1
         ;;
     --check) run_check=1 ;;
+    --configure) interactive=1 ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -173,6 +432,18 @@ fi
 
 if [ "$uninstall" = 1 ] && [ "$configure" = 1 ]; then
     fail "--uninstall cannot be combined with configuration options"
+fi
+
+if [ "$interactive" = 1 ]; then
+    # shellcheck disable=SC2086
+    set -- $hosts
+
+    if [ $# -ne 1 ]; then
+        fail "--configure works on one host at a time"
+    fi
+
+    "$top/tools/build.sh" >/dev/null
+    interactive_configure "$1"
 fi
 
 # Build once for all hosts

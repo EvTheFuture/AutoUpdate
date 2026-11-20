@@ -64,6 +64,26 @@ Values travel inside the tar stream, never on a command line on the host.
 `--secret KEY=VALUE` leaves the value in your shell history and the local
 process list; prefer `--ask-secret` or a file.
 
+### Interactive configuration
+
+`--configure` asks for the settings instead (one host per run):
+
+```sh
+tools/deploy.sh --configure root@10.0.0.5
+```
+
+It reads the current `autoupgrade.conf` and `secrets` from the host
+first, then goes through `autoupgrade.conf.example` section by section:
+"Change settings in "Reboots"? [Y/n]", then every setting with its
+comment and the current value as default (the example value for keys the
+host has not set yet). Enter keeps the value, `-` empties it, and
+`WEBHOOK_HEADERS` takes `\n` between headers. Each answer is checked with
+autoupgrade's own validation and asked again when it is refused.
+`SMTP_PASSWORD` is asked without echo; Enter keeps the stored one and `-`
+removes it. At the end the changed keys are listed and nothing is sent
+until you confirm; only the changes are applied, the same way as `--set`.
+Installation options such as `--schedule-time` work together with it.
+
 Per-host files work well for several hosts. The repository ignores
 `hosts/`, so they are never committed:
 
