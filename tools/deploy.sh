@@ -668,6 +668,8 @@ section_menu() {
         while IFS= read -r _se_sub; do
             _se_n=$((_se_n + 1))
             _se_keys=$(awk -F '\t' -v s="$1" -v u="$_se_sub" '$2 == s && $3 == u { printf "%s ", $1 }' "$stage/keys")
+            # The key names are words on purpose
+            # shellcheck disable=SC2086
             _se_changed=$(count_keys_changed $_se_keys)
             menu_item "$_se_n" "$_se_sub" "${_se_changed:-$(fit "$_se_keys" 44)}"
         done <"$stage/submenu"
