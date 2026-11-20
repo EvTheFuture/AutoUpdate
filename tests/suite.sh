@@ -338,6 +338,8 @@ case "$calls" in
 *) assert_eq "password not on command line" "hidden" "hidden" ;;
 esac
 assert_eq "submission route cached" "smtps://smtp.example.com:465" "$(state_get smtp_route_example.com)"
+assert_eq "submission with progress output" "0||" "$(AU_NOTIFY_VERBOSE=1 notify_env deliver "a@example.com" 2>/dev/null)"
+assert_contains "submission url clean with progress output" "$(cat "$work/curl.log")" "[--url] [smtps://smtp.example.com:465/host.example.com]"
 state_clear smtp_route_example.com
 
 MAIL_FROM="autoupgrade@example.org"

@@ -242,10 +242,12 @@ url_redact() {
     printf '%s\n' "$1" | sed -e 's|[?].*|?...|' -e 's|//[^/@]*@|//...@|'
 }
 
-# A progress line for --test-notify, a debug log line otherwise
+# A progress line for --test-notify, a debug log line otherwise. It goes
+# to stderr, as some steps run inside a command substitution whose stdout
+# is the result (the discovered submission URL).
 notify_step() {
     if [ "${AU_NOTIFY_VERBOSE:-0}" = 1 ]; then
-        report_line "  $*"
+        report_line "  $*" >&2
     else
         log DEBUG "$*"
     fi
