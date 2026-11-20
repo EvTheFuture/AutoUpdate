@@ -1508,6 +1508,26 @@ assert_contains "configure guest section" "$dout" "Xen guest"
 assert_not_contains "configure no diskless section" "$dout" ") Diskless Alpine"
 assert_not_contains "configure no dom0 section" "$dout" ") Xen dom0"
 
+# Every install and uninstall is noted with the host's kind; --list shows
+# the latest run per host. A staged install notes nothing without DEPLOY_LOG
+dlog="$work/deployments.log"
+rm -f "$dlog"
+DEPLOY_LOG="$dlog" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
+    INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" root@guest >/dev/null 2>&1
+DEPLOY_LOG="$dlog" SSH=false DESTDIR="$hroot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" root@gone >/dev/null 2>&1
+DEPLOY_LOG="$dlog" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
+    INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --uninstall root@old >/dev/null 2>&1
+assert_eq "deploy log lines" 3 "$(wc -l <"$dlog" | tr -d ' ')"
+assert_contains "deploy log install" "$(sed -n 1p "$dlog")" "$(printf 'root@guest\tinstall\tok\t')"
+assert_contains "deploy log host kind" "$(sed -n 1p "$dlog")" "Alpine Linux v3.24, root on disk, Xen guest (PVH)"
+assert_contains "deploy log failure" "$(sed -n 2p "$dlog")" "$(printf 'root@gone\tinstall\tFAILED')"
+dout=$(DEPLOY_LOG="$dlog" $AU_TEST_SHELL "$top/tools/deploy.sh" --list)
+assert_contains "deploy list header" "$dout" "HOST"
+assert_contains "deploy list removed" "$dout" "uninstall          removed"
+assert_eq "deploy list order" "root@guest root@gone root@old" "$(printf '%s\n' "$dout" | awk 'NR > 1 && /^root@/ { printf "%s%s", s, $1; s = " " }')"
+assert_eq "deploy staged not noted" no "$([ -e "$top/hosts/deployments.log" ] && echo yes || echo no)"
+
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --secret "SMTP_PASSWORD=abcd efgh ijkl mnop" root@test >/dev/null 2>&1

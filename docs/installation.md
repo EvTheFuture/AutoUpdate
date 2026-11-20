@@ -67,6 +67,21 @@ process list; prefer `--ask-secret` or a file. Spaces are removed from
 pasted as shown (`abcd efgh ijkl mnop`); autoupgrade drops them too when
 it reads the secrets file.
 
+### Where it is installed
+
+Every install and uninstall from `tools/deploy.sh` is noted in
+`hosts/deployments.log` in the checkout (git ignores `hosts/`; set
+`DEPLOY_LOG` to keep it elsewhere): the time in UTC, the host, the action
+(install, install+configure, uninstall), ok or FAILED, the version, and the
+kind of system ("Alpine Linux v3.24, root on disk, Xen guest (PVH)").
+
+```sh
+tools/deploy.sh --list
+```
+
+shows the latest run of every host, the ones whose last successful run
+removed autoupgrade as `removed`.
+
 ### Interactive configuration
 
 `--configure` opens menus over the host's current settings (one host per
