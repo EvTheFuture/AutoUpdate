@@ -372,10 +372,14 @@ mail_deliver_submission() {
     _ds_user=${SMTP_USER:-$(mail_from_addr)}
     _ds_netrc="$AU_TMP/netrc"
 
+    # App passwords are shown in groups ("abcd efgh ijkl mnop"); spaces are
+    # never part of them and netrc cannot hold them
+    _ds_pass=$(printf '%s' "$SMTP_PASSWORD" | tr -d ' \t')
+
     # The netrc file keeps the password out of the process list
     (
         umask 077
-        printf 'machine %s login %s password %s\n' "$_ds_host" "$_ds_user" "$SMTP_PASSWORD" >"$_ds_netrc"
+        printf 'machine %s login %s password %s\n' "$_ds_host" "$_ds_user" "$_ds_pass" >"$_ds_netrc"
     )
 
     case "$_ds_url" in

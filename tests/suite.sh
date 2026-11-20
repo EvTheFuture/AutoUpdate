@@ -324,8 +324,9 @@ assert_eq "mx permanent rejection" "1||b@example.org" \
 assert_eq "mx partial failure" "1|b@example.org|" \
     "$(AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env deliver "a@example.com b@example.org")"
 
+# Spaces in the password (app passwords are shown in groups) are dropped
 MAIL_TRANSPORT=submission
-SMTP_PASSWORD="s3cret"
+SMTP_PASSWORD="s3c ret"
 MAIL_FROM="autoupgrade@example.com"
 assert_eq "submission via srv" "0||" "$(notify_env deliver "a@example.com")"
 calls=$(cat "$work/curl.log")
@@ -1156,6 +1157,12 @@ assert_eq "deploy configure applied change" 'REBOOT="notify"' "$(grep '^REBOOT='
 assert_eq "deploy configure kept other value" 'MAIL_TO="old@example.org"' "$(grep '^MAIL_TO=' "$droot/etc/autoupgrade/autoupgrade.conf")"
 # shellcheck source=/dev/null
 assert_eq "deploy configure kept secret" old "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
+
+# Deploy removes spaces from an entered SMTP password
+SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --secret "SMTP_PASSWORD=abcd efgh ijkl mnop" root@test >/dev/null 2>&1
+# shellcheck source=/dev/null
+assert_eq "deploy strips password spaces" abcdefghijklmnop "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 
 # A held lock makes a second run exit with code 2
 (

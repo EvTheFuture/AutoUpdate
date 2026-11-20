@@ -62,7 +62,10 @@ tools/deploy.sh --no-schedule --check \
 
 Values travel inside the tar stream, never on a command line on the host.
 `--secret KEY=VALUE` leaves the value in your shell history and the local
-process list; prefer `--ask-secret` or a file.
+process list; prefer `--ask-secret` or a file. Spaces are removed from
+`SMTP_PASSWORD` however it is entered, so a Gmail app password can be
+pasted as shown (`abcd efgh ijkl mnop`); autoupgrade drops them too when
+it reads the secrets file.
 
 ### Interactive configuration
 

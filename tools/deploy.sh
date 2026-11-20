@@ -26,6 +26,7 @@
 #   --secrets FILE         install FILE as /etc/autoupgrade/secrets
 #   --secret KEY=VALUE     set one key in the secrets file (repeatable)
 #   --ask-secret KEY       prompt for a secret without echo (repeatable)
+#                          Spaces are removed from SMTP_PASSWORD.
 #
 # Without configuration options an existing configuration is left alone.
 # Values travel inside the tar stream, never on a command line on the
@@ -57,7 +58,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -83,7 +84,14 @@ stage_key() {
         fail "unknown key '$2' (see etc/autoupgrade.conf.example)"
     fi
 
-    printf '%s="%s"\n' "$2" "$(printf '%s' "$3" | sed 's/[\\"$`]/\\&/g')" >"$stage/deploy/$1/$2"
+    value=$3
+
+    # Passwords never contain spaces; app passwords are shown in groups
+    if [ "$2" = SMTP_PASSWORD ]; then
+        value=$(printf '%s' "$value" | tr -d ' \t')
+    fi
+
+    printf '%s="%s"\n' "$2" "$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')" >"$stage/deploy/$1/$2"
     configure=1
 }
 
