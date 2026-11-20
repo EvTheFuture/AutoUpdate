@@ -22,8 +22,11 @@
 
 # Space separated recipients
 MAIL_TO=""
+
 # Sender, "Name <addr>" allowed. Empty: autoupgrade@<fqdn>
 MAIL_FROM=""
+
+# Minimum level for email
 MAIL_LEVEL="info"
 
 # How mail leaves the host:
@@ -37,16 +40,21 @@ MAIL_LEVEL="info"
 #               autoconfig
 #   sendmail    hand the message to a local MTA
 MAIL_TRANSPORT="auto"
+
 # EHLO name. Empty: the host's FQDN
 MAIL_HELO=""
+
 # TLS towards MX hosts: opportunistic (STARTTLS when offered, certificate not
 # checked, as mail servers do among themselves), verify (STARTTLS required
 # with a valid certificate) or none
 MAIL_MX_TLS="opportunistic"
+
 # Submission only, normally discovered: smtps://host:465 or smtp://host:587
 SMTP_URL=""
+
 # Submission login. Empty: the MAIL_FROM address
 SMTP_USER=""
+
 # DNS over HTTPS for MX/SRV lookups on hosts without dig, drill, host or
 # nslookup, e.g. "https://cloudflare-dns.com/dns-query"
 DOH_URL=""
@@ -55,12 +63,16 @@ DOH_URL=""
 # {"host","status","level","summary","run_id","platform","kernel_running",
 #  "version","timestamp","body"}
 WEBHOOK_URL=""
+
+# Minimum level for the webhook
 WEBHOOK_LEVEL="warning"
+
 # Extra headers, one "Name: value" per line (tokens: use the secrets file)
 WEBHOOK_HEADERS=""
 
 # Also notify when there was nothing to upgrade
 NOTIFY_NOOP="no"
+
 # Undelivered notifications are resent by later runs for this many days
 SPOOL_MAX_DAYS=7
 
@@ -75,31 +87,46 @@ SPOOL_MAX_DAYS=7
 #   notify  report REBOOT PENDING and leave the reboot to you
 #   never   only record it
 REBOOT="notify"
-# Reboots and disruptive packages only inside this window. Empty: any time.
-# May wrap around midnight, e.g. "22:00-02:00".
+
+# Reboots, disruptive packages and container updates only inside this
+# window. Empty: any time. May wrap around midnight, e.g. "22:00-02:00".
 REBOOT_WINDOW="03:00-05:00"
+
 # Minutes between the REBOOTING notification and the reboot
 REBOOT_DELAY_MIN=2
+
 # Trial boot where the platform supports it (Proxmox VE with
 # proxmox-boot-tool): the new kernel boots once, the running one stays the
 # default until --post-boot reports BOOT OK. "no" turns it off.
 TRIAL_BOOT="auto"
-# Xen dom0: shut the domains down before an automatic reboot. First all
-# normal domains (each is waited for), then the driver domains listed here,
-# one at a time in this order (e.g. storage before network). When xl no
-# longer works after a tools upgrade, the request goes through xenstore.
+
+# Services that must be running after the reboot for BOOT OK
+CONFIRM_SERVICES=""
+
+# ===========================================================================
+# Xen dom0
+# ===========================================================================
+# Shut the domains down before an automatic reboot: first all normal domains
+# (each is waited for), then the driver domains in XEN_DRIVER_DOMAINS. When
+# xl no longer works after a tools upgrade, the request goes through
+# xenstore.
 XEN_SHUTDOWN="yes"
+
+# Driver domains, shut down last, one at a time in this order (e.g. storage
+# before network)
 XEN_DRIVER_DOMAINS=""
-# Seconds to wait for each domain; then abort (cancel the reboot, domains
-# already stopped stay down) or continue with the reboot
+
+# Seconds to wait for each domain to shut down
 XEN_SHUTDOWN_TIMEOUT=300
+
+# When a domain does not stop in time: abort (cancel the reboot, domains
+# already stopped stay down) or continue with the reboot
 XEN_SHUTDOWN_FAIL="abort"
+
 # Auto start directory; running domains without a config there give a
 # warning. Empty: XENDOMAINS_AUTO/AUTODIR from the xendomains config, else
 # /etc/xen/auto
 XEN_AUTO_DIR=""
-# Services that must be running after the reboot for BOOT OK
-CONFIRM_SERVICES=""
 
 # ===========================================================================
 # Packages
@@ -117,6 +144,7 @@ DISRUPTIVE_PKGS="auto"
 # systemd-sysv init apt dpkg", Alpine "alpine-base apk-tools busybox openrc
 # openssh openssh-server musl".
 PROTECTED_PKGS="auto"
+
 # A run that would remove more packages than this stops for a human
 MAX_REMOVALS=5
 
@@ -130,15 +158,20 @@ REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
 # restarted (yes), only reported (report) or ignored (no). VMs, containers,
 # login sessions and a built-in deny list (dbus, logind, udev, getty,
 # display managers, networking, docker, containerd, pve-cluster, corosync,
-# pve-ha-*) are reported, never restarted. Restarts are skipped when a
-# reboot follows right away.
+# pve-ha-*, xenstored, xenconsoled, xendomains) are reported, never
+# restarted. Restarts are skipped when a reboot follows right away.
 RESTART_SERVICES="yes"
-# More services never to restart, and exceptions from the deny list
-# (shell patterns, systemd unit names like "nginx.service")
+
+# More services never to restart (shell patterns, systemd unit names like
+# "nginx.service")
 RESTART_DENY=""
+
+# Exceptions from the deny list
 RESTART_ALLOW=""
+
 # Seconds to wait before checking that a restarted service runs
 RESTART_SETTLE=5
+
 # "report", or "reboot" to reboot when a restart failed
 RESTART_FAIL_ACTION="report"
 
@@ -148,19 +181,27 @@ RESTART_FAIL_ACTION="report"
 # Compose projects whose images are pulled and whose changed services are
 # recreated. The previous image is kept; a service that does not reach
 # "running" (and "healthy" with a health check) is rolled back to it.
-# Space separated project directories (where compose.yaml lives)
-DOCKER_COMPOSE_DIRS=""
-# Also update the Compose projects of containers carrying the label
-# <DOCKER_LABEL>=true. Labelled plain "docker run" containers are only
-# checked and reported, not recreated. Empty disables label discovery.
 # Containers of the Home Assistant Supervisor (io.hass.* labels) are never
 # touched.
+
+# Space separated project directories (where compose.yaml lives)
+DOCKER_COMPOSE_DIRS=""
+
+# Also update the Compose projects of containers carrying the label
+# <DOCKER_LABEL>=true, e.g. "autoupgrade.enable". Labelled plain
+# "docker run" containers are only checked and reported, not recreated.
+# Empty disables label discovery.
 DOCKER_LABEL=""
+
 # Recreate containers only inside REBOOT_WINDOW (yes) or in every run (no)
 DOCKER_IN_WINDOW="yes"
-# Seconds to wait after recreating, and the limit for running/healthy
+
+# Seconds to wait after recreating before the first status check
 DOCKER_SETTLE=10
+
+# Seconds a recreated service may take to be running (and healthy)
 DOCKER_HEALTH_TIMEOUT=120
+
 # Remove dangling images after updates (the kept previous image stays)
 DOCKER_PRUNE="yes"
 
@@ -174,21 +215,27 @@ DOCKER_PRUNE="yes"
 # initramfs configuration and rebuilds once (Debian:
 # /etc/initramfs-tools/modules, Alpine: mkinitfs features).
 INITRAMFS_FIX="yes"
+
 # Extra modules that must be in the initramfs
 INITRAMFS_EXTRA_MODULES=""
+
 # Extra modules whose absence for a new kernel blocks the reboot (ZFS,
-# device mapper, md and Xen backends are critical already when loaded)
+# device mapper, md, Xen backends and Xen guest drivers are critical
+# already when loaded)
 CRITICAL_MODULES=""
 
 # Keep the running kernel bootable before a kernel upgrade (last known
 # good), taken only from the kernel running now:
-#   Alpine  *-<flavor>-lkg files in /boot, listed by update-extlinux and
-#           grub-mkconfig; the running kernel's modules are put back after
-#           apk removed them
+#   Alpine  *-<flavor>-lkg files (and xen*-lkg.gz) in /boot, listed by
+#           update-extlinux and grub-mkconfig; the running kernel's modules
+#           are put back after apk removed them
 #   PiKVM   kernel, device trees, overlays, cmdline.txt and config.txt to
 #           FALLBACK_DIR (os_prefix layout), plus the modules
-#   Debian  the running kernel package is kept from autoremove
+#   Debian  the running kernel package is kept from autoremove, a Xen
+#           hypervisor as xen-*-lkg.gz
 FALLBACK="yes"
+
+# PiKVM fallback location
 FALLBACK_DIR="/boot/backup"
 
 # ===========================================================================
@@ -198,10 +245,13 @@ FALLBACK_DIR="/boot/backup"
 # verify it, move the current set to boot/backup/ on the media and add a
 # "Previous kernel" entry to the syslinux/grub configs there
 DISKLESS_KERNEL="yes"
+
 # Build the set in RAM (ram) or on the boot media (media, for small RAM)
 DISKLESS_STAGING="ram"
+
 # Extra packages for the modloop besides the installed *-<flavor> ones
 DISKLESS_MODULE_PKGS=""
+
 # lbu commit after an upgrade: auto commits only when lbu had no
 # uncommitted changes before the run, yes always, no never
 LBU_COMMIT="auto"
@@ -212,19 +262,27 @@ LBU_COMMIT="auto"
 # Debian: third-party sources are disabled for the step (disable) or kept on
 # the old codename (keep)
 THIRD_PARTY_REPOS="disable"
+
 # Held packages allowed during a Debian release upgrade (else it stops)
 HOLD_ALLOW=""
 
 # ===========================================================================
 # Disk space and logs
 # ===========================================================================
-# Minimum free space in MiB before a run starts
+# Minimum free space in MiB on / before a run starts
 ROOT_MIN_MB=1024
+
+# Minimum free space in MiB on /boot (diskless: the boot media)
 BOOT_MIN_MB=100
+
+# Minimum free space in MiB for the logs
 LOG_MIN_MB=50
-# Extra space on top of the estimated installed size, and the minimum free
-# inodes on every filesystem an upgrade writes to
+
+# Extra space in MiB on top of the estimated installed size
 SPACE_MARGIN_MB=200
+
+# Minimum free inodes on every filesystem an upgrade writes to
 MIN_FREE_INODES=2000
+
 # Run logs kept in /var/log/autoupgrade
 LOG_KEEP=30
