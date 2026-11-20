@@ -250,6 +250,28 @@ elif [ -x "$ROOT$PREFIX/sbin/autoupgrade" ]; then
     sched=off
 fi
 echo "#schedule $sched"
+# What kind of host: autoupgrade's own detection, so the menus can leave out
+# what does not apply (diskless Alpine, Xen dom0 or guest)
+os=$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')
+name=$(sed -n 's/^PRETTY_NAME=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')
+mode=""
+if [ "$os" = alpine ]; then
+    mode=sys
+    if [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
+        mode=diskless
+    fi
+fi
+xen=none
+if grep -q control_d "$ROOT/proc/xen/capabilities" 2>/dev/null; then
+    xen=dom0
+elif [ -d "$ROOT/proc/xen" ] || [ "$(cat "$ROOT/sys/hypervisor/type" 2>/dev/null)" = xen ]; then
+    xen=domU
+fi
+guest=$(cat "$ROOT/sys/hypervisor/guest_type" 2>/dev/null)
+if [ -z "$os" ]; then
+    xen=""
+fi
+echo "#host os=$os mode=$mode xen=$xen guest=$guest name=$name"
 echo "#secrets"
 if [ -f "$secrets" ]; then
     sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$secrets"
@@ -300,9 +322,93 @@ category_hint() {
     Reporting) echo "email, mail server, webhook" ;;
     "Schedule and reboots") echo "daily run time, reboot policy and window" ;;
     Updates) echo "packages, service restarts, Docker, release upgrades" ;;
-    "Kernel and boot") echo "kernel checks, fallback, diskless, Xen" ;;
+    "Kernel and boot")
+        # Only what this host shows
+        _ch_hint="kernel checks, fallback"
+
+        if grep -q '	Diskless' "$stage/sections"; then
+            _ch_hint="$_ch_hint, diskless"
+        fi
+
+        if grep -q '	Xen ' "$stage/sections"; then
+            _ch_hint="$_ch_hint, Xen"
+        fi
+
+        echo "$_ch_hint"
+        ;;
     "Disk space and logs") echo "free space limits, log retention" ;;
     esac
+}
+
+# host_field NAME - one field of the "#host" line read from the host
+host_field() {
+    sed -n 's/^#host //p' "$stage/current" | head -n 1 | tr ' ' '\n' | sed -n "s/^$1=//p"
+}
+
+# host_filter - leave out the sections that cannot apply to this host, and
+# describe the host and what was left out in $stage/hostinfo
+host_filter() {
+    _hf_os=$(host_field os)
+    _hf_mode=$(host_field mode)
+    _hf_xen=$(host_field xen)
+    _hf_guest=$(host_field guest)
+    _hf_name=$(sed -n 's/^#host .* name=//p' "$stage/current" | head -n 1)
+    : >"$stage/hostinfo"
+
+    # Nothing known (an old or unusual host): every section stays
+    if [ -z "$_hf_os" ]; then
+        return 0
+    fi
+
+    # Title beginnings of the sections that cannot apply, one per line
+    _hf_drop=""
+
+    if [ "$_hf_mode" != diskless ]; then
+        _hf_drop="Diskless"
+    fi
+
+    if [ "$_hf_xen" != dom0 ]; then
+        _hf_drop="$_hf_drop|Xen dom0"
+    fi
+
+    if [ "$_hf_xen" != domU ]; then
+        _hf_drop="$_hf_drop|Xen guest"
+    fi
+
+    _hf_desc=${_hf_name:-$_hf_os}
+
+    case "$_hf_mode" in
+    sys) _hf_desc="$_hf_desc, root on disk" ;;
+    diskless) _hf_desc="$_hf_desc, diskless (root in RAM)" ;;
+    esac
+
+    case "$_hf_xen" in
+    dom0) _hf_desc="$_hf_desc, Xen dom0" ;;
+    domU) _hf_desc="$_hf_desc, Xen guest${_hf_guest:+ ($_hf_guest)}" ;;
+    esac
+
+    printf '  This host: %s\n' "$_hf_desc" >"$stage/hostinfo"
+
+    # The sections left out, by the start of their title
+    awk -F '\t' -v drop="$_hf_drop" '
+        BEGIN { n = split(drop, d, "|") }
+        {
+            for (i = 1; i <= n; i++) {
+                if (d[i] != "" && index($2, d[i]) == 1) {
+                    t = $2
+                    sub(/ \(.*/, "", t)
+                    print t > "/dev/stderr"
+                    next
+                }
+            }
+            print
+        }' "$stage/sections" >"$stage/sections.new" 2>"$stage/sections.gone"
+    mv "$stage/sections.new" "$stage/sections"
+
+    if [ -s "$stage/sections.gone" ]; then
+        printf '  Not shown, they do not apply here: %s\n' \
+            "$(paste -s -d ',' "$stage/sections.gone" | sed 's/,/, /g')" >>"$stage/hostinfo"
+    fi
 }
 
 # menu_load - turn the example config into the files the menus read:
@@ -1162,10 +1268,9 @@ ui_menu() {
         /)
             if [ "$menu_free" = 1 ]; then
                 echo "$_mn_cur" >"$_mn_posf"
-                ui_prompt "Setting name (empty to cancel)" ""
                 choice=""
 
-                if [ -n "$answer" ]; then
+                if ui_prompt "Setting name" "" && [ -n "$answer" ]; then
                     choice="?$answer"
                 fi
 
@@ -1299,10 +1404,65 @@ EOF
     done
 }
 
-# ui_prompt LABEL DEFAULT [HELPFILE] - a line of text on a cleared screen,
-# like f5rbac: "Label [default]: ", Enter keeps the default
+# ui_read_line [hidden] - a line typed key by key into $answer: Enter ends
+# it, Esc goes back (returns 1, as does the end of the input), Backspace
+# deletes, Ctrl-U clears. Hidden typing is not shown
+ui_read_line() {
+    answer=""
+    ui_term_raw
+    printf '%s[?25h' "$E" >&2
+
+    while :; do
+        _rl=$(tui_key)
+
+        case "$_rl" in
+        enter)
+            printf '\n' >&2
+            return 0
+            ;;
+        esc | eof)
+            answer=""
+            return 1
+            ;;
+        backspace)
+            if [ -n "$answer" ]; then
+                answer=${answer%?}
+
+                if [ "${1:-}" != hidden ]; then
+                    printf '\b \b' >&2
+                fi
+            fi
+            ;;
+        up | down | left | right | home | end | pgup | pgdn | other) ;;
+        "$(printf '\025')")
+            while [ -n "$answer" ]; do
+                answer=${answer%?}
+
+                if [ "${1:-}" != hidden ]; then
+                    printf '\b \b' >&2
+                fi
+            done
+            ;;
+        *)
+            # Other control keys are ignored
+            case "$_rl" in
+            [[:cntrl:]]) continue ;;
+            esac
+
+            answer="$answer$_rl"
+
+            if [ "${1:-}" != hidden ]; then
+                printf '%s' "$_rl" >&2
+            fi
+            ;;
+        esac
+    done
+}
+
+# ui_prompt LABEL DEFAULT [HELPFILE TITLE] - a line of text on a cleared
+# screen, like f5rbac: "Label [default]: ", Enter keeps the default. Returns
+# 1 when Esc goes back
 ui_prompt() {
-    ui_term_restore
     ui_clear
 
     if [ -n "${3:-}" ] && [ -s "$3" ]; then
@@ -1311,26 +1471,22 @@ ui_prompt() {
         printf '\n' >&2
     fi
 
+    printf '%sEsc goes back%s\n\n' "$S_ID" "$S_OFF" >&2
+
     if [ -n "$2" ]; then
         printf '%s [%s]: ' "$1" "$2" >&2
     else
         printf '%s: ' "$1" >&2
     fi
 
-    answer=""
-
-    if ! IFS= read -r answer <&4; then
-        ui_finish
-        printf 'Input ended, nothing done.\n' >&2
-        exit 1
-    fi
+    ui_read_line
 }
 
-# ui_prompt_secret LABEL - a password, not echoed
+# ui_prompt_secret LABEL - a password, not shown; returns 1 when Esc goes back
 ui_prompt_secret() {
-    ui_term_restore
     ui_clear
-    ask_hidden "$1: "
+    printf '%sEsc goes back%s\n\n%s: ' "$S_ID" "$S_OFF" "$1" >&2
+    ui_read_line hidden
 }
 
 # mark_label LABEL good|warn - a label with the colour marker of a menu row
@@ -1357,7 +1513,10 @@ edit_key() {
     if [ "$1" = SMTP_PASSWORD ]; then
 
         if [ "$tui" = 1 ]; then
-            ui_prompt_secret "New SMTP password (Enter keeps it, - removes it, not shown)"
+
+            if ! ui_prompt_secret "New SMTP password (Enter keeps it, - removes it, not shown)"; then
+                return 0
+            fi
         else
             menu_header "$1"
             sed 's/^/  /' "$stage/help/$1" >&2
@@ -1430,7 +1589,10 @@ edit_key() {
         while :; do
 
             if [ "$tui" = 1 ]; then
-                ui_prompt "$1 (Enter keeps it, - empties it)" "$_ek_now" "$stage/help/$1" "$1"
+
+                if ! ui_prompt "$1 (Enter keeps it, - empties it)" "$_ek_now" "$stage/help/$1" "$1"; then
+                    return 0
+                fi
             else
                 menu_header "$1"
                 sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
@@ -1475,7 +1637,10 @@ edit_schedule() {
     while :; do
 
         if [ "$tui" = 1 ]; then
-            ui_prompt "Daily run time, HH:MM or off" "$schedule_new" "$stage/help.schedule" "Daily run time"
+
+            if ! ui_prompt "Daily run time, HH:MM or off" "$schedule_new" "$stage/help.schedule" "Daily run time"; then
+                return 0
+            fi
         else
             menu_header "Daily run time"
             sed 's/^/  /' "$stage/help.schedule" >&2
@@ -1804,6 +1969,7 @@ interactive_configure() {
     schedule_new=$schedule_now
     example_records >"$stage/records"
     menu_load
+    host_filter
     schedule_section=$(awk -F '\t' '$3 == "Schedule and reboots" { print $1; exit }' "$stage/sections")
     : >"$stage/categories"
 
@@ -1821,10 +1987,14 @@ interactive_configure() {
     fi
 
     while :; do
-        : >"$stage/header"
+        cp "$stage/hostinfo" "$stage/header"
 
         if [ -n "$_ic_note" ]; then
-            printf '  %s\n\n' "$_ic_note" >"$stage/header"
+            printf '  %s\n' "$_ic_note" >>"$stage/header"
+        fi
+
+        if [ -s "$stage/header" ]; then
+            printf '\n' >>"$stage/header"
         fi
 
         : >"$stage/items"
