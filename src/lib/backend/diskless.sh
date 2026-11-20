@@ -107,13 +107,23 @@ alpine_diskless_build() {
         return 1
     fi
 
-    # Xen is not handled by update-kernel; take it from the installed package
-    for _dk_xen in "$AU_ROOT"/boot/xen*.gz; do
+    # Xen is not handled by update-kernel; take it from the installed
+    # xen-hypervisor package when the media boots Xen
+    if ls "$(alpine_diskless_media)"/boot/xen*.gz >/dev/null 2>&1; then
+        _dk_found=0
 
-        if [ -f "$_dk_xen" ] && ls "$(alpine_diskless_media)"/boot/xen*.gz >/dev/null 2>&1; then
-            cp -- "$_dk_xen" "$_dk_dir/"
+        for _dk_xen in "$AU_ROOT"/boot/xen*.gz; do
+
+            if [ -f "$_dk_xen" ]; then
+                cp -- "$_dk_xen" "$_dk_dir/"
+                _dk_found=1
+            fi
+        done
+
+        if [ "$_dk_found" = 0 ]; then
+            log WARN "the boot media has xen.gz but xen-hypervisor is not installed, the current xen.gz is kept"
         fi
-    done
+    fi
 }
 
 # alpine_diskless_verify_set DIR - check items, returns 1 on failure
@@ -229,10 +239,13 @@ alpine_diskless_install_set() {
             fi
         done
 
+        # The hypervisor is copied, not moved: when the new set brings no
+        # xen.gz (xen-hypervisor not installed in RAM) the current one must
+        # stay, or the Xen entry would boot nothing
         for _di_xen in "$_di_boot"/xen*.gz; do
 
             if [ -f "$_di_xen" ]; then
-                mv -- "$_di_xen" "$_di_boot/backup/" || return 1
+                cp -p -- "$_di_xen" "$_di_boot/backup/" || return 1
             fi
         done
 
