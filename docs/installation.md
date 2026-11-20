@@ -89,12 +89,20 @@ tools/deploy.sh --configure root@10.0.0.5
     q) Quit without changes
 ```
 
-On a terminal the menus fill the screen and are used with the arrow keys:
-Up/Down move, Enter (or Right) opens, Left/Esc goes back, `q` quits, `/`
-jumps to a setting by name, and the letters (`r`, `a`, `s`) work as
-shortcuts. When the input is not a terminal (or with `DEPLOY_PLAIN=1`)
-the same menus are numbered lists read line by line, which also makes
-them scriptable.
+On a terminal the menus are drawn in a full screen frame, in the same style
+as the f5rbac BIG-IP tool: the title sits in the top border (with
+`[2 changed]` once something is changed), the key help in the footer, the
+selected row in reverse video and changed settings in green. Up/Down,
+PgUp/PgDn and Home/End move, Enter opens, `q` or Esc goes back (quits in
+the main menu), `/` jumps to a setting by name. Questions such as Apply and
+Quit come up as boxes answered with `y` or `n`. Only the rows that changed
+are written to the terminal, so it stays quick over a slow link. Box
+drawing characters are used in a UTF-8 locale, plain ASCII otherwise or
+with `DEPLOY_ASCII=1`; `NO_COLOR` drops the colours and keeps bold.
+
+When the input is not a terminal (or with `DEPLOY_PLAIN=1`) the same menus
+are numbered lists read line by line, which also makes them scriptable; `a`
+applies there without a question.
 
 - the current values are read from the host first (example defaults for
   keys it has not set); every list shows them, changed ones with `*`

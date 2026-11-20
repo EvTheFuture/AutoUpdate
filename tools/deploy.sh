@@ -13,12 +13,12 @@
 #   -p, --port N           ssh port
 #
 # Interactive:
-#   --configure            menus over the host's current settings (arrow
-#                          keys on a terminal, numbered when the input is
-#                          not one or DEPLOY_PLAIN=1): pick a topic, then
-#                          a setting, or "/" and a setting name. Values are
-#                          checked before anything is sent. "a" applies
-#                          the changes and installs, "q" quits. One host.
+#   --configure            menus over the host's current settings, a full
+#                          screen frame on a terminal (numbered lists when
+#                          the input is not one, or DEPLOY_PLAIN=1; plain
+#                          ASCII frame with DEPLOY_ASCII=1). Values are
+#                          checked before anything is sent; Apply asks
+#                          before it installs. One host.
 #
 # Configuration (applied in this order, then mode 644 / 600, owner root):
 #   --config FILE          install FILE as /etc/autoupgrade/autoupgrade.conf
@@ -137,7 +137,6 @@ setup_colors() {
     c_err=""
     c_ok=""
     c_off=""
-    c_rev=""
 
     if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
         esc=$(printf '\033')
@@ -148,7 +147,6 @@ setup_colors() {
         c_err="${esc}[31m"
         c_ok="${esc}[32m"
         c_off="${esc}[0m"
-        c_rev="${esc}[7m"
     fi
 }
 
@@ -494,54 +492,440 @@ count_keys_changed() {
 
 # --- Menu engine -----------------------------------------------------------
 #
-# A menu is $stage/items (one item per line: key<TAB>label<TAB>hint, a line
-# "-" is a gap) with optional text in $stage/header. menu_select sets
-# $choice to the key of the picked item, or to "?text" for typed text when
-# $menu_free is 1. On a terminal it is a full screen menu (arrow keys);
-# otherwise, or with DEPLOY_PLAIN=1, a numbered list read line by line.
+# A menu is $stage/items, one item per line: key<TAB>label<TAB>hint. The
+# key "-" is an empty row and "=" a line of text, neither can be chosen; a
+# label may start with a colour marker (mark_label: good green, warn yellow). $stage/header holds text shown
+# above the items. menu_select sets $choice to the chosen key, or to "?text"
+# for a typed setting name when $menu_free is 1.
+#
+# On a terminal it is a full screen frame in the style of f5rbac: a box with
+# the title in its top border and the key help in its footer, the selected
+# row in reverse video, modal boxes for questions, and a row buffer that is
+# compared with what is on screen, so a key press only writes the rows that
+# changed, in one write. Without a terminal, or with DEPLOY_PLAIN=1, the
+# same menus are numbered lists read line by line.
 
-# tui_on - full screen mode: alternate screen, no cursor, keys unbuffered
-tui_on() {
-    if [ "$tui_active" = 1 ]; then
+# Row markers: single control characters, removed before any width is counted
+ui_marks() {
+    M_WARN=$(printf '\001')
+    M_GOOD=$(printf '\002')
+    M_SKIP=$(printf '\003')
+    E=$(printf '\033')
+}
+
+# Frame glyphs: box drawing in a UTF-8 locale, plain ASCII otherwise or with
+# DEPLOY_ASCII=1. Written as octal escapes, so the source stays ASCII
+ui_glyphs() {
+    G_TL="+"
+    G_TR="+"
+    G_BL="+"
+    G_BR="+"
+    G_H="-"
+    G_V="|"
+    G_LT="+"
+    G_RT="+"
+
+    if [ -n "${DEPLOY_ASCII:-}" ]; then
         return 0
     fi
 
-    tui_saved=$(stty -g <&4)
-    stty -icanon -echo min 1 time 0 <&4
-    printf '\033[?1049h\033[?25l' >&2
-    tui_active=1
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) ;;
+    *) return 0 ;;
+    esac
+
+    G_TL=$(printf '\342\224\214')
+    G_TR=$(printf '\342\224\220')
+    G_BL=$(printf '\342\224\224')
+    G_BR=$(printf '\342\224\230')
+    G_H=$(printf '\342\224\200')
+    G_V=$(printf '\342\224\202')
+    G_LT=$(printf '\342\224\234')
+    G_RT=$(printf '\342\224\244')
 }
 
-# tui_off - back to the normal screen and terminal settings
-tui_off() {
-    if [ "$tui_active" != 1 ]; then
+# Text styles. Colour never carries meaning on its own, every coloured row
+# also says what it is; NO_COLOR drops colour but keeps bold
+ui_styles() {
+    S_BOLD="${E}[1m"
+    S_OFF="${E}[0m"
+    S_ID=""
+    S_WARN=""
+    S_GOOD=""
+    S_ERR=""
+
+    if [ -z "${NO_COLOR:-}" ]; then
+        S_ID="${E}[36m"
+        S_WARN="${E}[33m"
+        S_GOOD="${E}[32m"
+        S_ERR="${E}[31m"
+    fi
+}
+
+# ui_repeat GLYPH COUNT - the glyph COUNT times
+ui_repeat() {
+    awk -v g="$1" -v n="$2" 'BEGIN { for (i = 0; i < n; i++) printf "%s", g }'
+}
+
+# ui_vislen TEXT - length as printed, colour codes not counted
+ui_vislen() {
+    printf '%s' "$1" | sed "s/${E}\\[[0-9;]*m//g" | awk '{ n += length($0) } END { print n + 0 }'
+}
+
+# ui_cut TEXT WIDTH - at most WIDTH characters, "..." when cut
+ui_cut() {
+    if [ "${#1}" -le "$2" ]; then
+        printf '%s' "$1"
+    elif [ "$2" -le 3 ]; then
+        printf '%s' "$1" | cut -c1-"$2"
+    else
+        printf '%s...' "$(printf '%s' "$1" | cut -c1-$(($2 - 3)))"
+    fi
+}
+
+# Terminal settings: key by key without echo, cursor hidden; and back
+ui_term_raw() {
+    stty -echo -icanon min 1 time 0 <&4 2>/dev/null
+    printf '%s[?25l' "$E" >&2
+}
+
+ui_term_restore() {
+    if [ -n "${ui_saved:-}" ]; then
+        stty "$ui_saved" <&4 2>/dev/null
+    fi
+
+    printf '%s[?25h%s[0m' "$E" "$E" >&2
+}
+
+# Hand the terminal back once, with the cursor below the frame
+ui_finish() {
+    if [ "${ui_finished:-1}" = 1 ]; then
         return 0
     fi
 
-    stty "$tui_saved" <&4
-    printf '\033[?25h\033[?1049l' >&2
-    tui_active=0
+    ui_finished=1
+    ui_term_restore
+
+    if [ "$ui_drew" = 1 ]; then
+        printf '%s[%s;1H\n' "$E" "$TERM_ROWS" >&2
+    fi
 }
 
-# tui_cooked - line input inside the full screen (cursor on, echo on)
-tui_cooked() {
-    stty "$tui_saved" <&4
-    printf '\033[?25h' >&2
+# Force the next flush to draw the whole frame
+ui_invalidate() {
+    scr_valid=0
 }
 
-# tui_raw - back to key by key input after tui_cooked
-tui_raw() {
-    stty -icanon -echo min 1 time 0 <&4
-    printf '\033[?25l' >&2
+# Clear the screen; nothing recorded describes it any more
+ui_clear() {
+    printf '%s[2J%s[H' "$E" "$E" >&2
+    scr_dirty=1
+    ui_invalidate
+}
+
+# Terminal size into TERM_ROWS and TERM_COLS; the strings that depend on the
+# width are rebuilt when it changed
+ui_measure() {
+    _um=$(stty size <&4 2>/dev/null)
+    _um_rows=${_um% *}
+    _um_cols=${_um#* }
+
+    case "$_um_rows$_um_cols" in
+    '' | *[!0-9]*)
+        _um_rows=24
+        _um_cols=80
+        ;;
+    esac
+
+    if [ "$_um_cols" -lt 40 ]; then
+        _um_cols=80
+    fi
+
+    if [ "$_um_rows" -lt 10 ]; then
+        _um_rows=24
+    fi
+
+    TERM_ROWS=$_um_rows
+    TERM_COLS=$_um_cols
+
+    if [ "$TERM_COLS" != "${geo_w:-}" ] || [ "$TERM_ROWS" != "${geo_h:-}" ]; then
+        UI_HLINE=$(ui_repeat "$G_H" $((TERM_COLS - 2)))
+        UI_BLANK_ROW=$(printf ' %*s%s[0m' $((TERM_COLS - 3)) '' "$E")
+        geo_w=$TERM_COLS
+        geo_h=$TERM_ROWS
+        ui_invalidate
+    fi
+}
+
+# ui_top_border TITLE - the top border with the title set into it
+ui_top_border() {
+    _tb_title=$(ui_cut "$1" $((TERM_COLS - 6)))
+    printf '%s%s %s%s%s %s%s' "$G_TL" "$G_H" "$S_BOLD" "$_tb_title" "$S_OFF" \
+        "$(ui_repeat "$G_H" $((TERM_COLS - 5 - ${#_tb_title})))" "$G_TR"
+}
+
+# ui_chrome TITLE HELP - the empty frame: borders, title and the help line
+ui_chrome() {
+    printf '%s[2J%s[H%s' "$E" "$E" "$(ui_top_border "$1")"
+    _ch_row=2
+
+    while [ "$_ch_row" -le $((TERM_ROWS - 3)) ]; do
+        printf '%s[%s;1H%s%s%s[%s;%sH%s' "$E" "$_ch_row" "$G_V" "$UI_BLANK_ROW" \
+            "$E" "$_ch_row" "$TERM_COLS" "$G_V"
+        _ch_row=$((_ch_row + 1))
+    done
+
+    printf '%s[%s;1H%s%s%s' "$E" $((TERM_ROWS - 2)) "$G_LT" "$UI_HLINE" "$G_RT"
+    printf '%s[%s;1H%s %-*s%s' "$E" $((TERM_ROWS - 1)) "$G_V" $((TERM_COLS - 3)) \
+        "$(ui_cut "$2" $((TERM_COLS - 4)))" "$G_V"
+    printf '%s[%s;1H%s%s%s' "$E" "$TERM_ROWS" "$G_BL" "$UI_HLINE" "$G_BR"
+}
+
+# Start a new set of rows, all empty
+ui_rows_reset() {
+    _rr=1
+
+    while [ "$_rr" -le $((TERM_ROWS - 4)) ]; do
+        eval "SCR_N_$_rr=\$UI_BLANK_ROW"
+        _rr=$((_rr + 1))
+    done
+}
+
+# ui_row_set INDEX TEXT [highlight] - render one row into the new set; a
+# leading marker picks the colour and is not counted
+ui_row_set() {
+    _rs_text=$2
+    _rs_col=""
+
+    while :; do
+
+        case "$_rs_text" in
+        "$M_WARN"*) _rs_col=$S_WARN ;;
+        "$M_GOOD"*) _rs_col=$S_GOOD ;;
+        "$M_SKIP"*) ;;
+        *) break ;;
+        esac
+
+        _rs_text=${_rs_text#?}
+    done
+
+    _rs_in=$((TERM_COLS - 2))
+
+    if [ "${#_rs_text}" -gt $((_rs_in - 2)) ]; then
+        _rs_text="$(printf '%s' "$_rs_text" | cut -c1-$((_rs_in - 5)))..."
+    fi
+
+    if [ "${3:-}" = highlight ]; then
+        _rs_row=$(printf '%s[7m%s %-*s%s[0m' "$E" "$_rs_col" $((_rs_in - 1)) "$_rs_text" "$E")
+    else
+        _rs_row=$(printf '%s %-*s%s[0m' "$_rs_col" $((_rs_in - 1)) "$_rs_text" "$E")
+    fi
+
+    eval "SCR_N_$1=\$_rs_row"
+}
+
+# ui_flush TITLE HELP - send what changed as one write: the whole frame when
+# nothing on screen can be trusted, otherwise only the rows (and the title
+# or help) that differ from what is there
+ui_flush() {
+    _fl_out=""
+
+    if [ "$scr_valid" != 1 ] || [ "$scr_w" != "$TERM_COLS" ] || [ "$scr_h" != "$TERM_ROWS" ]; then
+        _fl_out=$(ui_chrome "$1" "$2")
+        _fl_i=1
+
+        while [ "$_fl_i" -le $((TERM_ROWS - 4)) ]; do
+            eval "SCR_O_$_fl_i=\$UI_BLANK_ROW"
+            _fl_i=$((_fl_i + 1))
+        done
+
+        scr_title=$1
+        scr_help=$2
+        scr_w=$TERM_COLS
+        scr_h=$TERM_ROWS
+        scr_valid=1
+        scr_dirty=0
+        ui_drew=1
+    else
+
+        if [ "$1" != "$scr_title" ]; then
+            _fl_out="$_fl_out${E}[1;1H$(ui_top_border "$1")"
+            scr_title=$1
+        fi
+
+        if [ "$2" != "$scr_help" ]; then
+            _fl_out="$_fl_out${E}[$((TERM_ROWS - 1));2H$(printf ' %-*s' $((TERM_COLS - 3)) \
+                "$(ui_cut "$2" $((TERM_COLS - 4)))")"
+            scr_help=$2
+        fi
+    fi
+
+    _fl_i=1
+
+    while [ "$_fl_i" -le $((TERM_ROWS - 4)) ]; do
+        _fl_new=""
+        _fl_old=""
+        eval "_fl_new=\${SCR_N_$_fl_i-} _fl_old=\${SCR_O_$_fl_i-}"
+
+        if [ "$_fl_new" != "$_fl_old" ]; then
+            _fl_out="$_fl_out${E}[$((_fl_i + 1));2H$_fl_new"
+            eval "SCR_O_$_fl_i=\$_fl_new"
+        fi
+
+        _fl_i=$((_fl_i + 1))
+    done
+
+    if [ -n "$_fl_out" ]; then
+        printf '%s' "$_fl_out" >&2
+    fi
+}
+
+# Repaint the frame and the recorded rows, the backdrop of a modal box
+ui_screen_repaint() {
+    if [ "$ui_drew" != 1 ]; then
+        printf '%s[2J%s[H' "$E" "$E" >&2
+        return 0
+    fi
+
+    _sr_out=$(ui_chrome "$scr_title" "$scr_help")
+    _sr_i=1
+
+    while [ "$_sr_i" -le $((TERM_ROWS - 4)) ]; do
+        _sr_row=""
+        eval "_sr_row=\${SCR_O_$_sr_i-}"
+        _sr_out="$_sr_out${E}[$((_sr_i + 1));2H$_sr_row"
+        _sr_i=$((_sr_i + 1))
+    done
+
+    printf '%s' "$_sr_out" >&2
+}
+
+# ui_box_draw TITLE FOOTER LINE... - a centred box over the frame
+ui_box_draw() {
+    _bx_title=$1
+    _bx_foot=$2
+    shift 2
+    _bx_w=$((${#_bx_title} + 4))
+
+    if [ $((${#_bx_foot} + 4)) -gt "$_bx_w" ]; then
+        _bx_w=$((${#_bx_foot} + 4))
+    fi
+
+    for _bx_line in "$@"; do
+        _bx_len=$(ui_vislen "$_bx_line")
+
+        if [ $((_bx_len + 4)) -gt "$_bx_w" ]; then
+            _bx_w=$((_bx_len + 4))
+        fi
+    done
+
+    if [ "$_bx_w" -gt $((TERM_COLS - 4)) ]; then
+        _bx_w=$((TERM_COLS - 4))
+    fi
+
+    if [ "$_bx_w" -lt 24 ]; then
+        _bx_w=24
+    fi
+
+    _bx_in=$((_bx_w - 2))
+    _bx_n=$#
+    _bx_h=$((_bx_n + 4))
+
+    if [ "$_bx_h" -gt $((TERM_ROWS - 2)) ]; then
+        _bx_h=$((TERM_ROWS - 2))
+        _bx_n=$((_bx_h - 4))
+    fi
+
+    _bx_top=$(((TERM_ROWS - _bx_h) / 2 + 1))
+    _bx_left=$(((TERM_COLS - _bx_w) / 2 + 1))
+
+    # Whatever an earlier box left would show around this one
+    if [ "${scr_dirty:-0}" = 1 ]; then
+        ui_screen_repaint
+    fi
+
+    _bx_t=$(ui_cut "$_bx_title" $((_bx_in - 4)))
+    _bx_out="${E}[${_bx_top};${_bx_left}H$G_TL$G_H $S_BOLD$_bx_t$S_OFF $(ui_repeat "$G_H" $((_bx_in - 3 - ${#_bx_t})))$G_TR"
+    _bx_i=0
+
+    for _bx_line in "$@"; do
+
+        if [ "$_bx_i" -ge "$_bx_n" ]; then
+            break
+        fi
+
+        _bx_len=$(ui_vislen "$_bx_line")
+
+        # Styled text cannot be cut safely, an over long line loses its style
+        if [ "$_bx_len" -gt $((_bx_in - 2)) ]; then
+            _bx_line=$(ui_cut "$(printf '%s' "$_bx_line" | sed "s/${E}\\[[0-9;]*m//g")" $((_bx_in - 2)))
+            _bx_len=${#_bx_line}
+        fi
+
+        _bx_out="$_bx_out${E}[$((_bx_top + 1 + _bx_i));${_bx_left}H$G_V $_bx_line$(printf '%*s' $((_bx_in - 1 - _bx_len)) '')$S_OFF$G_V"
+        _bx_i=$((_bx_i + 1))
+    done
+
+    _bx_out="$_bx_out${E}[$((_bx_top + 1 + _bx_n));${_bx_left}H$G_LT$(ui_repeat "$G_H" "$_bx_in")$G_RT"
+    _bx_out="$_bx_out${E}[$((_bx_top + 2 + _bx_n));${_bx_left}H$G_V$(printf ' %-*s' $((_bx_in - 1)) "$(ui_cut "$_bx_foot" $((_bx_in - 2)))")$G_V"
+    _bx_out="$_bx_out${E}[$((_bx_top + 3 + _bx_n));${_bx_left}H$G_BL$(ui_repeat "$G_H" "$_bx_in")$G_BR"
+    printf '%s' "$_bx_out" >&2
+
+    # The box covers part of the frame, the next flush repaints it
+    scr_dirty=1
+    ui_invalidate
+}
+
+# ui_modal TITLE LINE... - a box, any key closes it
+ui_modal() {
+    ui_term_raw
+    ui_measure
+    _md_title=$1
+    shift
+    ui_box_draw "$_md_title" "Press any key to continue" "$@"
+    tui_key >/dev/null
+}
+
+# ui_modal_confirm TITLE LINE... - a yes or no box; returns 0 for yes
+ui_modal_confirm() {
+    ui_term_raw
+    ui_measure
+    _mc_title=$1
+    shift
+    ui_box_draw "$_mc_title" "y to confirm, n or Esc to cancel" "$@"
+
+    while :; do
+
+        case "$(tui_key)" in
+        y | Y) return 0 ;;
+        n | N | q | esc | eof) return 1 ;;
+        esac
+    done
+}
+
+# ui_busy TITLE LABEL - a frame for work that has no steps to count
+ui_busy() {
+    ui_measure
+    ui_rows_reset
+    ui_row_set 2 "  $2"
+    ui_flush "$1" "Working, please wait"
 }
 
 # tui_key - one key press as a name: up down left right enter home end
-# pgup pgdn esc backspace, or the character itself
+# pgup pgdn esc backspace eof, or the character itself
 tui_key() {
     _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
 
     case "$_tk" in
-    '' | 0a | 0d) echo enter ;;
+    '')
+        # Nothing read: the terminal is gone
+        if ! [ -t 4 ]; then
+            echo eof
+        else
+            echo enter
+        fi
+        ;;
+    0a | 0d) echo enter ;;
     7f | 08) echo backspace ;;
     1b)
         # An escape sequence follows at once; a lone ESC does not
@@ -566,20 +950,6 @@ tui_key() {
     esac
 }
 
-# tui_size - terminal rows and columns into $tui_rows and $tui_cols
-tui_size() {
-    _ts=$(stty size <&4 2>/dev/null)
-    tui_rows=${_ts% *}
-    tui_cols=${_ts#* }
-
-    case "$tui_rows$tui_cols" in
-    '' | *[!0-9]*)
-        tui_rows=24
-        tui_cols=80
-        ;;
-    esac
-}
-
 # Position memory per menu title, so Back returns to the same item
 menu_pos_file() {
     printf '%s/pos/%s' "$stage" "$(printf '%s' "$1" | cksum | cut -d ' ' -f 1)"
@@ -588,7 +958,7 @@ menu_pos_file() {
 # menu_select TITLE - pick an item; see the engine description above
 menu_select() {
     if [ "$tui" = 1 ]; then
-        tui_select "$1"
+        ui_menu "$1"
     else
         line_select "$1"
     fi
@@ -604,11 +974,11 @@ line_select() {
 
     while IFS="$(printf '\t')" read -r _ls_key _ls_label _ls_hint; do
 
-        if [ "$_ls_key" = - ]; then
-            printf '\n' >&2
-        else
-            menu_item "$_ls_key" "$_ls_label" "$_ls_hint"
-        fi
+        case "$_ls_key" in
+        -) printf '\n' >&2 ;;
+        =) printf '  %s\n' "$_ls_label" >&2 ;;
+        *) menu_item "$_ls_key" "$_ls_label" "$_ls_hint" ;;
+        esac
     done <"$stage/items"
 
     if [ "$menu_free" = 1 ]; then
@@ -623,282 +993,376 @@ line_select() {
     fi
 
     _ls_lower=$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')
-    choice=$(awk -F '\t' -v a="$_ls_lower" '$1 != "-" && tolower($1) == a { print $1; exit }' "$stage/items")
+    choice=$(awk -F '\t' -v a="$_ls_lower" '$1 != "-" && $1 != "=" && tolower($1) == a { print $1; exit }' "$stage/items")
 
     if [ -z "$choice" ] && [ "$menu_free" = 1 ]; then
         choice="?$answer"
     fi
 }
 
-# tui_select TITLE - full screen list moved with the arrow keys
-tui_select() {
-    tui_on
-    _tu_posf=$(menu_pos_file "$1")
-    _tu_n=$(wc -l <"$stage/items" | tr -d ' ')
-    _tu_pos=1
+# ui_menu TITLE - the full screen menu; the header text and the items are
+# loaded once into numbered variables, then only changed rows are drawn
+ui_menu() {
+    _mn_n=0
 
-    if [ -f "$_tu_posf" ]; then
-        _tu_pos=$(cat "$_tu_posf")
+    # Text above the items is shown as rows that cannot be chosen
+    if [ -s "$stage/header" ]; then
+
+        while IFS= read -r _mn_line; do
+            _mn_n=$((_mn_n + 1))
+            eval "MN_K_$_mn_n='=' MN_T_$_mn_n=\$M_SKIP\$_mn_line"
+        done <"$stage/header"
+
+        case "$(tail -n 1 "$stage/header")" in
+        '') ;;
+        *)
+            _mn_n=$((_mn_n + 1))
+            eval "MN_K_$_mn_n='-' MN_T_$_mn_n=\$M_SKIP"
+            ;;
+        esac
     fi
 
-    # Never start on a gap line
-    if [ "$(sed -n "${_tu_pos}p" "$stage/items")" = - ] || [ "$_tu_pos" -gt "$_tu_n" ]; then
-        _tu_pos=1
+    while IFS="$(printf '\t')" read -r _mn_key _mn_label _mn_hint; do
+        _mn_n=$((_mn_n + 1))
+
+        case "$_mn_key" in
+        - | =) _mn_text="$M_SKIP$_mn_label" ;;
+        *)
+            # A colour marker on the label moves to the front of the row,
+            # so it does not count in the column width
+            _mn_mk=""
+
+            case "$_mn_label" in
+            "$M_GOOD"* | "$M_WARN"*)
+                _mn_mk=$(printf '%s' "$_mn_label" | cut -c1)
+                _mn_label=${_mn_label#?}
+                ;;
+            esac
+
+            _mn_text=$_mn_label
+
+            if [ -n "$_mn_hint" ]; then
+                _mn_text=$(printf '%-28s %s' "$_mn_label" "$_mn_hint")
+            fi
+
+            _mn_text="$_mn_mk$_mn_text"
+            ;;
+        esac
+
+        eval "MN_K_$_mn_n=\$_mn_key MN_T_$_mn_n=\$_mn_text"
+    done <"$stage/items"
+
+    _mn_help="Up/Down move, PgUp/PgDn page, Enter select, q back"
+
+    if [ "$menu_free" = 1 ]; then
+        _mn_help="Up/Down move, PgUp/PgDn page, Enter select, / setting name, q quit"
     fi
 
-    _tu_top=1
-    _tu_shown=""
+    # Back to the row this menu was left at, on a row that can be chosen
+    _mn_posf=$(menu_pos_file "$1")
+    _mn_cur=1
+
+    if [ -f "$_mn_posf" ]; then
+        _mn_cur=$(cat "$_mn_posf")
+    fi
+
+    if [ "$_mn_cur" -gt "$_mn_n" ]; then
+        _mn_cur=1
+    fi
+
+    if ! mn_selectable "$_mn_cur"; then
+        _mn_cur=$(mn_probe "$_mn_cur" 1)
+        _mn_cur=${_mn_cur:-1}
+    fi
+
+    _mn_off=1
+    ui_term_raw
 
     while :; do
-        tui_size
+        ui_measure
+        _mn_page=$((TERM_ROWS - 5))
 
-        # The whole screen when the menu, the scroll position or the size
-        # changed; otherwise only the old and the new selected row
-        _tu_view="$_tu_top $tui_rows $tui_cols"
-
-        if [ "$_tu_view" != "$_tu_shown" ] || ! tui_in_view "$_tu_pos"; then
-            tui_draw "$1"
-            _tu_view="$_tu_top $tui_rows $tui_cols"
-            _tu_shown=$_tu_view
-        elif [ "$_tu_pos" != "$_tu_drawn_pos" ]; then
-            {
-                tui_row "$_tu_drawn_pos"
-                tui_row "$_tu_pos"
-            } >&2
+        if [ "$_mn_cur" -lt "$_mn_off" ]; then
+            _mn_off=$_mn_cur
         fi
 
-        _tu_drawn_pos=$_tu_pos
-        _tu_key=$(tui_key)
-        _tu_step=0
+        if [ "$_mn_cur" -ge $((_mn_off + _mn_page)) ]; then
+            _mn_off=$((_mn_cur - _mn_page + 1))
+        fi
 
-        case "$_tu_key" in
-        up | k) _tu_step=-1 ;;
-        down | j) _tu_step=1 ;;
-        home) _tu_pos=1 ;;
-        end) _tu_pos=$_tu_n ;;
-        pgup) _tu_step=-10 ;;
-        pgdn) _tu_step=10 ;;
-        enter | right | ' ')
-            choice=$(sed -n "${_tu_pos}p" "$stage/items" | cut -f 1)
-            echo "$_tu_pos" >"$_tu_posf"
+        # The text on top stays in view while the list fits under it
+        if [ "$_mn_n" -le "$_mn_page" ]; then
+            _mn_off=1
+        fi
+
+        ui_rows_reset
+        _mn_slot=1
+        _mn_i=$_mn_off
+
+        while [ "$_mn_i" -lt $((_mn_off + _mn_page)) ] && [ "$_mn_i" -le "$_mn_n" ]; do
+            eval "_mn_text=\$MN_T_$_mn_i"
+
+            if [ "$_mn_i" = "$_mn_cur" ]; then
+                ui_row_set "$_mn_slot" "$(mn_prefix "$_mn_text" "> ")" highlight
+            else
+                ui_row_set "$_mn_slot" "$(mn_prefix "$_mn_text" "  ")"
+            fi
+
+            _mn_slot=$((_mn_slot + 1))
+            _mn_i=$((_mn_i + 1))
+        done
+
+        if [ "$_mn_n" -gt "$_mn_page" ]; then
+            ui_row_set $((TERM_ROWS - 4)) "$M_SKIP  $_mn_cur of $_mn_n"
+        fi
+
+        ui_flush "$1$(ui_mode_suffix)" "$_mn_help"
+        _mn_key=$(tui_key)
+
+        # Movement lands on rows that can be chosen, text is stepped over
+        case "$_mn_key" in
+        up | k) _mn_cur=$(mn_probe $((_mn_cur - 1)) -1 "$_mn_cur") ;;
+        down | j) _mn_cur=$(mn_probe $((_mn_cur + 1)) 1 "$_mn_cur") ;;
+        pgup)
+            _mn_p=$((_mn_cur - _mn_page))
+
+            if [ "$_mn_p" -lt 1 ]; then
+                _mn_p=1
+            fi
+
+            _mn_cur=$(mn_probe "$_mn_p" 1 "$_mn_cur")
+            ;;
+        pgdn)
+            _mn_p=$((_mn_cur + _mn_page))
+
+            if [ "$_mn_p" -gt "$_mn_n" ]; then
+                _mn_p=$_mn_n
+            fi
+
+            _mn_cur=$(mn_probe "$_mn_p" -1 "$_mn_cur")
+            ;;
+        home) _mn_cur=$(mn_probe 1 1 "$_mn_cur") ;;
+        end) _mn_cur=$(mn_probe "$_mn_n" -1 "$_mn_cur") ;;
+        enter | right)
+            eval "choice=\$MN_K_$_mn_cur"
+            echo "$_mn_cur" >"$_mn_posf"
             return 0
             ;;
-        left | esc | backspace | b | B)
-            if grep -q '^b	' "$stage/items"; then
-                choice=b
-                return 0
-            fi
-            ;;
-        q | Q)
-            if grep -q '^q	' "$stage/items"; then
+        q | Q | esc | left | backspace | eof)
+            echo "$_mn_cur" >"$_mn_posf"
+            choice=b
+
+            # The main menu has no Back, q there means Quit
+            if [ "$menu_free" = 1 ]; then
                 choice=q
-            else
-                choice=b
             fi
 
             return 0
             ;;
         /)
             if [ "$menu_free" = 1 ]; then
-                printf '\033[%s;1H\033[2K  Setting name: ' "$tui_rows" >&2
-                tui_cooked
-                IFS= read -r _tu_text <&4 || _tu_text=""
-                tui_raw
+                echo "$_mn_cur" >"$_mn_posf"
+                ui_prompt "Setting name (empty to cancel)" ""
                 choice=""
 
-                if [ -n "$_tu_text" ]; then
-                    choice="?$_tu_text"
+                if [ -n "$answer" ]; then
+                    choice="?$answer"
                 fi
 
                 return 0
             fi
             ;;
-        *)
-            # A hotkey: the key of an item (r, a, s, ...)
-            _tu_hot=$(awk -F '\t' -v k="$_tu_key" '$1 != "-" && length($1) == 1 && $1 !~ /^[0-9]$/ && $1 == k { print NR; exit }' "$stage/items")
-
-            if [ -n "$_tu_hot" ]; then
-                _tu_pos=$_tu_hot
-                choice=$(sed -n "${_tu_pos}p" "$stage/items" | cut -f 1)
-                echo "$_tu_pos" >"$_tu_posf"
-                return 0
-            fi
-            ;;
         esac
-
-        # Move, skipping gap lines and staying inside the list
-        _tu_dir=1
-        _tu_count=$_tu_step
-
-        if [ "$_tu_step" -lt 0 ]; then
-            _tu_dir=-1
-            _tu_count=$((0 - _tu_step))
-        fi
-
-        while [ "$_tu_count" -gt 0 ]; do
-            _tu_next=$((_tu_pos + _tu_dir))
-
-            while [ "$_tu_next" -ge 1 ] && [ "$_tu_next" -le "$_tu_n" ] &&
-                [ "$(sed -n "${_tu_next}p" "$stage/items")" = - ]; do
-                _tu_next=$((_tu_next + _tu_dir))
-            done
-
-            if [ "$_tu_next" -lt 1 ] || [ "$_tu_next" -gt "$_tu_n" ]; then
-                break
-            fi
-
-            _tu_pos=$_tu_next
-            _tu_count=$((_tu_count - 1))
-        done
     done
 }
 
-# tui_in_view ITEM - whether the item is on screen at the current scroll
-tui_in_view() {
-    [ "$1" -ge "$_tu_top" ] && [ "$1" -lt $((_tu_top + _td_room)) ]
+# mn_selectable ITEM - whether a menu row can be chosen
+mn_selectable() {
+    _ms_key=""
+    eval "_ms_key=\${MN_K_$1-}"
+
+    case "$_ms_key" in
+    '' | - | =) return 1 ;;
+    esac
+
+    return 0
 }
 
-# tui_row ITEM - write one list row at its place on the screen, highlighted
-# when it is the selected item
-tui_row() {
-    printf '\033[%s;1H' $((_td_list_row + $1 - _tu_top))
-    awk -F '\t' -v nr="$1" -v pos="$_tu_pos" -v cols="$tui_cols" \
-        -v rev="$c_rev" -v dim="$c_dim" -v off="$c_off" '
-        NR != nr { next }
-        $1 == "-" { printf "\033[K"; exit }
-        {
-            label = sprintf("%-28s", $2)
-            hint = $3
-            plain = hint
-            gsub(/\033\[[0-9;]*m/, "", plain)
-            if (length(label) + length(plain) + 4 > cols) {
-                hint = substr(plain, 1, cols - length(label) - 7) "..."
-                plain = hint
-            }
-            if (NR == pos)
-                printf "%s> %s %s %s\033[K", rev, label, plain, off
-            else
-                printf "  %s %s%s%s\033[K", label, dim, hint, off
-            exit
-        }' "$stage/items"
-}
+# mn_probe FROM STEP [STAY] - the first row from FROM on, in the direction of
+# STEP, that can be chosen; STAY when there is none
+mn_probe() {
+    _mp=$1
 
-# tui_draw TITLE - the whole screen: title, text, the visible part of the
-# list with the selected item highlighted, and the key help. Lines are
-# overwritten in place (no clearing), so the screen does not flicker
-tui_draw() {
-    _td_help="Up/Down move   Enter select   Left/Esc back   q quit"
+    while [ "$_mp" -ge 1 ] && [ "$_mp" -le "$_mn_n" ]; do
 
-    if [ "$menu_free" = 1 ]; then
-        _td_help="$_td_help   / setting name"
-    fi
-
-    # Text may take up to a third of the screen
-    _td_hmax=$((tui_rows / 3))
-    _td_hlines=0
-    _td_htotal=0
-
-    if [ -s "$stage/header" ]; then
-        _td_htotal=$(wc -l <"$stage/header" | tr -d ' ')
-        _td_hlines=$_td_htotal
-    fi
-
-    if [ "$_td_hlines" -gt "$_td_hmax" ]; then
-        _td_hlines=$_td_hmax
-    fi
-
-    # Rows for the list: title (2), text and a gap, help (2)
-    _td_list_row=$((3 + _td_hlines + (_td_hlines > 0 ? 1 : 0)))
-    _td_room=$((tui_rows - 1 - _td_list_row))
-
-    if [ "$_td_room" -lt 3 ]; then
-        _td_room=3
-    fi
-
-    if [ "$_tu_pos" -lt "$_tu_top" ]; then
-        _tu_top=$_tu_pos
-    elif [ "$_tu_pos" -ge $((_tu_top + _td_room)) ]; then
-        _tu_top=$((_tu_pos - _td_room + 1))
-    fi
-
-    {
-        printf '\033[H%s %s %s\033[K\n\033[K\n' "$c_rev" "$(printf '%s' "$1" | cut -c1-$((tui_cols - 2)))" "$c_off"
-
-        # A long text is cut, the last line says so
-        if [ "$_td_hlines" -gt 0 ] && [ "$_td_hlines" -lt "$_td_htotal" ]; then
-            head -n $((_td_hlines - 1)) "$stage/header" | cut -c1-"$tui_cols" | awk '{ printf "%s\033[K\n", $0 }'
-            printf '  %s... (the rest is in autoupgrade.conf.example)%s\033[K\n\033[K\n' "$c_dim" "$c_off"
-        elif [ "$_td_hlines" -gt 0 ]; then
-            head -n "$_td_hlines" "$stage/header" | cut -c1-"$tui_cols" | awk '{ printf "%s\033[K\n", $0 }'
-            printf '\033[K\n'
+        if mn_selectable "$_mp"; then
+            echo "$_mp"
+            return 0
         fi
 
-        _td_i=$_tu_top
+        _mp=$((_mp + $2))
+    done
 
-        while [ "$_td_i" -lt $((_tu_top + _td_room)) ] && [ "$_td_i" -le "$_tu_n" ]; do
-            tui_row "$_td_i"
-            _td_i=$((_td_i + 1))
-        done
-
-        # Clear what an earlier, longer menu left below the list
-        printf '\033[%s;1H\033[J' $((_td_list_row + _td_i - _tu_top))
-        printf '\033[%s;1H%s%s%s\033[K' "$tui_rows" "$c_dim" "$(printf '%s' "$_td_help" | cut -c1-"$tui_cols")" "$c_off"
-    } >&2
+    echo "${3:-}"
 }
 
-# tui_screen TITLE - a cleared screen with a title, for editing a value
-tui_screen() {
-    printf '\033[H\033[2J%s %s %s\n\n' "$c_rev" "$1" "$c_off" >&2
+# mn_prefix TEXT PREFIX - the cursor prefix after any leading marker
+mn_prefix() {
+    _mx_marks=""
+    _mx_text=$1
+
+    while :; do
+
+        case "$_mx_text" in
+        "$M_WARN"* | "$M_GOOD"* | "$M_SKIP"*)
+            _mx_marks="$_mx_marks$(printf '%s' "$_mx_text" | cut -c1)"
+            _mx_text=${_mx_text#?}
+            ;;
+        *) break ;;
+        esac
+    done
+
+    printf '%s%s%s' "$_mx_marks" "$2" "$_mx_text"
 }
 
-# screen_title TITLE - start a screen for editing a value
-screen_title() {
-    if [ "$tui" = 1 ]; then
-        tui_on
-        tui_screen "$1"
+# The pending changes in the frame title, like f5rbac's [DRY RUN]
+ui_mode_suffix() {
+    _ms_n=$(find "$stage/pending" -type f | wc -l | tr -d ' ')
+
+    if [ "${schedule_new:-}" != "${schedule_now:-}" ]; then
+        _ms_n=$((_ms_n + 1))
+    fi
+
+    if [ "$_ms_n" -gt 0 ]; then
+        printf ' [%s changed]' "$_ms_n"
+    fi
+}
+
+# ui_pager TITLE FILE - a block of text in a scrollable frame
+ui_pager() {
+    _pg_count=$(wc -l <"$2" | tr -d ' ')
+    _pg_off=0
+    ui_term_raw
+
+    while :; do
+        ui_measure
+        _pg_page=$((TERM_ROWS - 5))
+        _pg_max=$((_pg_count - _pg_page))
+
+        if [ "$_pg_max" -lt 0 ]; then
+            _pg_max=0
+        fi
+
+        if [ "$_pg_off" -gt "$_pg_max" ]; then
+            _pg_off=$_pg_max
+        fi
+
+        ui_rows_reset
+        _pg_slot=1
+
+        while IFS= read -r _pg_line; do
+            ui_row_set "$_pg_slot" "$_pg_line"
+            _pg_slot=$((_pg_slot + 1))
+        done <<EOF
+$(sed -n "$((_pg_off + 1)),$((_pg_off + _pg_page))p" "$2")
+EOF
+
+        if [ "$_pg_count" -gt "$_pg_page" ]; then
+            ui_row_set $((TERM_ROWS - 4)) "lines $((_pg_off + 1))-$((_pg_off + _pg_page)) of $_pg_count"
+        fi
+
+        ui_flush "$1$(ui_mode_suffix)" "Up/Down scroll, PgUp/PgDn page, Home/End, q back"
+
+        case "$(tui_key)" in
+        up | k)
+            if [ "$_pg_off" -gt 0 ]; then
+                _pg_off=$((_pg_off - 1))
+            fi
+            ;;
+        down | j)
+            if [ "$_pg_off" -lt "$_pg_max" ]; then
+                _pg_off=$((_pg_off + 1))
+            fi
+            ;;
+        pgup)
+            _pg_off=$((_pg_off - _pg_page))
+
+            if [ "$_pg_off" -lt 0 ]; then
+                _pg_off=0
+            fi
+            ;;
+        pgdn) _pg_off=$((_pg_off + _pg_page)) ;;
+        home) _pg_off=0 ;;
+        end) _pg_off=$_pg_max ;;
+        q | Q | esc | enter | left | eof) return 0 ;;
+        esac
+    done
+}
+
+# ui_prompt LABEL DEFAULT [HELPFILE] - a line of text on a cleared screen,
+# like f5rbac: "Label [default]: ", Enter keeps the default
+ui_prompt() {
+    ui_term_restore
+    ui_clear
+
+    if [ -n "${3:-}" ] && [ -s "$3" ]; then
+        printf '%s\n\n' "$S_BOLD${4:-}$S_OFF" >&2
+        sed 's/^/  /' "$3" >&2
+        printf '\n' >&2
+    fi
+
+    if [ -n "$2" ]; then
+        printf '%s [%s]: ' "$1" "$2" >&2
     else
-        menu_header "$1"
-    fi
-}
-
-# input_line PROMPT - read a line of text into $answer (also full screen)
-input_line() {
-    if [ "$tui" != 1 ]; then
-        menu_choose "$1"
-        return 0
+        printf '%s: ' "$1" >&2
     fi
 
-    tui_cooked
-    printf '%s' "$1" >&2
     answer=""
 
     if ! IFS= read -r answer <&4; then
-        tui_off
+        ui_finish
         printf 'Input ended, nothing done.\n' >&2
         exit 1
     fi
+}
 
-    tui_raw
+# ui_prompt_secret LABEL - a password, not echoed
+ui_prompt_secret() {
+    ui_term_restore
+    ui_clear
+    ask_hidden "$1: "
+}
+
+# mark_label LABEL good|warn - a label with the colour marker of a menu row
+mark_label() {
+
+    case "$2" in
+    good) printf '%s%s' "$M_GOOD" "$1" ;;
+    warn) printf '%s%s' "$M_WARN" "$1" ;;
+    *) printf '%s' "$1" ;;
+    esac
+}
+
+# say_error TEXT - a refused answer: a box in full screen, a line otherwise
+say_error() {
+    if [ "$tui" = 1 ]; then
+        ui_modal "Not accepted" "$S_ERR$1$S_OFF"
+    else
+        printf '  %snot accepted: %s%s\n' "$c_err" "$1" "$c_off" >&2
+    fi
 }
 
 # edit_key KEY - show the help and ask for a new value until it is accepted
 edit_key() {
-    _ek_now=$(value_of "$1")
-    _ek_enum=$(enum_values "$1")
-
     if [ "$1" = SMTP_PASSWORD ]; then
-        screen_title "$1"
-        sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
-        printf '  Typing is not shown; spaces are removed (app passwords).\n\n' >&2
 
         if [ "$tui" = 1 ]; then
-            tui_cooked
-        fi
-
-        ask_hidden "  New password (Enter keeps it, - removes it): "
-
-        if [ "$tui" = 1 ]; then
-            tui_raw
+            ui_prompt_secret "New SMTP password (Enter keeps it, - removes it, not shown)"
+        else
+            menu_header "$1"
+            sed 's/^/  /' "$stage/help/$1" >&2
+            printf '  Typing is not shown; spaces are removed (app passwords).\n\n' >&2
+            ask_hidden "  New password (Enter keeps it, - removes it): "
         fi
 
         case "$answer" in
@@ -909,6 +1373,9 @@ edit_key() {
 
         return 0
     fi
+
+    _ek_now=$(value_of "$1")
+    _ek_enum=$(enum_values "$1")
 
     # A fixed choice is a menu of its values, the current one selected
     if [ -n "$_ek_enum" ]; then
@@ -921,14 +1388,15 @@ edit_key() {
 
             if [ "$_ek_val" = "$_ek_now" ]; then
                 _ek_mark="(now)"
-                echo "$_ek_n" >"$(menu_pos_file "$1")"
+                echo "$((_ek_n + $(wc -l <"$stage/help/$1") + 1))" >"$(menu_pos_file "$1")"
             fi
 
             printf '%s\t%s\t%s\n' "$_ek_n" "$_ek_val" "$_ek_mark" >>"$stage/items"
         done
 
-        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        printf -- '-\t\t\nb\tBack\t\n' >>"$stage/items"
         sed 's/^/  /' "$stage/help/$1" >"$stage/header"
+        printf '\n' >>"$stage/header"
 
         while :; do
             menu_free=0
@@ -949,7 +1417,7 @@ edit_key() {
                     ;;
                 esac
 
-                printf '  %snot accepted: %s must be one of: %s%s\n' "$c_err" "$1" "$_ek_enum" "$c_off" >&2
+                say_error "$1 must be one of: $_ek_enum"
                 : >"$stage/header"
                 ;;
             *)
@@ -959,12 +1427,16 @@ edit_key() {
             esac
         done
     else
-        screen_title "$1"
-        sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
-        printf '\n  Now: %s\n\n' "$(show_value "$_ek_now")" >&2
-
         while :; do
-            input_line "  New value (Enter keeps it, - empties it): "
+
+            if [ "$tui" = 1 ]; then
+                ui_prompt "$1 (Enter keeps it, - empties it)" "$_ek_now" "$stage/help/$1" "$1"
+            else
+                menu_header "$1"
+                sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
+                printf '\n  Now: %s\n\n' "$(show_value "$_ek_now")" >&2
+                menu_choose "  New value (Enter keeps it, - empties it): "
+            fi
 
             case "$answer" in
             '') return 0 ;;
@@ -982,7 +1454,7 @@ edit_key() {
                 break
             fi
 
-            printf '  %snot accepted: %s%s\n' "$c_err" "$reason" "$c_off" >&2
+            say_error "$reason"
         done
     fi
 
@@ -997,16 +1469,22 @@ edit_key() {
 
 # edit_schedule - the daily run time (installation option)
 edit_schedule() {
-    screen_title "Daily run time"
-    printf '  %sWhen the daily run starts (systemd timer or root crontab). Keep it\n' "$c_dim" >&2
-    printf '  inside REBOOT_WINDOW, or reboots wait for the next run in it.%s\n' "$c_off" >&2
-    printf '\n  Now: %s\n\n' "$(show_value "$schedule_new")" >&2
+    printf 'When the daily run starts (systemd timer or root crontab).\nKeep it inside REBOOT_WINDOW, or reboots wait for the next run in it.\n' \
+        >"$stage/help.schedule"
 
     while :; do
-        input_line "  New time HH:MM, or off (Enter keeps it): "
+
+        if [ "$tui" = 1 ]; then
+            ui_prompt "Daily run time, HH:MM or off" "$schedule_new" "$stage/help.schedule" "Daily run time"
+        else
+            menu_header "Daily run time"
+            sed 's/^/  /' "$stage/help.schedule" >&2
+            printf '\n  Now: %s\n\n' "$(show_value "$schedule_new")" >&2
+            menu_choose "  New time HH:MM, or off (Enter keeps it): "
+        fi
 
         case "$answer" in
-        '') return 0 ;;
+        '' | "$schedule_new") return 0 ;;
         off | OFF)
             schedule_new=off
             return 0
@@ -1017,7 +1495,7 @@ edit_schedule() {
             ;;
         esac
 
-        printf '  %snot accepted: use HH:MM, e.g. 03:15, or off%s\n' "$c_err" "$c_off" >&2
+        say_error "use HH:MM, e.g. 03:15, or off"
     done
 }
 
@@ -1047,13 +1525,12 @@ settings_menu() {
         : >"$stage/items"
 
         if [ "$1" = "$schedule_section" ] && [ -z "$2" ]; then
-            _sm_mark=" "
 
             if [ "$schedule_new" != "$schedule_now" ]; then
-                _sm_mark="*"
+                printf 's\t%s\t* %s\n' "$(mark_label "Daily run time" good)" "$schedule_new" >>"$stage/items"
+            else
+                printf 's\tDaily run time\t  %s\n' "$schedule_new" >>"$stage/items"
             fi
-
-            printf 's\tDaily run time\t%s %s\n' "$_sm_mark" "$schedule_new" >>"$stage/items"
         fi
 
         awk -F '\t' -v s="$1" -v u="$2" '$2 == s && $3 == u { print $1 }' "$stage/keys" >"$stage/menu"
@@ -1061,10 +1538,17 @@ settings_menu() {
 
         while IFS= read -r _sm_key; do
             _sm_n=$((_sm_n + 1))
-            printf '%s\t%s\t%s\n' "$_sm_n" "$_sm_key" "$(value_cell "$_sm_key")" >>"$stage/items"
+            _sm_mark=""
+
+            if [ -f "$stage/pending/$_sm_key" ]; then
+                _sm_mark=good
+            fi
+
+            printf '%s\t%s\t%s\n' "$_sm_n" "$(mark_label "$_sm_key" "$_sm_mark")" \
+                "$(value_cell "$_sm_key")" >>"$stage/items"
         done <"$stage/menu"
 
-        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        printf -- '-\t\t\nb\tBack\t\n' >>"$stage/items"
         menu_free=0
         menu_select "$_sm_title${2:+ / $2}"
 
@@ -1104,10 +1588,17 @@ section_menu() {
             # The key names are words on purpose
             # shellcheck disable=SC2086
             _se_changed=$(count_keys_changed $_se_keys)
-            printf '%s\t%s\t%s\n' "$_se_n" "$_se_sub" "${_se_changed:-$(fit "$_se_keys" 44)}" >>"$stage/items"
+            _se_mark=""
+
+            if [ -n "$_se_changed" ]; then
+                _se_mark=good
+            fi
+
+            printf '%s\t%s\t%s\n' "$_se_n" "$(mark_label "$_se_sub" "$_se_mark")" \
+                "${_se_changed:-$(fit "$_se_keys" 44)}" >>"$stage/items"
         done <"$stage/submenu"
 
-        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        printf -- '-\t\t\nb\tBack\t\n' >>"$stage/items"
         menu_free=0
         menu_select "$_se_title"
 
@@ -1141,12 +1632,19 @@ category_menu() {
 
         while IFS= read -r _cm_sec; do
             _cm_n=$((_cm_n + 1))
-            _cm_title=$(awk -F '\t' -v s="$_cm_sec" '$1 == s { print $2 }' "$stage/sections")
-            printf '%s\t%s\t%s\n' "$_cm_n" "$(printf '%s' "$_cm_title" | sed 's/ (.*//')" \
-                "$(count_changes "$_cm_sec")" >>"$stage/items"
+            _cm_title=$(awk -F '\t' -v s="$_cm_sec" '$1 == s { print $2 }' "$stage/sections" | sed 's/ (.*//')
+            _cm_changed=$(count_changes "$_cm_sec")
+            _cm_mark=""
+
+            if [ -n "$_cm_changed" ]; then
+                _cm_mark=good
+            fi
+
+            printf '%s\t%s\t%s\n' "$_cm_n" "$(mark_label "$_cm_title" "$_cm_mark")" \
+                "$_cm_changed" >>"$stage/items"
         done <"$stage/catmenu.$$"
 
-        printf -- '-\nb\tBack\t\n' >>"$stage/items"
+        printf -- '-\t\t\nb\tBack\t\n' >>"$stage/items"
         menu_free=0
         menu_select "$1"
 
@@ -1164,7 +1662,7 @@ category_menu() {
     done
 }
 
-# review_changes - every change as old -> new into $stage/changes
+# review_changes - every change as old -> new into $stage/changes, plain
 review_changes() {
     : >"$stage/changes"
 
@@ -1181,17 +1679,14 @@ review_changes() {
 
             printf '  SMTP_PASSWORD: %s\n' "$_rc_new" >>"$stage/changes"
         else
-            printf '  %s: %s -> %s\n' "$_rc_key" "$(show_value "$(host_value "$_rc_key")")" \
-                "$(show_value "$(cat "$stage/pending/$_rc_key")")" >>"$stage/changes"
+            _rc_old=$(host_value "$_rc_key")
+            _rc_val=$(cat "$_rc_file")
+            printf '  %s: %s -> %s\n' "$_rc_key" "${_rc_old:-(empty)}" "${_rc_val:-(empty)}" >>"$stage/changes"
         fi
     done
 
     if [ "$schedule_new" != "$schedule_now" ]; then
-        printf '  daily run: %s -> %s\n' "$(show_value "$schedule_now")" "$(show_value "$schedule_new")" >>"$stage/changes"
-    fi
-
-    if [ ! -s "$stage/changes" ]; then
-        printf '  No changes yet.\n' >"$stage/changes"
+        printf '  daily run: %s -> %s\n' "$schedule_now" "$schedule_new" >>"$stage/changes"
     fi
 }
 
@@ -1199,11 +1694,12 @@ review_changes() {
 show_changes() {
     review_changes
 
+    if [ ! -s "$stage/changes" ]; then
+        printf '  No changes yet.\n' >"$stage/changes"
+    fi
+
     if [ "$tui" = 1 ]; then
-        cp "$stage/changes" "$stage/header"
-        printf 'b\tBack\t\n' >"$stage/items"
-        menu_free=0
-        menu_select "Changes"
+        ui_pager "Changes" "$stage/changes"
     else
         menu_header "Changes"
         cat "$stage/changes" >&2
@@ -1219,9 +1715,37 @@ jump_to() {
         return 0
     fi
 
-    if [ "$tui" != 1 ]; then
+    if [ "$tui" = 1 ]; then
+        ui_modal "Not found" "There is no setting named $S_ID$_jt_key$S_OFF."
+    else
         printf '  %sno menu item or setting "%s"%s\n' "$c_err" "$1" "$c_off" >&2
     fi
+}
+
+# confirm_apply HOST - the changes in a box, y applies; always yes without
+# the full screen (the line by line menus confirm with "a" itself)
+confirm_apply() {
+    if [ "$tui" != 1 ]; then
+        return 0
+    fi
+
+    _ca_host=$1
+    review_changes
+
+    if [ ! -s "$stage/changes" ]; then
+        ui_modal_confirm "Install on $_ca_host" "No settings were changed." "" \
+            "${S_BOLD}Install autoupgrade on $_ca_host anyway?$S_OFF"
+        return $?
+    fi
+
+    set --
+
+    while IFS= read -r _ca_line; do
+        set -- "$@" "$_ca_line"
+    done <"$stage/changes"
+
+    ui_modal_confirm "Apply on $_ca_host" "These changes will be applied:" "" "$@" "" \
+        "${S_BOLD}Install and apply them now?$S_OFF"
 }
 
 # interactive_configure HOST - menus over the host's current settings; the
@@ -1230,25 +1754,46 @@ interactive_configure() {
     open_tty
     setup_colors
     answer_eof=0
-    tui_active=0
     tui=0
-    mkdir -p "$stage/pos"
+    mkdir -p "$stage/pos" "$stage/pending"
 
     # Full screen on a real terminal, numbered menus otherwise
     if [ -t 4 ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${DEPLOY_PLAIN:-}" ]; then
         tui=1
-        trap 'tui_off; rm -rf "$stage"' EXIT
-        trap 'exit 1' INT TERM
+        ui_marks
+        ui_glyphs
+        ui_styles
+        ui_saved=$(stty -g <&4)
+        ui_finished=0
+        ui_drew=0
+        scr_valid=0
+        scr_dirty=0
+        trap 'ui_finish; rm -rf "$stage"' EXIT
+        trap 'exit 1' INT TERM HUP
+
+        # The line by line styles are not used inside the frame
+        c_head=""
+        c_bold=""
+        c_dim=""
+        c_val=""
+        c_err=""
+        c_ok=""
+        c_off=""
+            ui_busy "Connecting" "reading the current configuration of $1"
+    else
+        M_GOOD=""
+        M_WARN=""
+        printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
     fi
 
     keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
-    printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
 
     # The remote command is expanded on the host, not here
     # shellcheck disable=SC2086,SC2016
     if ! { printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"; remote_read_script; } |
         $ssh_cmd ${port:+-p "$port"} "$1" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
             >"$stage/current" 2>"$stage/current.err"; then
+        ui_finish
         cat "$stage/current.err" >&2
         fail "cannot read the configuration of $1"
     fi
@@ -1276,7 +1821,12 @@ interactive_configure() {
     fi
 
     while :; do
-        printf '%s\n' "${_ic_note:+  $_ic_note}" | sed '/^$/d' >"$stage/header"
+        : >"$stage/header"
+
+        if [ -n "$_ic_note" ]; then
+            printf '  %s\n\n' "$_ic_note" >"$stage/header"
+        fi
+
         : >"$stage/items"
         _ic_n=0
 
@@ -1284,22 +1834,48 @@ interactive_configure() {
             _ic_n=$((_ic_n + 1))
             # shellcheck disable=SC2046
             _ic_changed=$(count_changes $(awk -F '\t' -v c="$_ic_cat" '$3 == c { print $1 }' "$stage/sections"))
-            printf '%s\t%s\t%s\n' "$_ic_n" "$_ic_cat" "${_ic_changed:-$(category_hint "$_ic_cat")}" >>"$stage/items"
+            _ic_mark=""
+
+            if [ -n "$_ic_changed" ]; then
+                _ic_mark=good
+            fi
+
+            printf '%s\t%s\t%s\n' "$_ic_n" "$(mark_label "$_ic_cat" "$_ic_mark")" \
+                "${_ic_changed:-$(category_hint "$_ic_cat")}" >>"$stage/items"
         done <"$stage/categories"
 
-        printf -- '-\nr\tReview changes\t%s\na\tApply and install\t\nq\tQuit without changes\t\n' \
+        printf -- '-\t\t\nr\tReview changes\t%s\na\tApply and install\t\nq\tQuit without changes\t\n' \
             "$(count_changes)" >>"$stage/items"
         menu_free=1
         menu_select "autoupgrade on $1"
 
         case "$choice" in
         q)
-            tui_off
+            _ic_pending=$(ui_mode_suffix)
+
+            _ic_pending=${_ic_pending#*[}
+            _ic_pending=${_ic_pending%% *}
+
+            if [ "$tui" = 1 ] && [ -n "$_ic_pending" ] &&
+                ! ui_modal_confirm "Quit without changes" \
+                    "$_ic_pending change(s) made here will not be applied." "" \
+                    "${S_BOLD}Quit and drop them?$S_OFF"; then
+                continue
+            fi
+
+            if [ "$tui" = 1 ]; then
+                ui_finish
+            fi
+
             echo "Nothing done." >&2
             exit 0
             ;;
         r) show_changes ;;
-        a) break ;;
+        a)
+            if confirm_apply "$1"; then
+                break
+            fi
+            ;;
         '') ;;
         \?*) jump_to "${choice#?}" ;;
         *)
@@ -1312,7 +1888,12 @@ interactive_configure() {
         esac
     done
 
-    tui_off
+    if [ "$tui" = 1 ]; then
+        ui_finish
+        trap 'rm -rf "$stage"' EXIT
+        setup_colors
+    fi
+
     menu_header "Apply on $1"
     review_changes
     cat "$stage/changes" >&2
