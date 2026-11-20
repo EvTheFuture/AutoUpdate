@@ -119,14 +119,16 @@ xen_check_auto() {
     fi
 }
 
-# xen_domain_stop ID NAME - ask a domain to shut down: xl, else xenstore
+# xen_domain_stop ID NAME - ask a domain to shut down: xl, else xenstore.
+# The run lock (fd 9) is not passed on: busybox timeout leaves a helper
+# process behind that would keep the lock for its full duration.
 xen_domain_stop() {
     if have xl; then
 
         if have timeout; then
-            timeout 30 xl shutdown "$2" >>"$AU_LOG_FILE" 2>&1 </dev/null && return 0
+            timeout 30 xl shutdown "$2" >>"$AU_LOG_FILE" 2>&1 </dev/null 9>&- && return 0
         else
-            xl shutdown "$2" >>"$AU_LOG_FILE" 2>&1 </dev/null && return 0
+            xl shutdown "$2" >>"$AU_LOG_FILE" 2>&1 </dev/null 9>&- && return 0
         fi
 
         log WARN "xl shutdown $2 failed, using xenstore"
