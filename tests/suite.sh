@@ -342,7 +342,9 @@ assert_eq "mx permanent rejection" "1||b@example.org" \
 assert_eq "mx partial failure" "1|b@example.org|" \
     "$(AU_CURL_FAIL_HOSTS="mx1.example.org mx2.example.org" notify_env deliver "a@example.com b@example.org")"
 
-# Spaces in the password (app passwords are shown in groups) are dropped
+# Spaces in the password (app passwords are shown in groups) are dropped.
+# The server is discovered here, so SMTP_URL is emptied (default Gmail)
+SMTP_URL=""
 MAIL_TRANSPORT=submission
 SMTP_PASSWORD="s3c ret"
 MAIL_FROM="autoupgrade@example.com"
@@ -1356,6 +1358,10 @@ staging_ok() {
         echo no
     fi
 }
+assert_eq "smtp url default" "smtps://smtp.gmail.com:465" "$(
+    config_defaults
+    printf '%s' "$SMTP_URL"
+)"
 assert_eq "staging auto valid" yes "$(staging_ok auto)"
 assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
 assert_eq "staging relative path refused" no "$(staging_ok data)"
@@ -1450,6 +1456,8 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_contains "tui frame title" "$tui_plain" "+- autoupgrade on root@test --"
     assert_contains "tui changed count in title" "$tui_plain" "Reboots [1 changed]"
     assert_contains "tui confirm box" "$tui_plain" "y to confirm, n or Esc to cancel"
+    assert_contains "tui password masked" "$tui_plain" "SMTP password, now set on the host (Enter keeps it, - removes it): ****"
+    assert_not_contains "tui password not echoed" "$tui_plain" "xy z"
     assert_contains "tui applied" "$tui_plain" "REBOOT: auto -> notify"
 
     # Esc while typing a value goes back, nothing changed
