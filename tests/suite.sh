@@ -1483,6 +1483,49 @@ PATH="$work/lbubin:$PATH" AU_CMD_LOG="$work/lbu.log" SSH="$AU_FIXTURES/bin/tools
     DESTDIR="$droot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
 assert_eq "deploy disk no lbu commit" "" "$(cat "$work/lbu.log")"
 
+# After an install the check runs; by default only its problems are shown,
+# with their section and details, and listed again at the end
+cat >"$work/fakecheck" <<'CHECKEOF'
+#!/bin/sh
+cat <<'REPORT'
+autoupgrade 0.0 check on test
+Pre-flight
+  [ok]   boot media mounted
+Packages
+  [info] 2 package change(s) pending
+         upgrade   a   1 -> 2
+Boot target
+  [FAIL] 6.1: modules needed for the root filesystem do not exist: foo
+  [warn] no fallback kernel
+         saved before the next kernel upgrade
+  [ok]   critical modules available
+
+Result: 1 failure(s), 1 warning(s). Log: /var/log/autoupgrade/x.log
+REPORT
+CHECKEOF
+chmod 755 "$work/fakecheck"
+check_deploy() {
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc DEPLOY_CHECK_CMD="$work/fakecheck" \
+        DEPLOY_LOG="$work/check-deploy.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" root@test 2>&1
+}
+dout=$(check_deploy)
+assert_contains "deploy check section" "$dout" "  Boot target"
+assert_contains "deploy check fail" "$dout" "    [FAIL] 6.1: modules needed for the root filesystem do not exist: foo"
+assert_contains "deploy check warn details" "$dout" "           saved before the next kernel upgrade"
+assert_not_contains "deploy check no ok lines" "$dout" "critical modules available"
+assert_not_contains "deploy check no info details" "$dout" "upgrade   a"
+assert_not_contains "deploy check marker hidden" "$dout" "#check"
+assert_contains "deploy check summary" "$dout" "Check found problems on:
+  root@test: 1 failure(s), 1 warning(s)"
+dout=$(check_deploy --check)
+assert_contains "deploy full check" "$dout" "critical modules available"
+dout=$(check_deploy --no-check)
+assert_not_contains "deploy no check" "$dout" "Checks after the install"
+printf '#!/bin/sh\nprintf "Pre-flight\\n  [ok]   fine\\nResult: 0 failure(s), 0 warning(s). Log: x\\n"\n' >"$work/fakecheck"
+dout=$(check_deploy)
+assert_contains "deploy check clean" "$dout" "  no problems found"
+assert_not_contains "deploy check clean summary" "$dout" "Check found problems"
+
 # Full screen menus on a terminal (arrow keys), through script(1): Down to
 # Schedule and reboots, Down to REBOOT, Down to notify, q back, "/" and a
 # setting name for the password, End and Up to Apply, y in the box

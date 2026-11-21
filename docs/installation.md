@@ -33,7 +33,9 @@ make deploy HOST="root@10.0.0.5" ARGS="--check"
 |---|---|
 | `--schedule-time HH:MM` | daily run at this time, default 03:15; keep it inside `REBOOT_WINDOW` |
 | `--no-schedule` | no daily timer / cron entry, an existing one is removed (good while testing) |
-| `--check` | run `autoupgrade --check` on the host afterwards |
+| `--check` | show the whole `autoupgrade --check` report afterwards |
+| `--no-check` | no check after the install |
+| `--no-lbu-commit` | diskless Alpine: leave the changes uncommitted |
 | `--uninstall` | remove autoupgrade from the host |
 | `-p`, `--port N` | ssh port |
 | `--config FILE` | install FILE as `/etc/autoupgrade/autoupgrade.conf` |
@@ -43,6 +45,11 @@ make deploy HOST="root@10.0.0.5" ARGS="--check"
 | `--ask-secret KEY` | prompt for a secret without echo, repeatable |
 
 Configuration is applied in that order: whole files first, then single keys.
+
+After every install `autoupgrade --check` runs on the host. Only its
+failures and warnings are shown, under their section, with the result
+line; a run over several hosts lists the hosts with problems again at the
+end. `--check` shows the whole report instead.
 A key that already exists is replaced in place (its comment stays), a
 missing one is appended; unknown keys are refused before anything is sent.
 Afterwards both files are owned by root, `autoupgrade.conf` gets mode 644

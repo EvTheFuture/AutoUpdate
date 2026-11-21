@@ -9,7 +9,10 @@
 #                          03:15 and an update keeps the current schedule
 #   --no-schedule          no daily timer / cron entry, removes an existing one
 #   --uninstall            remove autoupgrade from the host instead
-#   --check                run "autoupgrade --check" afterwards
+#   --check                show the whole "autoupgrade --check" report
+#                          afterwards (by default only its failures and
+#                          warnings are shown)
+#   --no-check             no check after the install
 #   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
 #                          (by default "lbu commit" runs at the end)
 #   --list                 the machines it was installed on: the latest run
@@ -50,7 +53,7 @@ set -eu
 top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 ssh_cmd=${SSH:-ssh}
 install_args=""
-run_check=0
+run_check=1
 lbu_commit=1
 uninstall=0
 port=""
@@ -66,7 +69,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -2453,7 +2456,8 @@ while [ $# -gt 0 ]; do
         install_args="$install_args $1"
         uninstall=1
         ;;
-    --check) run_check=1 ;;
+    --check) run_check=2 ;;
+    --no-check) run_check=0 ;;
     --no-lbu-commit) lbu_commit=0 ;;
     --configure) interactive=1 ;;
     -p | --port)
@@ -2523,7 +2527,7 @@ fi
 mkdir -p "$stage/dist" "$stage/tools"
 cp "$top/dist/autoupgrade" "$stage/dist/"
 cp -R "$top/etc" "$stage/"
-cp "$top/tools/install.sh" "$top/tools/configure.sh" "$stage/tools/"
+cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$stage/tools/"
 
 # Environment for a staged install, only when set by the caller
 remote_env=""
@@ -2536,9 +2540,15 @@ if [ -n "${INIT:-}" ]; then
     remote_env="$remote_env INIT='$INIT'"
 fi
 
+check_mode=problems
+
+if [ "$run_check" = 2 ]; then
+    check_mode=full
+fi
+
 # Runs on the host: unpack stdin into a private temporary directory,
-# install, configure, lbu commit on diskless Alpine, check, clean up. sudo
-# when the user is not root.
+# install, configure, lbu commit on diskless Alpine, check (the report ends
+# with a "#check" line), clean up. sudo when the user is not root.
 remote_script="set -e
 umask 077
 if [ \"\$(id -u)\" = 0 ]; then as_root=''; else as_root='sudo'; fi
@@ -2555,9 +2565,9 @@ if [ $lbu_commit = 1 ] && [ \"\$root_fs\" = tmpfs ] && { [ -z '${DESTDIR:-}' ] |
     echo 'diskless: lbu commit'
     \$as_root lbu commit
 fi
-if [ $run_check = 1 ] && [ $uninstall = 0 ] && [ -z '${DESTDIR:-}' ]; then
+if [ $run_check != 0 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_CHECK_CMD:-}' ]; }; then
     echo
-    \$as_root /usr/local/sbin/autoupgrade --check || true
+    \$as_root sh tools/check-report.sh $check_mode ${DEPLOY_CHECK_CMD:-/usr/local/sbin/autoupgrade --check}
 fi"
 
 # What kind of host it is, for the deployment log (a "#host" line that is
@@ -2576,6 +2586,7 @@ if [ -n "$port" ]; then
 fi
 
 rc=0
+check_problems=""
 version=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
 gitrev=$(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
 action=install
@@ -2589,6 +2600,7 @@ fi
 for host in $hosts; do
     echo "==> $host"
     : >"$stage/hostline"
+    : >"$stage/checkline"
 
     # The output is shown as it comes, the "#host" line kept aside; the exit
     # status of ssh is kept in a file, a pipe would lose it
@@ -2598,7 +2610,19 @@ for host in $hosts; do
         else
             echo 1 >"$stage/host.rc"
         fi
-    } | awk -v f="$stage/hostline" '/^#host / { print > f; next } { print; fflush() }'
+    } | awk -v f="$stage/hostline" -v c="$stage/checkline" '
+        /^#host / { print > f; next }
+        /^#check / { sub(/^#check /, ""); print > c; next }
+        { print; fflush() }'
+
+    # Hosts whose check found problems, for the summary at the end
+    check_result=$(cat "$stage/checkline")
+
+    case "$check_result" in
+    "" | "0 failure(s), 0 warning(s)."*) ;;
+    *) check_problems="$check_problems$host: ${check_result%%. Log:*}
+" ;;
+    esac
 
     if [ "$(cat "$stage/host.rc")" = 0 ]; then
         echo "==> $host: done"
@@ -2609,5 +2633,11 @@ for host in $hosts; do
         rc=1
     fi
 done
+
+if [ -n "$check_problems" ]; then
+    echo
+    echo "Check found problems on:"
+    printf '%s' "$check_problems" | sed 's/^/  /'
+fi
 
 exit "$rc"
