@@ -921,6 +921,8 @@ rout=$(
 assert_contains "restart nginx" "$rout" "[ok]   restarted nginx.service"
 assert_contains "restart nginx command" "$(cat "$work/cmd.log")" "systemctl restart nginx.service"
 assert_contains "dbus denied" "$rout" "dbus.service runs old code, not restarted automatically (deny list)"
+assert_eq "xenqemu denied" 0 "$(pkg_in_list xenqemu "$(restart_deny_list)"; echo $?)"
+assert_eq "xen-qemu-dom0 denied" 0 "$(pkg_in_list xen-qemu-dom0.service "$(restart_deny_list)"; echo $?)"
 assert_contains "vm reported" "$rout" "VM 101.scope (kvm) runs old code: stop/start or migrate it"
 assert_contains "session reported" "$rout" "tmux (pid 4190500, binary /usr/bin/tmux) needs a manual restart"
 case "$(cat "$work/cmd.log")" in

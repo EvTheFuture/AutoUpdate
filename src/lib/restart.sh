@@ -119,12 +119,13 @@ restart_service_of() {
     printf 'unknown\t-\n'
 }
 
-# Services never restarted by autoupgrade
+# Services never restarted by autoupgrade. Xen: the dom0 qemu (xenqemu on
+# OpenRC, xen-qemu-dom0 on systemd) is a disk backend of running guests
 restart_deny_list() {
     printf '%s\n' "dbus* systemd-logind* systemd-udevd* udev* getty@* serial-getty@* user@* \
 display-manager* gdm* sddm* lightdm* networking* NetworkManager* autoupgrade* \
 docker* containerd* pve-cluster* corosync* pve-ha-* \
-xenstored* xenconsoled* xendomains* xen-init-dom0* xen-qemu-dom0* xencommons* $RESTART_DENY"
+xenstored* xenconsoled* xendomains* xen-init-dom0* xen-qemu-dom0* xenqemu* xencommons* $RESTART_DENY"
 }
 
 # restart_service NAME - restart and check after RESTART_SETTLE seconds

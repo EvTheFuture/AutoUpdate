@@ -387,7 +387,8 @@ alpine_diskless_verify_set() {
         fi
 
         _dv_mounted=1
-        cleanup_add "umount '$_dv_mnt' 2>/dev/null"
+        # Only for a stop in between: it is unmounted below as well
+        cleanup_add "umount '$_dv_mnt' 2>/dev/null || :"
     fi
 
     _dv_kver=""

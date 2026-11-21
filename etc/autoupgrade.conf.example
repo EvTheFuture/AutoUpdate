@@ -199,7 +199,8 @@ REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
 # restarted (yes), only reported (report) or ignored (no). VMs, containers,
 # login sessions and a built-in deny list (dbus, logind, udev, getty,
 # display managers, networking, docker, containerd, pve-cluster, corosync,
-# pve-ha-*, xenstored, xenconsoled, xendomains) are reported, never
+# pve-ha-*, xenstored, xenconsoled, xendomains, the dom0 qemu xenqemu) are
+# reported, never
 # restarted. Restarts are skipped when a reboot follows right away.
 RESTART_SERVICES="yes"
 
