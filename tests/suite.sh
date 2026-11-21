@@ -650,6 +650,45 @@ if have cpio; then
     assert_eq "not a feature" 1 "$(AU_ROOT="$froot" alpine_is_feature dm_mod; echo $?)"
 fi
 
+# Diskless next boot: committed world, lvm2 for active LVM volumes, the
+# installed packages in the apk cache on the media
+nroot="$work/nroot"
+rm -rf "$nroot" "$work/nbin"
+mkdir -p "$nroot/sys/class/block/dm-0/dm" "$nroot/sys/class/block/dm-1/dm" "$nroot/etc/apk/cache" \
+    "$nroot/etc/runlevels/boot" "$work/nbin"
+echo "LVM-abc" >"$nroot/sys/class/block/dm-0/dm/uuid"
+echo "vg0-domu1" >"$nroot/sys/class/block/dm-0/dm/name"
+echo "CRYPT-LUKS2-x" >"$nroot/sys/class/block/dm-1/dm/uuid"
+printf '#!/bin/sh\nprintf "lvm2-2.03.30-r0\\nmusl-1.2.5-r10\\n"\n' >"$work/nbin/apk"
+chmod 755 "$work/nbin/apk"
+ln -sf "$AU_FIXTURES/bin/alpine/lbu" "$work/nbin/lbu"
+: >"$nroot/etc/apk/cache/musl-1.2.5-r10.abcd1234.apk"
+
+# nboot - the next boot check on the fixture
+nboot() {
+    (
+        AU_ROOT="$nroot"
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        PATH="$work/nbin:$PATH"
+        check_diskless_next_boot
+    )
+}
+
+nout=$(AU_LBU_STATUS="U etc/apk/world
+" nboot)
+assert_contains "next boot world uncommitted" "$nout" "[warn] /etc/apk/world has uncommitted changes"
+assert_contains "next boot lvm2 missing" "$nout" "[FAIL] 1 LVM volume(s) active but lvm2 is not installed"
+assert_contains "next boot cache missing" "$nout" "1 installed package(s) not in the apk cache on the media, the next boot cannot install them offline: lvm2-2.03.30-r0"
+mkdir -p "$nroot/sbin"
+: >"$nroot/sbin/lvm"
+: >"$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
+nout=$(nboot)
+assert_contains "next boot lvm service" "$nout" "[warn] 1 LVM volume(s) active but the lvm service is in no runlevel"
+ln -s /etc/init.d/lvm "$nroot/etc/runlevels/boot/lvm"
+nout=$(nboot)
+assert_eq "next boot all fine" "  [ok]   lvm2 installed for 1 active LVM volume(s)" "$nout"
+
 # ---- restart engine ----
 proot="$work/proot"
 mkdir -p "$proot/proc/4190100" "$proot/proc/4190200" "$proot/proc/4190300" "$proot/proc/4190400" "$proot/proc/4190500" \

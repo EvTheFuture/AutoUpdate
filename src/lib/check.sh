@@ -52,6 +52,7 @@ check_boot_mounts() {
             check_item warn "/.modloop is not mounted"
         fi
 
+        check_diskless_next_boot
         return 0
     fi
 
@@ -163,6 +164,79 @@ check_diskless_staging() {
         check_item ok "$_cds_where: about $_cds_need MB needed, $_cds_free MB free"
     else
         check_item warn "$_cds_where: about $_cds_need MB needed, only $_cds_free MB free; set DISKLESS_STAGING to a directory on a disk"
+    fi
+}
+
+# Diskless Alpine boots from the apkovl (the last lbu commit) and installs
+# its world from the apk cache on the media: what runs now must be there
+check_diskless_next_boot() {
+    if lbu status 2>/dev/null | grep -q 'etc/apk/world$'; then
+        check_item warn "/etc/apk/world has uncommitted changes: the next boot installs the packages of the last lbu commit (run lbu commit)"
+    fi
+
+    # LVM in use (active logical volumes): the next boot needs lvm2 and its
+    # service to activate them; the initramfs does not
+    _cn_lvs=""
+    _cn_count=0
+
+    for _cn_uuid in "$AU_ROOT"/sys/class/block/dm-*/dm/uuid; do
+
+        case "$(cat "$_cn_uuid" 2>/dev/null)" in
+        LVM-*)
+            _cn_lvs="$_cn_lvs $(cat "${_cn_uuid%/uuid}/name" 2>/dev/null)"
+            _cn_count=$((_cn_count + 1))
+            ;;
+        esac
+    done
+
+    if [ "$_cn_count" -gt 0 ]; then
+        if [ ! -e "$AU_ROOT/sbin/lvm" ] && [ ! -e "$AU_ROOT/usr/sbin/lvm" ]; then
+            check_item fail "$_cn_count LVM volume(s) active but lvm2 is not installed: the next boot cannot activate them (apk add lvm2 and lbu commit)"
+        elif ! ls "$AU_ROOT"/etc/runlevels/*/lvm >/dev/null 2>&1; then
+            check_item warn "$_cn_count LVM volume(s) active but the lvm service is in no runlevel (rc-update add lvm boot and lbu commit)"
+        else
+            check_item ok "lvm2 installed for $_cn_count active LVM volume(s)"
+        fi
+    fi
+
+    # The cache on the media must hold every installed package, or the next
+    # boot cannot install it without a network
+    _cn_cache="$AU_ROOT/etc/apk/cache"
+
+    if [ ! -d "$_cn_cache" ]; then
+        return 0
+    fi
+
+    _cn_missing=""
+    _cn_n=0
+
+    for _cn_pkg in $(apk info -v 2>/dev/null); do
+
+        # Only name-version-rN lines
+        case "$_cn_pkg" in
+        *-r[0-9]*) ;;
+        *) continue ;;
+        esac
+
+        set -- "$_cn_cache/$_cn_pkg".*.apk
+
+        if [ ! -e "$1" ]; then
+            _cn_n=$((_cn_n + 1))
+
+            if [ "$_cn_n" -le 5 ]; then
+                _cn_missing="$_cn_missing $_cn_pkg"
+            fi
+        fi
+    done
+
+    if [ "$_cn_n" -gt 0 ]; then
+        _cn_more=""
+
+        if [ "$_cn_n" -gt 5 ]; then
+            _cn_more=" ..."
+        fi
+
+        check_item warn "$_cn_n installed package(s) not in the apk cache on the media, the next boot cannot install them offline:$_cn_missing$_cn_more (apk cache download)"
     fi
 }
 

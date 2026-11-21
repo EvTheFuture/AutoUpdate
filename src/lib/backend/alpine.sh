@@ -417,7 +417,13 @@ alpine_initramfs_features_check() {
 
     # The features with programs (lvm, cryptsetup, ...): mkinitfs copies them
     # from this system. Needed: the ones the current initramfs has and those
-    # in INITRAMFS_EXTRA_MODULES; the others are only configured
+    # in INITRAMFS_EXTRA_MODULES; the others are only configured. Not on
+    # diskless: update-kernel builds the initramfs in its own root, the
+    # programs needed after boot come from the apkovl world
+    if [ "$AU_BACKEND" = alpine-diskless ]; then
+        return 0
+    fi
+
     _ac_need=""
     _ac_opt=""
 
