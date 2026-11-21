@@ -223,7 +223,7 @@ config_validate() {
         time_in_window "$REBOOT_WINDOW" 0000
 
         if [ $? -eq 2 ]; then
-            die "REBOOT_WINDOW must look like HH:MM-HH:MM, got '$REBOOT_WINDOW'"
+            die "REBOOT_WINDOW must look like HH:MM-HH:MM (or always), got '$REBOOT_WINDOW'"
         fi
     fi
 
@@ -463,33 +463,52 @@ pkg_in_list() {
     return 1
 }
 
-# time_in_window "HH:MM-HH:MM" [HHMM]
-# Returns 0 if the given (default: current) time is inside the window,
-# 1 if outside, 2 if the window is malformed. An empty window always
-# matches. Windows may wrap around midnight (22:00-02:00).
-time_in_window() {
-    if [ -z "$1" ]; then
-        return 0
+# time_hhmm TIME [end] - a time as HHMM digits; H:MM and HH:MM are both
+# fine, 24:00 only as the end of a window. Returns 1 for anything else
+time_hhmm() {
+    case "$1" in
+    [0-9]:[0-5][0-9]) _th="0$1" ;;
+    [0-2][0-9]:[0-5][0-9]) _th=$1 ;;
+    *) return 1 ;;
+    esac
+
+    _th=$(printf '%s' "$_th" | tr -d ':')
+
+    # A leading 1 keeps values like 0900 from being read as octal
+    _th_n=$((1$_th - 10000))
+
+    if [ "$_th_n" -gt 2359 ] && { [ "${2:-}" != end ] || [ "$_th_n" != 2400 ]; }; then
+        return 1
     fi
 
+    if [ $((_th_n % 100)) -gt 59 ]; then
+        return 1
+    fi
+
+    printf '%s' "$_th"
+}
+
+# time_in_window "HH:MM-HH:MM" [HHMM]
+# 0 inside the window, 1 outside, 2 for a malformed window. Empty, "always"
+# and 00:00-24:00 are always open; H:MM works as well as HH:MM, and the
+# window may wrap around midnight (22:00-02:00)
+time_in_window() {
+
     case "$1" in
-    [0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]) ;;
+    '' | always) return 0 ;;
+    *-*) ;;
     *) return 2 ;;
     esac
 
+    if ! _tw_start=$(time_hhmm "${1%%-*}") || ! _tw_end=$(time_hhmm "${1#*-}" end); then
+        return 2
+    fi
+
     # AU_NOW_HHMM fixes the clock for the test suite
     _tw_now=${2:-${AU_NOW_HHMM:-$(date +%H%M)}}
-    _tw_start=$(printf '%s' "${1%-*}" | tr -d ':')
-    _tw_end=$(printf '%s' "${1#*-}" | tr -d ':')
-
-    # A leading 1 keeps values like 0900 from being read as octal
     _tw_now=$((1$_tw_now - 10000))
     _tw_start=$((1$_tw_start - 10000))
     _tw_end=$((1$_tw_end - 10000))
-
-    if [ "$_tw_start" -gt 2359 ] || [ "$_tw_end" -gt 2359 ]; then
-        return 2
-    fi
 
     if [ "$_tw_start" -le "$_tw_end" ]; then
 
