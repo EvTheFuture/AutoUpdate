@@ -617,7 +617,7 @@ if have cpio; then
     assert_contains "features kept" "$fout" "[ok]   mkinitfs features keep: lvm"
 
     # The programs come from this system (lvm2) and must be in the initramfs
-    assert_contains "feature program not installed" "$fout" "[FAIL] mkinitfs feature lvm needs /sbin/lvm, not installed here, apk add lvm2"
+    assert_contains "feature program not installed" "$fout" "[FAIL] mkinitfs feature lvm is needed and needs /sbin/lvm, not installed here, apk add lvm2"
     mkdir -p "$froot/sbin"
     : >"$froot/sbin/lvm"
     fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
@@ -625,7 +625,19 @@ if have cpio; then
     mv "$work/finit/sbin/lvm" "$work/lvm.keep"
     (cd "$work/finit" && find . | cpio -o -H newc 2>/dev/null | gzip) >"$froot/boot/initramfs-lts"
     fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
-    assert_contains "initramfs without feature programs" "$fout" "[FAIL] /boot/initramfs-lts lacks the lvm programs: lvm"
+    assert_contains "initramfs without configured feature programs" "$fout" "[warn] /boot/initramfs-lts lacks the lvm programs: lvm (built before they were installed?)"
+    assert_not_contains "configured feature not failed" "$fout" "[FAIL]"
+
+    # A feature that is only configured (the default raid) without its
+    # programs installed is no problem; one in INITRAMFS_EXTRA_MODULES is
+    printf '/sbin/mdadm\n' >"$froot/etc/mkinitfs/features.d/raid.files"
+    printf 'features="base squashfs lvm raid"\n' >"$froot/etc/mkinitfs/mkinitfs.conf"
+    fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
+    assert_not_contains "configured raid without mdadm" "$fout" "mdadm"
+    fout=$(INITRAMFS_EXTRA_MODULES="raid" INITRAMFS_FIX=yes fcheck 0)
+    assert_contains "needed raid without mdadm" "$fout" "[FAIL] mkinitfs feature raid is needed and needs /sbin/mdadm"
+    fout=$(AU_ROOT="$froot" AU_CHECK_FAILS=0 alpine_initramfs_programs_verify "$froot/boot/initramfs-lts"; echo "rc=$?")
+    assert_not_contains "new initramfs raid without mdadm" "$fout" "mdadm"
     fout=$(AU_ROOT="$froot" AU_CHECK_FAILS=0 alpine_initramfs_programs_verify "$froot/boot/initramfs-lts"; echo "rc=$?")
     assert_contains "new initramfs without feature programs" "$fout" "the new initramfs lacks the lvm programs: lvm"
     assert_contains "new initramfs rejected" "$fout" "rc=1"
