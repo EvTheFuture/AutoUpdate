@@ -181,6 +181,12 @@ reboot_phase() {
         check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
     fi
 
+    # From here on the run must finish when the terminal goes away: a Xen
+    # driver domain may carry dom0's network, and an ssh session (with the
+    # hang-up signal to this run) ends when it stops. Writes to the gone
+    # terminal fail quietly, the log has everything
+    trap '' HUP
+
     run_finish REBOOTING "$_rb_summary" "$AU_EXIT_REBOOT"
     _rb_rc=$?
 

@@ -2572,6 +2572,25 @@ assert_contains "no-reboot overrides" "$out" "Result: REBOOT PENDING"
 run_e2e debian debian "$work/run.conf"
 assert_contains "notify mode does not reboot" "$out" "not rebooting (REBOOT=notify): reboot by hand"
 
+# The terminal going away (hang-up) does not stop a run once it reboots:
+# the hang-up signal is ignored from then on, which the programs it starts
+# inherit (bit 0 of SigIgn in /proc/self/status is signal 1, SIGHUP)
+cat >"$work/reboot-hup" <<'STUB'
+#!/bin/sh
+awk '$1 == "SigIgn:" { print "reboot-hup sigign " $2 }' /proc/self/status >>"$AU_CMD_LOG"
+STUB
+chmod 755 "$work/reboot-hup"
+
+if [ -r /proc/self/status ]; then
+    AU_REBOOT_CMD="$work/reboot-hup"
+    export AU_REBOOT_CMD
+    run_e2e debian debian "$work/run.conf" --reboot-if-needed
+    unset AU_REBOOT_CMD
+    assert_rc "reboot ignores hang-up exit" 20
+    _hup_mask=$(printf '%s\n' "$cmds" | sed -n 's/^reboot-hup sigign //p')
+    assert_eq "reboot ignores hang-up" 1 "$((0x${_hup_mask:-0} % 2))"
+fi
+
 # The old option name --force-reboot still works
 AU_REBOOT_CMD="$work/reboot-stub"
 export AU_REBOOT_CMD
