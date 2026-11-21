@@ -145,6 +145,8 @@ applies there without a question.
   empties it, fixed choices (`REBOOT`, `MAIL_LEVEL`, ...) are a list of
   their values with the current one selected, `WEBHOOK_HEADERS` takes `\n` between headers. Values are checked
   with autoupgrade's own validation and asked again when refused
+- `DISKLESS_STAGING` offers `auto`, `ram`, `media` and the writable disk
+  filesystems mounted on the host, with their free space, or "Type a path..."
 - `SMTP_USER` and `MAIL_FROM` offer the addresses already entered: the
   login can be the same as `MAIL_FROM` (empty) or any `MAIL_TO` recipient,
   the sender any recipient, or "Type another..."

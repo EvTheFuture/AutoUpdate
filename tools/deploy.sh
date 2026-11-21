@@ -317,6 +317,16 @@ for k in $KEYS; do
         printf '%s=%s\n' "$k" "$(printf '%s' "$v" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')"
     fi
 done
+# Writable disk filesystems, as places to build a kernel set: path, type,
+# MB free
+awk '$3 ~ /^(ext[234]|xfs|btrfs|f2fs|jfs|zfs|nilfs2)$/ && $4 ~ /(^|,)rw(,|$)/ { print $2 "\t" $3 }' "$ROOT/proc/mounts" 2>/dev/null |
+    while IFS='	' read -r m t; do
+        case "$m" in
+        / | *\\*) continue ;;
+        esac
+        f=$(df -Pm "$ROOT$m" 2>/dev/null | awk 'NR == 2 { print $4 }')
+        printf '#mount %s\t%s\t%s\n' "$m" "$t" "$f"
+    done
 # Daily run: root crontab line (OpenRC) or the enabled systemd timer
 cron=$ROOT/etc/crontabs/root
 timer=$ROOT/etc/systemd/system/autoupgrade.timer
@@ -1820,6 +1830,17 @@ suggestions() {
             fi
         done
         ;;
+    DISKLESS_STAGING)
+        printf 'auto\tauto\tRAM when it has room, otherwise the boot media\n'
+        printf 'ram\tram\talways RAM (/tmp)\n'
+        printf 'media\tmedia\talways the boot media\n'
+
+        _sg_tab=$(printf '\t')
+
+        sed -n 's/^#mount //p' "$stage/current" | while IFS="$_sg_tab" read -r _sg_mnt _sg_type _sg_free; do
+            printf '%s\t%s\ta mounted disk (%s, %s MB free)\n' "$_sg_mnt" "$_sg_mnt" "$_sg_type" "${_sg_free:-?}"
+        done
+        ;;
     MAIL_FROM)
         printf '\tautoupgrade@<host name>\t%s\n' "the default"
 
@@ -1861,8 +1882,16 @@ pick_suggestion() {
         echo "$((_ps_n + 1 + _ps_help + 1))" >"$(menu_pos_file "$1")"
     fi
 
-    printf 't\tType another...\t%s\n-\t\t\nb\tBack\t\n' "$_ps_type_hint" >>"$stage/items"
-    sed 's/^/  /' "$stage/help/$1" >"$stage/header"
+    _ps_type="Type another..."
+
+    if [ "$1" = DISKLESS_STAGING ]; then
+        _ps_type="Type a path..."
+    fi
+
+    printf 't\t%s\t%s\n-\t\t\nb\tBack\t\n' "$_ps_type" "$_ps_type_hint" >>"$stage/items"
+
+    # The help up to its table of values, the list shows those
+    awk '/^  / { exit } { print "  " $0 }' "$stage/help/$1" >"$stage/header"
     printf '\n' >>"$stage/header"
     menu_free=0
     menu_select "$1"

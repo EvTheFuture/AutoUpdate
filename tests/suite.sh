@@ -1727,6 +1727,28 @@ assert_eq "pick login back to sender" 'SMTP_USER=""' "$(grep '^SMTP_USER=' "$pro
 dout=$(pick_run '1\n1\n2\n2\nb\nb\na\n')
 assert_eq "pick sender recipient" 'MAIL_FROM="ops@example.org"' "$(grep '^MAIL_FROM=' "$proot/etc/autoupgrade/autoupgrade.conf")"
 
+# DISKLESS_STAGING offers auto, ram, media and the writable disks mounted
+# on the host
+sroot="$work/sroot"
+rm -rf "$sroot"
+mkdir -p "$sroot/etc/autoupgrade" "$sroot/proc" "$sroot/mnt" "$sroot/data"
+printf 'ID=alpine\nPRETTY_NAME="Alpine"\n' >"$sroot/etc/os-release"
+printf 'tmpfs / tmpfs rw 0 0\n/dev/sdb1 /mnt ext4 rw,relatime 0 0\n/dev/sdc1 /data xfs ro 0 0\n' >"$sroot/proc/mounts"
+cp "$top/etc/autoupgrade.conf.example" "$sroot/etc/autoupgrade/autoupgrade.conf"
+staging_run() {
+    printf '%b' "$1" >"$work/answers"
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$sroot" \
+        DESTDIR="$sroot" INIT=openrc DEPLOY_LOG="$work/staging.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
+}
+dout=$(staging_run '4\n2\n2\n4\nb\nb\na\n')
+assert_contains "staging auto now" "$dout" "1) auto                         RAM when it has room, otherwise the boot media (now)"
+assert_contains "staging mounted disk" "$dout" "4) /mnt                         a mounted disk (ext4,"
+assert_not_contains "staging read-only disk" "$dout" "/data "
+assert_contains "staging type a path" "$dout" "t) Type a path..."
+assert_eq "staging picked" 'DISKLESS_STAGING="/mnt"' "$(grep '^DISKLESS_STAGING=' "$sroot/etc/autoupgrade/autoupgrade.conf")"
+dout=$(staging_run '4\n2\n2\nt\n/srv/build\nb\nb\na\n')
+assert_eq "staging typed" 'DISKLESS_STAGING="/srv/build"' "$(grep '^DISKLESS_STAGING=' "$sroot/etc/autoupgrade/autoupgrade.conf")"
+
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --secret "SMTP_PASSWORD=abcd efgh ijkl mnop" root@test >/dev/null 2>&1
