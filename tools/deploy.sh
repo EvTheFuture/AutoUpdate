@@ -339,6 +339,11 @@ elif [ -x "$ROOT$PREFIX/sbin/autoupgrade" ]; then
     sched=off
 fi
 echo "#schedule $sched"
+# The installed program: version and revision, read from the file
+prog=$ROOT$PREFIX/sbin/autoupgrade
+if [ -f "$prog" ]; then
+    echo "#installed $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$prog" | head -n 1) $(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$prog" | head -n 1)"
+fi
 echo "#secrets"
 if [ -f "$secrets" ]; then
     sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$secrets"
@@ -2172,6 +2177,34 @@ jump_to() {
     fi
 }
 
+# program_compare - the program on the host against this build: sets
+# program_note (a sentence) and program_same (1 when version and revision
+# are the same)
+program_compare() {
+    _pc_new=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$top/dist/autoupgrade" | head -n 1)
+    _pc_rev=$(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$top/dist/autoupgrade" | head -n 1)
+    _pc_new="$_pc_new${_pc_rev:+ ($_pc_rev)}"
+    _pc_line=$(sed -n 's/^#installed //p' "$stage/current" | head -n 1)
+    _pc_old=${_pc_line%% *}
+    _pc_oldrev=""
+
+    case "$_pc_line" in
+    *" "*) _pc_oldrev=${_pc_line#* } ;;
+    esac
+
+    _pc_old="$_pc_old${_pc_oldrev:+ ($_pc_oldrev)}"
+    program_same=0
+
+    if [ -z "$_pc_line" ]; then
+        program_note="Program: not installed yet, $_pc_new will be installed"
+    elif [ "$_pc_old" = "$_pc_new" ]; then
+        program_same=1
+        program_note="Program: $_pc_new, the same as this build"
+    else
+        program_note="Program: $_pc_old installed, will be updated to $_pc_new"
+    fi
+}
+
 # confirm_apply HOST - the changes in a box, y applies; always yes without
 # the full screen (the line by line menus confirm with "a" itself)
 confirm_apply() {
@@ -2183,8 +2216,14 @@ confirm_apply() {
     review_changes
 
     if [ ! -s "$stage/changes" ]; then
-        ui_modal_confirm "Install on $_ca_host" "No settings were changed." "" \
-            "${S_BOLD}Install autoupgrade on $_ca_host anyway?$S_OFF"
+        _ca_ask="Install it on $_ca_host?"
+
+        if [ "$program_same" = 1 ]; then
+            _ca_ask="Install autoupgrade on $_ca_host again anyway?"
+        fi
+
+        ui_modal_confirm "Install on $_ca_host" "No settings were changed." "$program_note." "" \
+            "${S_BOLD}$_ca_ask$S_OFF"
         return $?
     fi
 
@@ -2194,7 +2233,7 @@ confirm_apply() {
         set -- "$@" "$_ca_line"
     done <"$stage/changes"
 
-    ui_modal_confirm "Apply on $_ca_host" "These changes will be applied:" "" "$@" "" \
+    ui_modal_confirm "Apply on $_ca_host" "These changes will be applied:" "" "$@" "" "$program_note." "" \
         "${S_BOLD}Install and apply them now?$S_OFF"
 }
 
@@ -2255,6 +2294,8 @@ interactive_configure() {
     example_records >"$stage/records"
     menu_load
     host_filter
+    program_compare
+    printf '  %s\n' "$program_note" >>"$stage/hostinfo"
     schedule_section=$(awk -F '\t' '$3 == "Schedule and reboots" { print $1; exit }' "$stage/sections")
     : >"$stage/categories"
 

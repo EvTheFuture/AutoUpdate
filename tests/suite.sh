@@ -1635,6 +1635,19 @@ assert_contains "deploy configure password hidden" "$dout" "SMTP_PASSWORD: new v
 # shellcheck source=/dev/null
 assert_eq "deploy configure password" abcd "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 
+# The menu tells whether the program on the host differs from this build
+printf 'q\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure program same" "$dout" "Program: $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$top/dist/autoupgrade")"
+assert_contains "configure program same note" "$dout" "the same as this build"
+sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$droot/usr/local/sbin/autoupgrade"
+dout=$(deploy_configure)
+assert_contains "configure program update" "$dout" "Program: 0.0.1 (abc1234) installed, will be updated to "
+mv "$droot/usr/local/sbin/autoupgrade" "$work/autoupgrade.keep"
+dout=$(deploy_configure)
+assert_contains "configure program not installed" "$dout" "Program: not installed yet, "
+cp "$top/dist/autoupgrade" "$droot/usr/local/sbin/autoupgrade"
+
 # A plain redeploy keeps the daily run time
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
