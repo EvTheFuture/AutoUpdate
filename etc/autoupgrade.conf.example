@@ -257,7 +257,10 @@ DOCKER_PRUNE="yes"
 # /etc/initramfs-tools/modules, Alpine: mkinitfs features).
 INITRAMFS_FIX="yes"
 
-# Extra modules that must be in the initramfs
+# Extra modules that must be in the initramfs. On Alpine also mkinitfs
+# features, e.g. "lvm": they must be in the features of
+# /etc/mkinitfs/mkinitfs.conf. Features the current initramfs has (its
+# lvm, cryptsetup, zfs, raid tools) are kept without being listed here.
 INITRAMFS_EXTRA_MODULES=""
 
 # Extra modules whose absence for a new kernel blocks the reboot (ZFS,

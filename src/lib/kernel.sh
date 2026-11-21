@@ -330,12 +330,19 @@ kernel_verify() {
     _kv_missing=""
 
     # A driver compiled into the kernel (no modules.builtin entry for bool
-    # options such as the PCIe port driver) is not missing
+    # options such as the PCIe port driver) is not missing, nor is a mkinitfs
+    # feature named in INITRAMFS_EXTRA_MODULES (checked on its own)
     for _kv_mod in $(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-resolved" | words_line); do
 
-        if ! kmod_builtin_now "$_kv_mod"; then
-            _kv_missing="${_kv_missing:+$_kv_missing }$_kv_mod"
+        if kmod_builtin_now "$_kv_mod"; then
+            continue
         fi
+
+        if be_has is_feature && be is_feature "$_kv_mod"; then
+            continue
+        fi
+
+        _kv_missing="${_kv_missing:+$_kv_missing }$_kv_mod"
     done
 
     if [ -n "$_kv_missing" ]; then
@@ -509,6 +516,11 @@ kernel_section() {
         check_item info "boots next: $_ks_target (running)"
     else
         check_item info "boots next: $_ks_target (running $(kernel_running), reboot pending)"
+    fi
+
+    # Features the next initramfs is built with (Alpine mkinitfs)
+    if be_has initramfs_features_check; then
+        be initramfs_features_check 0
     fi
 
     if be_has verify_target; then

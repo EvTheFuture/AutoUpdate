@@ -242,6 +242,12 @@ run_main() {
         return
     fi
 
+    # A rebuilt initramfs (kernel, mkinitfs, update-kernel on diskless)
+    # keeps the features the current one has
+    if be_has initramfs_features_check; then
+        be initramfs_features_check 1
+    fi
+
     log INFO "upgrading $AU_PLAN_COUNT package(s)${_rm_held:+, holding $_rm_held}"
     AU_UPGRADE_STARTED=1
 

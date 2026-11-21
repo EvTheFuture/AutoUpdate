@@ -574,6 +574,51 @@ rm -f "$kroot/boot/vmlinuz-6.12.57"
 assert_contains "verify kernel image missing" "$(kverify)" "kernel image /boot/vmlinuz-6.12.57 missing or empty"
 assert_contains "verify unknown kernel" "$(AU_ROOT="$kroot" AU_CHECK_FAILS=0 kernel_verify 9.9.9 0)" "9.9.9: no modules.dep for this kernel"
 
+# Alpine: the next initramfs keeps the features (their programs) the
+# current one has, and the features named in INITRAMFS_EXTRA_MODULES
+if have cpio; then
+    froot="$work/froot"
+    rm -rf "$froot"
+    mkdir -p "$froot/etc/mkinitfs/features.d" "$froot/boot" "$work/finit/sbin" "$work/finit/etc"
+    printf '/sbin/lvm\n/etc/lvm/lvm.conf\n' >"$froot/etc/mkinitfs/features.d/lvm.files"
+    printf 'kernel/drivers/md/dm-mod.ko*\n' >"$froot/etc/mkinitfs/features.d/lvm.modules"
+    printf '/sbin/cryptsetup\n' >"$froot/etc/mkinitfs/features.d/cryptsetup.files"
+    printf '/etc/modprobe.d/*.conf\n' >"$froot/etc/mkinitfs/features.d/base.files"
+    printf 'features="base squashfs"\n' >"$froot/etc/mkinitfs/mkinitfs.conf"
+    : >"$work/finit/sbin/lvm"
+    : >"$work/finit/init"
+    (cd "$work/finit" && find . | cpio -o -H newc 2>/dev/null | gzip) >"$froot/boot/initramfs-lts"
+
+    # fcheck FIX - the features check on the fixture
+    fcheck() {
+        (
+            AU_ROOT="$froot"
+            AU_CHECK_FAILS=0
+            AU_CHECK_WARNS=0
+            AU_TEST_NO_LSINITRAMFS=1
+
+            # shellcheck disable=SC2317,SC2329
+            alpine_initramfs_file() {
+                printf '%s\n' "$froot/boot/initramfs-lts"
+            }
+            alpine_initramfs_features_check "$1"
+        )
+    }
+
+    fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
+    assert_contains "features lvm would be lost" "$fout" "[warn] the next initramfs would lack: lvm"
+    assert_eq "features check changes nothing" 'features="base squashfs"' "$(cat "$froot/etc/mkinitfs/mkinitfs.conf")"
+    fout=$(INITRAMFS_EXTRA_MODULES="cryptsetup" INITRAMFS_FIX=no fcheck 1)
+    assert_contains "features extra wanted" "$fout" "would lack: lvm cryptsetup"
+    fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 1)
+    assert_contains "features fixed" "$fout" "added to the mkinitfs features (the current initramfs has them): lvm"
+    assert_eq "features fixed conf" 'features="base squashfs lvm"' "$(cat "$froot/etc/mkinitfs/mkinitfs.conf")"
+    fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
+    assert_contains "features kept" "$fout" "[ok]   mkinitfs features keep: lvm"
+    assert_eq "feature name" 0 "$(AU_ROOT="$froot" alpine_is_feature lvm; echo $?)"
+    assert_eq "not a feature" 1 "$(AU_ROOT="$froot" alpine_is_feature dm_mod; echo $?)"
+fi
+
 # ---- restart engine ----
 proot="$work/proot"
 mkdir -p "$proot/proc/4190100" "$proot/proc/4190200" "$proot/proc/4190300" "$proot/proc/4190400" "$proot/proc/4190500" \

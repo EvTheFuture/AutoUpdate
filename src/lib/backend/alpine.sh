@@ -213,25 +213,113 @@ alpine_initramfs_features_add() {
         fi
     done
 
-    for _af_f in $_af_add; do
+    # shellcheck disable=SC2086
+    alpine_mkinitfs_features_enable $_af_add
+}
 
-        case " $_af_features " in
-        *" $_af_f "*) ;;
-        *) _af_features="$_af_features $_af_f" ;;
+# The features in /etc/mkinitfs/mkinitfs.conf, one line
+alpine_mkinitfs_features() {
+    sed -n 's/^features="\(.*\)"/\1/p' "$AU_ROOT/etc/mkinitfs/mkinitfs.conf" 2>/dev/null | tail -n 1
+}
+
+# alpine_mkinitfs_features_enable FEATURE... - add features to mkinitfs.conf
+alpine_mkinitfs_features_enable() {
+    _ae_conf="$AU_ROOT/etc/mkinitfs/mkinitfs.conf"
+    _ae_features=$(alpine_mkinitfs_features)
+
+    for _ae_f in "$@"; do
+
+        case " $_ae_features " in
+        *" $_ae_f "*) ;;
+        *) _ae_features="$_ae_features $_ae_f" ;;
         esac
     done
 
-    _af_features=$(printf '%s\n' "$_af_features" | awk '{ $1 = $1; print }')
+    _ae_features=$(printf '%s\n' "$_ae_features" | awk '{ $1 = $1; print }')
 
-    if [ -f "$_af_conf" ]; then
-        sed "s/^features=.*/features=\"$_af_features\"/" "$_af_conf" >"$_af_conf.tmp" &&
-            mv -f "$_af_conf.tmp" "$_af_conf"
+    if [ -f "$_ae_conf" ]; then
+        sed "s/^features=.*/features=\"$_ae_features\"/" "$_ae_conf" >"$_ae_conf.tmp" &&
+            mv -f "$_ae_conf.tmp" "$_ae_conf"
     else
-        mkdir -p "${_af_conf%/*}"
-        printf 'features="%s"\n' "$_af_features" >"$_af_conf"
+        mkdir -p "${_ae_conf%/*}"
+        printf 'features="%s"\n' "$_ae_features" >"$_ae_conf"
     fi
 
-    log INFO "mkinitfs features now: $_af_features"
+    log INFO "mkinitfs features now: $_ae_features"
+}
+
+# alpine_is_feature NAME - NAME is a mkinitfs feature (features.d)
+alpine_is_feature() {
+    [ -e "$AU_ROOT/etc/mkinitfs/features.d/$1.modules" ] || [ -e "$AU_ROOT/etc/mkinitfs/features.d/$1.files" ]
+}
+
+# alpine_features_in_initramfs LISTING - features whose programs (the bin
+# and sbin entries of features.d/NAME.files) are in an initramfs listing
+alpine_features_in_initramfs() {
+    for _ai_files in "$AU_ROOT"/etc/mkinitfs/features.d/*.files; do
+        [ -f "$_ai_files" ] || continue
+        _ai_name=${_ai_files##*/}
+        _ai_name=${_ai_name%.files}
+
+        # Programs only, no globs: config files are shared by features
+        sed -n 's|^/*||; /[*?[]/d; /bin\//p' "$_ai_files" >"$AU_TMP/feature-progs"
+
+        if [ -s "$AU_TMP/feature-progs" ] && grep -qxF -f "$AU_TMP/feature-progs" "$1" 2>/dev/null; then
+            printf '%s\n' "$_ai_name"
+        fi
+    done
+}
+
+# alpine_initramfs_features_check FIX(0|1) - the next initramfs is built
+# from the features in mkinitfs.conf (also by update-kernel on diskless):
+# it must keep the features the current initramfs has (its LVM, crypt, ZFS,
+# raid tools) and those named in INITRAMFS_EXTRA_MODULES. FIX=1 with
+# INITRAMFS_FIX=yes adds them.
+alpine_initramfs_features_check() {
+    _ac_initrd=$(alpine_initramfs_file)
+    _ac_features=$(alpine_mkinitfs_features)
+    _ac_want=""
+
+    if [ -s "$_ac_initrd" ] && initramfs_list "$_ac_initrd" | sed 's|^\./||; s|^/||' >"$AU_TMP/initrd-now"; then
+        _ac_want=$(alpine_features_in_initramfs "$AU_TMP/initrd-now" | words_line)
+    fi
+
+    for _ac_name in $INITRAMFS_EXTRA_MODULES; do
+
+        if alpine_is_feature "$_ac_name"; then
+            _ac_want="$_ac_want $_ac_name"
+        fi
+    done
+
+    # shellcheck disable=SC2086
+    _ac_want=$(printf '%s\n' $_ac_want | awk 'NF && !seen[$0]++' | words_line)
+    _ac_missing=""
+
+    for _ac_f in $_ac_want; do
+
+        case " $_ac_features " in
+        *" $_ac_f "*) ;;
+        *) _ac_missing="${_ac_missing:+$_ac_missing }$_ac_f" ;;
+        esac
+    done
+
+    if [ -z "$_ac_missing" ]; then
+
+        if [ -n "$_ac_want" ]; then
+            check_item ok "mkinitfs features keep: $_ac_want"
+        fi
+
+        return 0
+    fi
+
+    if [ "$1" = 1 ] && [ "$INITRAMFS_FIX" = yes ]; then
+        # shellcheck disable=SC2086
+        alpine_mkinitfs_features_enable $_ac_missing
+        check_item warn "added to the mkinitfs features (the current initramfs has them): $_ac_missing"
+        return 0
+    fi
+
+    check_item warn "the next initramfs would lack: $_ac_missing (in the current initramfs or INITRAMFS_EXTRA_MODULES, not in the features of /etc/mkinitfs/mkinitfs.conf)"
 }
 
 # Name patterns of config files a package upgrade left for merging
