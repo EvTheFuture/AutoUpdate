@@ -251,11 +251,16 @@ check_diskless_next_boot() {
     check_item warn "$_cn_n installed package(s) not in the apk cache on the media, the next boot cannot install them offline:$_cn_missing$_cn_more ($_cn_how)"
 }
 
-# diskless_cache_missing - installed packages without a file in the apk
-# cache: the count in _cn_n, the first five in _cn_missing
+# diskless_cache_missing - installed packages the next boot cannot
+# install offline: no file in the apk cache and not the same version in a
+# local repository (the media's own apks/, which apk does not cache). The
+# count in _cn_n, the first five in _cn_missing
 diskless_cache_missing() {
     _cn_missing=""
     _cn_n=0
+    _cn_arch=$(cat "$AU_ROOT/etc/apk/arch" 2>/dev/null)
+    _cn_local=$(sed -n -e 's/#.*//' -e 's|^[[:space:]]*file://||' -e 's|^[[:space:]]*\(/[^[:space:]]*\).*|\1|p' \
+        "$AU_ROOT/etc/apk/repositories" 2>/dev/null)
 
     for _cn_pkg in $(apk info -v 2>/dev/null); do
 
@@ -267,7 +272,21 @@ diskless_cache_missing() {
 
         set -- "$AU_ROOT/etc/apk/cache/$_cn_pkg".*.apk
 
-        if [ ! -e "$1" ]; then
+        if [ -e "$1" ]; then
+            continue
+        fi
+
+        _cn_found=0
+
+        for _cn_repo in $_cn_local; do
+
+            if [ -n "$_cn_arch" ] && [ -f "$AU_ROOT$_cn_repo/$_cn_arch/$_cn_pkg.apk" ]; then
+                _cn_found=1
+                break
+            fi
+        done
+
+        if [ "$_cn_found" = 0 ]; then
             _cn_n=$((_cn_n + 1))
 
             if [ "$_cn_n" -le 5 ]; then

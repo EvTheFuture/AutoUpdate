@@ -709,6 +709,18 @@ assert_contains "next boot cache downloaded" "$nout" "[ok]   apk cache on the me
 rm -f "$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
 nout=$(AU_MODE=run AU_DRY_RUN=1 nboot_rw)
 assert_contains "next boot dry run no download" "$nout" "1 installed package(s) not in the apk cache"
+
+# The same version in a local repository (the media's apks/) counts, apk
+# does not cache those; another version there does not
+mkdir -p "$nroot/media/sda1/apks/x86_64"
+echo x86_64 >"$nroot/etc/apk/arch"
+printf '/media/sda1/apks\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/main\n' >"$nroot/etc/apk/repositories"
+: >"$nroot/media/sda1/apks/x86_64/lvm2-2.03.20-r0.apk"
+nout=$(nboot)
+assert_contains "next boot local repo other version" "$nout" "1 installed package(s) not in the apk cache"
+: >"$nroot/media/sda1/apks/x86_64/lvm2-2.03.30-r0.apk"
+nout=$(nboot)
+assert_not_contains "next boot local repo same version" "$nout" "apk cache"
 mkdir -p "$nroot/sbin"
 : >"$nroot/sbin/lvm"
 : >"$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
