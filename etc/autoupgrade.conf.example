@@ -57,7 +57,8 @@ MAIL_TRANSPORT="auto"
 # password goes in the secrets file (SMTP_PASSWORD)
 SMTP_URL="smtps://smtp.gmail.com:465"
 
-# Submission login. Empty: the MAIL_FROM address
+# Submission login, for Gmail the full address. Empty: the MAIL_FROM
+# address, so with MAIL_FROM set to the same account it can stay empty
 SMTP_USER=""
 
 # EHLO name. Empty: the host's FQDN
@@ -114,7 +115,8 @@ SPOOL_MAX_DAYS=7
 REBOOT="notify"
 
 # Reboots, disruptive packages and container updates only inside this
-# window. Empty: any time. May wrap around midnight, e.g. "22:00-02:00".
+# window, e.g. "3:00-5:00" or "22:00-02:00" (wraps around midnight).
+# "always" (or 00:00-24:00, or empty): any time.
 REBOOT_WINDOW="03:00-05:00"
 
 # Minutes between the REBOOTING notification and the reboot

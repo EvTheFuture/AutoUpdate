@@ -109,8 +109,13 @@ as the f5rbac BIG-IP tool: the title sits in the top border (with
 `[2 changed]` once something is changed), the key help in the footer, the
 selected row in reverse video and changed settings in green. Up/Down,
 PgUp/PgDn and Home/End move, Enter opens, `q` or Esc goes back (quits in
-the main menu), `/` jumps to a setting by name. Esc also goes back from a
-value being typed, without changing it. Questions such as Apply and
+the main menu), `/` jumps to a setting by name. A value opens with its current
+text in the line: Left/Right and Home/End (Ctrl-A/Ctrl-E) move the cursor,
+so a single character can be changed, Backspace and Delete remove, Ctrl-U
+clears, Ctrl-K cuts to the end; Enter saves, Esc goes back without
+changing it. The same editing works in every question, also in the
+numbered menus on a terminal. Times can be typed as `3:15` or `03:15`,
+windows as `0:00-9:00`; they are written as HH:MM. Questions such as Apply and
 Quit come up as boxes answered with `y` or `n`. Only the rows that changed
 are written to the terminal, so it stays quick over a slow link. Box
 drawing characters are used in a UTF-8 locale, plain ASCII otherwise or

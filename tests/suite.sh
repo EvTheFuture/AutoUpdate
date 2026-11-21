@@ -894,6 +894,13 @@ assert_eq "window wraps midnight outside" 1 "$(window 22:00-02:00 1200)"
 assert_eq "window empty is always open" 0 "$(window "" 1200)"
 assert_eq "window malformed" 2 "$(window 3-5 1200)"
 assert_eq "window bad hour" 2 "$(window 25:00-26:00 1200)"
+assert_eq "window single digit hours" 0 "$(window 0:00-9:00 0859)"
+assert_eq "window single digit end exclusive" 1 "$(window 0:00-9:00 0900)"
+assert_eq "window always" 0 "$(window always 1234)"
+assert_eq "window whole day" 0 "$(window 00:00-24:00 2359)"
+assert_eq "window whole day midnight" 0 "$(window 00:00-24:00 0000)"
+assert_eq "window 24:00 only as end" 2 "$(window 24:00-05:00 1200)"
+assert_eq "window bad minutes" 2 "$(window 3:60-5:00 1200)"
 
 # ---- state ----
 mkdir -p "$AU_STATE_DIR/state"
@@ -1460,6 +1467,30 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_not_contains "tui password not echoed" "$tui_plain" "xy z"
     assert_contains "tui applied" "$tui_plain" "REBOOT: auto -> notify"
 
+    # The value stands in the line: End, four times Left, Delete one
+    # character and type another, 03:00-05:00 becomes 03:00-06:00
+    sed -i 's/^REBOOT_WINDOW=.*/REBOOT_WINDOW="03:00-05:00"/' "$droot/etc/autoupgrade/autoupgrade.conf"
+    (
+        sleep 1
+        printf '\033[B\r'
+        sleep 1
+        printf '\033[B\033[B\r'
+        sleep 1
+        printf '\033[F\033[D\033[D\033[D\033[D'
+        sleep 1
+        printf '\033[3~6\r'
+        sleep 1
+        printf 'q'
+        sleep 1
+        printf '\033[F\033[A\r'
+        sleep 1
+        printf 'y'
+    ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
+        INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
+        /dev/null >"$work/tui-edit.out" 2>&1
+    assert_eq "tui edit one character" 'REBOOT_WINDOW="03:00-06:00"' \
+        "$(grep '^REBOOT_WINDOW=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+
     # Esc while typing a value goes back, nothing changed
     (
         sleep 1
@@ -1527,6 +1558,14 @@ assert_contains "deploy list header" "$dout" "HOST"
 assert_contains "deploy list removed" "$dout" "uninstall          removed"
 assert_eq "deploy list order" "root@guest root@gone root@old" "$(printf '%s\n' "$dout" | awk 'NR > 1 && /^root@/ { printf "%s%s", s, $1; s = " " }')"
 assert_eq "deploy staged not noted" no "$([ -e "$top/hosts/deployments.log" ] && echo yes || echo no)"
+
+# Times may be typed as H:MM; they are written as HH:MM
+printf '2\n2\n0:00-9:00\ns\n4:05\nb\na\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_eq "configure window H:MM" 'REBOOT_WINDOW="00:00-09:00"' \
+    "$(grep '^REBOOT_WINDOW=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+assert_eq "configure schedule H:MM" "5 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+    "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \

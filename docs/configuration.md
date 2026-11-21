@@ -37,7 +37,7 @@ install -m 600 /etc/autoupgrade/secrets.example /etc/autoupgrade/secrets
 | Key | Default | Notes |
 |---|---|---|
 | `REBOOT` | `notify` | `auto` reboots inside the window after the new kernel passed verification |
-| `REBOOT_WINDOW` | `03:00-05:00` | also when held packages are upgraded; empty = any time |
+| `REBOOT_WINDOW` | `03:00-05:00` | also when held packages are upgraded; `always`, `00:00-24:00` or empty = any time; H:MM works too, may wrap midnight (`22:00-2:00`) |
 | `REBOOT_DELAY_MIN` | `2` | time between the REBOOTING notification and the reboot |
 | `TRIAL_BOOT` | `auto` | Proxmox VE only for now |
 | `CONFIRM_SERVICES` | empty | must run after the reboot for BOOT OK |
