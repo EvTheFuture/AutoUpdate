@@ -164,6 +164,9 @@ check_diskless_staging() {
     elif [ ! -d "$AU_ROOT$_cds_base" ]; then
         check_item warn "$_cds_where: the directory does not exist, a kernel update would stop"
         return 0
+    elif alpine_diskless_staging_unmounted "$_cds_base"; then
+        check_item warn "$_cds_where: it is on the RAM root, not on a mounted disk (is its filesystem mounted?); a kernel update would stop"
+        return 0
     else
         _cds_free=$(space_free_mb "$_cds_base")
         _cds_free=${_cds_free:-0}

@@ -72,9 +72,28 @@ alpine_diskless_set_info() {
     printf '%s/autoupgrade-set.info\n' "$1"
 }
 
-# Release of the set in DIR (default: the current set on the media)
+# Release of the set in DIR (default: the current set on the media): the
+# one autoupgrade recorded, else the one of its kernel image (sets written
+# by hand or by update-kernel itself)
 alpine_diskless_set_release() {
-    sed -n 's/^release=//p' "$(alpine_diskless_set_info "${1:-$(alpine_diskless_media)/boot}")" 2>/dev/null | head -n 1
+    _sr_dir=${1:-$(alpine_diskless_media)/boot}
+    _sr_rel=$(sed -n 's/^release=//p' "$(alpine_diskless_set_info "$_sr_dir")" 2>/dev/null | head -n 1)
+
+    if [ -z "$_sr_rel" ]; then
+        _sr_rel=$(kimg_version "$_sr_dir/vmlinuz-$(alpine_flavor)" 2>/dev/null)
+    fi
+
+    printf '%s\n' "$_sr_rel"
+}
+
+# alpine_diskless_staging_unmounted BASE - true when a staging directory on
+# a disk is really on the RAM root: its disk is not mounted
+alpine_diskless_staging_unmounted() {
+    case "$1" in
+    "${TMPDIR:-/tmp}" | "/media/$AU_ALPINE_MEDIA") return 1 ;;
+    esac
+
+    [ "$(mount_point_of "$1")" = / ] && [ "$(mount_fstype /)" = tmpfs ]
 }
 
 # The kernel that boots next: the current set on the media
@@ -182,7 +201,16 @@ alpine_diskless_verify_target() {
         return 0
     fi
 
-    check_item fail "$1: kernel set on the boot media is not verified"
+    # A set autoupgrade did not build (a manual update, or one that did not
+    # boot): verify it where it is
+    check_item info "$1: the kernel set on the boot media was not built by autoupgrade, verifying it in place"
+
+    if alpine_diskless_verify_set "$(alpine_diskless_media)/boot"; then
+        check_item ok "$1: the kernel set on the boot media passed verification"
+        return 0
+    fi
+
+    check_item fail "$1: the kernel set on the boot media would not boot cleanly (see above)"
     return 1
 }
 
@@ -817,6 +845,9 @@ alpine_diskless_kernel_update() {
         mkdir -p "$_du_top"
     elif [ ! -d "$AU_ROOT$_du_base" ]; then
         check_item fail "DISKLESS_STAGING directory $_du_base does not exist (is the disk mounted?)"
+        return 1
+    elif alpine_diskless_staging_unmounted "$_du_base"; then
+        check_item fail "DISKLESS_STAGING $_du_base is not on a mounted disk (it would fill RAM): is its filesystem mounted?"
         return 1
     elif ! _du_top=$(mktemp -d "$AU_ROOT$_du_base/.autoupgrade-kernel.XXXXXX"); then
         check_item fail "cannot create a staging directory in $_du_base"

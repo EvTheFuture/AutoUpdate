@@ -16,6 +16,17 @@ mount_fstype() {
     awk -v m="$1" '$2 == m { t = $3 } END { if (t != "") print t }' "$AU_ROOT/proc/mounts"
 }
 
+# The mount point a PATH is on: the longest mount point that contains it
+mount_point_of() {
+    awk -v p="$1" '
+        $2 == "/" || p == $2 || index(p, $2 "/") == 1 {
+            if (length($2) > length(best))
+                best = $2
+        }
+        END { print best }
+    ' "$AU_ROOT/proc/mounts"
+}
+
 # True if something is mounted on MOUNTPOINT
 mount_is_mounted() {
     [ -n "$(mount_fstype "$1")" ]

@@ -886,6 +886,74 @@ assert_eq "plan hint world entry" "  [FAIL] lvm2-dmeventd in /etc/apk/world is i
 rm -f "$AU_TMP/plan-error"
 assert_eq "plan hint nothing" "" "$(alpine_plan_hint)"
 
+# ZFS module and tools: a mismatch on the running kernel is how things are
+# now (warning), on a new kernel it blocks the reboot
+zroot="$work/zroot"
+rm -rf "$zroot" "$work/zbin"
+mkdir -p "$zroot/lib/modules/6.18.39-0-lts/extra" "$zroot/lib/modules/6.18.64-0-lts/extra" "$work/zbin"
+: >"$zroot/lib/modules/6.18.39-0-lts/modules.dep"
+: >"$zroot/lib/modules/6.18.64-0-lts/modules.dep"
+printf '#!/bin/sh\necho zfs-2.4.4-1\necho zfs-kmod-2.4.3-1\n' >"$work/zbin/zfs"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\ncase "$3" in *6.18.39*) echo 2.4.3-1 ;; *) echo 2.4.4-1 ;; esac\n' >"$work/zbin/modinfo"
+chmod 755 "$work/zbin/zfs" "$work/zbin/modinfo"
+echo "extra/zfs.ko.gz" >"$AU_TMP/kv-loaded"
+
+# zcheck KVER - the ZFS check for a kernel on the fixture
+zcheck() {
+    (
+        AU_ROOT="$zroot"
+        AU_TEST_UNAME_R=6.18.39-0-lts
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        PATH="$work/zbin:$PATH"
+        kernel_verify_zfs "$1"
+        echo "rc=$?"
+    )
+}
+
+zout=$(zcheck 6.18.39-0-lts)
+assert_contains "zfs mismatch on the running kernel warns" "$zout" "[warn] 6.18.39-0-lts: the running kernel's zfs module 2.4.3-1 differs from the zfs tools 2.4.4-1"
+assert_contains "zfs mismatch on the running kernel passes" "$zout" "rc=0"
+printf '#!/bin/sh\necho 2.4.3-1\n' >"$work/zbin/modinfo"
+zout=$(zcheck 6.18.64-0-lts)
+assert_contains "zfs mismatch on a new kernel fails" "$zout" "[FAIL] 6.18.64-0-lts: zfs module 2.4.3-1 does not match the zfs tools 2.4.4-1"
+assert_contains "zfs mismatch on a new kernel blocks" "$zout" "rc=1"
+
+# A set on the media that autoupgrade did not build is verified in place
+vroot="$work/vroot"
+rm -rf "$vroot"
+mkdir -p "$vroot/media/sda1/boot" "$vroot/proc"
+printf 'tmpfs / tmpfs rw 0 0\n' >"$vroot/proc/mounts"
+
+# vtarget RC - verify a target that is not running, verify_set gives RC
+vtarget() {
+    (
+        AU_ROOT="$vroot"
+        AU_ALPINE_MEDIA=sda1
+        AU_TEST_UNAME_R=6.18.39-0-lts
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+
+        # shellcheck disable=SC2317,SC2329
+        alpine_diskless_verify_set() {
+            echo "verify_set $1"
+            return "$VT_RC"
+        }
+
+        VT_RC=$1
+        alpine_diskless_verify_target 6.18.50-0-lts 0
+        echo "rc=$?"
+    )
+}
+
+vout=$(vtarget 0)
+assert_contains "foreign set verified in place" "$vout" "verify_set $vroot/media/sda1/boot"
+assert_contains "foreign set passed" "$vout" "[ok]   6.18.50-0-lts: the kernel set on the boot media passed verification"
+vout=$(vtarget 1)
+assert_contains "foreign set failed" "$vout" "[FAIL] 6.18.50-0-lts: the kernel set on the boot media would not boot cleanly (see above)"
+assert_contains "foreign set blocks" "$vout" "rc=1"
+
 # ---- restart engine ----
 proot="$work/proot"
 mkdir -p "$proot/proc/4190100" "$proot/proc/4190200" "$proot/proc/4190300" "$proot/proc/4190400" "$proot/proc/4190500" \
@@ -1153,6 +1221,13 @@ assert_eq "backup dirs newest first" "backup backup.2 backup.3" "$(alpine_diskle
 assert_eq "previous entries list" "backup	autoupgrade-previous	Previous kernel (6.18.63-0-lts)
 backup.2	autoupgrade-previous-2	Previous kernel 2 (6.18.62-0-lts)
 backup.3	autoupgrade-previous-3	Previous kernel 3 (6.18.61-0-lts)" "$(alpine_diskless_prev_list "$gen")"
+
+# A set without an autoupgrade record (written by hand) gets its release
+# from its kernel image
+mkdir -p "$gen/manual"
+cp "$work/bzimage" "$gen/manual/vmlinuz-lts"
+assert_eq "set release from the kernel image" "6.18.64-0-lts" "$(AU_TEST_UNAME_R=6.18.63-0-lts alpine_diskless_set_release "$gen/manual")"
+rm -rf "$gen/manual"
 
 # Rotation keeps DISKLESS_KEEP_SETS sets, the newest place freed
 (DISKLESS_KEEP_SETS=3 alpine_diskless_rotate "$gen")
@@ -2500,6 +2575,8 @@ if have cpio; then
     mkdir -p "$dl/data"
     cp "$work/run.conf" "$work/run-staging.conf"
     printf 'DISKLESS_STAGING="/data"\n' >>"$work/run-staging.conf"
+    cp "$dl/proc/mounts" "$work/mounts.keep"
+    printf '/dev/sdb1 /data ext4 rw 0 0\n' >>"$dl/proc/mounts"
     echo "kernel old" >"$dl/media/usb/boot/vmlinuz-lts"
     rm -f "$dl/media/usb/boot/autoupgrade-set.info"
     : >"$work/cmd.log"
@@ -2540,6 +2617,15 @@ if have cpio; then
     rc=$?
     assert_contains "diskless staging dir missing" "$out" "DISKLESS_STAGING directory /data does not exist"
     assert_eq "diskless staging dir missing media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+
+    # A staging directory whose disk is not mounted is on the RAM root: the
+    # update stops instead of filling RAM
+    mkdir -p "$dl/data"
+    cp "$work/mounts.keep" "$dl/proc/mounts"
+    out=$(diskless_staging_run)
+    rc=$?
+    assert_contains "diskless staging not mounted" "$out" "DISKLESS_STAGING /data is not on a mounted disk (it would fill RAM): is its filesystem mounted?"
+    assert_eq "diskless staging not mounted media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
 else
     echo "(cpio not installed, diskless kernel set tests skipped)"
 fi

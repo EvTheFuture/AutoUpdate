@@ -465,6 +465,13 @@ kernel_verify_zfs() {
         return 0
     fi
 
+    # On the running kernel that is how things are now, a reboot into it
+    # changes nothing; a new kernel set with matching modules fixes it
+    if [ "$_kz_mod" != "$_kz_user" ] && [ "$1" = "$(kernel_running)" ]; then
+        check_item warn "$1: the running kernel's zfs module $_kz_mod differs from the zfs tools $_kz_user (a kernel update with matching modules fixes it)"
+        return 0
+    fi
+
     if [ "$_kz_mod" != "$_kz_user" ]; then
         check_item fail "$1: zfs module $_kz_mod does not match the zfs tools $_kz_user"
         return 1
