@@ -394,7 +394,9 @@ plan_report() {
         check_item warn "the upgrade would remove $_pr_removes package(s)"
     fi
 
-    if [ "$AU_PLAN_KERNEL" = 1 ]; then
+    if [ "$AU_PLAN_KERNEL" = 1 ] && grep -q "^kernel$AU_TAB" "$AU_TMP/plan" 2>/dev/null; then
+        check_item info "a newer kernel is available: a run builds a new kernel set for the boot media with update-kernel (reboot needed):$AU_PLAN_KERNEL_PKGS"
+    elif [ "$AU_PLAN_KERNEL" = 1 ]; then
         check_item info "kernel set would change (reboot needed):$AU_PLAN_KERNEL_PKGS"
     else
         check_item info "kernel set unchanged"

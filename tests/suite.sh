@@ -123,7 +123,11 @@ assert_eq "mount_fstype last entry wins" "ext4" "$(
 )"
 
 # ---- backend dispatch ----
-assert_eq "diskless falls back to alpine functions" "alpine_plan" "$(
+assert_eq "diskless falls back to alpine functions" "alpine_refresh" "$(
+    AU_BACKEND_PREFIXES="alpine_diskless alpine"
+    be_fn refresh
+)"
+assert_eq "diskless has its own plan" "alpine_diskless_plan" "$(
     AU_BACKEND_PREFIXES="alpine_diskless alpine"
     be_fn plan
 )"
@@ -753,6 +757,88 @@ assert_contains "next boot unlisted media repository" "$nout" "cannot install of
 printf '/media/sda1/apks\n' >"$nroot/etc/apk/repositories"
 nout=$(nboot)
 assert_contains "next boot listed media repository" "$nout" "next boot installs all 4 packages offline"
+
+# Diskless: the kernel is not a package on the host, so apk upgrade never
+# lists it. The plan gets a "kernel" line when the repositories have a
+# newer linux-<flavor> than the set on the boot media (apk policy output as
+# apk 3 prints it; versions of tagged repositories do not count)
+kproot="$work/kproot"
+rm -rf "$kproot" "$work/kpbin"
+mkdir -p "$kproot/lib/modules/6.18.63-0-lts" "$kproot/media/sda1/boot" "$work/kpbin"
+: >"$kproot/lib/modules/6.18.63-0-lts/modules.dep"
+cat >"$work/kpbin/apk" <<'APKEOF'
+#!/bin/sh
+# Test stub for apk: policy from $AU_TEST_POLICY, version -t compares
+case "$1" in
+policy) cat "$AU_TEST_POLICY" ;;
+version)
+    awk -v a="$3" -v b="$4" 'BEGIN {
+        na = split(a, x, /[.-]r?/)
+        nb = split(b, y, /[.-]r?/)
+        for (i = 1; i <= (na > nb ? na : nb); i++) {
+            if (x[i] + 0 < y[i] + 0) { print "<"; exit }
+            if (x[i] + 0 > y[i] + 0) { print ">"; exit }
+        }
+        print "="
+    }'
+    ;;
+esac
+APKEOF
+chmod 755 "$work/kpbin/apk"
+cat >"$work/policy-newer" <<'POLEOF'
+linux-lts policy:
+  6.6.31-r0:
+    /media/sda1/apks
+  6.18.64-r0:
+    http://dl-cdn.alpinelinux.org/alpine/v3.24/main
+  6.19.2-r0:
+    @edge http://dl-cdn.alpinelinux.org/alpine/edge/main
+POLEOF
+sed 's/6\.18\.64-r0/6.18.63-r0/' "$work/policy-newer" >"$work/policy-same"
+
+# kpending - the kernel line for an empty or given package plan
+kpending() {
+    (
+        AU_ROOT="$kproot"
+        AU_ALPINE_MEDIA=sda1
+        AU_BACKEND=alpine-diskless
+        AU_BACKEND_PREFIXES="alpine_diskless alpine"
+        AU_TEST_UNAME_R=6.18.63-0-lts
+        AU_LOG_FILE=/dev/null
+        DISKLESS_KERNEL=${KP_KERNEL:-yes}
+        PATH="$work/kpbin:$PATH"
+        export AU_TEST_POLICY
+        printf '%b' "${KP_PLAN:-}" >"$AU_TMP/kp-plan"
+        alpine_diskless_kernel_pending "$AU_TMP/kp-plan"
+    )
+}
+
+assert_eq "kernel pkgver of a release" "6.18.63-r0" "$(AU_TEST_UNAME_R=6.18.63-0-lts alpine_kernel_pkgver 6.18.63-0-lts)"
+assert_eq "newest untagged version" "6.18.64-r0" "$(PATH="$work/kpbin:$PATH" AU_TEST_POLICY="$work/policy-newer" alpine_pkg_available linux-lts)"
+assert_eq "diskless kernel pending" "kernel${AU_TAB}linux-lts${AU_TAB}6.18.63-r0${AU_TAB}6.18.64-r0" "$(AU_TEST_POLICY="$work/policy-newer" kpending)"
+assert_eq "diskless kernel current" "" "$(AU_TEST_POLICY="$work/policy-same" kpending)"
+assert_eq "diskless kernel off" "" "$(KP_KERNEL=no AU_TEST_POLICY="$work/policy-newer" kpending)"
+assert_eq "diskless kernel already a package change" "" \
+    "$(KP_PLAN='upgrade\tlinux-lts\t6.18.63-r0\t6.18.64-r0\n' AU_TEST_POLICY="$work/policy-newer" kpending)"
+
+# A set written by autoupgrade: its release counts, not the running kernel
+printf 'release=6.18.64-0-lts\nverified=yes\n' >"$kproot/media/sda1/boot/autoupgrade-set.info"
+assert_eq "diskless kernel set already newer" "" "$(AU_TEST_POLICY="$work/policy-newer" kpending)"
+rm -f "$kproot/media/sda1/boot/autoupgrade-set.info"
+
+# The line makes it a kernel change, and is no package for apk upgrade
+printf 'kernel\tlinux-lts\t6.18.63-r0\t6.18.64-r0\n' >"$AU_TMP/plan"
+kout=$(
+    AU_BACKEND=alpine-diskless
+    AU_BACKEND_PREFIXES="alpine_diskless alpine"
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    plan_classify "$AU_TMP/plan"
+    plan_report
+    echo "count=$AU_PLAN_COUNT kernel=$AU_PLAN_KERNEL"
+)
+assert_contains "diskless kernel line classified" "$kout" "count=1 kernel=1"
+assert_contains "diskless kernel line reported" "$kout" "a newer kernel is available: a run builds a new kernel set for the boot media with update-kernel (reboot needed): linux-lts"
 
 # ---- restart engine ----
 proot="$work/proot"

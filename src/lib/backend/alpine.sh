@@ -130,7 +130,8 @@ alpine_upgrade() {
         return
     fi
 
-    _au_names=$(awk -F '\t' '$1 != "remove" && $1 != "install" { print $2 }' "$2" | while IFS= read -r _au_name; do
+    # Not the kernel set of a diskless host, that is not a package here
+    _au_names=$(awk -F '\t' '$1 != "remove" && $1 != "install" && $1 != "kernel" { print $2 }' "$2" | while IFS= read -r _au_name; do
 
         if ! pkg_in_list "$_au_name" "$1"; then
             printf '%s\n' "$_au_name"
@@ -553,6 +554,9 @@ alpine_space_estimate() {
 
     awk -F '\t' -v plan="$1" -v index_file="$AU_TMP/apkindex" '
         FILENAME == plan {
+            # The kernel set of a diskless host is built in its staging place
+            if ($1 == "kernel")
+                next
             if ($1 != "remove") {
                 want[$2] = $4
                 nwant++

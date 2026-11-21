@@ -85,6 +85,76 @@ alpine_diskless_kernel_target() {
     fi
 }
 
+# alpine_pkg_available NAME - the newest version of a package that an
+# untagged repository offers, from "apk policy" (versions that only a
+# tagged repository, the installed database or the cache has do not count:
+# update-kernel installs from the untagged repositories)
+alpine_pkg_available() {
+    _pa_best=""
+
+    for _pa_ver in $(apk policy "$1" 2>/dev/null | awk '
+        /^  [^ ]/ { v = $1; sub(/:$/, "", v); next }
+        /^    / {
+            if (v != "" && $1 !~ /^@/ && $1 !~ /\/installed$/ && $1 != "etc/apk/cache" && !(v in seen)) {
+                seen[v] = 1
+                print v
+            }
+        }
+    '); do
+
+        if [ -z "$_pa_best" ] || [ "$(apk version -t "$_pa_best" "$_pa_ver" 2>/dev/null)" = "<" ]; then
+            _pa_best=$_pa_ver
+        fi
+    done
+
+    printf '%s\n' "$_pa_best"
+}
+
+# The package version of a kernel release: 6.18.63-0-lts is 6.18.63-r0
+alpine_kernel_pkgver() {
+    printf '%s\n' "$1" | sed -e "s/-$(alpine_flavor)\$//" -e 's/-\([0-9][0-9]*\)$/-r\1/'
+}
+
+# alpine_diskless_kernel_pending PLANFILE - a plan line "kernel" when the
+# repositories have a newer linux-<flavor> than the set on the boot media.
+# A diskless host boots its kernel from the media and usually has no
+# kernel package installed, so apk upgrade never mentions it; update-kernel
+# fetches the package itself. Nothing when the plan already has the package
+alpine_diskless_kernel_pending() {
+    if [ "$DISKLESS_KERNEL" != yes ]; then
+        return 0
+    fi
+
+    _kp_pkg="linux-$(alpine_flavor)"
+
+    if awk -F '\t' -v p="$_kp_pkg" '$2 == p { found = 1 } END { exit !found }' "$1"; then
+        return 0
+    fi
+
+    _kp_rel=$(alpine_diskless_kernel_target)
+    _kp_have=$(alpine_kernel_pkgver "$_kp_rel")
+    _kp_avail=$(alpine_pkg_available "$_kp_pkg")
+
+    if [ -z "$_kp_rel" ] || [ -z "$_kp_avail" ]; then
+        log INFO "kernel on the boot media: ${_kp_rel:-unknown}, $_kp_pkg in the repositories: ${_kp_avail:-unknown}"
+        return 0
+    fi
+
+    _kp_cmp=$(apk version -t "$_kp_have" "$_kp_avail" 2>/dev/null)
+    log INFO "kernel on the boot media: $_kp_have, $_kp_pkg in the repositories: $_kp_avail ($_kp_cmp)"
+
+    if [ "$_kp_cmp" = "<" ]; then
+        printf 'kernel\t%s\t%s\t%s\n' "$_kp_pkg" "$_kp_have" "$_kp_avail"
+    fi
+}
+
+# The pending changes: the packages, and the kernel set on the media
+alpine_diskless_plan() {
+    alpine_plan >"$AU_TMP/plan-apk" || return 1
+    cat "$AU_TMP/plan-apk"
+    alpine_diskless_kernel_pending "$AU_TMP/plan-apk"
+}
+
 # alpine_diskless_verify_target KVER FIX - the running set is verified as
 # usual; a new set was verified when it was built
 alpine_diskless_verify_target() {

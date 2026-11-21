@@ -37,6 +37,18 @@ including the boot target and the fallback without changing anything.
 | Alpine diskless | the boot media is remounted read-write, `apk upgrade`, `apk cache download`, `lbu commit` (see `LBU_COMMIT`), read-only again |
 | PiKVM | `rw`, `pacman -Syu --noconfirm --ignore <held>`, `ro` |
 
+### Diskless Alpine: when the kernel is updated
+
+A diskless host boots its kernel from the boot media and usually has no
+kernel package installed, so `apk upgrade` never lists a new kernel. Every
+check and run therefore compares the kernel set on the media with the
+newest `linux-<flavor>` in the untagged repositories (`apk policy`). A
+newer one appears in the report as a line `kernel linux-lts 6.18.63-r0 ->
+6.18.64-r0`; a run then builds a new kernel set with `update-kernel`, which
+fetches the kernel package itself, verifies the set and installs it on the
+media. `DISKLESS_KERNEL="no"` turns this off. Upgraded module packages
+that are installed (`zfs-lts`, ...) trigger a new set as before.
+
 ### Diskless Alpine: what the next boot needs
 
 A diskless host is installed again at every boot: the initramfs runs
