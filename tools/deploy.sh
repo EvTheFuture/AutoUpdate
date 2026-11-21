@@ -131,6 +131,14 @@ open_tty() {
     else
         fail "--configure needs a terminal"
     fi
+
+    # The line editor needs these on a terminal, in every kind of menu
+    E=$(printf '\033')
+    ui_saved=""
+
+    if [ -t 4 ]; then
+        ui_saved=$(stty -g <&4)
+    fi
 }
 
 # Colors for the questions, only on a terminal and without NO_COLOR
@@ -169,6 +177,14 @@ ask() {
     printf '%s' "$1" >&2
     answer=""
 
+    # On a terminal the line can be edited with the arrow keys; Esc gives
+    # an empty answer
+    if [ -t 4 ]; then
+        ui_read_line || true
+        ui_term_restore
+        return 0
+    fi
+
     if ! IFS= read -r answer <&4; then
         answer_eof=1
     fi
@@ -184,16 +200,13 @@ ask_hidden() {
     printf '%s' "$1" >&2
 
     if [ -t 4 ]; then
-        stty -echo <&4
+        ui_read_line hidden || true
+        ui_term_restore
+        return 0
     fi
 
     answer=""
     IFS= read -r answer <&4 || true
-
-    if [ -t 4 ]; then
-        stty echo <&4
-    fi
-
     printf '\n' >&2
 }
 
@@ -521,6 +534,13 @@ value_cell() {
         fi
     else
         _vc_val=$(value_of "$1")
+    fi
+
+    # An empty login is the MAIL_FROM address: say which
+    if [ "$1" = SMTP_USER ] && [ -z "$_vc_val" ]; then
+        _vc_from=$(value_of MAIL_FROM)
+        _vc_addr=$(printf '%s' "$_vc_from" | sed -n 's/.*<\(.*\)>.*/\1/p')
+        _vc_val="(same as MAIL_FROM: ${_vc_addr:-${_vc_from:-autoupgrade@<host name>}})"
     fi
 
     if [ "${#_vc_val}" -gt 44 ]; then
@@ -1063,6 +1083,12 @@ tui_key() {
         # An escape sequence follows at once; a lone ESC does not
         stty min 0 time 1 <&4
         _tk=$(dd bs=1 count=2 <&4 2>/dev/null | od -An -c | tr -d ' \n')
+
+        # Keys like Delete (ESC [ 3 ~) end with a ~ that is not a key
+        case "$_tk" in
+        '['[0-9]) dd bs=1 count=1 <&4 >/dev/null 2>&1 ;;
+        esac
+
         stty min 1 time 0 <&4
 
         case "$_tk" in
@@ -1072,6 +1098,7 @@ tui_key() {
         '[D' | OD) echo left ;;
         '[H' | OH | '[1') echo home ;;
         '[F' | OF | '[4') echo end ;;
+        '[3') echo delete ;;
         '[5') echo pgup ;;
         '[6') echo pgdn ;;
         '') echo esc ;;
@@ -1430,60 +1457,126 @@ EOF
     done
 }
 
-# ui_read_line [hidden] - a line typed key by key into $answer: Enter ends
-# it, Esc goes back (returns 1, as does the end of the input), Backspace
-# deletes, Ctrl-U clears. Hidden typing shows a * per character
+# ui_read_line [hidden] [TEXT] - a line typed key by key into $answer,
+# starting with TEXT. Left/Right, Home/End (or Ctrl-A/Ctrl-E) move inside
+# it, so one character can be changed; Backspace and Delete remove, Ctrl-U
+# clears, Ctrl-K cuts to the end. Enter ends it; Esc goes back (returns 1,
+# as does the end of the input, which also sets answer_eof). Hidden typing
+# shows a * per character
 ui_read_line() {
+    _rl_hide=${1:-}
+    _rl_pre=${2:-}
+    _rl_post=""
     answer=""
     ui_term_raw
-    printf '%s[?25h' "$E" >&2
+    printf '%s[?25h%s' "$E" "$(rl_show "$_rl_pre")" >&2
 
     while :; do
         _rl=$(tui_key)
 
         case "$_rl" in
         enter)
+            answer="$_rl_pre$_rl_post"
             printf '\n' >&2
             return 0
             ;;
-        esc | eof)
-            answer=""
+        esc)
             return 1
             ;;
-        backspace)
-            if [ -n "$answer" ]; then
-                answer=${answer%?}
-                printf '\b \b' >&2
+        eof)
+            answer_eof=1
+            return 1
+            ;;
+        left)
+            if [ -n "$_rl_pre" ]; then
+                _rl_c=${_rl_pre#"${_rl_pre%?}"}
+                _rl_pre=${_rl_pre%?}
+                _rl_post="$_rl_c$_rl_post"
+                printf '\b' >&2
             fi
             ;;
-        up | down | left | right | home | end | pgup | pgdn | other) ;;
-        "$(printf '\025')")
-            while [ -n "$answer" ]; do
-                answer=${answer%?}
-                printf '\b \b' >&2
-            done
+        right)
+            if [ -n "$_rl_post" ]; then
+                _rl_c=${_rl_post%"${_rl_post#?}"}
+                _rl_post=${_rl_post#?}
+                _rl_pre="$_rl_pre$_rl_c"
+                rl_show "$_rl_c" >&2
+            fi
             ;;
+        home | "$(printf '\001')")
+            if [ -n "$_rl_pre" ]; then
+                printf '%s[%sD' "$E" "${#_rl_pre}" >&2
+                _rl_post="$_rl_pre$_rl_post"
+                _rl_pre=""
+            fi
+            ;;
+        end | "$(printf '\005')")
+            rl_show "$_rl_post" >&2
+            _rl_pre="$_rl_pre$_rl_post"
+            _rl_post=""
+            ;;
+        backspace)
+            if [ -n "$_rl_pre" ]; then
+                _rl_pre=${_rl_pre%?}
+                printf '\b' >&2
+                rl_tail
+            fi
+            ;;
+        delete)
+            if [ -n "$_rl_post" ]; then
+                _rl_post=${_rl_post#?}
+                rl_tail
+            fi
+            ;;
+        "$(printf '\025')")
+            if [ -n "$_rl_pre" ]; then
+                printf '%s[%sD' "$E" "${#_rl_pre}" >&2
+            fi
+
+            _rl_pre=""
+            _rl_post=""
+            printf '%s[K' "$E" >&2
+            ;;
+        "$(printf '\013')")
+            _rl_post=""
+            printf '%s[K' "$E" >&2
+            ;;
+        up | down | pgup | pgdn | other) ;;
         *)
             # Other control keys are ignored
             case "$_rl" in
             [[:cntrl:]]) continue ;;
             esac
 
-            answer="$answer$_rl"
-
-            if [ "${1:-}" = hidden ]; then
-                printf '*' >&2
-            else
-                printf '%s' "$_rl" >&2
-            fi
+            _rl_pre="$_rl_pre$_rl"
+            rl_show "$_rl" >&2
+            rl_tail
             ;;
         esac
     done
 }
 
-# ui_prompt LABEL DEFAULT [HELPFILE TITLE] - a line of text on a cleared
-# screen, like f5rbac: "Label [default]: ", Enter keeps the default. Returns
-# 1 when Esc goes back
+# rl_show TEXT - TEXT as it is shown: itself, or a * per character
+rl_show() {
+    if [ "$_rl_hide" = hidden ]; then
+        printf '%s' "$1" | sed 's/./*/g'
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# rl_tail - redraw what follows the cursor and put the cursor back
+rl_tail() {
+    printf '%s%s[K' "$(rl_show "$_rl_post")" "$E" >&2
+
+    if [ -n "$_rl_post" ]; then
+        printf '%s[%sD' "$E" "${#_rl_post}" >&2
+    fi
+}
+
+# ui_prompt LABEL TEXT [HELPFILE TITLE] - a line of text on a cleared
+# screen, TEXT already in it to be edited; $answer is the line as it stands
+# when Enter is pressed. Returns 1 when Esc goes back
 ui_prompt() {
     ui_clear
 
@@ -1493,22 +1586,17 @@ ui_prompt() {
         printf '\n' >&2
     fi
 
-    printf '%sEsc goes back%s\n\n' "$S_ID" "$S_OFF" >&2
-
-    if [ -n "$2" ]; then
-        printf '%s [%s]: ' "$1" "$2" >&2
-    else
-        printf '%s: ' "$1" >&2
-    fi
-
-    ui_read_line
+    printf '%sEnter saves, Esc goes back, Left/Right/Home/End move, Ctrl-U clears%s\n\n%s: ' \
+        "$S_ID" "$S_OFF" "$1" >&2
+    ui_read_line "" "$2"
 }
 
 # ui_prompt_secret LABEL - a password, a * per character; returns 1 when Esc
 # goes back
 ui_prompt_secret() {
     ui_clear
-    printf '%sEsc goes back%s\n\n%s: ' "$S_ID" "$S_OFF" "$1" >&2
+    printf '%sEnter saves, Esc goes back, Left/Right/Home/End move, Ctrl-U clears%s\n\n%s: ' \
+        "$S_ID" "$S_OFF" "$1" >&2
     ui_read_line hidden
 }
 
@@ -1620,25 +1708,37 @@ edit_key() {
             esac
         done
     else
+        # Full screen: the value stands in the line to be edited, newlines as
+        # \n; what is there on Enter is the new value
+        _ek_text=$(printf '%s' "$_ek_now" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
+        _ek_orig=$_ek_text
+
         while :; do
 
             if [ "$tui" = 1 ]; then
 
-                if ! ui_prompt "$1 (Enter keeps it, - empties it)" "$_ek_now" "$stage/help/$1" "$1"; then
+                if ! ui_prompt "$1" "$_ek_text" "$stage/help/$1" "$1"; then
                     return 0
                 fi
+
+                if [ "$answer" = "$_ek_orig" ]; then
+                    return 0
+                fi
+
+                new=$answer
+                _ek_text=$answer
             else
                 menu_header "$1"
                 sed 's/^/  /' "$stage/help/$1" | sed "s/^/$c_dim/; s/\$/$c_off/" >&2
                 printf '\n  Now: %s\n\n' "$(show_value "$_ek_now")" >&2
                 menu_choose "  New value (Enter keeps it, - empties it): "
-            fi
 
-            case "$answer" in
-            '') return 0 ;;
-            -) new="" ;;
-            *) new=$answer ;;
-            esac
+                case "$answer" in
+                '') return 0 ;;
+                -) new="" ;;
+                *) new=$answer ;;
+                esac
+            fi
 
             # Multi-line values are typed with \n
             if [ "$1" = WEBHOOK_HEADERS ]; then
@@ -1647,6 +1747,12 @@ edit_key() {
             fi
 
             if reason=$(valid_value "$1" "$new"); then
+
+                # A window is kept as HH:MM-HH:MM, whatever way it was typed
+                if [ "$1" = REBOOT_WINDOW ]; then
+                    new=$(window_norm "$new")
+                fi
+
                 break
             fi
 
@@ -1675,6 +1781,11 @@ edit_schedule() {
             if ! ui_prompt "Daily run time, HH:MM or off" "$schedule_new" "$stage/help.schedule" "Daily run time"; then
                 return 0
             fi
+
+            # A cleared line keeps the time
+            if [ -z "$answer" ]; then
+                return 0
+            fi
         else
             menu_header "Daily run time"
             sed 's/^/  /' "$stage/help.schedule" >&2
@@ -1688,13 +1799,14 @@ edit_schedule() {
             schedule_new=off
             return 0
             ;;
-        [0-2][0-9]:[0-5][0-9])
-            schedule_new=$answer
-            return 0
-            ;;
         esac
 
-        say_error "use HH:MM, e.g. 03:15, or off"
+        if _es_time=$(clock_time "$answer"); then
+            schedule_new=$_es_time
+            return 0
+        fi
+
+        say_error "use HH:MM or H:MM, e.g. 3:15, or off"
     done
 }
 
@@ -2128,6 +2240,36 @@ need_arg() {
     fi
 }
 
+# window_norm WINDOW - H:MM-H:MM as HH:MM-HH:MM; "always" and empty stay
+window_norm() {
+    case "$1" in
+    *-*)
+        _wn_start=${1%%-*}
+        _wn_end=${1#*-}
+
+        case "$_wn_start" in
+        [0-9]:*) _wn_start="0$_wn_start" ;;
+        esac
+
+        case "$_wn_end" in
+        [0-9]:*) _wn_end="0$_wn_end" ;;
+        esac
+
+        printf '%s-%s' "$_wn_start" "$_wn_end"
+        ;;
+    *) printf '%s' "$1" ;;
+    esac
+}
+
+# clock_time TIME - H:MM or HH:MM as HH:MM (00:00-23:59), 1 otherwise
+clock_time() {
+    case "$1" in
+    [0-9]:[0-5][0-9]) printf '0%s' "$1" ;;
+    [01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]) printf '%s' "$1" ;;
+    *) return 1 ;;
+    esac
+}
+
 # Where every install and uninstall is noted: hosts/deployments.log in the
 # checkout (git ignores hosts/), or DEPLOY_LOG. A staged test install
 # (DESTDIR) is only noted when DEPLOY_LOG is set
@@ -2192,10 +2334,11 @@ while [ $# -gt 0 ]; do
     --schedule-time)
         need_arg $# "$1"
 
-        case "$2" in
-        [0-2][0-9]:[0-5][0-9]) install_args="$install_args --schedule-time $2" ;;
-        *) fail "--schedule-time needs HH:MM" ;;
-        esac
+        if ! _st=$(clock_time "$2"); then
+            fail "--schedule-time needs HH:MM (00:00-23:59)"
+        fi
+
+        install_args="$install_args --schedule-time $_st"
 
         shift
         ;;
