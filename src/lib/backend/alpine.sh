@@ -253,21 +253,95 @@ alpine_is_feature() {
     [ -e "$AU_ROOT/etc/mkinitfs/features.d/$1.modules" ] || [ -e "$AU_ROOT/etc/mkinitfs/features.d/$1.files" ]
 }
 
-# alpine_features_in_initramfs LISTING - features whose programs (the bin
-# and sbin entries of features.d/NAME.files) are in an initramfs listing
+# alpine_feature_progs NAME - the programs of a feature: the bin and sbin
+# entries of features.d/NAME.files without globs (config files are shared
+# by features), as listed
+alpine_feature_progs() {
+    sed -n '/[*?[]/d; /bin\//p' "$AU_ROOT/etc/mkinitfs/features.d/$1.files" 2>/dev/null
+}
+
+# alpine_feature_pkg NAME - the package with the programs of a feature
+alpine_feature_pkg() {
+    case "$1" in
+    lvm) echo lvm2 ;;
+    raid) echo mdadm ;;
+    btrfs) echo btrfs-progs ;;
+    xfs) echo xfsprogs ;;
+    cryptsetup | zfs | kms) echo "$1" ;;
+    esac
+}
+
+# alpine_listing_has LISTING PROG - an initramfs listing has a program by
+# its name in a bin or sbin directory (/sbin or /usr/sbin alike)
+alpine_listing_has() {
+    awk -v n="${2##*/}" '{ sub(/^\.?\//, "") } $0 ~ "(^|/)s?bin/" n "$" { f = 1 } END { exit !f }' "$1"
+}
+
+# alpine_features_in_initramfs LISTING - features whose programs are in an
+# initramfs listing
 alpine_features_in_initramfs() {
     for _ai_files in "$AU_ROOT"/etc/mkinitfs/features.d/*.files; do
         [ -f "$_ai_files" ] || continue
         _ai_name=${_ai_files##*/}
         _ai_name=${_ai_name%.files}
 
-        # Programs only, no globs: config files are shared by features
-        sed -n 's|^/*||; /[*?[]/d; /bin\//p' "$_ai_files" >"$AU_TMP/feature-progs"
+        for _ai_prog in $(alpine_feature_progs "$_ai_name"); do
 
-        if [ -s "$AU_TMP/feature-progs" ] && grep -qxF -f "$AU_TMP/feature-progs" "$1" 2>/dev/null; then
-            printf '%s\n' "$_ai_name"
+            if alpine_listing_has "$1" "$_ai_prog"; then
+                printf '%s\n' "$_ai_name"
+                break
+            fi
+        done
+    done
+}
+
+# alpine_feature_programs_check LISTING NAME FEATURE... - the programs of
+# the features must be installed here and be in the initramfs listing;
+# NAME is the initramfs for the messages. Returns 1 when some are missing
+alpine_feature_programs_check() {
+    _ap_list=$1
+    _ap_name=$2
+    shift 2
+    _ap_rc=0
+
+    for _ap_f in "$@"; do
+        _ap_host=""
+        _ap_absent=""
+
+        for _ap_prog in $(alpine_feature_progs "$_ap_f"); do
+
+            if [ ! -e "$AU_ROOT/${_ap_prog#/}" ]; then
+                _ap_host="${_ap_host:+$_ap_host }/${_ap_prog#/}"
+            fi
+
+            if [ -n "$_ap_list" ] && ! alpine_listing_has "$_ap_list" "$_ap_prog"; then
+                _ap_absent="${_ap_absent:+$_ap_absent }${_ap_prog##*/}"
+            fi
+        done
+
+        if [ -n "$_ap_host" ]; then
+            _ap_pkg=$(alpine_feature_pkg "$_ap_f")
+            _ap_how=""
+
+            if [ -n "$_ap_pkg" ]; then
+                _ap_how=", apk add $_ap_pkg"
+
+                if [ "$AU_BACKEND" = alpine-diskless ]; then
+                    _ap_how="$_ap_how and lbu commit"
+                fi
+            fi
+
+            check_item fail "mkinitfs feature $_ap_f needs $_ap_host, not installed here$_ap_how"
+            _ap_rc=1
+        fi
+
+        if [ -n "$_ap_absent" ]; then
+            check_item fail "$_ap_name lacks the $_ap_f programs: $_ap_absent"
+            _ap_rc=1
         fi
     done
+
+    return "$_ap_rc"
 }
 
 # alpine_initramfs_features_check FIX(0|1) - the next initramfs is built
@@ -279,6 +353,7 @@ alpine_initramfs_features_check() {
     _ac_initrd=$(alpine_initramfs_file)
     _ac_features=$(alpine_mkinitfs_features)
     _ac_want=""
+    rm -f "$AU_TMP/initrd-now"
 
     if [ -s "$_ac_initrd" ] && initramfs_list "$_ac_initrd" | sed 's|^\./||; s|^/||' >"$AU_TMP/initrd-now"; then
         _ac_want=$(alpine_features_in_initramfs "$AU_TMP/initrd-now" | words_line)
@@ -308,18 +383,61 @@ alpine_initramfs_features_check() {
         if [ -n "$_ac_want" ]; then
             check_item ok "mkinitfs features keep: $_ac_want"
         fi
-
-        return 0
-    fi
-
-    if [ "$1" = 1 ] && [ "$INITRAMFS_FIX" = yes ]; then
+    elif [ "$1" = 1 ] && [ "$INITRAMFS_FIX" = yes ]; then
         # shellcheck disable=SC2086
         alpine_mkinitfs_features_enable $_ac_missing
         check_item warn "added to the mkinitfs features (the current initramfs has them): $_ac_missing"
+    else
+        check_item warn "the next initramfs would lack: $_ac_missing (in the current initramfs or INITRAMFS_EXTRA_MODULES, not in the features of /etc/mkinitfs/mkinitfs.conf)"
+    fi
+
+    # The features with programs (lvm, cryptsetup, ...): mkinitfs copies them
+    # from this system, so they must be installed, and the initramfs must
+    # have them (a feature built while its package was missing has only the
+    # kernel modules)
+    _ac_progs=""
+
+    # shellcheck disable=SC2046,SC2086
+    for _ac_f in $(printf '%s\n' $(alpine_mkinitfs_features) $_ac_want | awk 'NF && !seen[$0]++'); do
+
+        if [ -n "$(alpine_feature_progs "$_ac_f")" ]; then
+            _ac_progs="$_ac_progs $_ac_f"
+        fi
+    done
+
+    _ac_listing=""
+
+    if [ -s "$AU_TMP/initrd-now" ]; then
+        _ac_listing="$AU_TMP/initrd-now"
+    fi
+
+    # shellcheck disable=SC2086
+    alpine_feature_programs_check "$_ac_listing" "${_ac_initrd#"$AU_ROOT"}" $_ac_progs
+}
+
+# alpine_initramfs_programs_verify INITRD - a newly built initramfs has the
+# programs of the mkinitfs features; returns 1 when not
+alpine_initramfs_programs_verify() {
+    _av_progs=""
+
+    for _av_f in $(alpine_mkinitfs_features); do
+
+        if [ -n "$(alpine_feature_progs "$_av_f")" ]; then
+            _av_progs="$_av_progs $_av_f"
+        fi
+    done
+
+    if [ -z "$_av_progs" ]; then
         return 0
     fi
 
-    check_item warn "the next initramfs would lack: $_ac_missing (in the current initramfs or INITRAMFS_EXTRA_MODULES, not in the features of /etc/mkinitfs/mkinitfs.conf)"
+    if ! initramfs_list "$1" | sed 's|^\./||; s|^/||' >"$AU_TMP/initrd-new"; then
+        check_item fail "cannot read the new initramfs"
+        return 1
+    fi
+
+    # shellcheck disable=SC2086
+    alpine_feature_programs_check "$AU_TMP/initrd-new" "the new initramfs" $_av_progs
 }
 
 # Name patterns of config files a package upgrade left for merging

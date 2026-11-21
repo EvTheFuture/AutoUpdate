@@ -261,6 +261,9 @@ INITRAMFS_FIX="yes"
 # features, e.g. "lvm": they must be in the features of
 # /etc/mkinitfs/mkinitfs.conf. Features the current initramfs has (its
 # lvm, cryptsetup, zfs, raid tools) are kept without being listed here.
+# mkinitfs copies a feature's programs from this system, so their package
+# must be installed (lvm2 for lvm); the check fails when it is not, and a
+# new diskless kernel set without them is not installed.
 INITRAMFS_EXTRA_MODULES=""
 
 # Extra modules whose absence for a new kernel blocks the reboot (ZFS,

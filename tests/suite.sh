@@ -615,6 +615,25 @@ if have cpio; then
     assert_eq "features fixed conf" 'features="base squashfs lvm"' "$(cat "$froot/etc/mkinitfs/mkinitfs.conf")"
     fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
     assert_contains "features kept" "$fout" "[ok]   mkinitfs features keep: lvm"
+
+    # The programs come from this system (lvm2) and must be in the initramfs
+    assert_contains "feature program not installed" "$fout" "[FAIL] mkinitfs feature lvm needs /sbin/lvm, not installed here, apk add lvm2"
+    mkdir -p "$froot/sbin"
+    : >"$froot/sbin/lvm"
+    fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
+    assert_not_contains "feature program installed" "$fout" "[FAIL]"
+    mv "$work/finit/sbin/lvm" "$work/lvm.keep"
+    (cd "$work/finit" && find . | cpio -o -H newc 2>/dev/null | gzip) >"$froot/boot/initramfs-lts"
+    fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
+    assert_contains "initramfs without feature programs" "$fout" "[FAIL] /boot/initramfs-lts lacks the lvm programs: lvm"
+    fout=$(AU_ROOT="$froot" AU_CHECK_FAILS=0 alpine_initramfs_programs_verify "$froot/boot/initramfs-lts"; echo "rc=$?")
+    assert_contains "new initramfs without feature programs" "$fout" "the new initramfs lacks the lvm programs: lvm"
+    assert_contains "new initramfs rejected" "$fout" "rc=1"
+    mkdir -p "$work/finit/usr/sbin"
+    mv "$work/lvm.keep" "$work/finit/usr/sbin/lvm"
+    (cd "$work/finit" && find . | cpio -o -H newc 2>/dev/null | gzip) >"$froot/boot/initramfs-lts"
+    fout=$(AU_ROOT="$froot" AU_CHECK_FAILS=0 alpine_initramfs_programs_verify "$froot/boot/initramfs-lts"; echo "rc=$?")
+    assert_eq "new initramfs with usr/sbin/lvm" "rc=0" "$fout"
     assert_eq "feature name" 0 "$(AU_ROOT="$froot" alpine_is_feature lvm; echo $?)"
     assert_eq "not a feature" 1 "$(AU_ROOT="$froot" alpine_is_feature dm_mod; echo $?)"
 fi

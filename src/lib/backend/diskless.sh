@@ -248,6 +248,11 @@ alpine_diskless_verify_set() {
     AU_DISKLESS_STAGING=$1
     kernel_verify "$_dv_kver" 0
     _dv_rc=$?
+
+    # The programs of the mkinitfs features (lvm, cryptsetup, ...)
+    if ! alpine_initramfs_programs_verify "$1/initramfs-$_dv_flavor"; then
+        _dv_rc=1
+    fi
     AU_KMOD_DIR=""
     AU_BACKEND_PREFIXES=$_dv_save_backend
     unset -f alpine_diskless_initramfs_file alpine_diskless_kernel_image
