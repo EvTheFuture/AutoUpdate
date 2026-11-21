@@ -174,8 +174,8 @@ check_diskless_next_boot() {
         check_item warn "/etc/apk/world has uncommitted changes: the next boot installs the packages of the last lbu commit (run lbu commit)"
     fi
 
-    # LVM in use (active logical volumes): the next boot needs lvm2 and its
-    # service to activate them; the initramfs does not
+    # LVM in use (active logical volumes): the next boot needs lvm2 to
+    # activate them; the initramfs does not
     _cn_lvs=""
     _cn_count=0
 
@@ -190,50 +190,40 @@ check_diskless_next_boot() {
     done
 
     if [ "$_cn_count" -gt 0 ]; then
-        _cn_service=0
-
-        for _cn_rl in "$AU_ROOT"/etc/runlevels/*/lvm; do
-
-            if [ -e "$_cn_rl" ] || [ -L "$_cn_rl" ]; then
-                _cn_service=1
-            fi
-        done
 
         if [ ! -e "$AU_ROOT/sbin/lvm" ] && [ ! -e "$AU_ROOT/usr/sbin/lvm" ]; then
             check_item fail "$_cn_count LVM volume(s) active but lvm2 is not installed: the next boot cannot activate them (apk add lvm2 and lbu commit)"
-        elif [ "$_cn_service" = 0 ]; then
-            check_item warn "$_cn_count LVM volume(s) active but the lvm service is in no runlevel (rc-update add lvm boot and lbu commit)"
         else
             check_item ok "lvm2 installed for $_cn_count active LVM volume(s)"
         fi
     fi
 
-    # The cache on the media must hold every installed package, or the next
-    # boot cannot install it without a network. A run downloads what is
-    # missing (apk cache download, the media read-write meanwhile)
-    if [ ! -d "$AU_ROOT/etc/apk/cache" ]; then
+    # Can the next boot install what is installed now without a network?
+    # A run downloads what is missing (apk cache download, the media
+    # read-write meanwhile)
+    if [ ! -d "$AU_ROOT/etc/apk/cache" ] || [ ! -r "$AU_ROOT/lib/apk/db/installed" ]; then
         return 0
     fi
 
-    diskless_cache_missing
+    diskless_offline_missing
 
-    if [ "$_cn_n" = 0 ]; then
-        return 0
-    fi
-
-    if [ "$AU_MODE" = run ] && [ "$AU_DRY_RUN" = 0 ]; then
+    if [ "$_cn_n" -gt 0 ] && [ "$AU_MODE" = run ] && [ "$AU_DRY_RUN" = 0 ]; then
         _cn_before=$_cn_n
 
         if alpine_diskless_media_rw && apk cache download >>"$AU_LOG_FILE" 2>&1; then
-            diskless_cache_missing
+            diskless_offline_missing
 
-            if [ "$_cn_n" = 0 ]; then
-                check_item ok "apk cache on the media completed: $_cn_before package(s) downloaded"
-                return 0
+            if [ "$_cn_n" -lt "$_cn_before" ]; then
+                log INFO "apk cache on the media: $((_cn_before - _cn_n)) package(s) downloaded"
             fi
         else
             log WARN "apk cache download failed"
         fi
+    fi
+
+    if [ "$_cn_n" = 0 ]; then
+        check_item ok "next boot installs all $_cn_total packages offline: $_cn_cached from the apk cache, $_cn_media from the boot media's repository, $_cn_virtual without files"
+        return 0
     fi
 
     _cn_more=""
@@ -242,58 +232,91 @@ check_diskless_next_boot() {
         _cn_more=" ..."
     fi
 
-    _cn_how="apk cache download"
-
-    if [ "$AU_MODE" != run ]; then
-        _cn_how="the next run downloads them, or apk cache download"
-    fi
-
-    check_item warn "$_cn_n installed package(s) not in the apk cache on the media, the next boot cannot install them offline:$_cn_missing$_cn_more ($_cn_how)"
+    check_item warn "$_cn_n installed package(s) the next boot cannot install offline (not in the apk cache, not in a repository on the boot media):$_cn_missing$_cn_more"
 }
 
-# diskless_cache_missing - installed packages the next boot cannot
-# install offline: no file in the apk cache and not the same version in a
-# local repository (the media's own apks/, which apk does not cache). The
-# count in _cn_n, the first five in _cn_missing
-diskless_cache_missing() {
+# diskless_offline_missing - installed packages the next boot cannot
+# install without a network. The initramfs runs "apk add --no-network"
+# with the apkovl's world, the repositories on the media (.boot_repository)
+# and the apk cache; by apk's own rules a package then needs
+#   - nothing when its installed size is 0 (a metapackage such as
+#     alpine-base: apk never opens the file and never caches it), or
+#   - its file in a repository on the media (apk does not cache what a
+#     local repository has, and "apk cache" removes such copies), or
+#   - its file in the apk cache.
+# Counts in _cn_total, _cn_virtual, _cn_media, _cn_cached and _cn_n (the
+# missing ones, the first five in _cn_missing)
+diskless_offline_missing() {
     _cn_missing=""
     _cn_n=0
-    _cn_arch=$(cat "$AU_ROOT/etc/apk/arch" 2>/dev/null)
-    _cn_local=$(sed -n -e 's/#.*//' -e 's|^[[:space:]]*file://||' -e 's|^[[:space:]]*\(/[^[:space:]]*\).*|\1|p' \
-        "$AU_ROOT/etc/apk/repositories" 2>/dev/null)
+    _cn_total=0
+    _cn_virtual=0
+    _cn_media=0
+    _cn_cached=0
 
-    for _cn_pkg in $(apk info -v 2>/dev/null); do
+    # Repositories on local paths: the ones of the boot and the listed ones
+    _cn_local=$({
+        find "$AU_ROOT"/media/* -maxdepth 3 -name .boot_repository -type f 2>/dev/null |
+            sed -e 's|/\.boot_repository$||' -e "s|^$AU_ROOT||"
+        sed -n -e 's/#.*//' -e 's|^[[:space:]]*file://||' -e 's|^[[:space:]]*\(/[^[:space:]]*\).*|\1|p' \
+            "$AU_ROOT/etc/apk/repositories" 2>/dev/null
+    } | awk 'NF && !seen[$0]++')
 
-        # Only name-version-rN lines
-        case "$_cn_pkg" in
-        *-r[0-9]*) ;;
-        *) continue ;;
-        esac
+    # name-version and installed size of every installed package
+    awk '
+        function flush() {
+            if (p != "")
+                print p "-" v, (i == "" ? 1 : i + 0)
+            p = ""
+            v = ""
+            i = ""
+        }
 
-        set -- "$AU_ROOT/etc/apk/cache/$_cn_pkg".*.apk
+        /^P:/ { p = substr($0, 3) }
+        /^V:/ { v = substr($0, 3) }
+        /^I:/ { i = substr($0, 3) }
+        /^$/ { flush() }
+        END { flush() }
+    ' "$AU_ROOT/lib/apk/db/installed" >"$AU_TMP/installed-pkgs"
 
-        if [ -e "$1" ]; then
+    while read -r _cn_pkg _cn_size; do
+        _cn_total=$((_cn_total + 1))
+
+        if [ "$_cn_size" = 0 ]; then
+            _cn_virtual=$((_cn_virtual + 1))
             continue
         fi
 
         _cn_found=0
 
         for _cn_repo in $_cn_local; do
+            set -- "$AU_ROOT$_cn_repo"/*/"$_cn_pkg.apk"
 
-            if [ -n "$_cn_arch" ] && [ -f "$AU_ROOT$_cn_repo/$_cn_arch/$_cn_pkg.apk" ]; then
+            if [ -f "$1" ]; then
                 _cn_found=1
                 break
             fi
         done
 
-        if [ "$_cn_found" = 0 ]; then
-            _cn_n=$((_cn_n + 1))
-
-            if [ "$_cn_n" -le 5 ]; then
-                _cn_missing="$_cn_missing $_cn_pkg"
-            fi
+        if [ "$_cn_found" = 1 ]; then
+            _cn_media=$((_cn_media + 1))
+            continue
         fi
-    done
+
+        set -- "$AU_ROOT/etc/apk/cache/$_cn_pkg".*.apk
+
+        if [ -e "$1" ]; then
+            _cn_cached=$((_cn_cached + 1))
+            continue
+        fi
+
+        _cn_n=$((_cn_n + 1))
+        log INFO "next boot: $_cn_pkg is not in the apk cache and not in a repository on the media"
+
+        if [ "$_cn_n" -le 5 ]; then
+            _cn_missing="$_cn_missing $_cn_pkg"
+        fi
+    done <"$AU_TMP/installed-pkgs"
 }
 
 # Baseline free space floors

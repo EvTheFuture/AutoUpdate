@@ -650,36 +650,73 @@ if have cpio; then
     assert_eq "not a feature" 1 "$(AU_ROOT="$froot" alpine_is_feature dm_mod; echo $?)"
 fi
 
-# Diskless next boot: committed world, lvm2 for active LVM volumes, the
-# installed packages in the apk cache on the media
+# Diskless next boot: committed world, lvm2 for active LVM volumes, and
+# every installed package installable offline. The fixture is a host that
+# was installed from a 3.20 stick and upgraded since: by apk's rules a
+# package needs no file (installed size 0), or its file in a repository on
+# the media (.boot_repository, apk never caches those), or in the apk cache
 nroot="$work/nroot"
 rm -rf "$nroot" "$work/nbin"
 mkdir -p "$nroot/sys/class/block/dm-0/dm" "$nroot/sys/class/block/dm-1/dm" "$nroot/etc/apk/cache" \
-    "$nroot/etc/runlevels/boot" "$work/nbin"
+    "$nroot/lib/apk/db" "$nroot/media/sda1/apks/x86_64" "$work/nbin"
 echo "LVM-abc" >"$nroot/sys/class/block/dm-0/dm/uuid"
 echo "vg0-domu1" >"$nroot/sys/class/block/dm-0/dm/name"
 echo "CRYPT-LUKS2-x" >"$nroot/sys/class/block/dm-1/dm/uuid"
-printf '#!/bin/sh\nprintf "lvm2-2.03.30-r0\\nmusl-1.2.5-r10\\n"\n' >"$work/nbin/apk"
-chmod 755 "$work/nbin/apk"
-ln -sf "$AU_FIXTURES/bin/alpine/lbu" "$work/nbin/lbu"
-: >"$nroot/etc/apk/cache/musl-1.2.5-r10.abcd1234.apk"
+cat >"$nroot/lib/apk/db/installed" <<'DBEOF'
+C:Q1aaaa=
+P:alpine-base
+V:3.24.4-r0
+A:x86_64
+S:1500
+I:0
+T:Meta package for minimal alpine base
+D:alpine-baselayout busybox
 
-# nboot - the next boot check on the fixture
+C:Q1bbbb=
+P:bridge
+V:1.5-r5
+A:x86_64
+S:2000
+I:4096
+T:Scripts for configuring network bridge interfaces
+F:etc/network/if-pre-up.d
+R:bridge
+
+C:Q1cccc=
+P:musl
+V:1.2.5-r10
+A:x86_64
+S:400000
+I:650000
+T:the musl c library
+
+C:Q1dddd=
+P:lvm2
+V:2.03.30-r0
+A:x86_64
+S:700000
+I:1500000
+T:Logical Volume Manager 2 utilities
+DBEOF
+: >"$nroot/media/sda1/apks/.boot_repository"
+: >"$nroot/media/sda1/apks/x86_64/alpine-base-3.20.2-r0.apk"
+: >"$nroot/media/sda1/apks/x86_64/bridge-1.5-r5.apk"
+: >"$nroot/media/sda1/apks/x86_64/lvm2-2.03.23-r0.apk"
+: >"$nroot/etc/apk/cache/musl-1.2.5-r10.abcd1234.apk"
+printf '#/media/sda1/apks\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/main\n' >"$nroot/etc/apk/repositories"
+ln -sf "$AU_FIXTURES/bin/alpine/lbu" "$work/nbin/lbu"
+
+# The apk stub: "cache download" fetches lvm2 like the real one would
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ "$1" = cache ]; then : >"%s/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"; fi\n' "$nroot" >"$work/nbin/apk"
+chmod 755 "$work/nbin/apk"
+
+# nboot - the next boot check on the fixture, the media taken as writable
 nboot() {
     (
         AU_ROOT="$nroot"
-        AU_MODE=check
-        AU_CHECK_FAILS=0
-        AU_CHECK_WARNS=0
-        PATH="$work/nbin:$PATH"
-        check_diskless_next_boot
-    )
-}
-
-# nboot_rw - nboot with the media already read-write
-nboot_rw() {
-    (
-        AU_ROOT="$nroot"
+        AU_MODE=${NBOOT_MODE:-check}
+        AU_DRY_RUN=${NBOOT_DRY:-0}
         AU_CHECK_FAILS=0
         AU_CHECK_WARNS=0
         AU_LOG_FILE=/dev/null
@@ -698,37 +735,24 @@ nout=$(AU_LBU_STATUS="U etc/apk/world
 " nboot)
 assert_contains "next boot world uncommitted" "$nout" "[warn] /etc/apk/world has uncommitted changes"
 assert_contains "next boot lvm2 missing" "$nout" "[FAIL] 1 LVM volume(s) active but lvm2 is not installed"
-assert_contains "next boot cache missing" "$nout" "1 installed package(s) not in the apk cache on the media, the next boot cannot install them offline: lvm2-2.03.30-r0"
-assert_contains "next boot cache check hint" "$nout" "(the next run downloads them, or apk cache download)"
-
-# A run downloads what is missing (the apk stub records it)
-# shellcheck disable=SC2016
-printf '#!/bin/sh\nif [ "$1" = cache ]; then : >"%s/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"; exit 0; fi\nprintf "lvm2-2.03.30-r0\\nmusl-1.2.5-r10\\n"\n' "$nroot" >"$work/nbin/apk"
-nout=$(AU_MODE=run AU_DRY_RUN=0 nboot_rw)
-assert_contains "next boot cache downloaded" "$nout" "[ok]   apk cache on the media completed: 1 package(s) downloaded"
-rm -f "$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
-nout=$(AU_MODE=run AU_DRY_RUN=1 nboot_rw)
-assert_contains "next boot dry run no download" "$nout" "1 installed package(s) not in the apk cache"
-
-# The same version in a local repository (the media's apks/) counts, apk
-# does not cache those; another version there does not
-mkdir -p "$nroot/media/sda1/apks/x86_64"
-echo x86_64 >"$nroot/etc/apk/arch"
-printf '/media/sda1/apks\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/main\n' >"$nroot/etc/apk/repositories"
-: >"$nroot/media/sda1/apks/x86_64/lvm2-2.03.20-r0.apk"
-nout=$(nboot)
-assert_contains "next boot local repo other version" "$nout" "1 installed package(s) not in the apk cache"
-: >"$nroot/media/sda1/apks/x86_64/lvm2-2.03.30-r0.apk"
-nout=$(nboot)
-assert_not_contains "next boot local repo same version" "$nout" "apk cache"
+assert_contains "next boot package missing" "$nout" "[warn] 1 installed package(s) the next boot cannot install offline (not in the apk cache, not in a repository on the boot media): lvm2-2.03.30-r0"
+assert_not_contains "next boot metapackage needs no file" "$nout" "alpine-base"
+assert_not_contains "next boot package on the media" "$nout" "bridge"
+nout=$(NBOOT_MODE=run NBOOT_DRY=1 nboot)
+assert_contains "next boot dry run no download" "$nout" "1 installed package(s) the next boot cannot install offline"
 mkdir -p "$nroot/sbin"
 : >"$nroot/sbin/lvm"
-: >"$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
+nout=$(NBOOT_MODE=run nboot)
+assert_eq "next boot run completes the cache" "  [ok]   lvm2 installed for 1 active LVM volume(s)
+  [ok]   next boot installs all 4 packages offline: 2 from the apk cache, 1 from the boot media's repository, 1 without files" "$nout"
+
+# A repository on a local path counts when it is listed, too
+rm -f "$nroot/media/sda1/apks/.boot_repository"
 nout=$(nboot)
-assert_contains "next boot lvm service" "$nout" "[warn] 1 LVM volume(s) active but the lvm service is in no runlevel"
-ln -s /etc/init.d/lvm "$nroot/etc/runlevels/boot/lvm"
+assert_contains "next boot unlisted media repository" "$nout" "cannot install offline (not in the apk cache, not in a repository on the boot media): bridge-1.5-r5"
+printf '/media/sda1/apks\n' >"$nroot/etc/apk/repositories"
 nout=$(nboot)
-assert_eq "next boot all fine" "  [ok]   lvm2 installed for 1 active LVM volume(s)" "$nout"
+assert_contains "next boot listed media repository" "$nout" "next boot installs all 4 packages offline"
 
 # ---- restart engine ----
 proot="$work/proot"

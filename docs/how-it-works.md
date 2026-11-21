@@ -37,6 +37,26 @@ including the boot target and the fallback without changing anything.
 | Alpine diskless | the boot media is remounted read-write, `apk upgrade`, `apk cache download`, `lbu commit` (see `LBU_COMMIT`), read-only again |
 | PiKVM | `rw`, `pacman -Syu --noconfirm --ignore <held>`, `ro` |
 
+### Diskless Alpine: what the next boot needs
+
+A diskless host is installed again at every boot: the initramfs runs
+`apk add --no-network` with the world of the apkovl, the repositories on
+the boot media (directories with a `.boot_repository` file, usually
+`apks/`) and the apk cache. Pre-flight checks that this can work for what is
+installed now, by apk's own rules. A package needs
+
+- nothing, when its installed size is 0 (a metapackage such as
+  `alpine-base`): apk never opens its file and never caches it
+- its file in a repository on the media: apk does not cache what a local
+  repository has, and `apk cache` removes such copies
+- otherwise its file in the apk cache
+
+So packages that are not in the cache are normal on a host that still boots
+with the `apks/` of its install image. Only a package that is in none of
+the three places is reported; a run then calls `apk cache download` first.
+The check also warns when `/etc/apk/world` has uncommitted changes and
+fails when LVM volumes are active but `lvm2` is not installed.
+
 ## When is a reboot needed
 
 - the kernel set changed (kernel, module packages such as `zfs-lts`, Xen,
