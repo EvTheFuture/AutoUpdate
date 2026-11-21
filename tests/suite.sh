@@ -1224,6 +1224,8 @@ echo "running modloop 6.18.63" >"$iroot/dev/loop0"
 echo "modloop 6.18.62-0-lts" >"$iroot/media/sda1/boot/modloop-lts"
 echo "vmlinuz 6.18.63" >"$iroot/media/sda1/boot/vmlinuz-lts"
 echo "xen 4.20" >"$iroot/media/sda1/boot/xen.gz"
+echo "map 6.18.63" >"$iroot/media/sda1/boot/System.map-6.18.63-0-lts"
+echo "config 6.18.63" >"$iroot/media/sda1/boot/config-6.18.63-0-lts"
 printf 'DEFAULT lts\nLABEL lts\n  KERNEL /boot/syslinux/mboot.c32\n  APPEND /boot/xen.gz --- /boot/vmlinuz-lts quiet --- /boot/initramfs-lts\n' >"$iroot/media/sda1/boot/syslinux/syslinux.cfg"
 echo "vmlinuz 6.18.64" >"$work/newset/vmlinuz-lts"
 echo "modloop 6.18.64-0-lts" >"$work/newset/modloop-lts"
@@ -1256,6 +1258,8 @@ assert_eq "install fallback modloop is the running one" "running modloop 6.18.63
 assert_eq "install fallback kernel" "vmlinuz 6.18.63" "$(cat "$iroot/media/sda1/boot/backup/vmlinuz-lts")"
 assert_eq "install fallback release" "release=6.18.63-0-lts" "$(cat "$iroot/media/sda1/boot/backup/autoupgrade-set.info")"
 assert_eq "install new set in place" "vmlinuz 6.18.64" "$(cat "$iroot/media/sda1/boot/vmlinuz-lts")"
+assert_eq "install fallback gets System.map by release" "map 6.18.63" "$(cat "$iroot/media/sda1/boot/backup/System.map-6.18.63-0-lts")"
+assert_eq "install fallback gets config by release" "config 6.18.63" "$(cat "$iroot/media/sda1/boot/backup/config-6.18.63-0-lts")"
 assert_contains "install previous entry with modloop" "$(bootcfg_block "$iroot/media/sda1/boot/syslinux/syslinux.cfg")" \
     "APPEND /boot/backup/xen.gz --- /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts quiet --- /boot/backup/initramfs-lts"
 

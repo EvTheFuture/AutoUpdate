@@ -675,7 +675,8 @@ alpine_diskless_install_set() {
         alpine_diskless_rotate "$_di_boot" || return 1
         mkdir -p "$_di_boot/backup" || return 1
 
-        for _di_name in $(alpine_diskless_set_names "$_di_flavor") autoupgrade-set.info; do
+        # update-kernel names System.map and config by release
+        for _di_name in $(alpine_diskless_set_names "$_di_flavor") "System.map-$_di_running" "config-$_di_running" autoupgrade-set.info; do
 
             if [ -e "$_di_boot/$_di_name" ]; then
                 mv -- "$_di_boot/$_di_name" "$_di_boot/backup/" || return 1
