@@ -214,6 +214,77 @@ alpine_diskless_module_pkgs() {
     printf '%s\n' $DISKLESS_MODULE_PKGS
 }
 
+# alpine_diskless_output SHOW - update-kernel's output: all of it into the
+# log; with SHOW=1 also on the terminal, indented, without progress bars
+# and without known harmless noise: depmod cannot stat the vmlinuz link in
+# the module directory, which points outside the build root (the new
+# modloop is checked for modules.dep and every needed module afterwards)
+alpine_diskless_output() {
+    tr '\r' '\n' | while IFS= read -r _do_line; do
+        printf '%s\n' "$_do_line" >>"$AU_LOG_FILE"
+
+        if [ "$1" != 1 ]; then
+            continue
+        fi
+
+        case "$_do_line" in
+        "" | *"fstatat("*", vmlinuz): No such file or directory" | "["*"]"*"%") continue ;;
+        esac
+
+        printf '         | %s\n' "$_do_line"
+    done
+}
+
+# alpine_diskless_step - the step update-kernel is in, by the program that
+# runs (mkinitfs is called with -q by update-kernel, so it prints nothing)
+alpine_diskless_step() {
+    if ! have pgrep; then
+        echo "building"
+    elif pgrep -x mkinitfs >/dev/null 2>&1; then
+        echo "building the initramfs (mkinitfs)"
+    elif pgrep -x mksquashfs >/dev/null 2>&1; then
+        echo "compressing the modloop (mksquashfs)"
+    elif pgrep -x depmod >/dev/null 2>&1; then
+        echo "indexing the modules (depmod)"
+    elif pgrep -x apk >/dev/null 2>&1; then
+        echo "installing the kernel and firmware packages (apk)"
+    else
+        echo "building"
+    fi
+}
+
+# alpine_diskless_watch SHOW - every few seconds the step update-kernel is
+# in: logged when it changes, shown with the time taken on a terminal
+# (SHOW=1) when it changes and every minute. Runs until killed
+alpine_diskless_watch() {
+    _dw_step_s=${AU_TEST_WATCH_STEP:-5}
+    _dw_start=$(date +%s)
+    _dw_last=""
+    _dw_next=60
+
+    while sleep "$_dw_step_s"; do
+        _dw_now=$(alpine_diskless_step)
+        _dw_took=$(($(date +%s) - _dw_start))
+
+        if [ "$_dw_now" = "$_dw_last" ] && [ "$_dw_took" -lt "$_dw_next" ]; then
+            continue
+        fi
+
+        _dw_msg=$(printf 'kernel set: %s, %dm%02ds' "$_dw_now" $((_dw_took / 60)) $((_dw_took % 60)))
+
+        if [ "$_dw_now" != "$_dw_last" ]; then
+            log INFO "$_dw_msg"
+        fi
+
+        if [ "$1" = 1 ]; then
+            printf '         %s\n' "$_dw_msg"
+        fi
+
+        _dw_last=$_dw_now
+        _dw_next=$((_dw_took + 60))
+    done
+}
+
 # alpine_diskless_build DIR - update-kernel into DIR
 alpine_diskless_build() {
     _dk_flavor=$(alpine_flavor)
@@ -236,10 +307,36 @@ alpine_diskless_build() {
         set -- "$@" -c "$_dk_work/cache"
     fi
 
+    # On a terminal the output is shown as it comes, verbose
+    _dk_show=0
+
+    if [ -t 1 ] || [ "$AU_VERBOSE" = 1 ]; then
+        _dk_show=1
+        set -- -v "$@"
+    fi
+
     log INFO "update-kernel $* $_dk_dir (scratch in $_dk_work)"
 
-    # update-kernel keeps its scratch files in TMPDIR, by default RAM
-    if ! TMPDIR=$_dk_work update-kernel "$@" "$_dk_dir" >>"$AU_LOG_FILE" 2>&1; then
+    # The step that runs, every minute and when it changes; stopped below
+    alpine_diskless_watch "$_dk_show" &
+    _dk_watch=$!
+
+    # Also when the run is stopped meanwhile
+    cleanup_add "kill $_dk_watch 2>/dev/null"
+
+    # update-kernel keeps its scratch files in TMPDIR, by default RAM. The
+    # exit status is kept in a file, the pipe would lose it
+    echo 1 >"$AU_TMP/update-kernel.rc"
+
+    {
+        TMPDIR=$_dk_work update-kernel "$@" "$_dk_dir" 2>&1
+        echo $? >"$AU_TMP/update-kernel.rc"
+    } | alpine_diskless_output "$_dk_show"
+
+    kill "$_dk_watch" 2>/dev/null
+    wait "$_dk_watch" 2>/dev/null
+
+    if [ "$(cat "$AU_TMP/update-kernel.rc")" != 0 ]; then
         rm -rf -- "${_dk_work:?}"
         return 1
     fi

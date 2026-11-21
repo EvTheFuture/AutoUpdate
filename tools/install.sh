@@ -117,6 +117,7 @@ if [ "$pikvm" = 1 ]; then
 fi
 
 bin="$DESTDIR$PREFIX/sbin/autoupgrade"
+completion="$DESTDIR$PREFIX/share/bash-completion/completions/autoupgrade"
 conf_dir="$DESTDIR/etc/autoupgrade"
 unit_dir="$DESTDIR/etc/systemd/system"
 crontab="$DESTDIR/etc/crontabs/root"
@@ -132,7 +133,7 @@ if [ "$action" = uninstall ]; then
         rc-update del autoupgrade-postboot default >/dev/null 2>&1 || true
     fi
 
-    rm -f "$bin" "$unit_dir/autoupgrade.service" "$unit_dir/autoupgrade.timer" \
+    rm -f "$bin" "$completion" "$unit_dir/autoupgrade.service" "$unit_dir/autoupgrade.timer" \
         "$unit_dir/autoupgrade-postboot.service" "$DESTDIR/etc/local.d/autoupgrade.start" \
         "$DESTDIR/etc/init.d/autoupgrade-postboot" "$DESTDIR/etc/conf.d/autoupgrade-postboot" \
         "$DESTDIR/etc/kernel/postinst.d/zz-autoupgrade-xen-kernel"
@@ -145,6 +146,7 @@ if [ "$action" = uninstall ]; then
 
     if [ "$diskless" = 1 ]; then
         lbu exclude "$PREFIX/sbin/autoupgrade" 2>/dev/null || true
+        lbu exclude "$PREFIX/share/bash-completion/completions/autoupgrade" 2>/dev/null || true
     fi
 
     echo "removed autoupgrade; config and state kept in /etc/autoupgrade and /var/lib/autoupgrade"
@@ -156,6 +158,11 @@ install -D -m 755 "$top/dist/autoupgrade" "$bin" 2>/dev/null || {
     cp "$top/dist/autoupgrade" "$bin"
     chmod 755 "$bin"
 }
+
+# Bash completion, found by bash-completion in $PREFIX/share
+mkdir -p "${completion%/*}"
+cp "$top/etc/bash-completion/autoupgrade" "$completion"
+chmod 644 "$completion"
 
 # Directories are only created; existing ones keep their mode
 for dir in "$conf_dir" "$conf_dir/hooks" "$conf_dir/hooks/pre-upgrade.d" "$conf_dir/hooks/post-upgrade.d" \
@@ -266,6 +273,7 @@ fi
 # Diskless Alpine: keep the script in the apkovl (/etc is kept already)
 if [ "$diskless" = 1 ]; then
     lbu include "$PREFIX/sbin/autoupgrade"
+    lbu include "$PREFIX/share/bash-completion/completions/autoupgrade"
     echo "diskless: added to lbu, run 'lbu commit' to keep it after a reboot"
 fi
 

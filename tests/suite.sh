@@ -840,6 +840,41 @@ kout=$(
 assert_contains "diskless kernel line classified" "$kout" "count=1 kernel=1"
 assert_contains "diskless kernel line reported" "$kout" "a newer kernel is available: a run builds a new kernel set for the boot media with update-kernel (reboot needed): linux-lts"
 
+# update-kernel's output: everything logged, on a terminal shown without
+# progress bars and the harmless depmod complaint about the vmlinuz link
+printf 'Installing linux-lts\r[====    ] 10/20  50%%\rdepmod: ERROR: fstatat(3, vmlinuz): No such file or directory\nParallel mksquashfs: Using 4 processors\n' >"$work/uk-out"
+: >"$work/uk.log"
+uout=$(AU_LOG_FILE="$work/uk.log" alpine_diskless_output 1 <"$work/uk-out")
+assert_eq "update-kernel output shown" "         | Installing linux-lts
+         | Parallel mksquashfs: Using 4 processors" "$uout"
+assert_contains "update-kernel output logged" "$(cat "$work/uk.log")" "depmod: ERROR: fstatat(3, vmlinuz)"
+uout=$(AU_LOG_FILE="$work/uk.log" alpine_diskless_output 0 <"$work/uk-out")
+assert_eq "update-kernel output not shown" "" "$uout"
+
+# The step that runs, by the program, shown when it changes
+mkdir -p "$work/pgbin"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$2" = "$(cat %s)" ]\n' "$work/pg-now" >"$work/pgbin/pgrep"
+chmod 755 "$work/pgbin/pgrep"
+echo mkinitfs >"$work/pg-now"
+assert_eq "kernel step initramfs" "building the initramfs (mkinitfs)" "$(PATH="$work/pgbin:$PATH" alpine_diskless_step)"
+echo apk >"$work/pg-now"
+assert_eq "kernel step packages" "installing the kernel and firmware packages (apk)" "$(PATH="$work/pgbin:$PATH" alpine_diskless_step)"
+(
+    PATH="$work/pgbin:$PATH"
+    AU_LOG_FILE="$work/uk.log"
+    AU_TEST_WATCH_STEP=1
+    alpine_diskless_watch 1 >"$work/watch.out" &
+    _w=$!
+    sleep 2
+    echo mksquashfs >"$work/pg-now"
+    sleep 2
+    kill "$_w"
+)
+assert_contains "kernel step watched" "$(cat "$work/watch.out")" "kernel set: installing the kernel and firmware packages (apk), 0m0"
+assert_contains "kernel step change shown" "$(cat "$work/watch.out")" "kernel set: compressing the modloop (mksquashfs), 0m0"
+assert_eq "kernel step shown once each" 2 "$(wc -l <"$work/watch.out" | tr -d ' ')"
+
 # ---- restart engine ----
 proot="$work/proot"
 mkdir -p "$proot/proc/4190100" "$proot/proc/4190200" "$proot/proc/4190300" "$proot/proc/4190400" "$proot/proc/4190500" \
@@ -1438,6 +1473,24 @@ assert_eq "install kernel hook executable" yes "$([ -x "$khook" ] && echo yes ||
 assert_contains "install kernel hook path" "$(cat "$khook")" "/usr/sbin/autoupgrade --decompress-kernel"
 PREFIX=/usr DESTDIR="$sstage" INIT=systemd $AU_TEST_SHELL "$top/tools/install.sh" --uninstall >/dev/null 2>&1
 assert_eq "uninstall removes kernel hook" no "$([ -e "$khook" ] && echo yes || echo no)"
+assert_eq "uninstall removes completion" no \
+    "$([ -e "$sstage/usr/share/bash-completion/completions/autoupgrade" ] && echo yes || echo no)"
+
+# Bash completion: installed under PREFIX, completes options and files
+bcomp="$stage/usr/local/share/bash-completion/completions/autoupgrade"
+assert_eq "install completion" yes "$([ -f "$bcomp" ] && echo yes || echo no)"
+
+if have bash; then
+    # shellcheck disable=SC2016
+    bout=$(bash -c '. "$1"; COMP_WORDS=(autoupgrade --dr); COMP_CWORD=1; _autoupgrade; printf "%s\n" "${COMPREPLY[@]}"' _ "$bcomp")
+    assert_eq "completion of an option" "--dry-run" "$bout"
+    : >"$work/compfile.conf"
+    # shellcheck disable=SC2016
+    bout=$(cd "$work" && bash -c '. "$1"; COMP_WORDS=(autoupgrade --config compf); COMP_CWORD=2; _autoupgrade; printf "%s\n" "${COMPREPLY[@]}"' _ "$bcomp")
+    assert_eq "completion of a file" "compfile.conf" "$bout"
+else
+    echo "(bash not installed, completion tests skipped)"
+fi
 
 # The hook never fails a kernel installation
 out=$(sh "$top/etc/kernel/zz-autoupgrade-xen-kernel" 6.12.0-1-amd64 "$work/no-such-image" 2>&1)

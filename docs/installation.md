@@ -260,6 +260,14 @@ all pending changes on the host, not only the ones made by the deploy;
 `/etc/autoupgrade`, `/etc/init.d/autoupgrade-postboot` and the crontab are in
 `/etc` and therefore already part of the apkovl.
 
+### Bash completion
+
+The installer puts a completion file into
+`$PREFIX/share/bash-completion/completions/autoupgrade` (on diskless Alpine
+it is added to lbu), so a deploy brings it too. It needs the
+`bash-completion` package on the host and completes the options and the
+file after `--config` and `--decompress-kernel`.
+
 ## First steps
 
 1. Edit `/etc/autoupgrade/autoupgrade.conf`: at least `MAIL_TO` if you want

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# bash completion for autoupgrade
+#
+# Installed by tools/install.sh into
+# $PREFIX/share/bash-completion/completions/autoupgrade, where
+# bash-completion finds it on demand (XDG_DATA_DIRS)
+
+# Options, files after --config and --decompress-kernel
+_autoupgrade() {
+    local cur prev opts
+    cur=${COMP_WORDS[COMP_CWORD]}
+    prev=${COMP_WORDS[COMP_CWORD - 1]}
+
+    case "$prev" in
+    --config | --decompress-kernel)
+        compopt -o filenames 2>/dev/null
+        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+        return 0
+        ;;
+    esac
+
+    opts="--check --dry-run --release-upgrade --no-reboot --reboot-if-needed
+        --no-notify --config --verbose --status --post-boot --boot-previous
+        --test-notify --decompress-kernel --version --help"
+    mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+}
+
+complete -F _autoupgrade autoupgrade

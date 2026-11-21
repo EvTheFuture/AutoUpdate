@@ -46,7 +46,12 @@ newest `linux-<flavor>` in the untagged repositories (`apk policy`). A
 newer one appears in the report as a line `kernel linux-lts 6.18.63-r0 ->
 6.18.64-r0`; a run then builds a new kernel set with `update-kernel`, which
 fetches the kernel package itself, verifies the set and installs it on the
-media. `DISKLESS_KERNEL="no"` turns this off. Upgraded module packages
+media. `DISKLESS_KERNEL="no"` turns this off. Building the set takes a while on
+slow media: on a terminal (or with `--verbose`) update-kernel's output is
+shown as it comes, and every minute and at each change the step it is in
+(packages, modules, modloop, initramfs) with the time taken; the log gets
+the steps and all of the output. update-kernel calls mkinitfs with `-q`,
+so the initramfs step itself prints nothing. Upgraded module packages
 that are installed (`zfs-lts`, ...) trigger a new set as before.
 
 ### Diskless Alpine: what the next boot needs
