@@ -36,10 +36,12 @@ while [ $# -gt 0 ]; do
     --schedule-time)
         sched_given=1
 
+        # H:MM is fine too, it is written as HH:MM
         case "${2:-}" in
-        [0-2][0-9]:[0-5][0-9]) sched_time=$2 ;;
+        [0-9]:[0-5][0-9]) sched_time="0$2" ;;
+        [01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]) sched_time=$2 ;;
         *)
-            echo "install.sh: --schedule-time needs HH:MM" >&2
+            echo "install.sh: --schedule-time needs HH:MM (00:00-23:59)" >&2
             exit 1
             ;;
         esac
