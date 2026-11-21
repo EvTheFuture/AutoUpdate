@@ -4,8 +4,9 @@
 #
 # The entry is a copy of the default entry with every /boot/<file> path
 # pointing to /boot/backup/<file> (kernel, initramfs, modloop=, xen.gz for
-# mboot.c32 or multiboot2). It lives between marker lines; nothing else in
-# the file is changed, and the default entry stays the default.
+# mboot.c32 or multiboot2); a modloop= is added when the default entry has
+# none. It lives between marker lines; nothing else in the file is changed,
+# and the default entry stays the default.
 
 AU_CFG_BEGIN="# BEGIN autoupgrade previous kernel (generated, do not edit)"
 AU_CFG_END="# END autoupgrade previous kernel"
@@ -95,16 +96,73 @@ bootcfg_grub_previous() {
     '
 }
 
+# bootcfg_add_modloop TYPE - an entry (stdin to stdout) that boots the
+# backup kernel without naming a modloop gets modloop=/boot/backup/modloop-
+# <flavor>: without it the initramfs mounts the default /boot/modloop-<flavor>,
+# which belongs to the new kernel. The option goes right after the kernel
+# path (multiboot2/module2, linux, mboot.c32 APPEND), or into the APPEND
+# line when a syslinux KERNEL/LINUX line names the kernel
+bootcfg_add_modloop() {
+    awk -v type="$1" '
+        { lines[++n] = $0 }
+        /modloop=/ { has = 1 }
+
+        END {
+            for (i = 1; i <= n; i++) {
+                line = lines[i]
+                first = tolower(line)
+                sub(/^[ \t]+/, "", first)
+                sub(/[ \t].*/, "", first)
+
+                if (!has && !added && match(line, /\/boot\/backup\/vmlinuz-[^ \t]+/)) {
+                    flavor = substr(line, RSTART + 21, RLENGTH - 21)
+                    opt = "modloop=/boot/backup/modloop-" flavor
+
+                    if (type == "syslinux" && (first == "kernel" || first == "linux")) {
+                        pending = opt
+                    } else {
+                        line = substr(line, 1, RSTART + RLENGTH - 1) " " opt substr(line, RSTART + RLENGTH)
+                        added = 1
+                    }
+                } else if (!has && !added && pending != "" && first == "append") {
+                    match(line, /^[ \t]*[Aa][Pp][Pp][Ee][Nn][Dd][ \t]+/)
+                    line = substr(line, 1, RLENGTH) pending " " substr(line, RLENGTH + 1)
+                    added = 1
+                }
+
+                print line
+            }
+
+            if (!has && !added && pending != "")
+                print "  APPEND " pending
+        }
+    '
+}
+
+# bootcfg_entry FILE TYPE TEXT - print the previous entry for a config
+bootcfg_entry() {
+    if [ "$2" = grub ]; then
+        bootcfg_grub_previous "$3" <"$1"
+    else
+        bootcfg_syslinux_previous "$3" <"$1"
+    fi | bootcfg_add_modloop "$2"
+}
+
+# bootcfg_block FILE - the owned block of a config, without the markers
+bootcfg_block() {
+    awk -v b="$AU_CFG_BEGIN" -v e="$AU_CFG_END" '
+        $0 == b { on = 1; next }
+        $0 == e { on = 0; next }
+        on { print }
+    ' "$1"
+}
+
 # bootcfg_update FILE TYPE TEXT - write the owned block (previous entry)
 # into a syslinux (TYPE syslinux) or grub (TYPE grub) config
 bootcfg_update() {
     _bu_file=$1
 
-    if [ "$2" = grub ]; then
-        bootcfg_grub_previous "$3" <"$_bu_file" >"$AU_TMP/bootcfg-entry"
-    else
-        bootcfg_syslinux_previous "$3" <"$_bu_file" >"$AU_TMP/bootcfg-entry"
-    fi
+    bootcfg_entry "$_bu_file" "$2" "$3" >"$AU_TMP/bootcfg-entry"
 
     if [ ! -s "$AU_TMP/bootcfg-entry" ]; then
         log WARN "no default entry found in ${_bu_file#"$AU_ROOT"}"

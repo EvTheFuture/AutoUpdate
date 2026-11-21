@@ -53,6 +53,14 @@ check_boot_mounts() {
         fi
 
         check_diskless_next_boot
+
+        # The fallback entries on the media, repaired by a run
+        if [ "$AU_MODE" = run ] && [ "$AU_DRY_RUN" = 0 ]; then
+            alpine_diskless_bootcfg_check 1
+        else
+            alpine_diskless_bootcfg_check 0
+        fi
+
         return 0
     fi
 

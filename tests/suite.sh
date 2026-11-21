@@ -1053,6 +1053,66 @@ assert_contains "syslinux xen previous" "$(cat "$work/syslinux.cfg")" "  KERNEL 
   APPEND /boot/backup/xen.gz --- /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts --- /boot/backup/initramfs-lts"
 assert_eq "syslinux default unchanged" "DEFAULT xen" "$(head -n 1 "$work/syslinux.cfg")"
 
+# An entry without modloop= gets the backup's: otherwise the old kernel
+# mounts the default /boot/modloop-<flavor> of the new one (the configs of
+# a real host, with an entry written by an older version)
+cp "$AU_FIXTURES/output/minibomb-grub.cfg" "$work/mb-grub.cfg"
+bootcfg_update "$work/mb-grub.cfg" grub "Previous kernel (6.18.63-0-lts)"
+assert_contains "grub previous gets modloop" "$(bootcfg_block "$work/mb-grub.cfg")" "module2		/boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts modules=loop,squashfs,sd-mod,usb-storage quiet"
+assert_contains "grub previous xen" "$(bootcfg_block "$work/mb-grub.cfg")" "multiboot2	/boot/backup/xen.gz ucode=scan"
+assert_eq "grub user entries kept" "$(bootcfg_strip <"$AU_FIXTURES/output/minibomb-grub.cfg")" "$(bootcfg_strip <"$work/mb-grub.cfg")"
+cp "$AU_FIXTURES/output/minibomb-syslinux.cfg" "$work/mb-syslinux.cfg"
+bootcfg_update "$work/mb-syslinux.cfg" syslinux "Previous kernel (6.18.63-0-lts)"
+assert_contains "syslinux mboot previous gets modloop" "$(bootcfg_block "$work/mb-syslinux.cfg")" "APPEND /boot/backup/xen.gz  --- /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts modules=loop,squashfs,sd-mod,usb-storage quiet  --- /boot/backup/initramfs-lts"
+assert_eq "syslinux previous one modloop" 1 "$(bootcfg_block "$work/mb-syslinux.cfg" | grep -o 'modloop=' | wc -l | tr -d ' ')"
+
+# Plain syslinux: KERNEL names the kernel, APPEND gets the option
+printf 'DEFAULT lts\nLABEL lts\n  KERNEL /boot/vmlinuz-lts\n  INITRD /boot/initramfs-lts\n  APPEND modules=loop,squashfs quiet\n' >"$work/plain-syslinux.cfg"
+bootcfg_update "$work/plain-syslinux.cfg" syslinux "Previous kernel"
+assert_contains "syslinux plain previous gets modloop" "$(bootcfg_block "$work/plain-syslinux.cfg")" "  KERNEL /boot/backup/vmlinuz-lts
+  INITRD /boot/backup/initramfs-lts
+  APPEND modloop=/boot/backup/modloop-lts modules=loop,squashfs quiet"
+
+# Grub linux line
+printf 'menuentry "Linux lts" {\n  linux /boot/vmlinuz-virt modules=loop quiet\n  initrd /boot/initramfs-virt\n}\n' >"$work/linux-grub.cfg"
+bootcfg_update "$work/linux-grub.cfg" grub "Previous kernel"
+assert_contains "grub linux previous gets modloop" "$(bootcfg_block "$work/linux-grub.cfg")" "  linux /boot/backup/vmlinuz-virt modloop=/boot/backup/modloop-virt modules=loop quiet"
+
+# Check and run find an out of date entry on the media; a run rewrites it
+broot="$work/broot"
+rm -rf "$broot"
+mkdir -p "$broot/media/sda1/boot/grub" "$broot/media/sda1/boot/syslinux" "$broot/media/sda1/boot/backup"
+cp "$AU_FIXTURES/output/minibomb-grub.cfg" "$broot/media/sda1/boot/grub/grub.cfg"
+cp "$AU_FIXTURES/output/minibomb-syslinux.cfg" "$broot/media/sda1/boot/syslinux/syslinux.cfg"
+printf 'release=6.18.63-0-lts\n' >"$broot/media/sda1/boot/backup/autoupgrade-set.info"
+
+# bcheck FIX - the boot entry check on the fixture
+bcheck() {
+    (
+        AU_ROOT="$broot"
+        AU_ALPINE_MEDIA=sda1
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_LOG_FILE=/dev/null
+
+        # shellcheck disable=SC2317,SC2329
+        alpine_diskless_media_rw() {
+            return 0
+        }
+
+        alpine_diskless_bootcfg_check "$1"
+    )
+}
+
+bout=$(bcheck 0)
+assert_contains "boot entry out of date found" "$bout" '[warn] boot entry "Previous kernel (6.18.63-0-lts)" in boot/grub/grub.cfg is out of date (e.g. no modloop=): the next run rewrites it'
+assert_contains "boot entry out of date syslinux" "$bout" "in boot/syslinux/syslinux.cfg is out of date"
+assert_eq "boot entry check changes nothing" "$(cat "$AU_FIXTURES/output/minibomb-grub.cfg")" "$(cat "$broot/media/sda1/boot/grub/grub.cfg")"
+bout=$(bcheck 1)
+assert_contains "boot entry rewritten" "$bout" '[ok]   boot entry "Previous kernel (6.18.63-0-lts)" in boot/grub/grub.cfg rewritten (it was out of date)'
+assert_contains "boot entry rewritten has modloop" "$(bootcfg_block "$broot/media/sda1/boot/grub/grub.cfg")" "modloop=/boot/backup/modloop-lts"
+assert_eq "boot entry up to date" "" "$(bcheck 0)"
+
 # ---- trial boot (Proxmox) ----
 rm -f "$work/cmd.log"
 tout=$(

@@ -533,6 +533,45 @@ alpine_diskless_install_set() {
     check_item ok "kernel set $2 installed on the boot media"
 }
 
+# alpine_diskless_bootcfg_check FIX - the owned "Previous kernel" entries
+# must be what this version writes (older ones lacked modloop=, so the old
+# kernel would mount the new modloop). FIX=1 rewrites them (a run)
+alpine_diskless_bootcfg_check() {
+    _dc_media=$(alpine_diskless_media)
+    _dc_prev=$(alpine_diskless_set_release "$_dc_media/boot/backup")
+
+    if [ -z "$_dc_prev" ]; then
+        return 0
+    fi
+
+    alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs-check"
+
+    while IFS="$AU_TAB" read -r _dc_cfg _dc_type; do
+
+        if ! grep -qxF "$AU_CFG_BEGIN" "$_dc_cfg"; then
+            continue
+        fi
+
+        bootcfg_entry "$_dc_cfg" "$_dc_type" "Previous kernel ($_dc_prev)" >"$AU_TMP/bootcfg-want"
+        bootcfg_block "$_dc_cfg" >"$AU_TMP/bootcfg-have"
+
+        if cmp -s "$AU_TMP/bootcfg-want" "$AU_TMP/bootcfg-have"; then
+            continue
+        fi
+
+        _dc_name=${_dc_cfg#"$_dc_media"/}
+
+        if [ "$1" = 1 ] && alpine_diskless_media_rw && bootcfg_update "$_dc_cfg" "$_dc_type" "Previous kernel ($_dc_prev)"; then
+            sync
+            check_item ok "boot entry \"Previous kernel ($_dc_prev)\" in $_dc_name rewritten (it was out of date)"
+        elif [ "$1" = 1 ]; then
+            check_item warn "could not rewrite the out of date boot entry \"Previous kernel ($_dc_prev)\" in $_dc_name"
+        else
+            check_item warn "boot entry \"Previous kernel ($_dc_prev)\" in $_dc_name is out of date (e.g. no modloop=): the next run rewrites it"
+        fi
+    done <"$AU_TMP/bootcfgs-check"
+}
+
 # True if the modloop file the running system uses was replaced on the
 # media (the loop device's backing file is marked deleted) by something
 # other than autoupgrade (whose own sets are recorded in the set info)
