@@ -139,8 +139,10 @@ CONFIRM_SERVICES=""
 # xenstore.
 XEN_SHUTDOWN="yes"
 
-# Driver domains, shut down last, one at a time in this order (e.g. storage
-# before network)
+# Driver domains, shut down last, one at a time in this order: a driver
+# domain that uses another one comes before it. E.g. a network driver domain
+# whose disk comes from a storage driver domain: "netdriver nvmehost". The
+# start order after the boot is xendomains' (the auto directory, sorted).
 XEN_DRIVER_DOMAINS=""
 
 # Seconds to wait for each domain to shut down

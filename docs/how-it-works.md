@@ -229,7 +229,10 @@ the kernel set.
    carry the network.
 3. All normal domains are asked to shut down and each one is waited for.
 4. The driver domains in `XEN_DRIVER_DOMAINS` are shut down one at a time,
-   in the listed order, each waited for before the next.
+   in the listed order, each waited for before the next. List one that uses
+   another first (a network driver domain on a storage driver domain's disk
+   before the storage one). Starting them after the boot is left to
+   xendomains, which goes through its auto directory in sorted order.
 5. The reboot follows at once (no `REBOOT_DELAY_MIN` wait with guests down).
 
 Domains are listed and watched through xenstore. The request is sent with

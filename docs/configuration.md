@@ -42,7 +42,7 @@ install -m 600 /etc/autoupgrade/secrets.example /etc/autoupgrade/secrets
 | `TRIAL_BOOT` | `auto` | Proxmox VE only for now |
 | `CONFIRM_SERVICES` | empty | must run after the reboot for BOOT OK |
 | `XEN_SHUTDOWN` | `yes` | dom0: shut the domains down before an automatic reboot |
-| `XEN_DRIVER_DOMAINS` | empty | driver domains, shut down last, one at a time in this order |
+| `XEN_DRIVER_DOMAINS` | empty | driver domains, shut down last, one at a time in this order; one that uses another comes before it |
 | `XEN_SHUTDOWN_TIMEOUT` | `300` | seconds per domain |
 | `XEN_SHUTDOWN_FAIL` | `abort` | `continue` reboots although a domain did not stop |
 | `XEN_AUTO_DIR` | empty | auto start directory, default from the xendomains config or `/etc/xen/auto` |
@@ -126,8 +126,9 @@ based estimate; `LOG_KEEP` run logs are kept.
 ```sh
 MAIL_TO="admin@example.com"
 REBOOT="notify"
-# Guests first, then the driver domains in this order
-XEN_DRIVER_DOMAINS="storedd netdd"
+# Guests first, then the driver domains in this order: netdd has its
+# disk from storedd, so it stops first
+XEN_DRIVER_DOMAINS="netdd storedd"
 XEN_SHUTDOWN_TIMEOUT=300
 DISKLESS_KERNEL="yes"
 LBU_COMMIT="auto"
