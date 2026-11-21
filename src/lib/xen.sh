@@ -187,6 +187,32 @@ xen_shutdown_plan() {
     printf 'domains:%s; then driver domains in order:%s\n' "${_xp_normal:- none}" "${_xp_driver:- none}"
 }
 
+# xen_check_shutdown - check item: what a reboot shuts down, in which
+# order, and names in XEN_DRIVER_DOMAINS that are not running
+xen_check_shutdown() {
+    if [ "$XEN_SHUTDOWN" != yes ]; then
+        check_item info "Xen: domains are not shut down before a reboot (XEN_SHUTDOWN=no)"
+        return 0
+    fi
+
+    if _xc_plan=$(xen_shutdown_plan); then
+        check_item info "Xen: a reboot first shuts down $_xc_plan"
+    fi
+
+    _xc_gone=""
+
+    for _xc_name in $XEN_DRIVER_DOMAINS; do
+
+        if [ -z "$(awk -F '\t' -v n="$_xc_name" '$2 == n { print $1 }' "$AU_TMP/xen-running")" ]; then
+            _xc_gone="$_xc_gone $_xc_name"
+        fi
+    done
+
+    if [ -n "$_xc_gone" ]; then
+        check_item warn "XEN_DRIVER_DOMAINS names domain(s) that are not running:$_xc_gone (spelling as in xl list?)"
+    fi
+}
+
 # Shut down all domains in order. Returns 1 when a domain did not stop and
 # XEN_SHUTDOWN_FAIL=abort; the remaining domains are then left running.
 xen_domains_shutdown() {

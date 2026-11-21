@@ -99,6 +99,7 @@ check_xen() {
         fi
 
         xen_check_auto
+        xen_check_shutdown
         ;;
     domU)
         check_item info "Xen guest ($(xen_guest_type || true)): kernel updates only take effect if the guest boots its own /boot (pvgrub, pygrub, PVH/HVM grub), not a kernel given by dom0"

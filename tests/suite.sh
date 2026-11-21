@@ -2688,7 +2688,7 @@ xen_env() {
         export AU_XS_DIR AU_CMD_LOG AU_XL_BROKEN AU_XS_STUCK
         AU_CHECK_FAILS=0
         AU_CHECK_WARNS=0
-        XEN_DRIVER_DOMAINS="storedd netdd"
+        XEN_DRIVER_DOMAINS=${XDD:-storedd netdd}
         XEN_SHUTDOWN_TIMEOUT=1
         "$@"
     )
@@ -2707,6 +2707,12 @@ echo 'XENDOMAINS_AUTO="/etc/xen/boot"' >"$work/xenroot/etc/conf.d/xendomains"
 assert_eq "xen auto dir from xendomains config" "/etc/xen/boot" "$(xen_env xen_auto_dir)"
 rm -f "$work/xenroot/etc/conf.d/xendomains"
 assert_eq "xen shutdown plan" "domains: web db; then driver domains in order: storedd netdd" "$(xen_env xen_shutdown_plan)"
+assert_eq "xen check shows the shutdown order" "  [info] Xen: a reboot first shuts down domains: web db; then driver domains in order: storedd netdd" \
+    "$(XEN_SHUTDOWN=yes xen_env xen_check_shutdown)"
+assert_contains "xen check misspelled driver domain" "$(XEN_SHUTDOWN=yes XDD="storedd netdrivver" xen_env xen_check_shutdown)" \
+    "[warn] XEN_DRIVER_DOMAINS names domain(s) that are not running: netdrivver (spelling as in xl list?)"
+assert_eq "xen check shutdown off" "  [info] Xen: domains are not shut down before a reboot (XEN_SHUTDOWN=no)" \
+    "$(XEN_SHUTDOWN=no xen_env xen_check_shutdown)"
 
 xen_env xen_domains_shutdown >/dev/null
 assert_eq "xen shutdown order with xl" "xl shutdown web|xl shutdown db|xl shutdown storedd|xl shutdown netdd" \
