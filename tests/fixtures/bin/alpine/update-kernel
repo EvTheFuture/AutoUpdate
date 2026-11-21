@@ -2,6 +2,13 @@
 # Test stub for update-kernel [-f FLAVOR] [-p PKG]... DEST: writes a kernel
 # set with the diskless test initramfs
 
+case "$1" in
+-h)
+    printf 'usage: update-kernel\n  -c|--cache-dir            Override cache directory\n'
+    exit 1
+    ;;
+esac
+
 printf 'update-kernel %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
 printf 'update-kernel TMPDIR=%s\n' "${TMPDIR:-}" >>"${AU_CMD_LOG:-/dev/null}"
 flavor=lts
@@ -13,7 +20,7 @@ while [ $# -gt 1 ]; do
         flavor=$2
         shift
         ;;
-    -p) shift ;;
+    -p | -c) shift ;;
     esac
 
     shift

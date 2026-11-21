@@ -226,8 +226,17 @@ alpine_diskless_build() {
     _dk_dir=$1
     shift
     _dk_work="${_dk_dir%/*}/work"
-    log INFO "update-kernel $* $_dk_dir (scratch in $_dk_work)"
     mkdir -p "$_dk_dir" "$_dk_work"
+
+    # The kernel and firmware packages are downloaded into the staging place,
+    # not into the apk cache on the media: the boot does not need them there
+    # (several hundred MB of firmware), they go with the scratch files
+    if update-kernel -h 2>&1 | grep -q -- '--cache-dir'; then
+        mkdir -p "$_dk_work/cache"
+        set -- "$@" -c "$_dk_work/cache"
+    fi
+
+    log INFO "update-kernel $* $_dk_dir (scratch in $_dk_work)"
 
     # update-kernel keeps its scratch files in TMPDIR, by default RAM
     if ! TMPDIR=$_dk_work update-kernel "$@" "$_dk_dir" >>"$AU_LOG_FILE" 2>&1; then
@@ -451,9 +460,10 @@ alpine_diskless_kernel_update() {
 
     _du_base=$(alpine_diskless_staging_base)
 
-    if [ "$_du_base" = "/media/$AU_ALPINE_MEDIA" ]; then
-        alpine_diskless_media_rw || return 1
-    fi
+    # Writable for the whole step: update-kernel installs its tools on this
+    # system through apk, whose cache is on the media, and the set ends up
+    # there
+    alpine_diskless_media_rw || return 1
 
     # RAM: inside the run's own temporary directory
     if [ "$_du_base" = "${TMPDIR:-/tmp}" ]; then

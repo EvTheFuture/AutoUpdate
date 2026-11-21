@@ -2134,6 +2134,8 @@ if have cpio; then
     rc=$?
     assert_rc "diskless kernel run exit" 20
     assert_contains "diskless update-kernel packages" "$(cat "$work/cmd.log")" "update-kernel -f lts -p zfs-lts"
+    assert_contains "diskless update-kernel own cache" "$(cat "$work/cmd.log")" "-p zfs-lts -c "
+    assert_contains "diskless update-kernel cache in staging" "$(cat "$work/cmd.log")" "/work/cache"
     assert_contains "diskless set installed" "$out" "[ok]   kernel set 6.12.52-0-lts installed on the boot media"
     assert_eq "diskless new kernel in place" "kernel new" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
     assert_eq "diskless old kernel in backup" "vmlinuz old" "$(cat "$dl/media/usb/boot/backup/vmlinuz-lts")"
