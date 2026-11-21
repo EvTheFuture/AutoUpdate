@@ -1436,6 +1436,28 @@ SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
 assert_eq "redeploy keeps schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
+# Diskless Alpine: the deploy ends with lbu commit, unless told not to
+lroot="$work/lroot"
+rm -rf "$lroot"
+mkdir -p "$lroot/proc" "$work/lbubin"
+printf 'tmpfs / tmpfs rw 0 0\n' >"$lroot/proc/mounts"
+ln -sf "$AU_FIXTURES/bin/tools/record" "$work/lbubin/lbu"
+: >"$work/lbu.log"
+dout=$(PATH="$work/lbubin:$PATH" AU_CMD_LOG="$work/lbu.log" SSH="$AU_FIXTURES/bin/tools/fakessh" \
+    DESTDIR="$lroot" DEPLOY_REMOTE_ROOT="$lroot" INIT=openrc DEPLOY_LOG="$work/lbu-deploy.log" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --set MAIL_TO=ops@example.org root@test 2>&1)
+assert_contains "deploy diskless lbu commit said" "$dout" "diskless: lbu commit"
+assert_eq "deploy diskless lbu commit" "lbu commit" "$(cat "$work/lbu.log")"
+: >"$work/lbu.log"
+PATH="$work/lbubin:$PATH" AU_CMD_LOG="$work/lbu.log" SSH="$AU_FIXTURES/bin/tools/fakessh" \
+    DESTDIR="$lroot" DEPLOY_REMOTE_ROOT="$lroot" INIT=openrc DEPLOY_LOG="$work/lbu-deploy.log" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-lbu-commit root@test >/dev/null 2>&1
+assert_eq "deploy diskless no lbu commit" "" "$(cat "$work/lbu.log")"
+: >"$work/lbu.log"
+PATH="$work/lbubin:$PATH" AU_CMD_LOG="$work/lbu.log" SSH="$AU_FIXTURES/bin/tools/fakessh" \
+    DESTDIR="$droot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
+assert_eq "deploy disk no lbu commit" "" "$(cat "$work/lbu.log")"
+
 # Full screen menus on a terminal (arrow keys), through script(1): Down to
 # Schedule and reboots, Down to REBOOT, Down to notify, q back, "/" and a
 # setting name for the password, End and Up to Apply, y in the box

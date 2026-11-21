@@ -10,6 +10,8 @@
 #   --no-schedule          no daily timer / cron entry, removes an existing one
 #   --uninstall            remove autoupgrade from the host instead
 #   --check                run "autoupgrade --check" afterwards
+#   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
+#                          (by default "lbu commit" runs at the end)
 #   --list                 the machines it was installed on: the latest run
 #                          of each host from hosts/deployments.log (every
 #                          install and uninstall is noted there, with the
@@ -49,6 +51,7 @@ top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 ssh_cmd=${SSH:-ssh}
 install_args=""
 run_check=0
+lbu_commit=1
 uninstall=0
 port=""
 hosts=""
@@ -63,7 +66,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -2451,6 +2454,7 @@ while [ $# -gt 0 ]; do
         uninstall=1
         ;;
     --check) run_check=1 ;;
+    --no-lbu-commit) lbu_commit=0 ;;
     --configure) interactive=1 ;;
     -p | --port)
         need_arg $# "$1"
@@ -2533,7 +2537,8 @@ if [ -n "${INIT:-}" ]; then
 fi
 
 # Runs on the host: unpack stdin into a private temporary directory,
-# install, configure, check, clean up. sudo when the user is not root.
+# install, configure, lbu commit on diskless Alpine, check, clean up. sudo
+# when the user is not root.
 remote_script="set -e
 umask 077
 if [ \"\$(id -u)\" = 0 ]; then as_root=''; else as_root='sudo'; fi
@@ -2544,6 +2549,11 @@ cd \"\$tmp\"
 \$as_root env $remote_env sh tools/install.sh $install_args
 if [ $configure = 1 ]; then
     \$as_root env $remote_env sh tools/configure.sh \"\$tmp/deploy\"
+fi
+root_fs=\$(awk '\$2 == \"/\" { t = \$3 } END { print t }' '${DEPLOY_REMOTE_ROOT:-}/proc/mounts' 2>/dev/null || true)
+if [ $lbu_commit = 1 ] && [ \"\$root_fs\" = tmpfs ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then
+    echo 'diskless: lbu commit'
+    \$as_root lbu commit
 fi
 if [ $run_check = 1 ] && [ $uninstall = 0 ] && [ -z '${DESTDIR:-}' ]; then
     echo

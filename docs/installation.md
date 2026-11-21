@@ -241,6 +241,11 @@ survives a reboot:
 lbu commit
 ```
 
+`tools/deploy.sh` does this for you: on a diskless host every install,
+configuration change and uninstall ends with `lbu commit`. That commits
+all pending changes on the host, not only the ones made by the deploy;
+`--no-lbu-commit` leaves them uncommitted.
+
 `/etc/autoupgrade`, `/etc/init.d/autoupgrade-postboot` and the crontab are in
 `/etc` and therefore already part of the apkovl.
 
