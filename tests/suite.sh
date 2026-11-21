@@ -1567,6 +1567,31 @@ assert_eq "configure window H:MM" 'REBOOT_WINDOW="00:00-09:00"' \
 assert_eq "configure schedule H:MM" "5 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
+# The SMTP login and the sender can be picked from the addresses already
+# entered: the sender, the recipients, or typed
+proot="$work/proot"
+rm -rf "$proot"
+mkdir -p "$proot/etc/autoupgrade"
+sed 's/^MAIL_FROM=.*/MAIL_FROM="Magnus <me@gmail.com>"/; s/^MAIL_TO=.*/MAIL_TO="ops@example.org, me@gmail.com"/' \
+    "$top/etc/autoupgrade.conf.example" >"$proot/etc/autoupgrade/autoupgrade.conf"
+pick_run() {
+    printf '%b' "$1" >"$work/answers"
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$proot" \
+        DESTDIR="$proot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
+}
+dout=$(pick_run '1\n2\n2\n2\nb\nb\na\n')
+assert_contains "pick login sender" "$dout" "Same as MAIL_FROM            me@gmail.com (now)"
+assert_contains "pick login recipient" "$dout" "ops@example.org              a MAIL_TO recipient"
+assert_eq "pick login no duplicate" 1 "$(printf '%s\n' "$dout" | grep -c 'a MAIL_TO recipient')"
+assert_eq "pick login applied" 'SMTP_USER="ops@example.org"' "$(grep '^SMTP_USER=' "$proot/etc/autoupgrade/autoupgrade.conf")"
+dout=$(pick_run '1\n2\n2\nt\nlogin@example.org\nb\nb\na\n')
+assert_contains "pick login recipient now" "$dout" "a MAIL_TO recipient (now)"
+assert_eq "pick login typed" 'SMTP_USER="login@example.org"' "$(grep '^SMTP_USER=' "$proot/etc/autoupgrade/autoupgrade.conf")"
+dout=$(pick_run '1\n2\n2\n1\nb\nb\na\n')
+assert_eq "pick login back to sender" 'SMTP_USER=""' "$(grep '^SMTP_USER=' "$proot/etc/autoupgrade/autoupgrade.conf")"
+dout=$(pick_run '1\n1\n2\n2\nb\nb\na\n')
+assert_eq "pick sender recipient" 'MAIL_FROM="ops@example.org"' "$(grep '^MAIL_FROM=' "$proot/etc/autoupgrade/autoupgrade.conf")"
+
 # Deploy removes spaces from an entered SMTP password
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --secret "SMTP_PASSWORD=abcd efgh ijkl mnop" root@test >/dev/null 2>&1

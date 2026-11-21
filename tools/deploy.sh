@@ -1658,6 +1658,21 @@ edit_key() {
     _ek_now=$(value_of "$1")
     _ek_enum=$(enum_values "$1")
 
+    # Addresses already entered elsewhere can be picked instead of typed
+    if suggestions "$1" >"$stage/suggest" && [ -s "$stage/suggest" ]; then
+
+        if ! pick_suggestion "$1"; then
+            return 0
+        fi
+
+        # Picked: store it; "Type another" goes on to the line editor below
+        if [ "$_ps_typed" != 1 ]; then
+            new=$_ps_value
+            edit_store "$1"
+            return 0
+        fi
+    fi
+
     # A fixed choice is a menu of its values, the current one selected
     if [ -n "$_ek_enum" ]; then
         _ek_n=0
@@ -1760,13 +1775,102 @@ edit_key() {
         done
     fi
 
-    # Back to the host's value: no change any more
+    edit_store "$1"
+}
+
+# edit_store KEY - $new as the pending value; back to the host's value
+# means no change any more
+edit_store() {
     if [ "$new" = "$(host_value "$1" | sed 's/\\n/\
 /g')" ]; then
         rm -f "$stage/pending/$1"
     else
         printf '%s' "$new" >"$stage/pending/$1"
     fi
+}
+
+# mail_addrs VALUE - the addresses in a recipient list or a "Name <addr>"
+# sender, one per line
+mail_addrs() {
+    printf '%s\n' "$1" | tr ',' ' ' | tr ' ' '\n' | sed -n 's/^<*\([^<>]*@[^<>]*\)>*$/\1/p' | awk '!seen[$0]++'
+}
+
+# suggestions KEY - values that can be picked for a setting, as
+# value<TAB>label<TAB>hint lines (an empty value first): the SMTP login can
+# be the sender or a recipient, the sender can be a recipient
+suggestions() {
+    _sg_from=$(value_of MAIL_FROM)
+    _sg_from_addr=$(printf '%s' "$_sg_from" | sed -n 's/.*<\(.*\)>.*/\1/p')
+    _sg_from_addr=${_sg_from_addr:-$_sg_from}
+
+    case "$1" in
+    SMTP_USER)
+        printf '\tSame as MAIL_FROM\t%s\n' "${_sg_from_addr:-autoupgrade@<host name>}"
+
+        for _sg_addr in $(mail_addrs "$(value_of MAIL_TO)"); do
+
+            if [ "$_sg_addr" != "$_sg_from_addr" ]; then
+                printf '%s\t%s\t%s\n' "$_sg_addr" "$_sg_addr" "a MAIL_TO recipient"
+            fi
+        done
+        ;;
+    MAIL_FROM)
+        printf '\tautoupgrade@<host name>\t%s\n' "the default"
+
+        for _sg_addr in $(mail_addrs "$(value_of MAIL_TO)"); do
+            printf '%s\t%s\t%s\n' "$_sg_addr" "$_sg_addr" "a MAIL_TO recipient"
+        done
+        ;;
+    esac
+}
+
+# pick_suggestion KEY - a menu of $stage/suggest and "Type another"; sets
+# _ps_value, or _ps_typed=1 for typing. Returns 1 for Back
+pick_suggestion() {
+    _ps_typed=0
+    _ps_now=$(value_of "$1")
+    _ps_help=$(wc -l <"$stage/help/$1" | tr -d ' ')
+    : >"$stage/items"
+    _ps_n=0
+
+    while IFS= read -r _ps_line; do
+        _ps_n=$((_ps_n + 1))
+        _ps_val=$(printf '%s' "$_ps_line" | cut -f 1)
+        _ps_label=$(printf '%s' "$_ps_line" | cut -f 2)
+        _ps_hint=$(printf '%s' "$_ps_line" | cut -f 3)
+
+        if [ "$_ps_val" = "$_ps_now" ]; then
+            _ps_hint="$_ps_hint (now)"
+            echo "$((_ps_n + _ps_help + 1))" >"$(menu_pos_file "$1")"
+        fi
+
+        printf '%s\t%s\t%s\n' "$_ps_n" "$_ps_label" "$_ps_hint" >>"$stage/items"
+    done <"$stage/suggest"
+
+    # A value that is none of the above is shown with the typing entry
+    _ps_type_hint=""
+
+    if [ -n "$_ps_now" ] && ! cut -f 1 "$stage/suggest" | grep -qxF -- "$_ps_now"; then
+        _ps_type_hint="$_ps_now (now)"
+        echo "$((_ps_n + 1 + _ps_help + 1))" >"$(menu_pos_file "$1")"
+    fi
+
+    printf 't\tType another...\t%s\n-\t\t\nb\tBack\t\n' "$_ps_type_hint" >>"$stage/items"
+    sed 's/^/  /' "$stage/help/$1" >"$stage/header"
+    printf '\n' >>"$stage/header"
+    menu_free=0
+    menu_select "$1"
+
+    case "$choice" in
+    b | '') return 1 ;;
+    t)
+        _ps_typed=1
+        return 0
+        ;;
+    esac
+
+    _ps_value=$(sed -n "${choice}p" "$stage/suggest" | cut -f 1)
+    return 0
 }
 
 # edit_schedule - the daily run time (installation option)

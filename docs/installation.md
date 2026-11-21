@@ -138,6 +138,9 @@ applies there without a question.
   empties it, fixed choices (`REBOOT`, `MAIL_LEVEL`, ...) are a list of
   their values with the current one selected, `WEBHOOK_HEADERS` takes `\n` between headers. Values are checked
   with autoupgrade's own validation and asked again when refused
+- `SMTP_USER` and `MAIL_FROM` offer the addresses already entered: the
+  login can be the same as `MAIL_FROM` (empty) or any `MAIL_TO` recipient,
+  the sender any recipient, or "Type another..."
 - `SMTP_PASSWORD` is typed without echo, spaces are removed
 - "Daily run time" (under Schedule and reboots) changes the cron/timer
   time or turns it off
