@@ -2,8 +2,8 @@
 # bash completion for autoupgrade
 #
 # Installed by tools/install.sh into
-# $PREFIX/share/bash-completion/completions/autoupgrade, where
-# bash-completion finds it on demand (XDG_DATA_DIRS)
+# /usr/share/bash-completion/completions/autoupgrade, where bash-completion
+# loads it on demand
 
 # Options, files after --config and --decompress-kernel
 _autoupgrade() {

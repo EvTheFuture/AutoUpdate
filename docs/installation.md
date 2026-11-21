@@ -263,8 +263,8 @@ all pending changes on the host, not only the ones made by the deploy;
 ### Bash completion
 
 The installer puts a completion file into
-`$PREFIX/share/bash-completion/completions/autoupgrade` (on diskless Alpine
-it is added to lbu), so a deploy brings it too. It needs the
+`/usr/share/bash-completion/completions/autoupgrade` (on diskless Alpine it
+is added to lbu), so a deploy brings it too. It needs the
 `bash-completion` package on the host and completes the options and the
 file after `--config` and `--decompress-kernel`.
 

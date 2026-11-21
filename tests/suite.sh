@@ -1710,9 +1710,15 @@ assert_eq "uninstall removes kernel hook" no "$([ -e "$khook" ] && echo yes || e
 assert_eq "uninstall removes completion" no \
     "$([ -e "$sstage/usr/share/bash-completion/completions/autoupgrade" ] && echo yes || echo no)"
 
-# Bash completion: installed under PREFIX, completes options and files
-bcomp="$stage/usr/local/share/bash-completion/completions/autoupgrade"
+# Bash completion: installed where bash-completion looks, an older copy
+# under PREFIX removed; completes options and files
+mkdir -p "$stage/usr/local/share/bash-completion/completions"
+echo old >"$stage/usr/local/share/bash-completion/completions/autoupgrade"
+DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" --no-schedule >/dev/null 2>&1
+bcomp="$stage/usr/share/bash-completion/completions/autoupgrade"
 assert_eq "install completion" yes "$([ -f "$bcomp" ] && echo yes || echo no)"
+assert_eq "install removes old completion" no \
+    "$([ -e "$stage/usr/local/share/bash-completion/completions/autoupgrade" ] && echo yes || echo no)"
 
 if have bash; then
     # shellcheck disable=SC2016
