@@ -249,15 +249,20 @@ kernel_loaded_modules() {
 kernel_critical_modules() {
     _kc_loaded=" $(kernel_loaded_modules | words_line) "
 
-    for _kc_mod in zfs spl dm_mod dm_crypt md_mod raid0 raid1 raid10 raid456 \
-        xen_blkback xen_netback xen_gntdev xen_gntalloc xen_evtchn xen_privcmd xenfs \
-        xen_blkfront xen_netfront \
-        $CRITICAL_MODULES; do
+    {
+        for _kc_mod in zfs spl dm_mod dm_crypt md_mod raid0 raid1 raid10 raid456 \
+            xen_blkback xen_netback xen_gntdev xen_gntalloc xen_evtchn xen_privcmd xenfs \
+            xen_blkfront xen_netfront; do
 
-        case "$_kc_loaded" in
-        *" $_kc_mod "*) printf '%s\n' "$_kc_mod" ;;
-        esac
-    done | awk '!seen[$0]++'
+            case "$_kc_loaded" in
+            *" $_kc_mod "*) printf '%s\n' "$_kc_mod" ;;
+            esac
+        done
+
+        # Named ones count even when not loaded right now
+        # shellcheck disable=SC2086
+        kmod_name $CRITICAL_MODULES
+    } | awk 'NF && !seen[$0]++'
 }
 
 # initramfs_magic FILE - compression of an initramfs image
@@ -390,10 +395,11 @@ kernel_verify() {
         fi
     fi
 
-    # Every module loaded now must exist for the new kernel
+    # Every module loaded now must exist for the new kernel, and the ones in
+    # CRITICAL_MODULES, loaded or not
     _kv_crit=$(kernel_critical_modules | words_line)
-    # shellcheck disable=SC2046
-    kmod_resolve "$_kv_ver" $(kernel_loaded_modules) >"$AU_TMP/kv-loaded"
+    # shellcheck disable=SC2046,SC2086
+    kmod_resolve "$_kv_ver" $(kernel_loaded_modules) $_kv_crit >"$AU_TMP/kv-loaded"
     _kv_lost=$(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-loaded" | words_line)
     _kv_lost_crit=""
     _kv_lost_other=""
@@ -407,7 +413,7 @@ kernel_verify() {
     done
 
     if [ -n "$_kv_lost_crit" ]; then
-        check_item fail "$_kv_ver: critical modules loaded now are missing:$_kv_lost_crit"
+        check_item fail "$_kv_ver: critical modules are missing:$_kv_lost_crit"
         _kv_rc=1
     elif [ -n "$_kv_crit" ]; then
         check_item ok "$_kv_ver: critical modules available: $_kv_crit"

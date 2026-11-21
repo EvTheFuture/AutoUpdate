@@ -527,7 +527,7 @@ kverify() {
         AU_CHECK_FAILS=0
         AU_CHECK_WARNS=0
         INITRAMFS_FIX=no
-        CRITICAL_MODULES=""
+        CRITICAL_MODULES=${KCRIT:-}
         kernel_verify 6.12.57 0
         echo "rc=$?"
     )
@@ -570,9 +570,13 @@ kout=$(AU_TEST_REQUIRED_MODULES="ext4 gone_mod" kverify_req)
 assert_contains "verify loaded module missing" "$kout" "root filesystem do not exist: gone_mod"
 rm -rf "$ksys/module/pcieportdrv" "$ksys/module/gone_mod"
 
+# A module named in CRITICAL_MODULES blocks also when it is not loaded
+kout=$(KCRIT=nvme_tcp kverify)
+assert_contains "verify named critical module missing" "$kout" "[FAIL] 6.12.57: critical modules are missing: nvme_tcp"
+
 printf 'zfs 1 0 - Live\n' >>"$kroot/proc/modules"
 kout=$(kverify)
-assert_contains "verify critical module missing" "$kout" "[FAIL] 6.12.57: critical modules loaded now are missing: zfs"
+assert_contains "verify critical module missing" "$kout" "[FAIL] 6.12.57: critical modules are missing: zfs"
 
 rm -f "$kroot/boot/vmlinuz-6.12.57"
 assert_contains "verify kernel image missing" "$(kverify)" "kernel image /boot/vmlinuz-6.12.57 missing or empty"
@@ -955,6 +959,8 @@ assert_eq "xen domU (PVH/HVM)" domU "$(AU_ROOT="$xroot" xen_role)"
 assert_eq "not on xen" "" "$(AU_ROOT="$work/nothing" xen_role)"
 printf 'xen_blkfront 1 0 - Live\nxen_netfront 1 0 - Live\nfloppy 1 0 - Live\n' >"$xroot/proc/modules"
 assert_eq "guest drivers are critical" "xen_blkfront xen_netfront" "$(AU_ROOT="$xroot" CRITICAL_MODULES="" kernel_critical_modules | words_line)"
+assert_eq "named critical modules count when not loaded" "xen_blkfront xen_netfront nvme_tcp" \
+    "$(AU_ROOT="$xroot" CRITICAL_MODULES="nvme-tcp" kernel_critical_modules | words_line)"
 
 # ---- fallback kernel ----
 lroot="$work/lroot"
@@ -2467,7 +2473,7 @@ if have cpio; then
     )
     rc=$?
     assert_rc "diskless missing zfs exit" 30
-    assert_contains "diskless missing zfs" "$out" "critical modules loaded now are missing: zfs"
+    assert_contains "diskless missing zfs" "$out" "critical modules are missing: zfs"
     assert_eq "diskless media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
 
     # dom0 with xen-hypervisor in RAM: the new xen.gz replaces the old one

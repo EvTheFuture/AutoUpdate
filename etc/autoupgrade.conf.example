@@ -271,9 +271,9 @@ INITRAMFS_FIX="yes"
 # check verifies instead.
 INITRAMFS_EXTRA_MODULES=""
 
-# Extra modules whose absence for a new kernel blocks the reboot (ZFS,
-# device mapper, md, Xen backends and Xen guest drivers are critical
-# already when loaded)
+# Extra modules whose absence for a new kernel blocks the reboot, also when
+# they are not loaded at the time of the check (ZFS, device mapper, md, Xen
+# backends and Xen guest drivers are critical already when loaded)
 CRITICAL_MODULES=""
 
 # Keep the running kernel bootable before a kernel upgrade (last known
