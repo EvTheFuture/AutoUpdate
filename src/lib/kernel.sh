@@ -294,6 +294,12 @@ kmod_version() {
     modinfo -F version "$1" 2>/dev/null | head -n 1
 }
 
+# kmod_builtin_now NAME - true when NAME is compiled into the running
+# kernel: /sys/module has it, but without the initstate of a loaded module
+kmod_builtin_now() {
+    [ -d "$AU_ROOT/sys/module/$1" ] && [ ! -e "$AU_ROOT/sys/module/$1/initstate" ]
+}
+
 # kernel_verify KVER FIX(0|1) - check items for a boot target, returns 1
 # when the kernel must not be booted
 kernel_verify() {
@@ -321,7 +327,16 @@ kernel_verify() {
     _kv_req=$(kernel_required_modules | awk 'NF && !seen[$0]++' | words_line)
     # shellcheck disable=SC2086
     kmod_resolve "$_kv_ver" $_kv_req >"$AU_TMP/kv-resolved"
-    _kv_missing=$(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-resolved" | words_line)
+    _kv_missing=""
+
+    # A driver compiled into the kernel (no modules.builtin entry for bool
+    # options such as the PCIe port driver) is not missing
+    for _kv_mod in $(awk '$1 == "MISSING" { print $2 }' "$AU_TMP/kv-resolved" | words_line); do
+
+        if ! kmod_builtin_now "$_kv_mod"; then
+            _kv_missing="${_kv_missing:+$_kv_missing }$_kv_mod"
+        fi
+    done
 
     if [ -n "$_kv_missing" ]; then
         check_item fail "$_kv_ver: modules needed for the root filesystem do not exist: $_kv_missing"

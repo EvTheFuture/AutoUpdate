@@ -529,6 +529,21 @@ kverify() {
     )
 }
 
+# kverify_req - kverify with AU_TEST_REQUIRED_MODULES from the caller
+kverify_req() {
+    (
+        AU_ROOT="$kroot"
+        AU_BACKEND=debian
+        AU_BACKEND_PREFIXES=debian
+        AU_TEST_NO_LSINITRAMFS=1
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        INITRAMFS_FIX=no
+        CRITICAL_MODULES=""
+        kernel_verify 6.12.57 0
+    )
+}
+
 kout=$(kverify)
 assert_contains "verify modules available" "$kout" "[ok]   6.12.57: root filesystem modules available: ext4 dm_mod ahci"
 assert_contains "verify critical ok" "$kout" "[ok]   6.12.57: critical modules available: dm_mod"
@@ -540,6 +555,16 @@ if have cpio; then
 else
     echo "(cpio not installed, initramfs listing tests skipped)"
 fi
+
+# A driver compiled into the running kernel without a modules.builtin
+# entry (the PCIe port driver) is not missing; a loaded one is
+mkdir -p "$ksys/module/pcieportdrv" "$ksys/module/gone_mod"
+: >"$ksys/module/gone_mod/initstate"
+kout=$(AU_TEST_REQUIRED_MODULES="ext4 pcieportdrv" kverify_req)
+assert_contains "verify built-in driver ok" "$kout" "[ok]   6.12.57: root filesystem modules available: ext4 pcieportdrv"
+kout=$(AU_TEST_REQUIRED_MODULES="ext4 gone_mod" kverify_req)
+assert_contains "verify loaded module missing" "$kout" "root filesystem do not exist: gone_mod"
+rm -rf "$ksys/module/pcieportdrv" "$ksys/module/gone_mod"
 
 printf 'zfs 1 0 - Live\n' >>"$kroot/proc/modules"
 kout=$(kverify)
