@@ -54,6 +54,28 @@ the steps and all of the output. update-kernel calls mkinitfs with `-q`,
 so the initramfs step itself prints nothing. Upgraded module packages
 that are installed (`zfs-lts`, ...) trigger a new set as before.
 
+### Diskless Alpine: previous kernel sets
+
+When a new set goes onto the media, the current one becomes the newest
+fallback in `boot/backup/`, and older ones move to `boot/backup.2/`,
+`boot/backup.3/` and so on, up to `DISKLESS_KEEP_SETS` (default 3). The
+oldest ones are removed when the media would have less room left than the
+next kernel update needs. Each kept set gets a boot entry, "Previous kernel
+(release)", "Previous kernel 2 (release)", ..., in the syslinux and grub
+configs on the media; each entry names its own `modloop=`, because the
+initramfs otherwise mounts the default `/boot/modloop-<flavor>`, which is
+the new kernel's.
+
+The current set only becomes a fallback when it is what runs: its recorded
+release must be the running kernel, and its kernel image, initramfs and
+modloop must all be of that release. A modloop of another release (left by
+an earlier manual update) is replaced by the running one, which is read
+back from the loop device of `/.modloop`. A set whose kernel or initramfs
+does not fit is not kept, and the existing fallbacks stay. `--check` reads
+every kept set the same way and warns about one that would not boot, and
+older "Previous kernel" entries (without `modloop=`) are reported by
+`--check` and rewritten by the next run.
+
 ### Diskless Alpine: what the next boot needs
 
 A diskless host is installed again at every boot: the initramfs runs

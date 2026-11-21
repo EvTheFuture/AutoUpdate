@@ -20,27 +20,28 @@ bootcfg_strip() {
     '
 }
 
-# awk function: point the kernel set files of a line to /boot/backup/
-# (vmlinuz-*, initramfs-*, modloop-*, xen*.gz, dtbs-*), nothing else
+# awk function: point the kernel set files of a line to /boot/<dir>/ (awk
+# variable dir: backup, backup.2, ...; vmlinuz-*, initramfs-*, modloop-*,
+# xen*.gz, dtbs-*), nothing else
 AU_AWK_BOOT='
 function boot(s,    out, i, rest) {
-    gsub(/\/boot\/backup\//, "/boot/", s)
+    gsub(/\/boot\/backup(\.[0-9]+)?\//, "/boot/", s)
     out = ""
     while ((i = index(s, "/boot/")) > 0) {
         rest = substr(s, i + 6)
         out = out substr(s, 1, i + 5)
         if (rest ~ /^(vmlinuz-|initramfs-|modloop-|xen|dtbs-)/)
-            out = out "backup/"
+            out = out dir "/"
         s = rest
     }
     return out s
 }
 '
 
-# bootcfg_syslinux_previous LABEL_TEXT - print the previous entry for a
-# syslinux/extlinux config read from stdin
+# bootcfg_syslinux_previous LABEL_TEXT [ID [DIR]] - print the previous
+# entry for a syslinux/extlinux config read from stdin
 bootcfg_syslinux_previous() {
-    bootcfg_strip | awk -v text="$1" "$AU_AWK_BOOT"'
+    bootcfg_strip | awk -v text="$1" -v id="${2:-autoupgrade-previous}" -v dir="${3:-backup}" "$AU_AWK_BOOT"'
         function lc(s) { return tolower(s) }
 
         lc($1) == "default" && def == "" { def = $2 }
@@ -58,7 +59,7 @@ bootcfg_syslinux_previous() {
         found && !done && lc($1) != "default" {
             line = $0
             if (lc($1) == "label")
-                sub(/[^ \t]+$/, "autoupgrade-previous", line)
+                sub(/[^ \t]+$/, id, line)
             else if (lc($1) == "menu" && lc($2) == "label")
                 line = "  MENU LABEL " text
             else if (lc($1) == "menu" && lc($2) == "default")
@@ -68,10 +69,10 @@ bootcfg_syslinux_previous() {
     '
 }
 
-# bootcfg_grub_previous TITLE - print the previous menuentry for a grub
-# config read from stdin (a copy of the first menuentry)
+# bootcfg_grub_previous TITLE [ID [DIR]] - print the previous menuentry for
+# a grub config read from stdin (a copy of the first menuentry)
 bootcfg_grub_previous() {
-    bootcfg_strip | awk -v text="$1" "$AU_AWK_BOOT"'
+    bootcfg_strip | awk -v text="$1" -v id="${2:-autoupgrade-previous}" -v dir="${3:-backup}" "$AU_AWK_BOOT"'
         {
             if (done)
                 next
@@ -82,7 +83,7 @@ bootcfg_grub_previous() {
                 started = 1
                 line = $0
                 sub(/menuentry[ \t]+"[^"]*"/, "menuentry \"" text "\"", line)
-                sub(/--id[ \t]+[^ \t]+/, "--id autoupgrade-previous", line)
+                sub(/--id[ \t]+[^ \t]+/, "--id " id, line)
             } else {
                 line = $0
             }
@@ -96,32 +97,39 @@ bootcfg_grub_previous() {
     '
 }
 
-# bootcfg_add_modloop TYPE - an entry (stdin to stdout) that boots the
-# backup kernel without naming a modloop gets modloop=/boot/backup/modloop-
-# <flavor>: without it the initramfs mounts the default /boot/modloop-<flavor>,
-# which belongs to the new kernel. The option goes right after the kernel
-# path (multiboot2/module2, linux, mboot.c32 APPEND), or into the APPEND
-# line when a syslinux KERNEL/LINUX line names the kernel
+# bootcfg_add_modloop TYPE [DIR] - an entry (stdin to stdout) that boots
+# the kernel in /boot/DIR/ without naming a modloop gets modloop=/boot/DIR/
+# modloop-<flavor>: without it the initramfs mounts the default
+# /boot/modloop-<flavor>, which belongs to the new kernel. The option goes
+# right after the kernel path (multiboot2/module2, linux, mboot.c32
+# APPEND), or into the APPEND line when a syslinux KERNEL/LINUX line names
+# the kernel
 bootcfg_add_modloop() {
-    awk -v type="$1" '
+    awk -v type="$1" -v dir="${2:-backup}" '
         { lines[++n] = $0 }
         /modloop=/ { has = 1 }
 
         END {
+            prefix = "/boot/" dir "/vmlinuz-"
+
             for (i = 1; i <= n; i++) {
                 line = lines[i]
                 first = tolower(line)
                 sub(/^[ \t]+/, "", first)
                 sub(/[ \t].*/, "", first)
+                at = index(line, prefix)
 
-                if (!has && !added && match(line, /\/boot\/backup\/vmlinuz-[^ \t]+/)) {
-                    flavor = substr(line, RSTART + 21, RLENGTH - 21)
-                    opt = "modloop=/boot/backup/modloop-" flavor
+                if (!has && !added && at > 0) {
+                    rest = substr(line, at + length(prefix))
+                    flavor = rest
+                    sub(/[ \t].*/, "", flavor)
+                    after = substr(rest, length(flavor) + 1)
+                    opt = "modloop=/boot/" dir "/modloop-" flavor
 
                     if (type == "syslinux" && (first == "kernel" || first == "linux")) {
                         pending = opt
                     } else {
-                        line = substr(line, 1, RSTART + RLENGTH - 1) " " opt substr(line, RSTART + RLENGTH)
+                        line = substr(line, 1, at - 1) prefix flavor " " opt after
                         added = 1
                     }
                 } else if (!has && !added && pending != "" && first == "append") {
@@ -139,13 +147,22 @@ bootcfg_add_modloop() {
     '
 }
 
-# bootcfg_entry FILE TYPE TEXT - print the previous entry for a config
+# bootcfg_entry FILE TYPE TEXT [ID [DIR]] - print the previous entry for a
+# config, booting the set in /boot/DIR/ (default backup)
 bootcfg_entry() {
     if [ "$2" = grub ]; then
-        bootcfg_grub_previous "$3" <"$1"
+        bootcfg_grub_previous "$3" "${4:-}" "${5:-}" <"$1"
     else
-        bootcfg_syslinux_previous "$3" <"$1"
-    fi | bootcfg_add_modloop "$2"
+        bootcfg_syslinux_previous "$3" "${4:-}" "${5:-}" <"$1"
+    fi | bootcfg_add_modloop "$2" "${5:-backup}"
+}
+
+# bootcfg_want FILE TYPE LIST - the entries for every line "DIR<TAB>ID<TAB>
+# TEXT" of the file LIST, in its order
+bootcfg_want() {
+    while IFS="$AU_TAB" read -r _bw_dir _bw_id _bw_text; do
+        bootcfg_entry "$1" "$2" "$_bw_text" "$_bw_id" "$_bw_dir"
+    done <"$3"
 }
 
 # bootcfg_block FILE - the owned block of a config, without the markers
@@ -157,12 +174,12 @@ bootcfg_block() {
     ' "$1"
 }
 
-# bootcfg_update FILE TYPE TEXT - write the owned block (previous entry)
-# into a syslinux (TYPE syslinux) or grub (TYPE grub) config
-bootcfg_update() {
+# bootcfg_write FILE TYPE LIST - write the owned block with the entries of
+# LIST (see bootcfg_want) into a syslinux (TYPE syslinux) or grub (TYPE
+# grub) config
+bootcfg_write() {
     _bu_file=$1
-
-    bootcfg_entry "$_bu_file" "$2" "$3" >"$AU_TMP/bootcfg-entry"
+    bootcfg_want "$_bu_file" "$2" "$3" >"$AU_TMP/bootcfg-entry"
 
     if [ ! -s "$AU_TMP/bootcfg-entry" ]; then
         log WARN "no default entry found in ${_bu_file#"$AU_ROOT"}"
@@ -175,4 +192,11 @@ bootcfg_update() {
         cat "$AU_TMP/bootcfg-entry"
         printf '%s\n' "$AU_CFG_END"
     } >"$_bu_file.autoupgrade.tmp" && mv -f "$_bu_file.autoupgrade.tmp" "$_bu_file"
+}
+
+# bootcfg_update FILE TYPE TEXT - the owned block with one entry for the
+# set in /boot/backup/
+bootcfg_update() {
+    printf 'backup%sautoupgrade-previous%s%s\n' "$AU_TAB" "$AU_TAB" "$3" >"$AU_TMP/bootcfg-list"
+    bootcfg_write "$1" "$2" "$AU_TMP/bootcfg-list"
 }

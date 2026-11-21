@@ -166,6 +166,7 @@ config_defaults() {
     LBU_COMMIT="auto"
     DISKLESS_KERNEL="yes"
     DISKLESS_STAGING="auto"
+    DISKLESS_KEEP_SETS="3"
     DISKLESS_MODULE_PKGS=""
     FALLBACK="yes"
     FALLBACK_DIR="/boot/backup"
@@ -241,6 +242,7 @@ config_validate() {
     auto | ram | media | /*) ;;
     *) die "DISKLESS_STAGING must be auto, ram, media or an absolute path, got '$DISKLESS_STAGING'" ;;
     esac
+    config_check_enum DISKLESS_KEEP_SETS "$DISKLESS_KEEP_SETS" 1 2 3 4 5 6 7 8 9
     config_check_enum REBOOT "$REBOOT" auto notify never
     config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
     config_check_enum XEN_SHUTDOWN "$XEN_SHUTDOWN" yes no

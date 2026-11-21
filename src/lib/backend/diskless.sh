@@ -12,10 +12,13 @@
 #      hold every loaded and every critical module (ZFS, LVM, Xen
 #      backends), the initramfs every module needed to reach the media
 #   3. the set is copied to the media and checksummed, then the current set
-#      moves to boot/backup/ (only if it is the one running) and the new
-#      set takes its place
-#   4. syslinux/grub configs on the media get an owned "previous kernel"
-#      entry pointing to boot/backup/
+#      becomes boot/backup/ (only if it is the one running and its kernel,
+#      initramfs and modloop are of that release; a modloop of another one
+#      is replaced by the running modloop, read from its loop device), the
+#      older ones move to boot/backup.2/ ... (DISKLESS_KEEP_SETS, fewer when
+#      the media gets short of room) and the new set takes its place
+#   4. syslinux/grub configs on the media get owned "Previous kernel"
+#      entries, one per kept set, each naming its own modloop
 
 # Root of the boot media
 alpine_diskless_media() {
@@ -438,6 +441,183 @@ alpine_diskless_verify_set() {
     return "$_dv_rc"
 }
 
+# alpine_modloop_kver FILE - the kernel release a modloop holds modules for
+alpine_modloop_kver() {
+    _mk_mnt="$AU_TMP/modloop-kver"
+    mkdir -p "$_mk_mnt"
+
+    if ! $(alpine_mount_cmd) -o loop,ro "$1" "$_mk_mnt" >>"$AU_LOG_FILE" 2>&1; then
+        return 1
+    fi
+
+    for _mk_dir in "$_mk_mnt"/modules/*/modules.dep; do
+
+        if [ -f "$_mk_dir" ]; then
+            _mk_dir=${_mk_dir%/modules.dep}
+            printf '%s\n' "${_mk_dir##*/}"
+            break
+        fi
+    done
+
+    umount "$_mk_mnt" 2>/dev/null
+}
+
+# alpine_initramfs_kver FILE - the kernel release an initramfs has modules for
+alpine_initramfs_kver() {
+    initramfs_list "$1" 2>/dev/null |
+        sed -n -e 's|^\./||' -e 's|^/||' -e 's|^lib/modules/\([^/][^/]*\)/.*|\1|p' | head -n 1
+}
+
+# alpine_diskless_set_mismatch DIR RELEASE - the parts of the kernel set in
+# DIR that belong to another release: "part<TAB>release" lines (kernel,
+# initramfs, modloop). A part whose release cannot be read is not listed
+alpine_diskless_set_mismatch() {
+    _sm_flavor=$(alpine_flavor)
+    _sm_k=$(kimg_version "$1/vmlinuz-$_sm_flavor" 2>/dev/null)
+    _sm_i=""
+    _sm_m=""
+
+    if [ -s "$1/initramfs-$_sm_flavor" ]; then
+        _sm_i=$(alpine_initramfs_kver "$1/initramfs-$_sm_flavor")
+    fi
+
+    if [ -s "$1/modloop-$_sm_flavor" ]; then
+        _sm_m=$(alpine_modloop_kver "$1/modloop-$_sm_flavor")
+    fi
+
+    for _sm_part in "kernel $_sm_k" "initramfs $_sm_i" "modloop $_sm_m"; do
+        _sm_rel=${_sm_part#* }
+
+        if [ -n "$_sm_rel" ] && [ "$_sm_rel" != "$2" ]; then
+            printf '%s\t%s\n' "${_sm_part%% *}" "$_sm_rel"
+        fi
+    done
+}
+
+# The device of the running modloop: its content is the image that was
+# booted, even when the file on the media was replaced since
+alpine_running_modloop_dev() {
+    _rd_dev=$(awk '$2 == "/.modloop" { print $1 }' "$AU_ROOT/proc/mounts" | head -n 1)
+
+    if [ -n "$_rd_dev" ] && [ -r "$AU_ROOT$_rd_dev" ] && [ -d "$AU_ROOT/.modloop/modules/$(kernel_running)" ]; then
+        printf '%s\n' "$AU_ROOT$_rd_dev"
+    fi
+}
+
+# alpine_diskless_backup_dirs BOOT - the previous sets in BOOT, newest
+# first: backup backup.2 backup.3 ...
+alpine_diskless_backup_dirs() {
+    _bd_n=1
+
+    while [ "$_bd_n" -le 9 ]; do
+        _bd_name=backup
+
+        if [ "$_bd_n" -gt 1 ]; then
+            _bd_name="backup.$_bd_n"
+        fi
+
+        if [ -d "$1/$_bd_name" ]; then
+            printf '%s\n' "$_bd_name"
+        fi
+
+        _bd_n=$((_bd_n + 1))
+    done
+}
+
+# alpine_diskless_prev_list BOOT - boot entry list (DIR<TAB>ID<TAB>TEXT) of
+# the previous sets in BOOT
+alpine_diskless_prev_list() {
+    _pl_n=0
+
+    for _pl_dir in $(alpine_diskless_backup_dirs "$1"); do
+        _pl_n=$((_pl_n + 1))
+        _pl_rel=$(alpine_diskless_set_release "$1/$_pl_dir")
+        _pl_rel=${_pl_rel:-unknown}
+
+        if [ "$_pl_n" = 1 ]; then
+            printf '%s\tautoupgrade-previous\tPrevious kernel (%s)\n' "$_pl_dir" "$_pl_rel"
+        else
+            printf '%s\tautoupgrade-previous-%s\tPrevious kernel %s (%s)\n' "$_pl_dir" "$_pl_n" "$_pl_n" "$_pl_rel"
+        fi
+    done
+}
+
+# alpine_diskless_rotate BOOT - make room for a new boot/backup: the set in
+# backup.N goes (N = DISKLESS_KEEP_SETS), the others move one place down
+alpine_diskless_rotate() {
+    _ro_n=$DISKLESS_KEEP_SETS
+    _ro_last=backup
+
+    if [ "$_ro_n" -gt 1 ]; then
+        _ro_last="backup.$_ro_n"
+    fi
+
+    rm -rf -- "${1:?}/$_ro_last"
+
+    while [ "$_ro_n" -gt 1 ]; do
+        _ro_to="backup.$_ro_n"
+        _ro_n=$((_ro_n - 1))
+        _ro_from=backup
+
+        if [ "$_ro_n" -gt 1 ]; then
+            _ro_from="backup.$_ro_n"
+        fi
+
+        if [ -d "$1/$_ro_from" ]; then
+            mv -- "$1/$_ro_from" "$1/$_ro_to" || return 1
+        fi
+    done
+}
+
+# alpine_diskless_prune BOOT - remove the oldest previous sets (never the
+# newest) while the media has less room than the next kernel update needs
+alpine_diskless_prune() {
+    _pr_need=$((BOOT_MIN_MB * 1024 + $(alpine_kernel_set_kb) * 5 / 4))
+
+    while :; do
+        _pr_free=$(space_free_kb "/media/$AU_ALPINE_MEDIA")
+        _pr_dirs=$(alpine_diskless_backup_dirs "$1")
+        _pr_oldest=$(printf '%s\n' "$_pr_dirs" | tail -n 1)
+
+        if [ "${_pr_free:-0}" -ge "$_pr_need" ] || [ "$_pr_oldest" = backup ] || [ -z "$_pr_oldest" ]; then
+            return 0
+        fi
+
+        check_item info "removed the previous kernel set $_pr_oldest ($(alpine_diskless_set_release "$1/$_pr_oldest")) to keep room on the boot media"
+        rm -rf -- "${1:?}/$_pr_oldest"
+    done
+}
+
+# alpine_diskless_fallback_check - the previous sets on the media: each one
+# must fit together (kernel, initramfs and modloop of its release)
+alpine_diskless_fallback_check() {
+    _fc_boot="$(alpine_diskless_media)/boot"
+    _fc_list=""
+
+    for _fc_dir in $(alpine_diskless_backup_dirs "$_fc_boot"); do
+        _fc_rel=$(alpine_diskless_set_release "$_fc_boot/$_fc_dir")
+
+        if [ -z "$_fc_rel" ]; then
+            check_item warn "previous kernel set boot/$_fc_dir has no release recorded"
+            continue
+        fi
+
+        _fc_bad=$(alpine_diskless_set_mismatch "$_fc_boot/$_fc_dir" "$_fc_rel" | awk -F '\t' '{ printf "%s%s is for %s", (NR > 1 ? ", " : ""), $1, $2 }')
+
+        if [ -n "$_fc_bad" ]; then
+            check_item warn "previous kernel set boot/$_fc_dir ($_fc_rel) does not boot: $_fc_bad"
+        else
+            _fc_list="$_fc_list, $_fc_rel (boot/$_fc_dir)"
+        fi
+    done
+
+    if [ -n "$_fc_list" ]; then
+        check_item ok "previous kernel sets on the boot media: ${_fc_list#, }"
+    elif [ -z "$(alpine_diskless_backup_dirs "$_fc_boot")" ]; then
+        check_item info "no previous kernel set on the boot media yet (kept at the next kernel update)"
+    fi
+}
+
 # alpine_diskless_install_set STAGING KVER - copy, checksum, rotate, update
 # the boot entries
 alpine_diskless_install_set() {
@@ -465,16 +645,34 @@ alpine_diskless_install_set() {
 
     sync
     _di_current=$(alpine_diskless_set_release)
+    _di_running=$(kernel_running)
+    _di_keep=0
+    _di_modloop_dev=""
 
-    # The current set becomes the fallback only if it is the running one;
-    # an unbooted set is replaced and the fallback kept
-    if [ -z "$_di_current" ] || [ "$_di_current" = "$(kernel_running)" ]; then
-        rm -rf -- "${_di_boot:?}/backup.old"
+    # The current set becomes the newest fallback only if it is the running
+    # one and fits together; an unbooted set is replaced and the fallbacks
+    # kept. A modloop of another release is replaced by the running one
+    if [ -n "$_di_current" ] && [ "$_di_current" != "$_di_running" ]; then
+        check_item info "the current set $_di_current never booted, it is replaced and the fallbacks kept"
+    else
+        _di_keep=1
+        alpine_diskless_set_mismatch "$_di_boot" "$_di_running" >"$AU_TMP/set-mismatch"
 
-        if [ -d "$_di_boot/backup" ]; then
-            mv -- "$_di_boot/backup" "$_di_boot/backup.old" || return 1
+        if grep -q -e '^kernel' -e '^initramfs' "$AU_TMP/set-mismatch"; then
+            check_item warn "the current set on the boot media is not the running $_di_running ($(awk -F '\t' '{ printf "%s%s is for %s", (NR > 1 ? ", " : ""), $1, $2 }' "$AU_TMP/set-mismatch")): not kept as a fallback, the fallbacks stay"
+            _di_keep=0
+        elif grep -q '^modloop' "$AU_TMP/set-mismatch"; then
+            _di_modloop_dev=$(alpine_running_modloop_dev)
+
+            if [ -z "$_di_modloop_dev" ]; then
+                check_item warn "the modloop on the boot media is for $(awk -F '\t' '$1 == "modloop" { print $2 }' "$AU_TMP/set-mismatch"), the running one cannot be read: the current set is not kept as a fallback"
+                _di_keep=0
+            fi
         fi
+    fi
 
+    if [ "$_di_keep" = 1 ]; then
+        alpine_diskless_rotate "$_di_boot" || return 1
         mkdir -p "$_di_boot/backup" || return 1
 
         for _di_name in $(alpine_diskless_set_names "$_di_flavor") autoupgrade-set.info; do
@@ -483,6 +681,18 @@ alpine_diskless_install_set() {
                 mv -- "$_di_boot/$_di_name" "$_di_boot/backup/" || return 1
             fi
         done
+
+        # The modloop that runs, read back from its loop device
+        if [ -n "$_di_modloop_dev" ]; then
+
+            if cat "$_di_modloop_dev" >"$_di_boot/backup/modloop-$_di_flavor.tmp" &&
+                mv -f "$_di_boot/backup/modloop-$_di_flavor.tmp" "$_di_boot/backup/modloop-$_di_flavor"; then
+                check_item ok "the modloop on the boot media was not the running one, the fallback got the running modloop"
+            else
+                rm -f "$_di_boot/backup/modloop-$_di_flavor.tmp"
+                check_item warn "could not copy the running modloop into the fallback set"
+            fi
+        fi
 
         # The hypervisor is copied, not moved: when the new set brings no
         # xen.gz (xen-hypervisor not installed in RAM) the current one must
@@ -495,12 +705,8 @@ alpine_diskless_install_set() {
         done
 
         if [ ! -f "$_di_boot/backup/autoupgrade-set.info" ]; then
-            printf 'release=%s\n' "$(kernel_running)" >"$_di_boot/backup/autoupgrade-set.info"
+            printf 'release=%s\n' "$_di_running" >"$_di_boot/backup/autoupgrade-set.info"
         fi
-
-        rm -rf -- "${_di_boot:?}/backup.old"
-    else
-        check_item info "the current set $_di_current never booted, it is replaced and the fallback kept"
     fi
 
     for _di_file in "$_di_new"/*; do
@@ -515,16 +721,18 @@ alpine_diskless_install_set() {
     printf 'release=%s\nverified=yes\nbuilt=%s\n' "$2" "$(date '+%Y-%m-%d %H:%M')" >"$_di_boot/autoupgrade-set.info"
     sync
 
-    if [ -d "$_di_boot/backup" ]; then
-        _di_prev=$(alpine_diskless_set_release "$_di_boot/backup")
+    alpine_diskless_prune "$_di_boot"
+    alpine_diskless_prev_list "$_di_boot" >"$AU_TMP/prev-list"
+
+    if [ -s "$AU_TMP/prev-list" ]; then
         alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs"
 
         while IFS="$AU_TAB" read -r _di_cfg _di_type; do
 
-            if bootcfg_update "$_di_cfg" "$_di_type" "Previous kernel ($_di_prev)"; then
-                check_item ok "boot entry \"Previous kernel ($_di_prev)\" in ${_di_cfg#"$_di_media"/}"
+            if bootcfg_write "$_di_cfg" "$_di_type" "$AU_TMP/prev-list"; then
+                check_item ok "boot entries for $(wc -l <"$AU_TMP/prev-list" | tr -d ' ') previous kernel set(s) in ${_di_cfg#"$_di_media"/}: $(cut -f 3 "$AU_TMP/prev-list" | sed 's/^Previous kernel //' | paste -s -d ' ' -)"
             else
-                check_item warn "could not add the previous kernel entry to ${_di_cfg#"$_di_media"/}"
+                check_item warn "could not add the previous kernel entries to ${_di_cfg#"$_di_media"/}"
             fi
         done <"$AU_TMP/bootcfgs"
     fi
@@ -538,9 +746,9 @@ alpine_diskless_install_set() {
 # kernel would mount the new modloop). FIX=1 rewrites them (a run)
 alpine_diskless_bootcfg_check() {
     _dc_media=$(alpine_diskless_media)
-    _dc_prev=$(alpine_diskless_set_release "$_dc_media/boot/backup")
+    alpine_diskless_prev_list "$_dc_media/boot" >"$AU_TMP/prev-list-check"
 
-    if [ -z "$_dc_prev" ]; then
+    if [ ! -s "$AU_TMP/prev-list-check" ]; then
         return 0
     fi
 
@@ -552,7 +760,7 @@ alpine_diskless_bootcfg_check() {
             continue
         fi
 
-        bootcfg_entry "$_dc_cfg" "$_dc_type" "Previous kernel ($_dc_prev)" >"$AU_TMP/bootcfg-want"
+        bootcfg_want "$_dc_cfg" "$_dc_type" "$AU_TMP/prev-list-check" >"$AU_TMP/bootcfg-want"
         bootcfg_block "$_dc_cfg" >"$AU_TMP/bootcfg-have"
 
         if cmp -s "$AU_TMP/bootcfg-want" "$AU_TMP/bootcfg-have"; then
@@ -561,13 +769,13 @@ alpine_diskless_bootcfg_check() {
 
         _dc_name=${_dc_cfg#"$_dc_media"/}
 
-        if [ "$1" = 1 ] && alpine_diskless_media_rw && bootcfg_update "$_dc_cfg" "$_dc_type" "Previous kernel ($_dc_prev)"; then
+        if [ "$1" = 1 ] && alpine_diskless_media_rw && bootcfg_write "$_dc_cfg" "$_dc_type" "$AU_TMP/prev-list-check"; then
             sync
-            check_item ok "boot entry \"Previous kernel ($_dc_prev)\" in $_dc_name rewritten (it was out of date)"
+            check_item ok "previous kernel boot entries in $_dc_name rewritten (they were out of date)"
         elif [ "$1" = 1 ]; then
-            check_item warn "could not rewrite the out of date boot entry \"Previous kernel ($_dc_prev)\" in $_dc_name"
+            check_item warn "could not rewrite the out of date previous kernel boot entries in $_dc_name"
         else
-            check_item warn "boot entry \"Previous kernel ($_dc_prev)\" in $_dc_name is out of date (e.g. no modloop=): the next run rewrites it"
+            check_item warn "previous kernel boot entries in $_dc_name are out of date (e.g. no modloop=): the next run rewrites them"
         fi
     done <"$AU_TMP/bootcfgs-check"
 }

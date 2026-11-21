@@ -1105,13 +1105,181 @@ bcheck() {
 }
 
 bout=$(bcheck 0)
-assert_contains "boot entry out of date found" "$bout" '[warn] boot entry "Previous kernel (6.18.63-0-lts)" in boot/grub/grub.cfg is out of date (e.g. no modloop=): the next run rewrites it'
-assert_contains "boot entry out of date syslinux" "$bout" "in boot/syslinux/syslinux.cfg is out of date"
+assert_contains "boot entry out of date found" "$bout" '[warn] previous kernel boot entries in boot/grub/grub.cfg are out of date (e.g. no modloop=): the next run rewrites them'
+assert_contains "boot entry out of date syslinux" "$bout" "entries in boot/syslinux/syslinux.cfg are out of date"
 assert_eq "boot entry check changes nothing" "$(cat "$AU_FIXTURES/output/minibomb-grub.cfg")" "$(cat "$broot/media/sda1/boot/grub/grub.cfg")"
 bout=$(bcheck 1)
-assert_contains "boot entry rewritten" "$bout" '[ok]   boot entry "Previous kernel (6.18.63-0-lts)" in boot/grub/grub.cfg rewritten (it was out of date)'
+assert_contains "boot entry rewritten" "$bout" '[ok]   previous kernel boot entries in boot/grub/grub.cfg rewritten (they were out of date)'
 assert_contains "boot entry rewritten has modloop" "$(bootcfg_block "$broot/media/sda1/boot/grub/grub.cfg")" "modloop=/boot/backup/modloop-lts"
 assert_eq "boot entry up to date" "" "$(bcheck 0)"
+
+# ---- previous kernel sets on diskless media ----
+# The release of an x86 kernel image: the setup header points to it
+dd if=/dev/zero of="$work/bzimage" bs=1024 count=1 2>/dev/null
+printf 'HdrS' | dd of="$work/bzimage" bs=1 seek=514 conv=notrunc 2>/dev/null
+printf '\000\001' | dd of="$work/bzimage" bs=1 seek=526 conv=notrunc 2>/dev/null
+printf '6.18.64-0-lts (buildozer@build) #1-Alpine SMP' | dd of="$work/bzimage" bs=1 seek=768 conv=notrunc 2>/dev/null
+assert_eq "kernel image release" "6.18.64-0-lts" "$(kimg_version "$work/bzimage")"
+assert_eq "kernel image release not x86" "" "$(kimg_version "$work/grub.cfg")"
+
+gen="$work/gen"
+rm -rf "$gen"
+
+# gen_set DIR RELEASE - a kernel set of RELEASE in DIR (text modloop)
+gen_set() {
+    mkdir -p "$1"
+    printf 'release=%s\n' "$2" >"$1/autoupgrade-set.info"
+    echo "modloop $2" >"$1/modloop-lts"
+    echo "vmlinuz $2" >"$1/vmlinuz-lts"
+}
+
+gen_set "$gen/backup" 6.18.63-0-lts
+gen_set "$gen/backup.2" 6.18.62-0-lts
+gen_set "$gen/backup.3" 6.18.61-0-lts
+assert_eq "backup dirs newest first" "backup backup.2 backup.3" "$(alpine_diskless_backup_dirs "$gen" | words_line)"
+assert_eq "previous entries list" "backup	autoupgrade-previous	Previous kernel (6.18.63-0-lts)
+backup.2	autoupgrade-previous-2	Previous kernel 2 (6.18.62-0-lts)
+backup.3	autoupgrade-previous-3	Previous kernel 3 (6.18.61-0-lts)" "$(alpine_diskless_prev_list "$gen")"
+
+# Rotation keeps DISKLESS_KEEP_SETS sets, the newest place freed
+(DISKLESS_KEEP_SETS=3 alpine_diskless_rotate "$gen")
+assert_eq "rotate frees backup" "backup.2 backup.3" "$(alpine_diskless_backup_dirs "$gen" | words_line)"
+assert_eq "rotate moves down" "release=6.18.63-0-lts" "$(cat "$gen/backup.2/autoupgrade-set.info")"
+gen_set "$gen/backup" 6.18.64-0-lts
+(DISKLESS_KEEP_SETS=1 alpine_diskless_rotate "$gen")
+assert_eq "rotate one set" "backup.2 backup.3" "$(alpine_diskless_backup_dirs "$gen" | words_line)"
+gen_set "$gen/backup" 6.18.64-0-lts
+
+# Several previous entries, each with its own directory and modloop
+printf 'backup\tautoupgrade-previous\tPrevious kernel (6.18.64-0-lts)\nbackup.2\tautoupgrade-previous-2\tPrevious kernel 2 (6.18.63-0-lts)\n' >"$work/gen-list"
+cp "$AU_FIXTURES/output/minibomb-grub.cfg" "$work/gen-grub.cfg"
+bootcfg_write "$work/gen-grub.cfg" grub "$work/gen-list"
+gblock=$(bootcfg_block "$work/gen-grub.cfg")
+assert_contains "grub second previous entry" "$gblock" 'menuentry "Previous kernel 2 (6.18.63-0-lts)" {
+multiboot2	/boot/backup.2/xen.gz ucode=scan'
+assert_contains "grub second previous modloop" "$gblock" "module2		/boot/backup.2/vmlinuz-lts modloop=/boot/backup.2/modloop-lts modules="
+assert_contains "grub second previous initramfs" "$gblock" "module2		/boot/backup.2/initramfs-lts"
+assert_eq "grub two previous entries" 2 "$(printf '%s\n' "$gblock" | grep -c '^menuentry')"
+cp "$AU_FIXTURES/output/minibomb-syslinux.cfg" "$work/gen-syslinux.cfg"
+bootcfg_write "$work/gen-syslinux.cfg" syslinux "$work/gen-list"
+sblock=$(bootcfg_block "$work/gen-syslinux.cfg")
+assert_contains "syslinux second previous label" "$sblock" "LABEL autoupgrade-previous-2
+  MENU LABEL Previous kernel 2 (6.18.63-0-lts)"
+assert_contains "syslinux second previous files" "$sblock" "APPEND /boot/backup.2/xen.gz  --- /boot/backup.2/vmlinuz-lts modloop=/boot/backup.2/modloop-lts"
+
+# Pruning removes the oldest sets while the media lacks room for the next
+# update, never the newest
+pout=$(
+    BOOT_MIN_MB=100
+    AU_ALPINE_MEDIA=sda1
+    AU_CHECK_FAILS=0
+
+    # shellcheck disable=SC2317,SC2329
+    space_free_kb() {
+        echo $((100 * 1024 + (4 - $(alpine_diskless_backup_dirs "$gen" | wc -l)) * 1500))
+    }
+
+    # shellcheck disable=SC2317,SC2329
+    alpine_kernel_set_kb() {
+        echo 1600
+    }
+
+    alpine_diskless_prune "$gen"
+    alpine_diskless_backup_dirs "$gen" | words_line
+)
+assert_contains "prune oldest" "$pout" "removed the previous kernel set backup.3 (6.18.62-0-lts) to keep room on the boot media"
+assert_contains "prune keeps newest" "$pout" "backup"
+assert_not_contains "prune stops when it fits" "$pout" "removed the previous kernel set backup.2"
+
+# The fallback check reads each part of each set
+fout=$(
+    AU_ROOT="$gen-root"
+    AU_ALPINE_MEDIA=sda1
+    AU_TEST_UNAME_R=6.18.64-0-lts
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    mkdir -p "$gen-root/media/sda1"
+    rm -rf "$gen-root/media/sda1/boot"
+    cp -R "$gen" "$gen-root/media/sda1/boot"
+
+    # shellcheck disable=SC2317,SC2329
+    alpine_modloop_kver() {
+        sed -n 's/^modloop //p' "$1"
+    }
+
+    echo "modloop 6.18.62-0-lts" >"$gen-root/media/sda1/boot/backup.2/modloop-lts"
+    alpine_diskless_fallback_check
+)
+assert_contains "fallback check good set" "$fout" "[ok]   previous kernel sets on the boot media: 6.18.64-0-lts (boot/backup)"
+assert_contains "fallback check bad set" "$fout" "[warn] previous kernel set boot/backup.2 (6.18.63-0-lts) does not boot: modloop is for 6.18.62-0-lts"
+
+# Installing a set: the current one becomes boot/backup only when it is
+# the running one; a modloop of another release is replaced by the running
+# one, read from its loop device
+iroot="$work/iroot"
+rm -rf "$iroot"
+mkdir -p "$iroot/media/sda1/boot/syslinux" "$iroot/proc" "$iroot/dev" "$iroot/.modloop/modules/6.18.63-0-lts" "$work/newset"
+printf '/dev/loop0 /.modloop squashfs ro 0 0\n' >"$iroot/proc/mounts"
+echo "running modloop 6.18.63" >"$iroot/dev/loop0"
+echo "modloop 6.18.62-0-lts" >"$iroot/media/sda1/boot/modloop-lts"
+echo "vmlinuz 6.18.63" >"$iroot/media/sda1/boot/vmlinuz-lts"
+echo "xen 4.20" >"$iroot/media/sda1/boot/xen.gz"
+printf 'DEFAULT lts\nLABEL lts\n  KERNEL /boot/syslinux/mboot.c32\n  APPEND /boot/xen.gz --- /boot/vmlinuz-lts quiet --- /boot/initramfs-lts\n' >"$iroot/media/sda1/boot/syslinux/syslinux.cfg"
+echo "vmlinuz 6.18.64" >"$work/newset/vmlinuz-lts"
+echo "modloop 6.18.64-0-lts" >"$work/newset/modloop-lts"
+echo "xen 4.20" >"$work/newset/xen.gz"
+
+# iinstall - install the new set on the fixture
+iinstall() {
+    (
+        AU_ROOT="$iroot"
+        AU_ALPINE_MEDIA=sda1
+        AU_TEST_UNAME_R=${IUNAME:-6.18.63-0-lts}
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_LOG_FILE=/dev/null
+        DISKLESS_KEEP_SETS=3
+        BOOT_MIN_MB=1
+
+        # shellcheck disable=SC2317,SC2329
+        alpine_modloop_kver() {
+            sed -n 's/^modloop //p' "$1"
+        }
+
+        alpine_diskless_install_set "$work/newset" "${IREL:-6.18.64-0-lts}"
+    )
+}
+
+iout=$(iinstall)
+assert_contains "install repairs fallback modloop" "$iout" "[ok]   the modloop on the boot media was not the running one, the fallback got the running modloop"
+assert_eq "install fallback modloop is the running one" "running modloop 6.18.63" "$(cat "$iroot/media/sda1/boot/backup/modloop-lts")"
+assert_eq "install fallback kernel" "vmlinuz 6.18.63" "$(cat "$iroot/media/sda1/boot/backup/vmlinuz-lts")"
+assert_eq "install fallback release" "release=6.18.63-0-lts" "$(cat "$iroot/media/sda1/boot/backup/autoupgrade-set.info")"
+assert_eq "install new set in place" "vmlinuz 6.18.64" "$(cat "$iroot/media/sda1/boot/vmlinuz-lts")"
+assert_contains "install previous entry with modloop" "$(bootcfg_block "$iroot/media/sda1/boot/syslinux/syslinux.cfg")" \
+    "APPEND /boot/backup/xen.gz --- /boot/backup/vmlinuz-lts modloop=/boot/backup/modloop-lts quiet --- /boot/backup/initramfs-lts"
+
+# The next one, after the reboot into 6.18.64: two previous sets
+mkdir -p "$iroot/.modloop/modules/6.18.64-0-lts"
+echo "vmlinuz 6.18.65" >"$work/newset/vmlinuz-lts"
+echo "modloop 6.18.65-0-lts" >"$work/newset/modloop-lts"
+iout=$(IUNAME=6.18.64-0-lts IREL=6.18.65-0-lts iinstall)
+assert_eq "install second generation" "backup backup.2" "$(alpine_diskless_backup_dirs "$iroot/media/sda1/boot" | words_line)"
+assert_eq "install second generation newest" "vmlinuz 6.18.64" "$(cat "$iroot/media/sda1/boot/backup/vmlinuz-lts")"
+assert_eq "install second generation older" "vmlinuz 6.18.63" "$(cat "$iroot/media/sda1/boot/backup.2/vmlinuz-lts")"
+assert_contains "install entries for both" "$iout" "boot entries for 2 previous kernel set(s) in boot/syslinux/syslinux.cfg: (6.18.64-0-lts) 2 (6.18.63-0-lts)"
+
+# A set on the media that is not the running one (its initramfs or kernel
+# is for another release) is not kept, the fallbacks stay
+(
+    # shellcheck disable=SC2317,SC2329
+    alpine_diskless_set_mismatch() {
+        printf 'initramfs\t6.18.60-0-lts\n'
+    }
+    IUNAME=6.18.65-0-lts IREL=6.18.66-0-lts iinstall
+) >"$work/iout-bad"
+assert_contains "install not running set not kept" "$(cat "$work/iout-bad")" "is not the running 6.18.65-0-lts (initramfs is for 6.18.60-0-lts): not kept as a fallback, the fallbacks stay"
+assert_eq "install not running set fallbacks stay" "backup backup.2" "$(alpine_diskless_backup_dirs "$iroot/media/sda1/boot" | words_line)"
 
 # ---- trial boot (Proxmox) ----
 rm -f "$work/cmd.log"
@@ -2089,13 +2257,13 @@ staging_run() {
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$sroot" \
         DESTDIR="$sroot" INIT=openrc DEPLOY_LOG="$work/staging.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
 }
-dout=$(staging_run '4\n2\n2\n4\nb\nb\na\n')
+dout=$(staging_run '4\n2\n3\n4\nb\nb\na\n')
 assert_contains "staging auto now" "$dout" "1) auto                         RAM when it has room, otherwise the boot media (now)"
 assert_contains "staging mounted disk" "$dout" "4) /mnt                         a mounted disk (ext4,"
 assert_not_contains "staging read-only disk" "$dout" "/data "
 assert_contains "staging type a path" "$dout" "t) Type a path..."
 assert_eq "staging picked" 'DISKLESS_STAGING="/mnt"' "$(grep '^DISKLESS_STAGING=' "$sroot/etc/autoupgrade/autoupgrade.conf")"
-dout=$(staging_run '4\n2\n2\nt\n/srv/build\nb\nb\na\n')
+dout=$(staging_run '4\n2\n3\nt\n/srv/build\nb\nb\na\n')
 assert_eq "staging typed" 'DISKLESS_STAGING="/srv/build"' "$(grep '^DISKLESS_STAGING=' "$sroot/etc/autoupgrade/autoupgrade.conf")"
 
 # Deploy removes spaces from an entered SMTP password
@@ -2289,7 +2457,8 @@ if have cpio; then
     : >"$dl/proc/modules"
     mkdir -p "$dl/boot"
     echo "xen new" >"$dl/boot/xen.gz"
-    rm -rf "$dl/media/usb/boot/backup"
+    rm -rf "$dl/media/usb/boot/backup"*
+    echo "initramfs old" >"$dl/media/usb/boot/initramfs-lts"
     out=$(
         AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
             AU_TEST_MODLOOP_DIR="$work/modloop" \

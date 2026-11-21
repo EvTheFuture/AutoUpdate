@@ -275,6 +275,12 @@ lkg_pin_debian() {
 
 # --check: is the LKG set complete and unchanged
 lkg_check() {
+    # Diskless Alpine keeps its previous sets on the boot media
+    if be_has fallback_check; then
+        be fallback_check
+        return 0
+    fi
+
     if [ "$FALLBACK" != yes ]; then
         check_item info "fallback kernel disabled (FALLBACK=no)"
         return 0

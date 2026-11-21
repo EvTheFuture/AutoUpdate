@@ -105,6 +105,7 @@ services:
 |---|---|---|
 | `DISKLESS_KERNEL` | `yes` | build and install new kernel sets on the boot media |
 | `DISKLESS_STAGING` | `auto` | where update-kernel builds the new set (about 5x the current set): `auto` (RAM if it has room, else the boot media), `ram`, `media` or a directory on a disk such as `/mnt/data` |
+| `DISKLESS_KEEP_SETS` | `3` | previous kernel sets kept on the media (`boot/backup/`, `boot/backup.2/`, ...), each with a boot entry; fewer when the media is short of room (1-9) |
 | `DISKLESS_MODULE_PKGS` | empty | extra modloop packages besides the installed `*-<flavor>` |
 | `LBU_COMMIT` | `auto` | commit only when nothing else was uncommitted |
 

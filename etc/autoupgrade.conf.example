@@ -293,10 +293,19 @@ FALLBACK_DIR="/boot/backup"
 # ===========================================================================
 # Diskless Alpine (run from RAM, boot media with modloop and lbu)
 # ===========================================================================
-# Build a new kernel set with update-kernel when kernel packages changed,
-# verify it, move the current set to boot/backup/ on the media and add a
-# "Previous kernel" entry to the syslinux/grub configs there
+# Build a new kernel set with update-kernel when a newer kernel is in the
+# repositories or kernel packages changed, verify it, move the current set
+# to boot/backup/ on the media (only when it is the one running and its
+# kernel, initramfs and modloop belong to it; a modloop that does not is
+# taken from the running system) and add "Previous kernel" entries to the
+# syslinux/grub configs there
 DISKLESS_KERNEL="yes"
+
+# Previous kernel sets kept on the media: boot/backup/ is the last one,
+# boot/backup.2/ the one before and so on, each with a boot entry. Older
+# ones are removed when the media would have less room left than the next
+# kernel update needs (1-9)
+DISKLESS_KEEP_SETS="3"
 
 # Where the new kernel set is built. update-kernel unpacks the kernel,
 # modules and firmware there, roughly 5 times the size of the current set

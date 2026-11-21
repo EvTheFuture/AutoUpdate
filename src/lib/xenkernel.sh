@@ -51,6 +51,19 @@ kimg_u32() {
         awk '{ for (i = 1; i <= NF; i++) b[i] = $i } END { print b[1] + b[2] * 256 + b[3] * 65536 + b[4] * 16777216 }'
 }
 
+# kimg_version FILE - the release of an x86 bzImage (the version string the
+# setup header points to), e.g. 6.18.64-0-lts; returns 1 for other images
+kimg_version() {
+    # "HdrS" at 0x202
+    if [ "$(kimg_bytes "$1" 514 4)" != 48647253 ]; then
+        return 1
+    fi
+
+    _kg_ptr=$(kimg_bytes "$1" 526 2)
+    _kg_ptr=$((0x${_kg_ptr#??} * 256 + 0x${_kg_ptr%??} + 512))
+    dd if="$1" bs=1 skip="$_kg_ptr" count=80 2>/dev/null | tr '\000' '\n' | head -n 1 | awk '{ print $1 }'
+}
+
 # kimg_is_elf FILE - an uncompressed kernel
 kimg_is_elf() {
     [ "$(kimg_bytes "$1" 0 4)" = 7f454c46 ]
