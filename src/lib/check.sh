@@ -209,13 +209,51 @@ check_diskless_next_boot() {
     fi
 
     # The cache on the media must hold every installed package, or the next
-    # boot cannot install it without a network
-    _cn_cache="$AU_ROOT/etc/apk/cache"
-
-    if [ ! -d "$_cn_cache" ]; then
+    # boot cannot install it without a network. A run downloads what is
+    # missing (apk cache download, the media read-write meanwhile)
+    if [ ! -d "$AU_ROOT/etc/apk/cache" ]; then
         return 0
     fi
 
+    diskless_cache_missing
+
+    if [ "$_cn_n" = 0 ]; then
+        return 0
+    fi
+
+    if [ "$AU_MODE" = run ] && [ "$AU_DRY_RUN" = 0 ]; then
+        _cn_before=$_cn_n
+
+        if alpine_diskless_media_rw && apk cache download >>"$AU_LOG_FILE" 2>&1; then
+            diskless_cache_missing
+
+            if [ "$_cn_n" = 0 ]; then
+                check_item ok "apk cache on the media completed: $_cn_before package(s) downloaded"
+                return 0
+            fi
+        else
+            log WARN "apk cache download failed"
+        fi
+    fi
+
+    _cn_more=""
+
+    if [ "$_cn_n" -gt 5 ]; then
+        _cn_more=" ..."
+    fi
+
+    _cn_how="apk cache download"
+
+    if [ "$AU_MODE" != run ]; then
+        _cn_how="the next run downloads them, or apk cache download"
+    fi
+
+    check_item warn "$_cn_n installed package(s) not in the apk cache on the media, the next boot cannot install them offline:$_cn_missing$_cn_more ($_cn_how)"
+}
+
+# diskless_cache_missing - installed packages without a file in the apk
+# cache: the count in _cn_n, the first five in _cn_missing
+diskless_cache_missing() {
     _cn_missing=""
     _cn_n=0
 
@@ -227,7 +265,7 @@ check_diskless_next_boot() {
         *) continue ;;
         esac
 
-        set -- "$_cn_cache/$_cn_pkg".*.apk
+        set -- "$AU_ROOT/etc/apk/cache/$_cn_pkg".*.apk
 
         if [ ! -e "$1" ]; then
             _cn_n=$((_cn_n + 1))
@@ -237,16 +275,6 @@ check_diskless_next_boot() {
             fi
         fi
     done
-
-    if [ "$_cn_n" -gt 0 ]; then
-        _cn_more=""
-
-        if [ "$_cn_n" -gt 5 ]; then
-            _cn_more=" ..."
-        fi
-
-        check_item warn "$_cn_n installed package(s) not in the apk cache on the media, the next boot cannot install them offline:$_cn_missing$_cn_more (apk cache download)"
-    fi
 }
 
 # Baseline free space floors

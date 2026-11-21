@@ -668,9 +668,28 @@ ln -sf "$AU_FIXTURES/bin/alpine/lbu" "$work/nbin/lbu"
 nboot() {
     (
         AU_ROOT="$nroot"
+        AU_MODE=check
         AU_CHECK_FAILS=0
         AU_CHECK_WARNS=0
         PATH="$work/nbin:$PATH"
+        check_diskless_next_boot
+    )
+}
+
+# nboot_rw - nboot with the media already read-write
+nboot_rw() {
+    (
+        AU_ROOT="$nroot"
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_LOG_FILE=/dev/null
+        PATH="$work/nbin:$PATH"
+
+        # shellcheck disable=SC2317,SC2329
+        alpine_diskless_media_rw() {
+            return 0
+        }
+
         check_diskless_next_boot
     )
 }
@@ -680,6 +699,16 @@ nout=$(AU_LBU_STATUS="U etc/apk/world
 assert_contains "next boot world uncommitted" "$nout" "[warn] /etc/apk/world has uncommitted changes"
 assert_contains "next boot lvm2 missing" "$nout" "[FAIL] 1 LVM volume(s) active but lvm2 is not installed"
 assert_contains "next boot cache missing" "$nout" "1 installed package(s) not in the apk cache on the media, the next boot cannot install them offline: lvm2-2.03.30-r0"
+assert_contains "next boot cache check hint" "$nout" "(the next run downloads them, or apk cache download)"
+
+# A run downloads what is missing (the apk stub records it)
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ "$1" = cache ]; then : >"%s/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"; exit 0; fi\nprintf "lvm2-2.03.30-r0\\nmusl-1.2.5-r10\\n"\n' "$nroot" >"$work/nbin/apk"
+nout=$(AU_MODE=run AU_DRY_RUN=0 nboot_rw)
+assert_contains "next boot cache downloaded" "$nout" "[ok]   apk cache on the media completed: 1 package(s) downloaded"
+rm -f "$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
+nout=$(AU_MODE=run AU_DRY_RUN=1 nboot_rw)
+assert_contains "next boot dry run no download" "$nout" "1 installed package(s) not in the apk cache"
 mkdir -p "$nroot/sbin"
 : >"$nroot/sbin/lvm"
 : >"$nroot/etc/apk/cache/lvm2-2.03.30-r0.ef567890.apk"
