@@ -875,6 +875,13 @@ assert_contains "kernel step watched" "$(cat "$work/watch.out")" "kernel set: in
 assert_contains "kernel step change shown" "$(cat "$work/watch.out")" "kernel set: compressing the modloop (mksquashfs), 0m0"
 assert_eq "kernel step shown once each" 2 "$(wc -l <"$work/watch.out" | tr -d ' ')"
 
+# A failed simulation names the world entries no repository has
+printf 'ERROR: unable to select packages:\n  lvm2-dmeventd (no such package):\n    required by: world[lvm2-dmeventd]\n  foo-1.0:\n    breaks: world[foo<1]\n' >"$AU_TMP/plan-error"
+hout=$(AU_BACKEND=alpine-diskless AU_CHECK_FAILS=0 alpine_plan_hint)
+assert_eq "plan hint world entry" "  [FAIL] lvm2-dmeventd in /etc/apk/world is in no repository (renamed or dropped in this release?): remove it from /etc/apk/world and lbu commit" "$hout"
+rm -f "$AU_TMP/plan-error"
+assert_eq "plan hint nothing" "" "$(alpine_plan_hint)"
+
 # ---- restart engine ----
 proot="$work/proot"
 mkdir -p "$proot/proc/4190100" "$proot/proc/4190200" "$proot/proc/4190300" "$proot/proc/4190400" "$proot/proc/4190500" \

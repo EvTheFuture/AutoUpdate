@@ -173,6 +173,11 @@ run_main() {
 
     if ! be plan >"$AU_TMP/plan"; then
         check_item fail "upgrade simulation failed, see $AU_LOG_FILE"
+
+        if be_has plan_hint; then
+            be plan_hint
+        fi
+
         run_finish "ACTION NEEDED" "upgrade simulation failed" "$AU_EXIT_ACTION"
         return
     fi

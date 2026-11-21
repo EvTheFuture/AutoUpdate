@@ -100,10 +100,36 @@ alpine_parse_simulate() {
     '
 }
 
+# Check items for a failed upgrade simulation: names in /etc/apk/world that
+# no repository has (renamed or dropped in this release) block every
+# upgrade until they are removed from world
+alpine_plan_hint() {
+    if [ ! -s "$AU_TMP/plan-error" ]; then
+        return 0
+    fi
+
+    awk '
+        /\(no such package\):/ { name = $1; next }
+        name != "" && /required by:/ && index($0, "world[" name "]") { print name }
+        /^[^ ]/ { name = "" }
+    ' "$AU_TMP/plan-error" | awk '!seen[$0]++' | while IFS= read -r _ph_name; do
+        _ph_how="remove it from /etc/apk/world"
+
+        if [ "$AU_BACKEND" = alpine-diskless ]; then
+            _ph_how="$_ph_how and lbu commit"
+        fi
+
+        check_item fail "$_ph_name in /etc/apk/world is in no repository (renamed or dropped in this release?): $_ph_how"
+    done
+}
+
 # Print the pending changes as plan lines
 alpine_plan() {
+    rm -f "$AU_TMP/plan-error"
+
     if ! _ap_out=$(apk upgrade ${AU_RELEASE_TARGET:+--available} --simulate 2>&1); then
         log ERROR "apk upgrade --simulate failed: $_ap_out"
+        printf '%s\n' "$_ap_out" >"$AU_TMP/plan-error"
         return 1
     fi
 
