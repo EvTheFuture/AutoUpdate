@@ -190,9 +190,18 @@ check_diskless_next_boot() {
     done
 
     if [ "$_cn_count" -gt 0 ]; then
+        _cn_service=0
+
+        for _cn_rl in "$AU_ROOT"/etc/runlevels/*/lvm; do
+
+            if [ -e "$_cn_rl" ] || [ -L "$_cn_rl" ]; then
+                _cn_service=1
+            fi
+        done
+
         if [ ! -e "$AU_ROOT/sbin/lvm" ] && [ ! -e "$AU_ROOT/usr/sbin/lvm" ]; then
             check_item fail "$_cn_count LVM volume(s) active but lvm2 is not installed: the next boot cannot activate them (apk add lvm2 and lbu commit)"
-        elif ! ls "$AU_ROOT"/etc/runlevels/*/lvm >/dev/null 2>&1; then
+        elif [ "$_cn_service" = 0 ]; then
             check_item warn "$_cn_count LVM volume(s) active but the lvm service is in no runlevel (rc-update add lvm boot and lbu commit)"
         else
             check_item ok "lvm2 installed for $_cn_count active LVM volume(s)"
