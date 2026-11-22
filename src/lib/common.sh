@@ -44,6 +44,49 @@ have() {
     command -v "$1" >/dev/null 2>&1
 }
 
+# color_init - colours for the terminal only: AU_COLOR=auto (default: when
+# the output is a terminal, NO_COLOR is unset and TERM is not dumb),
+# always or never. Sets AU_COLOR_OUT (stdout), AU_COLOR_ERR (stderr) and
+# the C_* sequences
+color_init() {
+    AU_COLOR_OUT=0
+    AU_COLOR_ERR=0
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+    C_BOLD=""
+    C_OFF=""
+
+    case "${AU_COLOR:-auto}" in
+    never) return 0 ;;
+    always)
+        AU_COLOR_OUT=1
+        AU_COLOR_ERR=1
+        ;;
+    *)
+
+        if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then
+            return 0
+        fi
+
+        if [ -t 1 ]; then
+            AU_COLOR_OUT=1
+        fi
+
+        if [ -t 2 ]; then
+            AU_COLOR_ERR=1
+        fi
+        ;;
+    esac
+
+    _ci_esc=$(printf '\033')
+    C_GREEN="${_ci_esc}[32m"
+    C_YELLOW="${_ci_esc}[33m"
+    C_RED="${_ci_esc}[31m"
+    C_BOLD="${_ci_esc}[1m"
+    C_OFF="${_ci_esc}[0m"
+}
+
 # log LEVEL message...
 # LEVEL is DEBUG, INFO, WARN or ERROR. Everything goes to the run log,
 # INFO and above to syslog, WARN and above always to stderr.
@@ -61,7 +104,12 @@ log() {
     fi
 
     if [ "$AU_VERBOSE" = 1 ] || [ "$_log_level" != INFO ]; then
-        printf '%s\n' "$_log_line" >&2
+
+        case "${AU_COLOR_ERR:-0}:$_log_level" in
+        1:ERROR) printf '%s%s%s\n' "$C_RED" "$_log_line" "$C_OFF" >&2 ;;
+        1:WARN) printf '%s%s%s\n' "$C_YELLOW" "$_log_line" "$C_OFF" >&2 ;;
+        *) printf '%s\n' "$_log_line" >&2 ;;
+        esac
     fi
 
     if [ "$AU_SYSLOG" = 1 ] && [ "$_log_level" != DEBUG ] && have logger; then

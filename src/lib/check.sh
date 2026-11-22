@@ -3,7 +3,11 @@
 
 # Print a report line and copy it to the run log
 report_line() {
-    printf '%s\n' "$*"
+    if [ "${AU_COLOR_OUT:-0}" = 1 ]; then
+        report_colored "$*"
+    else
+        printf '%s\n' "$*"
+    fi
 
     if [ -n "$AU_LOG_FILE" ]; then
         printf '%s\n' "$*" >>"$AU_LOG_FILE"
@@ -13,6 +17,36 @@ report_line() {
     if [ -n "${AU_REPORT:-}" ]; then
         printf '%s\n' "$*" >>"$AU_REPORT"
     fi
+}
+
+# report_colored LINE - a report line on the terminal: the tags green,
+# yellow and red, the result line in the colour of the outcome, section
+# headings bold (the log and the notification get the plain line)
+report_colored() {
+    case "$1" in
+    "  [ok]"*) printf '  %s[ok]%s%s\n' "$C_GREEN" "$C_OFF" "${1#"  [ok]"}" ;;
+    "  [warn]"*) printf '  %s[warn]%s%s\n' "$C_YELLOW" "$C_OFF" "${1#"  [warn]"}" ;;
+    "  [FAIL]"*) printf '  %s[FAIL]%s%s\n' "$C_RED" "$C_OFF" "${1#"  [FAIL]"}" ;;
+    "Result: "*)
+        case "$1" in
+        *"ACTION NEEDED"* | "Result: FAILED"* | "Result: "[1-9]*" failure"*) _rc_c=$C_RED ;;
+        *", "[1-9]*" warning"* | "Result: REBOOT"*) _rc_c=$C_YELLOW ;;
+        *) _rc_c=$C_GREEN ;;
+        esac
+
+        printf '%s%s%s\n' "$_rc_c" "$1" "$C_OFF"
+        ;;
+    [!\ ]*:* | "") printf '%s\n' "$1" ;;
+    *[!\ ]*)
+
+        # A section heading: no indent, no colon
+        case "$1" in
+        " "*) printf '%s\n' "$1" ;;
+        *) printf '%s%s%s\n' "$C_BOLD" "$1" "$C_OFF" ;;
+        esac
+        ;;
+    *) printf '%s\n' "$1" ;;
+    esac
 }
 
 # check_item ok|info|warn|fail TEXT - one result line, counted for the summary

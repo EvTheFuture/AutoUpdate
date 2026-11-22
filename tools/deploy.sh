@@ -2657,6 +2657,22 @@ fi
 
 rc=0
 check_problems=""
+
+# Colours for the check results on a terminal: tags green, yellow and red,
+# the result line in the colour of the outcome
+o_green=""
+o_yellow=""
+o_red=""
+o_off=""
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] || [ "${DEPLOY_COLOR:-}" = always ]; then
+    o_esc=$(printf '\033')
+    o_green="${o_esc}[32m"
+    o_yellow="${o_esc}[33m"
+    o_red="${o_esc}[31m"
+    o_off="${o_esc}[0m"
+fi
+
 version=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
 gitrev=$(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
 action=install
@@ -2680,9 +2696,33 @@ for host in $hosts; do
         else
             echo 1 >"$stage/host.rc"
         fi
-    } | awk -v f="$stage/hostline" -v c="$stage/checkline" '
+    } | awk -v f="$stage/hostline" -v c="$stage/checkline" \
+        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" '
+        # A tag in its colour
+        function tag(line, t, col) {
+            match(line, "\\[" t "\\]")
+            return substr(line, 1, RSTART - 1) col "[" t "]" off substr(line, RSTART + RLENGTH)
+        }
+
         /^#host / { print > f; next }
         /^#check / { sub(/^#check /, ""); print > c; next }
+        off != "" && /^ *\[ok\]/ { $0 = tag($0, "ok", g) }
+        off != "" && /^ *\[warn\]/ { $0 = tag($0, "warn", y) }
+        off != "" && /^ *\[FAIL\]/ { $0 = tag($0, "FAIL", r) }
+
+        off != "" && /^ *Result: / {
+            col = g
+
+            if ($0 ~ /, [1-9][0-9]* warning|Result: REBOOT/)
+                col = y
+
+            if ($0 ~ /ACTION NEEDED|Result: FAILED|Result: [1-9][0-9]* failure/)
+                col = r
+
+            match($0, /Result: .*/)
+            $0 = substr($0, 1, RSTART - 1) col substr($0, RSTART) off
+        }
+
         { print; fflush() }'
 
     # Hosts whose check found problems, for the summary at the end
@@ -2695,10 +2735,10 @@ for host in $hosts; do
     esac
 
     if [ "$(cat "$stage/host.rc")" = 0 ]; then
-        echo "==> $host: done"
+        echo "==> $host: ${o_green}done${o_off}"
         deploy_log "$host" "$action" ok
     else
-        echo "==> $host: FAILED" >&2
+        echo "==> $host: ${o_red}FAILED${o_off}" >&2
         deploy_log "$host" "$action" FAILED
         rc=1
     fi
@@ -2707,7 +2747,15 @@ done
 if [ -n "$check_problems" ]; then
     echo
     echo "Check found problems on:"
-    printf '%s' "$check_problems" | sed 's/^/  /'
+
+    # Red for a host with failures, yellow for one with only warnings
+    printf '%s' "$check_problems" | while IFS= read -r p_line; do
+
+        case "$p_line" in
+        *": 0 failure"*) printf '  %s%s%s\n' "$o_yellow" "$p_line" "$o_off" ;;
+        *) printf '  %s%s%s\n' "$o_red" "$p_line" "$o_off" ;;
+        esac
+    done
 fi
 
 exit "$rc"

@@ -178,6 +178,7 @@ cleanup() {
 
 main() {
     parse_args "$@"
+    color_init
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in

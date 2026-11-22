@@ -2177,6 +2177,14 @@ assert_not_contains "deploy check no info details" "$dout" "upgrade   a"
 assert_not_contains "deploy check marker hidden" "$dout" "#check"
 assert_contains "deploy check summary" "$dout" "Check found problems on:
   root@test: 1 failure(s), 1 warning(s)"
+esc=$(printf '\033')
+assert_not_contains "deploy check no colours when not a terminal" "$dout" "$esc"
+dout=$(DEPLOY_COLOR=always check_deploy)
+assert_contains "deploy check colour fail" "$dout" "    ${esc}[31m[FAIL]${esc}[0m 6.1: modules needed"
+assert_contains "deploy check colour warn" "$dout" "    ${esc}[33m[warn]${esc}[0m no fallback kernel"
+assert_contains "deploy check colour result" "$dout" "${esc}[31mResult: 1 failure(s), 1 warning(s)"
+assert_contains "deploy check colour summary" "$dout" "  ${esc}[31mroot@test: 1 failure(s), 1 warning(s)${esc}[0m"
+assert_contains "deploy colour done" "$dout" "==> root@test: ${esc}[32mdone${esc}[0m"
 dout=$(check_deploy --check)
 assert_contains "deploy full check" "$dout" "critical modules available"
 dout=$(check_deploy --no-check)
@@ -2426,6 +2434,47 @@ assert_contains "debian run reports hold" "$out" "held until the 03:00-05:00 win
 assert_contains "debian run reboot pending" "$out" "Result: REBOOT PENDING - 6 pkgs, kernel change, 1 held"
 assert_contains "debian run notified" "$(cat "$work/curl.log.upload.1" 2>/dev/null)" '"status":"REBOOT PENDING"'
 assert_eq "debian run pending state" yes "$([ -f "$work/rs/state/pending_reboot" ] && echo yes || echo no)"
+
+# Colours only on a terminal: off when the output is not one, and with
+# AU_COLOR=always the log and the notification still get plain lines
+esc=$(printf '\033')
+assert_not_contains "no colours when not a terminal" "$out" "$esc"
+rm -f "$work/curl.log"*
+AU_COLOR=always
+export AU_COLOR
+run_e2e debian debian "$work/run.conf"
+unset AU_COLOR
+assert_contains "colour ok tag" "$out" "  ${esc}[32m[ok]${esc}[0m"
+assert_contains "colour result" "$out" "${esc}[33mResult: REBOOT PENDING"
+assert_contains "colour heading" "$out" "${esc}[1mPackages${esc}[0m"
+assert_eq "colour not in the log" 0 "$(cat "$work"/rs/log/*.log | grep -c "$esc")"
+assert_not_contains "colour not in the notification" "$(cat "$work/curl.log.upload.1" 2>/dev/null)" "$esc"
+
+# The result line takes the colour of the outcome
+rcol() {
+    (
+        C_GREEN="<g>"
+        C_YELLOW="<y>"
+        C_RED="<r>"
+        C_BOLD="<b>"
+        C_OFF="</>"
+        report_colored "$1"
+    )
+}
+
+assert_eq "colour check clean" "<g>Result: 0 failure(s), 0 warning(s). Log: x</>" "$(rcol "Result: 0 failure(s), 0 warning(s). Log: x")"
+assert_eq "colour check warnings" "<y>Result: 0 failure(s), 2 warning(s). Log: x</>" "$(rcol "Result: 0 failure(s), 2 warning(s). Log: x")"
+assert_eq "colour check failures" "<r>Result: 12 failure(s), 0 warning(s). Log: x</>" "$(rcol "Result: 12 failure(s), 0 warning(s). Log: x")"
+assert_eq "colour run ok" "<g>Result: OK - 3 pkgs. Log: x</>" "$(rcol "Result: OK - 3 pkgs. Log: x")"
+assert_eq "colour run action needed" "<r>Result: ACTION NEEDED - x</>" "$(rcol "Result: ACTION NEEDED - x")"
+assert_eq "colour run failed" "<r>Result: FAILED - upgrade failed</>" "$(rcol "Result: FAILED - upgrade failed")"
+assert_eq "colour run rebooting" "<y>Result: REBOOTING - x</>" "$(rcol "Result: REBOOTING - x")"
+assert_eq "colour warn tag" "  <y>[warn]</> low space" "$(rcol "  [warn] low space")"
+assert_eq "colour fail tag" "  <r>[FAIL]</> broken" "$(rcol "  [FAIL] broken")"
+assert_eq "colour info plain" "  [info] note" "$(rcol "  [info] note")"
+assert_eq "colour detail plain" "         upgrade a 1 -> 2" "$(rcol "         upgrade a 1 -> 2")"
+assert_eq "colour header line plain" "Platform: debian - Debian 12" "$(rcol "Platform: debian - Debian 12")"
+assert_eq "colour heading bold" "<b>Boot target</>" "$(rcol "Boot target")"
 
 RUN_NOW=0330 run_e2e debian debian "$work/run.conf"
 case "$cmds" in

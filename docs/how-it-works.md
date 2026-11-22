@@ -37,6 +37,17 @@ including the boot target and the fallback without changing anything.
 | Alpine diskless | the boot media is remounted read-write, `apk upgrade`, `apk cache download`, `lbu commit` (see `LBU_COMMIT`), read-only again |
 | PiKVM | `rw`, `pacman -Syu --noconfirm --ignore <held>`, `ro` |
 
+### Colours
+
+On a terminal the report shows `[ok]` in green, `[warn]` in yellow and
+`[FAIL]` in red, section headings in bold, and the result line in the
+colour of the outcome (green OK, yellow warnings or a pending reboot, red
+failures or ACTION NEEDED); warnings and errors in the log lines on the
+terminal are yellow and red. The log file and the notifications always get
+plain text. `NO_COLOR` (any value) or `AU_COLOR=never` turns colours off,
+`AU_COLOR=always` forces them; `tools/deploy.sh` colours the check results
+it shows the same way.
+
 ### Diskless Alpine: when the kernel is updated
 
 A diskless host boots its kernel from the boot media and usually has no
