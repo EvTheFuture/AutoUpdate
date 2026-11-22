@@ -2204,7 +2204,7 @@ vdeploy() {
         DEPLOY_LOG="$work/vdeploy.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@test 2>&1
 }
 esc=$(printf '\033')
-vbuild="$(cat "$top/VERSION") ($(git -C "$top" rev-parse --short HEAD 2>/dev/null))"
+vbuild="$(cat "$top/VERSION") ($(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit))"
 dout=$(vdeploy)
 assert_contains "deploy version not installed" "$dout" "on the host: ${esc}[31mnot installed${esc}[0m, deploying $(cat "$top/VERSION")"
 dout=$(vdeploy)
@@ -2297,6 +2297,7 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
         /dev/null >"$work/tui-esc.out" 2>&1
     tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui-esc.out")
+    assert_contains "tui program row green" "$(cat "$work/tui-esc.out")" "$(printf '\033')[32m     Program: "
     assert_contains "tui esc prompt" "$tui_plain" "Esc goes back"
     assert_contains "tui esc nothing done" "$tui_plain" "Nothing done."
     assert_not_contains "tui esc no change" "$tui_plain" "[1 changed]"

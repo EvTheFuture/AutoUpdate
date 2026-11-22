@@ -155,6 +155,7 @@ setup_colors() {
     c_val=""
     c_err=""
     c_ok=""
+    c_blue=""
     c_off=""
 
     if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
@@ -165,6 +166,7 @@ setup_colors() {
         c_val="${esc}[33m"
         c_err="${esc}[31m"
         c_ok="${esc}[32m"
+        c_blue="${esc}[34m"
         c_off="${esc}[0m"
     fi
 }
@@ -683,6 +685,8 @@ ui_marks() {
     M_WARN=$(printf '\001')
     M_GOOD=$(printf '\002')
     M_SKIP=$(printf '\003')
+    M_BLUE=$(printf '\004')
+    M_BAD=$(printf '\005')
     E=$(printf '\033')
 }
 
@@ -726,12 +730,14 @@ ui_styles() {
     S_WARN=""
     S_GOOD=""
     S_ERR=""
+    S_BLUE=""
 
     if [ -z "${NO_COLOR:-}" ]; then
         S_ID="${E}[36m"
         S_WARN="${E}[33m"
         S_GOOD="${E}[32m"
         S_ERR="${E}[31m"
+        S_BLUE="${E}[34m"
     fi
 }
 
@@ -875,6 +881,8 @@ ui_row_set() {
         case "$_rs_text" in
         "$M_WARN"*) _rs_col=$S_WARN ;;
         "$M_GOOD"*) _rs_col=$S_GOOD ;;
+        "$M_BLUE"*) _rs_col=$S_BLUE ;;
+        "$M_BAD"*) _rs_col=$S_ERR ;;
         "$M_SKIP"*) ;;
         *) break ;;
         esac
@@ -1393,7 +1401,7 @@ mn_prefix() {
     while :; do
 
         case "$_mx_text" in
-        "$M_WARN"* | "$M_GOOD"* | "$M_SKIP"*)
+        "$M_WARN"* | "$M_GOOD"* | "$M_SKIP"* | "$M_BLUE"* | "$M_BAD"*)
             _mx_marks="$_mx_marks$(printf '%s' "$_mx_text" | cut -c1)"
             _mx_text=${_mx_text#?}
             ;;
@@ -2194,15 +2202,42 @@ program_compare() {
 
     _pc_old="$_pc_old${_pc_oldrev:+ ($_pc_oldrev)}"
     program_same=0
+    program_state=old
 
     if [ -z "$_pc_line" ]; then
+        program_state=none
         program_note="Program: not installed yet, $_pc_new will be installed"
     elif [ "$_pc_old" = "$_pc_new" ]; then
         program_same=1
+        program_state=same
         program_note="Program: $_pc_new, the same as this build"
     else
         program_note="Program: $_pc_old installed, will be updated to $_pc_new"
     fi
+}
+
+# program_row - the Program line for the menu header, in its colour: green
+# the same as this build, blue an older one, red not installed
+program_row() {
+    if [ "$tui" = 1 ]; then
+
+        case "$program_state" in
+        same) _pr_mark=$M_GOOD ;;
+        old) _pr_mark=$M_BLUE ;;
+        *) _pr_mark=$M_BAD ;;
+        esac
+
+        printf '%s  %s\n' "$_pr_mark" "$program_note"
+        return 0
+    fi
+
+    case "$program_state" in
+    same) _pr_col=$c_ok ;;
+    old) _pr_col=$c_blue ;;
+    *) _pr_col=$c_err ;;
+    esac
+
+    printf '  %s%s%s\n' "$_pr_col" "$program_note" "$c_off"
 }
 
 # confirm_apply HOST - the changes in a box, y applies; always yes without
@@ -2295,7 +2330,7 @@ interactive_configure() {
     menu_load
     host_filter
     program_compare
-    printf '  %s\n' "$program_note" >>"$stage/hostinfo"
+    program_row >>"$stage/hostinfo"
     schedule_section=$(awk -F '\t' '$3 == "Schedule and reboots" { print $1; exit }' "$stage/sections")
     : >"$stage/categories"
 
@@ -2498,7 +2533,8 @@ fi
 deploy_list() {
     _ls_file=$(deploy_log_file)
     _ls_build="$(cat "$top/VERSION" 2>/dev/null)"
-    _ls_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null)
+    # The revision as build.sh records it (no git: nogit)
+    _ls_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit)
     _ls_build="$_ls_build${_ls_rev:+ ($_ls_rev)}"
 
     if [ ! -s "$_ls_file" ]; then
