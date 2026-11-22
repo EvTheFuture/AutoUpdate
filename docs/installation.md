@@ -87,7 +87,13 @@ tools/deploy.sh --list
 ```
 
 shows the latest run of every host, the ones whose last successful run
-removed autoupgrade as `removed`.
+removed autoupgrade as `removed`. On a terminal the version is green when
+it is this checkout's, blue when it is an older one and red for a removed
+host.
+
+Before installing, each deploy also prints the version found on the host:
+green when it is the same as the build being deployed, blue for another
+one, red when autoupgrade is not installed there yet.
 
 ### Interactive configuration
 

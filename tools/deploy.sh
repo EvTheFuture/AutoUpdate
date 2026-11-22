@@ -2476,10 +2476,30 @@ deploy_log() {
         "$version${gitrev:+ ($gitrev)}" "$_dl_kind" >>"$_dl_file"
 }
 
+# Colours for the check results on a terminal: tags green, yellow and red,
+# the result line in the colour of the outcome
+o_green=""
+o_yellow=""
+o_red=""
+o_blue=""
+o_off=""
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] || [ "${DEPLOY_COLOR:-}" = always ]; then
+    o_esc=$(printf '\033')
+    o_green="${o_esc}[32m"
+    o_yellow="${o_esc}[33m"
+    o_red="${o_esc}[31m"
+    o_blue="${o_esc}[34m"
+    o_off="${o_esc}[0m"
+fi
+
 # --list: the latest entry of every host in the log, the ones whose last
 # successful action removed autoupgrade marked as such
 deploy_list() {
     _ls_file=$(deploy_log_file)
+    _ls_build="$(cat "$top/VERSION" 2>/dev/null)"
+    _ls_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null)
+    _ls_build="$_ls_build${_ls_rev:+ ($_ls_rev)}"
 
     if [ ! -s "$_ls_file" ]; then
         echo "No deployments noted yet ($_ls_file)."
@@ -2489,14 +2509,16 @@ deploy_list() {
     printf '%-24s %-20s %-18s %-7s %-18s %s\n' HOST "LAST RUN" ACTION RESULT VERSION SYSTEM
 
     # One line per host, the latest run, in the order they were last run
-    awk -F '\t' '
+    # The version: green this checkout's, blue an older one, red removed
+    awk -F '\t' -v build="$_ls_build" -v g="$o_green" -v b="$o_blue" -v r="$o_red" -v off="$o_off" '
         { last[$2] = $0; order[$2] = NR }
         END {
             for (h in last) {
                 split(last[h], f, "\t")
                 state = f[4]
                 if (f[3] == "uninstall" && f[4] == "ok") state = "removed"
-                printf "%09d\t%-24s %-20s %-18s %-7s %-18s %s\n", order[h], h, f[1], f[3], state, f[5], f[6]
+                col = (state == "removed" ? r : (f[5] == build ? g : b))
+                printf "%09d\t%-24s %-20s %-18s %-7s %s%-18s%s %s\n", order[h], h, f[1], f[3], state, col, f[5], off, f[6]
             }
         }' "$_ls_file" | sort | sed 's/^[0-9]*\t//'
     echo
@@ -2626,6 +2648,12 @@ tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
 cd \"\$tmp\"
+prog='${DESTDIR:-}/usr/local/sbin/autoupgrade'
+if [ -f \"\$prog\" ]; then
+    echo \"#installed \$(sed -n 's/^AU_VERSION=\\\"\\(.*\\)\\\"\$/\\1/p' \"\$prog\" | head -n 1) \$(sed -n 's/^AU_GITREV=\\\"\\(.*\\)\\\"\$/\\1/p' \"\$prog\" | head -n 1)\"
+else
+    echo '#installed -'
+fi
 \$as_root env $remote_env sh tools/install.sh $install_args
 if [ $configure = 1 ]; then
     \$as_root env $remote_env sh tools/configure.sh \"\$tmp/deploy\"
@@ -2658,21 +2686,6 @@ fi
 rc=0
 check_problems=""
 
-# Colours for the check results on a terminal: tags green, yellow and red,
-# the result line in the colour of the outcome
-o_green=""
-o_yellow=""
-o_red=""
-o_off=""
-
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] || [ "${DEPLOY_COLOR:-}" = always ]; then
-    o_esc=$(printf '\033')
-    o_green="${o_esc}[32m"
-    o_yellow="${o_esc}[33m"
-    o_red="${o_esc}[31m"
-    o_off="${o_esc}[0m"
-fi
-
 version=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
 gitrev=$(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
 action=install
@@ -2697,7 +2710,8 @@ for host in $hosts; do
             echo 1 >"$stage/host.rc"
         fi
     } | awk -v f="$stage/hostline" -v c="$stage/checkline" \
-        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" '
+        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v b="$o_blue" -v off="$o_off" \
+        -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
         function tag(line, t, col) {
             match(line, "\\[" t "\\]")
@@ -2706,6 +2720,27 @@ for host in $hosts; do
 
         /^#host / { print > f; next }
         /^#check / { sub(/^#check /, ""); print > c; next }
+
+        # The version on the host before this deploy: green the same as
+        # this build, blue another one, red none
+        /^#installed / {
+            build = ver (rev != "" ? " (" rev ")" : "")
+
+            if ($2 == "-") {
+                print "on the host: " r "not installed" off ", deploying " build
+            } else {
+                have = $2 ($3 != "" ? " (" $3 ")" : "")
+
+                if (have == build)
+                    print "on the host: " g have off ", the same as this build"
+                else
+                    print "on the host: " b have off ", deploying " build
+            }
+
+            fflush()
+            next
+        }
+
         off != "" && /^ *\[ok\]/ { $0 = tag($0, "ok", g) }
         off != "" && /^ *\[warn\]/ { $0 = tag($0, "warn", y) }
         off != "" && /^ *\[FAIL\]/ { $0 = tag($0, "FAIL", r) }

@@ -2194,6 +2194,36 @@ dout=$(check_deploy)
 assert_contains "deploy check clean" "$dout" "  no problems found"
 assert_not_contains "deploy check clean summary" "$dout" "Check found problems"
 
+# Before installing, the deploy shows the version on the host: red none,
+# green the same as this build, blue another one; --list colours it alike
+vroot="$work/vdeploy"
+rm -rf "$vroot"
+mkdir -p "$vroot"
+vdeploy() {
+    DEPLOY_COLOR=always SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$vroot" INIT=openrc \
+        DEPLOY_LOG="$work/vdeploy.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@test 2>&1
+}
+esc=$(printf '\033')
+vbuild="$(cat "$top/VERSION") ($(git -C "$top" rev-parse --short HEAD 2>/dev/null))"
+dout=$(vdeploy)
+assert_contains "deploy version not installed" "$dout" "on the host: ${esc}[31mnot installed${esc}[0m, deploying $(cat "$top/VERSION")"
+dout=$(vdeploy)
+assert_contains "deploy version same" "$dout" "on the host: ${esc}[32m$(cat "$top/VERSION")"
+assert_contains "deploy version same note" "$dout" ", the same as this build"
+sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$vroot/usr/local/sbin/autoupgrade"
+dout=$(vdeploy)
+assert_contains "deploy version older" "$dout" "on the host: ${esc}[34m0.0.1 (abc1234)${esc}[0m, deploying "
+dout=$(SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$vroot" INIT=openrc DEPLOY_LOG="$work/vdeploy.log" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@test 2>&1)
+assert_not_contains "deploy version plain without terminal" "$dout" "$esc"
+assert_not_contains "deploy version line hidden" "$dout" "#installed"
+printf '2026-11-22 01:00 UTC\told@host\tuninstall\tok\t0.4.30 (1111111)\tdebian\n' >>"$work/vdeploy.log"
+printf '2026-11-22 01:01 UTC\tolder@host\tinstall\tok\t0.4.30 (1111111)\tdebian\n' >>"$work/vdeploy.log"
+lout=$(DEPLOY_COLOR=always DEPLOY_LOG="$work/vdeploy.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --list)
+assert_contains "list version same" "$lout" "${esc}[32m$vbuild"
+assert_contains "list version removed" "$lout" "${esc}[31m0.4.30 (1111111)"
+assert_contains "list version older" "$(printf '%s\n' "$lout" | grep older@host)" "${esc}[34m0.4.30 (1111111)"
+
 # Full screen menus on a terminal (arrow keys), through script(1): Down to
 # Schedule and reboots, Down to REBOOT, Down to notify, q back, "/" and a
 # setting name for the password, End and Up to Apply, y in the box
