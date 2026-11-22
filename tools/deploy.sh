@@ -2240,6 +2240,125 @@ program_row() {
     printf '  %s%s%s\n' "$_pr_col" "$program_note" "$c_off"
 }
 
+# status_row good|warn|bad TEXT - a header line in its colour
+status_row() {
+    if [ "$tui" = 1 ]; then
+
+        case "$1" in
+        good) _sr_mark=$M_GOOD ;;
+        warn) _sr_mark=$M_WARN ;;
+        *) _sr_mark=$M_BAD ;;
+        esac
+
+        printf '%s  %s\n' "$_sr_mark" "$2"
+        return 0
+    fi
+
+    case "$1" in
+    good) _sr_col=$c_ok ;;
+    warn) _sr_col=$c_val ;;
+    *) _sr_col=$c_err ;;
+    esac
+
+    printf '  %s%s%s\n' "$_sr_col" "$2" "$c_off"
+}
+
+# password_set - true when SMTP_PASSWORD is set after this session's changes
+password_set() {
+    if [ -f "$stage/pending/SMTP_PASSWORD" ]; then
+        [ -s "$stage/pending/SMTP_PASSWORD" ]
+    else
+        grep -qx SMTP_PASSWORD "$stage/current-secrets"
+    fi
+}
+
+# in_window TIME WINDOW - true when HH:MM is inside the reboot window
+in_window() {
+    case "$2" in
+    "" | always) return 0 ;;
+    esac
+
+    awk -v t="$1" -v w="$2" '
+        function min(s,    p) { split(s, p, ":"); return p[1] * 60 + p[2] }
+        BEGIN {
+            split(w, r, "-")
+            now = min(t)
+            s = min(r[1])
+            e = min(r[2])
+
+            if (s == e || (s == 0 && e == 1440))
+                exit 0
+            if (s < e)
+                exit !(now >= s && now < e)
+            exit !(now >= s || now < e)
+        }'
+}
+
+# status_rows - the Email and Schedule lines of the main menu, with this
+# session's changes: green complete, yellow something missing, red off
+status_rows() {
+    _st_to=$(value_of MAIL_TO)
+    _st_tr=$(value_of MAIL_TRANSPORT)
+
+    if [ "$_st_tr" = auto ]; then
+
+        if password_set; then
+            _st_tr=submission
+        else
+            _st_tr=auto-mx
+        fi
+    fi
+
+    if [ -z "$_st_to" ]; then
+        status_row bad "Email: off, MAIL_TO is empty"
+    else
+        case "$_st_tr" in
+        submission)
+            _st_url=$(value_of SMTP_URL)
+            _st_url=${_st_url#*://}
+            _st_url=${_st_url%%[:/]*}
+
+            if ! password_set; then
+                status_row warn "Email: incomplete, to $_st_to via submission but SMTP_PASSWORD is not set"
+            elif [ -z "$_st_url" ] && [ -z "$(value_of MAIL_FROM)" ]; then
+                status_row warn "Email: incomplete, no SMTP_URL and no MAIL_FROM to find the server from"
+            else
+                status_row good "Email: to $_st_to via ${_st_url:-the MAIL_FROM provider}, level $(value_of MAIL_LEVEL)"
+            fi
+            ;;
+        auto-mx)
+            status_row warn "Email: to $_st_to straight to the MX servers, no SMTP_PASSWORD set"
+            ;;
+        *)
+            status_row good "Email: to $_st_to via $_st_tr, level $(value_of MAIL_LEVEL)"
+            ;;
+        esac
+    fi
+
+    if [ "$schedule_new" = off ]; then
+        status_row bad "Schedule: not scheduled, no daily run"
+        return 0
+    fi
+
+    _st_reboot=$(value_of REBOOT)
+    _st_win=$(value_of REBOOT_WINDOW)
+
+    case "$_st_reboot" in
+    auto)
+        if ! in_window "$schedule_new" "$_st_win"; then
+            status_row warn "Schedule: daily at $schedule_new, outside REBOOT_WINDOW $_st_win, so it never reboots"
+        elif [ -z "$_st_win" ] || [ "$_st_win" = always ]; then
+            status_row good "Schedule: daily at $schedule_new, reboots automatically"
+        else
+            status_row good "Schedule: daily at $schedule_new, reboots automatically within $_st_win"
+        fi
+        ;;
+    *)
+        status_row warn "Schedule: daily at $schedule_new, no automatic reboot (REBOOT=$_st_reboot)"
+        ;;
+    esac
+}
+
 # confirm_apply HOST - the changes in a box, y applies; always yes without
 # the full screen (the line by line menus confirm with "a" itself)
 confirm_apply() {
@@ -2349,6 +2468,7 @@ interactive_configure() {
 
     while :; do
         cp "$stage/hostinfo" "$stage/header"
+        status_rows >>"$stage/header"
 
         if [ -n "$_ic_note" ]; then
             printf '  %s\n' "$_ic_note" >>"$stage/header"

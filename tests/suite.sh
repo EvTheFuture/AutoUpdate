@@ -2115,6 +2115,29 @@ dout=$(deploy_configure)
 assert_contains "configure program not installed" "$dout" "Program: not installed yet, "
 cp "$top/dist/autoupgrade" "$droot/usr/local/sbin/autoupgrade"
 
+# The menu header shows the email and schedule state, with pending changes
+printf 'q\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status email" "$dout" "Email: to old@example.org via smtp.gmail.com, level "
+assert_contains "configure status schedule" "$dout" "Schedule: daily at 05:30, no automatic reboot (REBOOT=notify)"
+printf 'REBOOT\nauto\nREBOOT_WINDOW\n03:00-05:00\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status outside window" "$dout" \
+    "Schedule: daily at 05:30, outside REBOOT_WINDOW 03:00-05:00, so it never reboots"
+printf 'REBOOT\nauto\nREBOOT_WINDOW\n5:00-6:00\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status auto reboot" "$dout" \
+    "Schedule: daily at 05:30, reboots automatically within 05:00-06:00"
+printf 'SMTP_PASSWORD\n-\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status mx" "$dout" "Email: to old@example.org straight to the MX servers, no SMTP_PASSWORD set"
+printf 'MAIL_TO\n-\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status email off" "$dout" "Email: off, MAIL_TO is empty"
+printf 'MAIL_TRANSPORT\nsubmission\nSMTP_PASSWORD\n-\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status no password" "$dout" "Email: incomplete, to old@example.org via submission but SMTP_PASSWORD is not set"
+
 # A plain redeploy keeps the daily run time
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
@@ -2298,6 +2321,8 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         /dev/null >"$work/tui-esc.out" 2>&1
     tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui-esc.out")
     assert_contains "tui program row green" "$(cat "$work/tui-esc.out")" "$(printf '\033')[32m     Program: "
+    assert_contains "tui email row" "$tui_plain" "Email: "
+    assert_contains "tui schedule row coloured" "$(cat "$work/tui-esc.out")" "$(printf '\033')[33m     Schedule: daily at "
     assert_contains "tui esc prompt" "$tui_plain" "Esc goes back"
     assert_contains "tui esc nothing done" "$tui_plain" "Nothing done."
     assert_not_contains "tui esc no change" "$tui_plain" "[1 changed]"

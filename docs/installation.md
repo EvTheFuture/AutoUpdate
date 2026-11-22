@@ -98,6 +98,17 @@ one, red when autoupgrade is not installed there yet.
 
 ### Interactive configuration
 
+The first page of `--configure` starts with an overview of the host,
+updated as settings are changed in the session:
+
+- Program: the installed version (colours as above)
+- Email: green when mail is set up (MAIL_TO, and for submission an
+  SMTP_PASSWORD), yellow when something is missing or mail goes straight
+  to the MX servers because no password is set, red when MAIL_TO is empty
+- Schedule: green when it runs daily and reboots by itself inside
+  REBOOT_WINDOW, yellow when REBOOT is notify or never or the run time is
+  outside the window (it then never reboots), red when not scheduled
+
 `--configure` opens menus over the host's current settings (one host per
 run):
 
