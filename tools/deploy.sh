@@ -26,7 +26,7 @@
 #   --via [USER@]JUMP[:PORT]
 #                          reach the host through JUMP: a local port forward
 #                          (ssh -L) to it is opened first, the host key is
-#                          kept under the host's name
+#                          kept under "ADDRESS-via-JUMP"
 #   --route auto|primary|alt
 #                          the route for hosts with two (auto: the one that
 #                          answers; DEPLOY_ROUTE sets it too)
@@ -2747,6 +2747,7 @@ host_resolve() {
     h_via=$via
     h_dest2=""
     h_via2=""
+    h_named=0
     _hr_alt=""
     _hr_altvia=""
     _hr_line=$(hosts_lines | awk -v n="$1" '$1 == n { print; exit }')
@@ -2771,6 +2772,7 @@ host_resolve() {
     h_dest=$2
     h_port=""
     h_via=""
+    h_named=1
     shift 2
 
     for _hr_opt in "$@"; do
@@ -2985,7 +2987,19 @@ route_connect() {
     *) h_target=127.0.0.1 ;;
     esac
 
-    h_opts="$ssh_extra -p $tunnel_port -o HostKeyAlias=${h_name#*@}"
+    h_opts="$ssh_extra -p $tunnel_port -o HostKeyAlias=$(host_key_alias)"
+}
+
+# host_key_alias - the name the host key is kept under behind a jump host:
+# the name in the hosts file, otherwise the address and the jump host
+# ("10.99.0.1-via-192.168.132.253"), never the local end of the forward,
+# whose port changes every time
+host_key_alias() {
+    if [ "$h_named" = 1 ]; then
+        printf '%s' "$h_name"
+    else
+        printf '%s-via-%s' "${h_dest#*@}" "$(printf '%s' "${h_via#*@}" | tr ':' '-')"
+    fi
 }
 
 # tunnel_free_port - a port number to try for the local end

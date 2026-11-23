@@ -2452,7 +2452,12 @@ rm -f "$work/ssh.log"
 SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_LOG="$work/ssh.log" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
     INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --via jump.example root@10.99.0.1 >/dev/null 2>&1
 assert_contains "deploy via option" "$(cat "$work/ssh.log")" ":10.99.0.1:22 jump.example"
-assert_contains "deploy via host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=10.99.0.1 root@127.0.0.1"
+assert_contains "deploy via host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=10.99.0.1-via-jump.example root@127.0.0.1"
+rm -f "$work/ssh.log"
+SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_LOG="$work/ssh.log" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
+    INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --via root@jump2.example:2222 root@10.99.0.1 >/dev/null 2>&1
+assert_contains "deploy via other jump host key" "$(cat "$work/ssh.log")" \
+    "-o HostKeyAlias=10.99.0.1-via-jump2.example-2222 root@127.0.0.1"
 printf 'bad root@x tunnel=1\n' >"$work/bad-hosts.conf"
 dout=$(DEPLOY_HOSTS="$work/bad-hosts.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check bad 2>&1)
 assert_contains "deploy hosts unknown option" "$dout" "unknown option 'tunnel=1' for bad"

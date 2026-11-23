@@ -149,7 +149,9 @@ forward (`ssh -f -N -L 127.0.0.1:PORT:ADDRESS:22 JUMP`, on a free port, as
 a control master so it can be closed again), then connects through it, and
 closes it after that host. `port=` is the ssh port of the host itself, the
 `:PORT` after the jump host that of the jump host. `--via JUMP` does the
-same for a host given on the command line.
+same for a host given on the command line; its host key is kept under
+`ADDRESS-via-JUMP` (for example `10.99.0.1-via-192.168.132.253`), so the
+same address behind two jump hosts does not clash there either.
 
 `alt=` and `alt-via=` give a host a second route, for instance over a VPN
 when you are not in the office: the `alt` address (or the usual one when
