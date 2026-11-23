@@ -1175,14 +1175,6 @@ ui_modal_confirm() {
     done
 }
 
-# ui_busy TITLE LABEL - a frame for work that has no steps to count
-ui_busy() {
-    ui_measure
-    ui_rows_reset
-    ui_row_set 2 "  $2"
-    ui_flush "$1" "Working, please wait"
-}
-
 # tui_key - one key press as a name: up down left right enter home end
 # pgup pgdn esc backspace eof, or the character itself
 tui_key() {
@@ -2508,6 +2500,19 @@ interactive_configure() {
     answer_eof=0
     tui=0
     mkdir -p "$stage/pos" "$stage/pending"
+    keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
+    printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$(host_title)" "$c_off" >&2
+
+    # Before the full screen: ssh may ask for a password or to accept a host
+    # key, on the plain terminal. The remote command is expanded on the host
+    # shellcheck disable=SC2086,SC2016
+    if ! { printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"; remote_read_script; } |
+        $ssh_cmd $h_opts "$h_target" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
+            >"$stage/current" 2>"$stage/current.err"; then
+        cat "$stage/current.err" >&2
+        tunnel_report
+        fail "cannot read the configuration of $(host_title)"
+    fi
 
     # Full screen on a real terminal, numbered menus otherwise
     if [ -t 4 ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${DEPLOY_PLAIN:-}" ]; then
@@ -2531,27 +2536,13 @@ interactive_configure() {
         c_err=""
         c_ok=""
         c_off=""
-            ui_busy "Connecting" "reading the current configuration of $1"
     else
         M_GOOD=""
         M_WARN=""
         V_ON=$c_bold
         V_OFF=$c_unbold
-        printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
     fi
 
-    keys=$(known_keys | grep -vx SMTP_PASSWORD | tr '\n' ' ')
-
-    # The remote command is expanded on the host, not here
-    # shellcheck disable=SC2086,SC2016
-    if ! { printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"; remote_read_script; } |
-        $ssh_cmd $h_opts "$h_target" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
-            >"$stage/current" 2>"$stage/current.err"; then
-        ui_finish
-        cat "$stage/current.err" >&2
-        tunnel_report
-        fail "cannot read the configuration of $1"
-    fi
 
     sed -n '/^#secrets$/,$p' "$stage/current" | sed '1d; /^#/d' >"$stage/current-secrets"
     schedule_now=$(sed -n 's/^#schedule //p' "$stage/current")
@@ -2610,7 +2601,7 @@ interactive_configure() {
         printf -- '-\t\t\nr\tReview changes\t%s\na\tApply and install\t\nq\tQuit without changes\t\n' \
             "$(count_changes)" >>"$stage/items"
         menu_free=1
-        menu_select "autoupgrade on $1"
+        menu_select "autoupgrade on $(host_title)"
 
         case "$choice" in
         q)
@@ -2892,8 +2883,20 @@ host_label() {
             "${h_via2:+ via $h_via2}"
     elif [ "$h_dest" = "$h_name" ] && [ -z "$h_via" ]; then
         printf '%s' "$h_name"
+    elif [ "$h_dest" = "$h_name" ]; then
+        printf '%s via %s' "$h_name" "$h_via"
     else
         printf '%s (%s%s)' "$h_name" "$h_dest" "${h_via:+ via $h_via}"
+    fi
+}
+
+# host_title - the host and the route in use, for titles: "NAME (ADDRESS
+# via JUMP)" for a host of the hosts file, "ADDRESS via JUMP" otherwise
+host_title() {
+    if [ "$h_dest" != "$h_name" ]; then
+        printf '%s (%s)' "$h_name" "$(route_text)"
+    else
+        route_text
     fi
 }
 

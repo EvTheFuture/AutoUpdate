@@ -2445,12 +2445,15 @@ rm -f "$work/ssh.log"
 dout=$(DEPLOY_HOSTS="$work/cfg-hosts.conf" FAKESSH_LOG="$work/ssh.log" deploy_configure_name cfg)
 assert_contains "configure by name" "$dout" "Email:     to old@example.org"
 assert_contains "configure by name tunnel" "$(cat "$work/ssh.log")" "-o HostKeyAlias=cfg root@127.0.0.1"
+assert_contains "configure by name reading" "$dout" "Reading the current configuration of cfg (root@test via root@jump) ..."
+assert_contains "configure by name title" "$dout" "autoupgrade on cfg (root@test via root@jump)"
 assert_contains "configure by name closed" "$(cat "$work/ssh.log")" "-O exit root@jump"
 
 # --via for a host not in the file; an unknown option in the file is refused
 rm -f "$work/ssh.log"
-SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_LOG="$work/ssh.log" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
-    INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --via jump.example root@10.99.0.1 >/dev/null 2>&1
+dout=$(SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_LOG="$work/ssh.log" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
+    INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --via jump.example root@10.99.0.1 2>&1)
+assert_contains "deploy via label" "$dout" "==> root@10.99.0.1 via jump.example"
 assert_contains "deploy via option" "$(cat "$work/ssh.log")" ":10.99.0.1:22 jump.example"
 assert_contains "deploy via host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=10.99.0.1-via-jump.example root@127.0.0.1"
 rm -f "$work/ssh.log"
