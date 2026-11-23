@@ -175,7 +175,6 @@ setup_colors() {
     c_val=""
     c_err=""
     c_ok=""
-    c_blue=""
     c_unbold=""
     c_off=""
 
@@ -187,7 +186,6 @@ setup_colors() {
         c_val="${esc}[33m"
         c_err="${esc}[31m"
         c_ok="${esc}[32m"
-        c_blue="${esc}[34m"
         c_unbold="${esc}[22m"
         c_off="${esc}[0m"
     fi
@@ -717,7 +715,6 @@ ui_marks() {
     M_WARN=$(printf '\001')
     M_GOOD=$(printf '\002')
     M_SKIP=$(printf '\003')
-    M_BLUE=$(printf '\004')
     M_BAD=$(printf '\005')
     # A value inside a row is shown in bold between these two
     V_ON=$(printf '\006')
@@ -765,14 +762,12 @@ ui_styles() {
     S_WARN=""
     S_GOOD=""
     S_ERR=""
-    S_BLUE=""
 
     if [ -z "${NO_COLOR:-}" ]; then
         S_ID="${E}[36m"
         S_WARN="${E}[33m"
         S_GOOD="${E}[32m"
         S_ERR="${E}[31m"
-        S_BLUE="${E}[34m"
     fi
 }
 
@@ -916,7 +911,6 @@ ui_row_set() {
         case "$_rs_text" in
         "$M_WARN"*) _rs_col=$S_WARN ;;
         "$M_GOOD"*) _rs_col=$S_GOOD ;;
-        "$M_BLUE"*) _rs_col=$S_BLUE ;;
         "$M_BAD"*) _rs_col=$S_ERR ;;
         "$M_SKIP"*) ;;
         *) break ;;
@@ -1458,7 +1452,7 @@ mn_prefix() {
     while :; do
 
         case "$_mx_text" in
-        "$M_WARN"* | "$M_GOOD"* | "$M_SKIP"* | "$M_BLUE"* | "$M_BAD"*)
+        "$M_WARN"* | "$M_GOOD"* | "$M_SKIP"* | "$M_BAD"*)
             _mx_marks="$_mx_marks$(printf '%s' "$_mx_text" | cut -c1)"
             _mx_text=${_mx_text#?}
             ;;
@@ -2277,13 +2271,13 @@ program_compare() {
 }
 
 # program_row - the Program line for the menu header, in its colour: green
-# the same as this build, blue an older one, red not installed
+# the same as this build, yellow an older one, red not installed
 program_row() {
     if [ "$tui" = 1 ]; then
 
         case "$program_state" in
         same) _pr_mark=$M_GOOD ;;
-        old) _pr_mark=$M_BLUE ;;
+        old) _pr_mark=$M_WARN ;;
         *) _pr_mark=$M_BAD ;;
         esac
 
@@ -2293,7 +2287,7 @@ program_row() {
 
     case "$program_state" in
     same) _pr_col=$c_ok ;;
-    old) _pr_col=$c_blue ;;
+    old) _pr_col=$c_val ;;
     *) _pr_col=$c_err ;;
     esac
 
@@ -2845,7 +2839,7 @@ tunnel_close() {
 
 # deploy_cleanup - close the forwards still open, remove the staging area
 # (run from the EXIT trap)
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 deploy_cleanup() {
     if [ -f "$stage/tunnels" ]; then
 
@@ -2908,7 +2902,6 @@ deploy_log() {
 o_green=""
 o_yellow=""
 o_red=""
-o_blue=""
 o_off=""
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] || [ "${DEPLOY_COLOR:-}" = always ]; then
@@ -2916,7 +2909,6 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] || [ "${DEP
     o_green="${o_esc}[32m"
     o_yellow="${o_esc}[33m"
     o_red="${o_esc}[31m"
-    o_blue="${o_esc}[34m"
     o_off="${o_esc}[0m"
 fi
 
@@ -2945,9 +2937,9 @@ deploy_list() {
 
     # One line per host, the latest run, in the order they were last run;
     # hosts of the hosts file never deployed to at the end
-    # The version: green this checkout's, blue an older one, red removed
+    # The version: green this checkout's, yellow an older one, red removed
     # or not installed
-    awk -F '\t' -v build="$_ls_build" -v g="$o_green" -v b="$o_blue" -v r="$o_red" -v off="$o_off" \
+    awk -F '\t' -v build="$_ls_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v nf="$stage/names" '
         FILENAME == nf { if (!($1 in want)) { want[$1] = 1; names[++n] = $1 }; next }
         { last[$2] = $0; order[$2] = NR }
@@ -2956,7 +2948,7 @@ deploy_list() {
                 split(last[h], f, "\t")
                 state = f[4]
                 if (f[3] == "uninstall" && f[4] == "ok") state = "removed"
-                col = (state == "removed" ? r : (f[5] == build ? g : b))
+                col = (state == "removed" ? r : (f[5] == build ? g : y))
                 printf "%09d\t%-24s %-20s %-18s %-7s %s%-18s%s %s\n", order[h], h, f[1], f[3], state, col, f[5], off, f[6]
             }
             for (i = 1; i <= n; i++)
@@ -3179,7 +3171,7 @@ for host_arg in $hosts; do
             echo 1 >"$stage/host.rc"
         fi
     } | awk -v f="$stage/hostline" -v c="$stage/checkline" \
-        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v b="$o_blue" -v off="$o_off" \
+        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
         function tag(line, t, col) {
@@ -3191,7 +3183,7 @@ for host_arg in $hosts; do
         /^#check / { sub(/^#check /, ""); print > c; next }
 
         # The version on the host before this deploy: green the same as
-        # this build, blue another one, red none
+        # this build, yellow another one, red none
         /^#installed / {
             build = ver (rev != "" ? " (" rev ")" : "")
 
@@ -3203,7 +3195,7 @@ for host_arg in $hosts; do
                 if (have == build)
                     print "on the host: " g have off ", the same as this build"
                 else
-                    print "on the host: " b have off ", deploying " build
+                    print "on the host: " y have off ", deploying " build
             }
 
             fflush()
