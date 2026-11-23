@@ -2390,7 +2390,7 @@ assert_contains "deploy all from log" "$dout" "==> root@guest"
 assert_contains "deploy all from log failed host" "$dout" "==> root@gone"
 assert_not_contains "deploy all skips removed" "$dout" "==> root@old"
 dout=$($AU_TEST_SHELL "$top/tools/deploy.sh" --all root@guest 2>&1)
-assert_contains "deploy all with names refused" "$dout" "--all cannot be combined with host names"
+assert_contains "deploy all with names refused" "$dout" "--all and --outdated cannot be combined with host names"
 
 # A hosts file: names, the same address behind two jump hosts through ssh
 # -L forwards, host keys and the log under the name
@@ -2403,7 +2403,7 @@ HOSTS
 rm -f "$work/ssh.log" "$work/inv.log"
 dout=$(DEPLOY_HOSTS="$work/hosts.conf" DEPLOY_LOG="$work/inv.log" FAKESSH_LOG="$work/ssh.log" \
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc \
-    $AU_TEST_SHELL "$top/tools/deploy.sh" --all --no-check 2>&1)
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --all --jobs 1 --no-check 2>&1)
 rc=$?
 assert_rc "deploy hosts file exit" 0
 assert_contains "deploy hosts label" "$dout" "==> vpn-a (root@10.99.0.1 via root@192.168.132.253)"
@@ -2435,8 +2435,8 @@ rc=$?
 assert_rc "deploy tunnel failure exit" 1
 assert_contains "deploy tunnel failure message" "$dout" "cannot open the tunnel to 10.99.0.1 via root@192.168.132.253"
 assert_contains "deploy tunnel failure ssh error" "$dout" "Connection refused"
-assert_eq "deploy tunnel failure log" "vpn-a FAILED plain ok" \
-    "$(awk -F '\t' '{ printf "%s%s %s", s, $2, $4; s = " " }' "$work/inv.log")"
+assert_eq "deploy tunnel failure log" "plain ok vpn-a FAILED" \
+    "$(sort -t "$(printf '\t')" -k 2,2 "$work/inv.log" | awk -F '\t' '{ printf "%s%s %s", s, $2, $4; s = " " }')"
 
 # --configure takes a name of the file and reads through the tunnel
 printf 'cfg root@test via=root@jump\n' >"$work/cfg-hosts.conf"
@@ -2456,6 +2456,81 @@ assert_contains "deploy via host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=
 printf 'bad root@x tunnel=1\n' >"$work/bad-hosts.conf"
 dout=$(DEPLOY_HOSTS="$work/bad-hosts.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check bad 2>&1)
 assert_contains "deploy hosts unknown option" "$dout" "unknown option 'tunnel=1' for bad"
+
+# Several hosts run in parallel, each one's output kept together, with a
+# summary; ssh never asks then. Every deploy notes the host in the status
+# cache. The test hosts share one root, so fakessh runs them one at a time
+pbuild="$(cat "$top/VERSION") ($(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit))"
+cat >"$work/p-hosts.conf" <<'HOSTS'
+pa   root@10.99.0.1  via=root@jump1
+pb   root@10.99.0.1  via=root@jump2
+pc   root@guest
+HOSTS
+pstatus="$work/p-status.cache"
+rm -f "$pstatus" "$work/ssh.log"
+
+# deploy_par ARGS... - deploy.sh with the parallel test hosts
+deploy_par() {
+    DEPLOY_HOSTS="$work/p-hosts.conf" DEPLOY_STATUS="$pstatus" DEPLOY_LOG="$work/p.log" \
+        FAKESSH_LOG="$work/ssh.log" FAKESSH_LOCK="$work/ssh.lock" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" \
+        DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+
+dout=$(deploy_par --all --no-check)
+rc=$?
+assert_rc "parallel deploy exit" 0
+assert_contains "parallel deploy header" "$dout" "Deploying to 3 hosts, 8 at a time (at most 900s each)"
+assert_contains "parallel deploy summary" "$dout" "Summary:"
+assert_eq "parallel deploy all done" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c ' done$')"
+assert_eq "parallel deploy output kept together" ok "$(printf '%s\n' "$dout" | awk '
+    /^==> p[abc] \(/ { if (cur != "") bad = 1; cur = $2; next }
+    /^==> p[abc]: / { if ($2 != cur ":") bad = 1; cur = ""; next }
+    END { print (bad ? "mixed" : "ok") }')"
+assert_contains "parallel deploy batch mode" "$(cat "$work/ssh.log")" "-o BatchMode=yes"
+assert_eq "parallel deploy status cache" "pa ok pb ok pc ok" \
+    "$(sort "$pstatus" | awk -F '\t' '{ printf "%s%s %s", s, $1, $3; s = " " }')"
+assert_eq "parallel deploy cached version" "$pbuild" "$(awk -F '\t' '$1 == "pc" { print $4 }' "$pstatus")"
+
+# --status: from the cache, coloured, not asking the hosts
+rm -f "$work/ssh.log"
+dout=$(DEPLOY_COLOR=always deploy_par --status)
+assert_contains "status green" "$(printf '%s\n' "$dout" | grep '^pa ')" "${esc}[32m$pbuild"
+assert_contains "status note" "$dout" "Cached state, not asked now ($pstatus)"
+assert_eq "status asks nobody" no "$([ -s "$work/ssh.log" ] && echo yes || echo no)"
+
+# --refresh asks every host in parallel; an older program shows yellow
+sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$hroot/usr/local/sbin/autoupgrade"
+dout=$(DEPLOY_COLOR=always deploy_par --refresh)
+assert_contains "refresh asked" "$dout" "Asking 3 host(s), 8 at a time (at most 30s each)"
+assert_contains "refresh reply" "$dout" "==> pb: ${esc}[33m0.0.1 (abc1234)"
+assert_contains "refresh status yellow" "$(printf '%s\n' "$dout" | grep '^pc ')" "${esc}[33m0.0.1 (abc1234)"
+assert_eq "refresh cached" "0.0.1 (abc1234)" "$(awk -F '\t' '$1 == "pa" { print $4 }' "$pstatus")"
+
+# --outdated updates the hosts with an older version, without the excluded
+dout=$(deploy_par --outdated --exclude pb --no-check)
+rc=$?
+assert_rc "outdated exit" 0
+assert_contains "outdated chosen" "$dout" "Outdated: pa pc"
+assert_not_contains "outdated excluded" "$dout" "==> pb"
+assert_eq "outdated cache" "pa=$pbuild pb=0.0.1 (abc1234) pc=$pbuild" \
+    "$(sort "$pstatus" | awk -F '\t' '{ printf "%s%s=%s", s, $1, $4; s = " " }')"
+
+# Unreachable hosts keep their last version in the cache and are left out
+dout=$(FAKESSH_FAIL_N=1 deploy_par --refresh)
+assert_contains "refresh unreachable" "$dout" "==> pa: unreachable (ssh: connect to host jump port 22: Connection refused)"
+assert_contains "status unreachable" "$(printf '%s\n' "$dout" | grep '^pa ')" "last seen: $pbuild"
+dout=$(deploy_par --outdated)
+assert_contains "outdated left out" "$dout" "Left out: pa (unreachable), pb (unreachable)"
+assert_contains "outdated none" "$dout" "Every host has $pbuild."
+dout=$(deploy_par --status --exclude nosuch)
+assert_contains "exclude unknown" "$dout" "--exclude: nosuch is not one of the hosts"
+
+# A host that takes too long is stopped and reported, the others go on
+dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)
+rc=$?
+assert_rc "timeout exit" 1
+assert_contains "timeout message" "$dout" "timed out after 2s"
+assert_eq "timeout summary" 2 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'timed out$')"
 
 # Times may be typed as H:MM; they are written as HH:MM
 printf '2\n2\n0:00-9:00\ns\n4:05\nb\na\n' >"$work/answers"

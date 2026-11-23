@@ -100,6 +100,49 @@ exit status is 1 when any failed. Without a hosts file `--all` takes every
 host of the deployment log whose last successful action was not an
 uninstall.
 
+With several hosts deploy works on 8 at a time (`-j N` changes it, `-j 1`
+runs them one after the other). On a terminal each host has a status line
+saying what it is doing (queued, connecting, installing, configuring, lbu
+commit, checking) and for how long; a host's whole output is shown at once
+when it ends, so the outputs do not mix, and a summary ends the run. In
+parallel ssh runs with `BatchMode=yes`: it cannot ask for a password or
+accept a new host key, so connect to a new host once on its own (or with
+`-j 1`). A host taking longer than `--timeout` seconds (900 by default in
+parallel runs) is stopped and reported as `timed out`; ssh also gives up
+when a host does not answer for 15 seconds or stops answering for a
+minute.
+
+### Overview of the hosts
+
+```sh
+tools/deploy.sh --status
+```
+
+lists every host of `--all` with the version last known: green this
+checkout's, yellow an older one, red not installed, unreachable or not
+known yet. Nothing is asked; the data comes from `hosts/status.cache`
+(`DEPLOY_STATUS` moves it), which every deploy updates, and the output
+says so. A host the cache does not know yet is taken from the deployment
+log, marked `*`.
+
+```sh
+tools/deploy.sh --refresh
+```
+
+asks every host in parallel (30 seconds at most each, `--timeout` changes
+it) which version it has and what kind of system it is, keeps the answers
+and shows the overview. An unreachable host keeps the version it was last
+seen with. Both take host names to look at only those, and `--exclude`.
+
+```sh
+tools/deploy.sh --outdated --exclude nas,cabin
+tools/deploy.sh --refresh --outdated
+```
+
+update the hosts whose version is older than this checkout, in parallel,
+leaving out the excluded ones and those not installed, unreachable or not
+known (it says which). With `--refresh` the hosts are asked first.
+
 `via=` reaches a host through a jump host: deploy first opens a local port
 forward (`ssh -f -N -L 127.0.0.1:PORT:ADDRESS:22 JUMP`, on a free port, as
 a control master so it can be closed again), then connects through it, and

@@ -2,7 +2,8 @@
 # deploy.sh - build autoupgrade, install and configure it on hosts over ssh
 #
 # Usage: tools/deploy.sh [options] [user@]host|name [...]
-#        tools/deploy.sh [options] --all
+#        tools/deploy.sh [options] --all | --outdated
+#        tools/deploy.sh --status | --refresh [name ...]
 #
 # Installation:
 #   --schedule-time HH:MM  daily run at this time (keep it inside
@@ -28,6 +29,25 @@
 #                          kept under the host's name
 #   --all                  every host of the hosts file; without one, every
 #                          host of the deployment log not uninstalled
+#   --outdated             the hosts of --all with an older version than
+#                          this checkout, as last known (see --status)
+#   --exclude NAME[,NAME]  leave these hosts out (repeatable)
+#   -j, --jobs N           hosts at a time when there are several (8). In
+#                          parallel ssh never asks for a password or a new
+#                          host key (BatchMode); -j 1 runs them one after
+#                          the other and may ask
+#   --timeout SECONDS      a host taking longer is stopped (parallel runs:
+#                          900 for a deploy, 30 for --refresh); ssh itself
+#                          gives up on a host not answering for a minute
+#
+# Overview:
+#   --status               every host of --all (or the ones named) with the
+#                          version last known, from hosts/status.cache
+#                          (DEPLOY_STATUS moves it): green this checkout's,
+#                          yellow older, red not installed or unreachable.
+#                          Nothing is asked
+#   --refresh              ask the hosts in parallel first, then the same;
+#                          with --outdated, before choosing the hosts
 #
 # Hosts file (hosts/hosts.conf, DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
@@ -72,6 +92,18 @@ uninstall=0
 port=""
 via=""
 all_hosts=0
+status_mode=0
+refresh=0
+outdated=0
+excludes=""
+jobs=8
+job_timeout=""
+job_limit=0
+# ssh gives up on a host that does not answer; in parallel runs it never
+# waits for a password or a host key either
+ssh_interactive="-o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+ssh_batch="-o BatchMode=yes $ssh_interactive"
+ssh_extra=$ssh_interactive
 hosts=""
 configure=0
 interactive=0
@@ -84,7 +116,7 @@ stage=$(mktemp -d)
 # deploy_cleanup also closes the ssh forwards; until it is defined only
 # the staging area goes
 trap 'deploy_cleanup 2>/dev/null || rm -rf "$stage"' EXIT
-trap 'exit 1' INT TERM HUP
+trap 'deploy_abort 2>/dev/null || exit 1' INT TERM HUP
 mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
@@ -2748,11 +2780,11 @@ host_label() {
 # is kept under the name, so hosts with the same address behind different
 # jump hosts do not clash in known_hosts
 host_connect() {
-    h_opts=""
+    h_opts=$ssh_extra
     h_target=$h_dest
 
     if [ -n "$h_port" ]; then
-        h_opts="-p $h_port"
+        h_opts="$h_opts -p $h_port"
     fi
 
     if [ -z "$h_via" ]; then
@@ -2768,7 +2800,7 @@ host_connect() {
     *) h_target=127.0.0.1 ;;
     esac
 
-    h_opts="-p $tunnel_port -o HostKeyAlias=${h_name#*@}"
+    h_opts="$ssh_extra -p $tunnel_port -o HostKeyAlias=${h_name#*@}"
 }
 
 # tunnel_free_port - a port number to try for the local end
@@ -2807,19 +2839,20 @@ tunnel_open() {
 
         # In the background once the forward listens; a busy port is tried
         # again with another one
-        if $ssh_cmd -f -N -M -S "$_to_sock" -o ExitOnForwardFailure=yes ${_to_jport:+-p "$_to_jport"} \
-            -L "127.0.0.1:$tunnel_port:$_to_addr:${h_port:-22}" "$_to_jump" 2>"$stage/tunnel.err"; then
+        # shellcheck disable=SC2086
+        if limited $ssh_cmd -f -N -M -S "$_to_sock" $ssh_extra -o ExitOnForwardFailure=yes ${_to_jport:+-p "$_to_jport"} \
+            -L "127.0.0.1:$tunnel_port:$_to_addr:${h_port:-22}" "$_to_jump" 2>"$_to_sock.err"; then
             echo "$tunnel_port" >"$_to_sock.port"
             printf '%s\t%s\n' "$_to_sock" "$_to_jump" >>"$stage/tunnels"
             return 0
         fi
 
-        if ! grep -qi 'address already in use\|cannot listen' "$stage/tunnel.err"; then
+        if ! grep -qi 'address already in use\|cannot listen' "$_to_sock.err"; then
             break
         fi
     done
 
-    cat "$stage/tunnel.err" >&2
+    cat "$_to_sock.err" >&2
     echo "deploy.sh: cannot open the tunnel to $_to_addr via $h_via" >&2
     return 1
 }
@@ -2835,6 +2868,18 @@ tunnel_close() {
     _tc_jump=$(awk -F '\t' -v s="$_tc_sock" '$1 == s { j = $2 } END { print j }' "$stage/tunnels")
     $ssh_cmd -S "$_tc_sock" -O exit "$_tc_jump" >/dev/null 2>&1 || true
     rm -f "$_tc_sock.port"
+}
+
+# deploy_abort - Ctrl-C or a signal: the jobs of a parallel run end too
+# (they ignore SIGINT, as every background job of a script does)
+# shellcheck disable=SC2317,SC2329
+deploy_abort() {
+    if [ -s "$stage/pids" ]; then
+        trap '' TERM
+        kill -TERM 0 2>/dev/null
+    fi
+
+    exit 1
 }
 
 # deploy_cleanup - close the forwards still open, remove the staging area
@@ -2878,8 +2923,8 @@ deploy_log_file() {
     printf '%s' "${DEPLOY_LOG:-$top/hosts/deployments.log}"
 }
 
-# deploy_log HOST ACTION RESULT - one line per host and run: when (UTC),
-# host, action, result, version, the kind of system
+# deploy_log HOST ACTION RESULT DIR - one line per host and run: when
+# (UTC), host, action, result, version, the kind of system (from DIR)
 deploy_log() {
     if [ -n "${DESTDIR:-}" ] && [ -z "${DEPLOY_LOG:-}" ]; then
         return 0
@@ -2889,12 +2934,134 @@ deploy_log() {
     mkdir -p "$(dirname "$_dl_file")"
     _dl_kind=""
 
-    if [ -s "$stage/hostline" ]; then
-        _dl_kind=$(host_describe "$(head -n 1 "$stage/hostline")")
+    if [ -s "$4/hostline" ]; then
+        _dl_kind=$(host_describe "$(head -n 1 "$4/hostline")")
     fi
 
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" "$1" "$2" "$3" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(utc_now)" "$1" "$2" "$3" \
         "$version${gitrev:+ ($gitrev)}" "$_dl_kind" >>"$_dl_file"
+}
+
+# deploy_host NAME DIR - deploy to one host: the output on stdout, what it
+# does now in DIR/phase; DIR/rc, DIR/status and DIR/problem for the end
+# shellcheck disable=SC2317,SC2329
+deploy_host() {
+    _dh_dir=$2
+    host_resolve "$1"
+    host=$h_name
+    echo "==> $(host_label)"
+    : >"$_dh_dir/hostline"
+    : >"$_dh_dir/checkline"
+    echo 1 >"$_dh_dir/rc"
+    phase_set "$_dh_dir" connecting
+
+    if ! host_connect; then
+        echo "==> $host: ${o_red}FAILED${o_off} (no tunnel)" >&2
+        deploy_log "$host" "$action" FAILED "$_dh_dir"
+        phase_set "$_dh_dir" "FAILED (no tunnel)"
+        return 0
+    fi
+
+    _dh_start=$(date +%s)
+
+    # The output is shown as it comes, the "#host" and "#phase" lines kept
+    # aside; the exit status of ssh is kept in a file, a pipe would lose it
+    {
+        # shellcheck disable=SC2086
+        if (cd "$stage" && tar -cf - dist etc tools deploy) | limited $ssh_cmd $h_opts "$h_target" "$remote_script"; then
+            echo 0 >"$_dh_dir/ssh.rc"
+        else
+            echo "$?" >"$_dh_dir/ssh.rc"
+        fi
+    } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" \
+        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
+        -v ver="$version" -v rev="$gitrev" '
+        # A tag in its colour
+        function tag(line, t, col) {
+            match(line, "\\[" t "\\]")
+            return substr(line, 1, RSTART - 1) col "[" t "]" off substr(line, RSTART + RLENGTH)
+        }
+
+        /^#host / { print > f; next }
+        /^#phase / { sub(/^#phase /, ""); print > p; close(p); next }
+        /^#check / { sub(/^#check /, ""); print > c; next }
+
+        # The version on the host before this deploy: green the same as
+        # this build, yellow another one, red none
+        /^#installed / {
+            build = ver (rev != "" ? " (" rev ")" : "")
+
+            if ($2 == "-") {
+                print "on the host: " r "not installed" off ", deploying " build
+            } else {
+                have = $2 ($3 != "" ? " (" $3 ")" : "")
+
+                if (have == build)
+                    print "on the host: " g have off ", the same as this build"
+                else
+                    print "on the host: " y have off ", deploying " build
+            }
+
+            fflush()
+            next
+        }
+
+        off != "" && /^ *\[ok\]/ { $0 = tag($0, "ok", g) }
+        off != "" && /^ *\[warn\]/ { $0 = tag($0, "warn", y) }
+        off != "" && /^ *\[FAIL\]/ { $0 = tag($0, "FAIL", r) }
+
+        off != "" && /^ *Result: / {
+            col = g
+
+            if ($0 ~ /, [1-9][0-9]* warning|Result: REBOOT/)
+                col = y
+
+            if ($0 ~ /ACTION NEEDED|Result: FAILED|Result: [1-9][0-9]* failure/)
+                col = r
+
+            match($0, /Result: .*/)
+            $0 = substr($0, 1, RSTART - 1) col substr($0, RSTART) off
+        }
+
+        { print; fflush() }'
+
+    # Hosts whose check found problems, for the summary at the end
+    _dh_check=$(cat "$_dh_dir/checkline")
+
+    case "$_dh_check" in
+    "" | "0 failure(s), 0 warning(s)."*) ;;
+    *) printf '%s: %s\n' "$host" "${_dh_check%%. Log:*}" >"$_dh_dir/problem" ;;
+    esac
+
+    _dh_rc=$(cat "$_dh_dir/ssh.rc")
+    _dh_took=$(($(date +%s) - _dh_start))
+
+    if [ "$_dh_rc" = 0 ]; then
+        echo "==> $host: ${o_green}done${o_off}"
+        deploy_log "$host" "$action" ok "$_dh_dir"
+        echo 0 >"$_dh_dir/rc"
+        phase_set "$_dh_dir" "done"
+        _dh_state=ok
+        _dh_ver="$version${gitrev:+ ($gitrev)}"
+
+        if [ "$uninstall" = 1 ]; then
+            _dh_state=none
+            _dh_ver=-
+        fi
+
+        printf '%s\t%s\t%s\t%s\t%s\n' "$host" "$(utc_now)" "$_dh_state" "$_dh_ver" \
+            "$(host_describe "$(head -n 1 "$_dh_dir/hostline")")" >"$_dh_dir/status"
+    elif [ "${job_limit:-0}" -gt 0 ] && [ "$_dh_took" -ge "$job_limit" ]; then
+        echo "==> $host: ${o_red}FAILED${o_off}, timed out after ${job_limit}s" >&2
+        deploy_log "$host" "$action" FAILED "$_dh_dir"
+        phase_set "$_dh_dir" "timed out"
+    else
+        echo "==> $host: ${o_red}FAILED${o_off}" >&2
+        deploy_log "$host" "$action" FAILED "$_dh_dir"
+        phase_set "$_dh_dir" FAILED
+    fi
+
+    tunnel_close "$host"
 }
 
 # Colours for the check results on a terminal: tags green, yellow and red,
@@ -2959,6 +3126,383 @@ deploy_list() {
     echo "Every run: $_ls_file"
 }
 
+# The status cache: the latest known state of every host, from --refresh
+# and from each deploy. One line per host: name, time (UTC), state (ok,
+# none, unreachable), version, system. hosts/status.cache, DEPLOY_STATUS
+# moves it; a staged test install (DESTDIR) only uses it with DEPLOY_STATUS
+status_file() {
+    printf '%s' "${DEPLOY_STATUS:-$top/hosts/status.cache}"
+}
+
+# status_used - true when the status cache is read and written
+status_used() {
+    [ -z "${DESTDIR:-}" ] || [ -n "${DEPLOY_STATUS:-}" ]
+}
+
+# checkout_build - this checkout's version as a build records it
+checkout_build() {
+    _cb_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit)
+    printf '%s (%s)' "$(cat "$top/VERSION" 2>/dev/null)" "$_cb_rev"
+}
+
+# utc_now - the time as the log and the cache keep it
+utc_now() {
+    date -u '+%Y-%m-%d %H:%M UTC'
+}
+
+# status_merge ROOT - the status lines of the jobs under ROOT into the
+# cache. An unreachable host keeps the version and system last seen
+status_merge() {
+    if ! status_used; then
+        return 0
+    fi
+
+    cat "$1"/*/status >"$stage/status.new" 2>/dev/null || true
+
+    if [ ! -s "$stage/status.new" ]; then
+        return 0
+    fi
+
+    _sm_file=$(status_file)
+    mkdir -p "$(dirname "$_sm_file")"
+    touch "$_sm_file"
+    awk -F '\t' -v OFS='\t' -v old="$_sm_file" '
+        FILENAME == old {
+            if (!($1 in row))
+                name[++n] = $1
+            row[$1] = $0
+            next
+        }
+        {
+            if ($3 == "unreachable" && ($1 in row)) {
+                split(row[$1], o, "\t")
+                $4 = o[4]
+                $5 = o[5]
+            }
+            if (!($1 in row))
+                name[++n] = $1
+            row[$1] = $0
+        }
+        END { for (i = 1; i <= n; i++) print row[name[i]] }' "$_sm_file" "$stage/status.new" >"$_sm_file.tmp"
+    mv "$_sm_file.tmp" "$_sm_file"
+}
+
+# status_table NAME... - for each host: name, time, state, version, system
+# and where it is known from (cache, log, or "-" when it is not known)
+status_table() {
+    printf '%s\n' "$@" >"$stage/st.names"
+    : >"$stage/st.cache"
+    : >"$stage/st.log"
+
+    if status_used && [ -f "$(status_file)" ]; then
+        cp "$(status_file)" "$stage/st.cache"
+    fi
+
+    if [ -f "$(deploy_log_file)" ]; then
+        cp "$(deploy_log_file)" "$stage/st.log"
+    fi
+
+    awk -F '\t' -v OFS='\t' -v nf="$stage/st.names" -v cf="$stage/st.cache" -v lf="$stage/st.log" '
+        FILENAME == nf { name[++n] = $1; next }
+        FILENAME == cf { c[$1] = $0; next }
+        FILENAME == lf { if ($4 == "ok") l[$2] = $0; next }
+        END {
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+                if (h in c) {
+                    print c[h], "cache"
+                } else if (h in l) {
+                    split(l[h], f, "\t")
+                    print h, f[1], (f[3] == "uninstall" ? "none" : "ok"), f[5], f[6], "log"
+                } else {
+                    print h, "-", "unknown", "-", "-", "-"
+                }
+            }
+        }' "$stage/st.names" "$stage/st.cache" "$stage/st.log"
+}
+
+# status_show NAME... - the overview: the version of each host in its
+# colour (green this checkout's, yellow an older one, red not installed,
+# unreachable or unknown) as last known, not asked now
+status_show() {
+    _ss_build=$(checkout_build)
+    printf '%-20s %-18s %-21s %s\n' HOST VERSION "AS OF" SYSTEM
+    status_table "$@" | awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
+        -v off="$o_off" '
+        {
+            ver = $4
+            col = (ver == build ? g : y)
+            sys = $5
+            when = $2 ($6 == "log" ? " *" : "")
+            if ($3 == "none") { ver = "not installed"; col = r }
+            if ($3 == "unknown") { ver = "unknown"; col = r; sys = "" }
+            if ($3 == "unreachable") {
+                sys = "last seen: " ($4 == "-" || $4 == "" ? "never" : $4 (sys != "" && sys != "-" ? ", " sys : ""))
+                ver = "unreachable"
+                col = r
+            }
+            printf "%-20s %s%-18s%s %-21s %s\n", $1, col, ver, off, when, sys
+        }'
+    echo
+    echo "Cached state, not asked now ($(status_file)); * from the deployment log."
+    echo "--refresh asks every host again."
+}
+
+# phase_set DIR TEXT - what the job in DIR is doing now
+phase_set() {
+    printf '%s\n' "$2" >"$1/phase.tmp"
+    mv "$1/phase.tmp" "$1/phase"
+}
+
+# limited CMD... - CMD, ended after $job_limit seconds when that is set
+# (parallel runs, where nothing can ask for a password)
+limited() {
+    if [ "${job_limit:-0}" -gt 0 ] && command -v timeout >/dev/null 2>&1; then
+        timeout "$job_limit" "$@"
+    else
+        "$@"
+    fi
+}
+
+# board_clear - take the status lines off the terminal
+board_clear() {
+    if [ "$board_n" -gt 0 ]; then
+        printf '\033[%dA\033[J' "$board_n"
+        board_n=0
+    fi
+}
+
+# board_draw ROOT TOTAL - a line for each host still running or queued, in
+# board_text (board_tty=1); without a terminal each change of what a host
+# does is printed as a line of its own
+board_draw() {
+    board_text=""
+    _bd_i=1
+    _bd_now=$(date +%s)
+
+    while [ "$_bd_i" -le "$2" ]; do
+        _bd_d="$1/$_bd_i"
+        _bd_i=$((_bd_i + 1))
+
+        if [ -f "$_bd_d/shown" ]; then
+            continue
+        fi
+
+        _bd_p=$(cat "$_bd_d/phase" 2>/dev/null)
+
+        if [ "$board_tty" = 1 ]; then
+            _bd_t=""
+
+            if [ -f "$_bd_d/start" ]; then
+                _bd_s=$((_bd_now - $(cat "$_bd_d/start")))
+                _bd_t=$(printf '%d:%02d' $((_bd_s / 60)) $((_bd_s % 60)))
+            fi
+
+            board_text="$board_text$(printf '  %-20s %-22s %s' "$(cat "$_bd_d/name")" "$_bd_p" "$_bd_t")
+"
+        elif [ -n "$_bd_p" ] && [ "$_bd_p" != queued ] && [ "$_bd_p" != "$(cat "$_bd_d/shownphase" 2>/dev/null)" ]; then
+            printf '  [%s] %s\n' "$(cat "$_bd_d/name")" "$_bd_p"
+            printf '%s\n' "$_bd_p" >"$_bd_d/shownphase"
+        fi
+    done
+}
+
+# jobs_run ROOT FUNC NAME... - FUNC NAME DIR for every name, $jobs at a
+# time, each in its own directory under ROOT. The output of a host is shown
+# whole when it ends; meanwhile a status line per host says what it does
+jobs_run() {
+    _jr_root=$1
+    _jr_func=$2
+    shift 2
+    _jr_total=$#
+    _jr_i=0
+
+    for _jr_name in "$@"; do
+        _jr_i=$((_jr_i + 1))
+        mkdir -p "$_jr_root/$_jr_i"
+        printf '%s\n' "$_jr_name" >"$_jr_root/$_jr_i/name"
+        echo queued >"$_jr_root/$_jr_i/phase"
+    done
+
+    _jr_next=1
+    _jr_running=0
+    _jr_done=0
+    board_n=0
+    board_tty=0
+    _jr_shown=""
+
+    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
+        board_tty=1
+    fi
+
+    while :; do
+
+        while [ "$_jr_running" -lt "$jobs" ] && [ "$_jr_next" -le "$_jr_total" ]; do
+            _jr_d="$_jr_root/$_jr_next"
+            date +%s >"$_jr_d/start"
+            (
+                "$_jr_func" "$(cat "$_jr_d/name")" "$_jr_d" >"$_jr_d/out" 2>&1 </dev/null
+                : >"$_jr_d/end"
+            ) &
+            echo "$!" >>"$stage/pids"
+            _jr_next=$((_jr_next + 1))
+            _jr_running=$((_jr_running + 1))
+        done
+
+        _jr_i=1
+        _jr_ended=""
+
+        # Hosts that ended, their output in full above the status lines
+        while [ "$_jr_i" -le "$_jr_total" ]; do
+            _jr_d="$_jr_root/$_jr_i"
+            _jr_i=$((_jr_i + 1))
+
+            if [ -f "$_jr_d/end" ] && [ ! -f "$_jr_d/shown" ]; then
+
+                if [ -z "$_jr_ended" ]; then
+                    board_clear
+                fi
+
+                _jr_ended=1
+                cat "$_jr_d/out"
+                : >"$_jr_d/shown"
+                _jr_running=$((_jr_running - 1))
+                _jr_done=$((_jr_done + 1))
+            fi
+        done
+
+        if [ "$_jr_done" -ge "$_jr_total" ]; then
+            board_clear
+            break
+        fi
+
+        board_draw "$_jr_root" "$_jr_total"
+
+        # The status lines are drawn again only when they changed
+        if [ "$board_tty" = 1 ] && { [ -n "$_jr_ended" ] || [ "$board_text" != "$_jr_shown" ]; }; then
+            board_clear
+            printf '%s' "$board_text"
+            board_n=$(printf '%s' "$board_text" | wc -l | tr -d ' ')
+            _jr_shown=$board_text
+        fi
+
+        sleep 0.3 2>/dev/null || sleep 1
+    done
+
+    wait
+}
+
+# jobs_summary ROOT - one line per host with how it ended, in its colour
+jobs_summary() {
+    _js_i=1
+    echo
+    echo "Summary:"
+
+    while [ -d "$1/$_js_i" ]; do
+        _js_p=$(cat "$1/$_js_i/phase")
+        _js_c=$o_red
+
+        case "$_js_p" in
+        done | "up to date") _js_c=$o_green ;;
+        esac
+
+        printf '  %-20s %s%s%s\n' "$(cat "$1/$_js_i/name")" "$_js_c" "$_js_p" "$o_off"
+        _js_i=$((_js_i + 1))
+    done
+}
+
+# refresh_host NAME DIR - ask one host which version it has
+# shellcheck disable=SC2317,SC2329
+refresh_host() {
+    _rh_dir=$2
+    host_resolve "$1"
+    phase_set "$_rh_dir" connecting
+
+    # shellcheck disable=SC2086
+    if host_connect 2>"$_rh_dir/err" && limited $ssh_cmd $h_opts "$h_target" "$refresh_script" \
+        >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed ' "$_rh_dir/reply"; then
+        _rh_inst=$(sed -n 's/^#installed //p' "$_rh_dir/reply" | head -n 1)
+        _rh_kind=$(host_describe "$(sed -n '/^#host /p' "$_rh_dir/reply" | head -n 1)")
+        _rh_build=$(checkout_build)
+
+        if [ "$_rh_inst" = - ]; then
+            printf '%s\t%s\tnone\t-\t%s\n' "$h_name" "$(utc_now)" "$_rh_kind" >"$_rh_dir/status"
+            echo "==> $h_name: ${o_red}not installed${o_off}"
+        else
+            _rh_rev=""
+
+            case "$_rh_inst" in
+            *" "*) _rh_rev=${_rh_inst#* } ;;
+            esac
+
+            _rh_ver="${_rh_inst%% *}${_rh_rev:+ ($_rh_rev)}"
+            printf '%s\t%s\tok\t%s\t%s\n' "$h_name" "$(utc_now)" "$_rh_ver" "$_rh_kind" >"$_rh_dir/status"
+
+            if [ "$_rh_ver" = "$_rh_build" ]; then
+                echo "==> $h_name: ${o_green}$_rh_ver${o_off}"
+            else
+                echo "==> $h_name: ${o_yellow}$_rh_ver${o_off}"
+            fi
+        fi
+
+        phase_set "$_rh_dir" "done"
+    else
+        # Why, in ssh's words rather than ours
+        _rh_why=$(grep -v '^ *$' "$_rh_dir/err" 2>/dev/null | grep -v '^deploy.sh:' | tail -n 1)
+
+        if [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
+            _rh_why="no answer within ${job_limit}s"
+        fi
+        printf '%s\t%s\tunreachable\t-\t-\n' "$h_name" "$(utc_now)" >"$_rh_dir/status"
+        echo "==> $h_name: ${o_red}unreachable${o_off}${_rh_why:+ ($_rh_why)}"
+        phase_set "$_rh_dir" unreachable
+    fi
+
+    tunnel_close "$h_name"
+}
+
+# refresh_run NAME... - ask every host in parallel, then keep the answers
+refresh_run() {
+    job_limit=${job_timeout:-30}
+    ssh_extra=$ssh_batch
+    refresh_script="PROG='${DESTDIR:-}/usr/local/sbin/autoupgrade'
+ROOT='${DEPLOY_REMOTE_ROOT:-}'
+$(cat <<'SCRIPT'
+if [ -f "$PROG" ]; then
+    echo "#installed $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$PROG" | head -n 1) $(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$PROG" | head -n 1)"
+else
+    echo '#installed -'
+fi
+SCRIPT
+)
+$(remote_host_script)"
+    echo "Asking $# host(s), $jobs at a time (at most ${job_limit}s each) ..."
+    jobs_run "$stage/refresh" refresh_host "$@"
+    status_merge "$stage/refresh"
+    echo
+    job_limit=0
+    ssh_extra=$ssh_interactive
+}
+
+# exclude_hosts NAME... - the names without those of --exclude
+exclude_hosts() {
+    for _eh_x in $excludes; do
+
+        case " $* " in
+        *" $_eh_x "*) ;;
+        *) echo "deploy.sh: --exclude: $_eh_x is not one of the hosts" >&2 ;;
+        esac
+    done
+
+    for _eh_n in "$@"; do
+
+        case " $excludes " in
+        *" $_eh_n "*) ;;
+        *) printf '%s\n' "$_eh_n" ;;
+        esac
+    done
+}
+
 while [ $# -gt 0 ]; do
 
     case "$1" in
@@ -2997,6 +3541,34 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --all) all_hosts=1 ;;
+    --status) status_mode=1 ;;
+    --refresh) refresh=1 ;;
+    --outdated) outdated=1 ;;
+    --exclude)
+        need_arg $# "$1"
+        excludes="$excludes $(printf '%s' "$2" | tr ',' ' ')"
+        shift
+        ;;
+    -j | --jobs)
+        need_arg $# "$1"
+
+        case "$2" in
+        '' | *[!0-9]* | 0) fail "$1 needs a number of hosts at a time (1 or more)" ;;
+        esac
+
+        jobs=$2
+        shift
+        ;;
+    --timeout)
+        need_arg $# "$1"
+
+        case "$2" in
+        '' | *[!0-9]* | 0) fail "$1 needs a number of seconds" ;;
+        esac
+
+        job_timeout=$2
+        shift
+        ;;
     --config)
         need_arg $# "$1"
         [ -f "$2" ] || fail "config file $2 not found"
@@ -3034,21 +3606,80 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if [ "$all_hosts" = 1 ]; then
+if [ $((all_hosts + outdated)) -gt 1 ]; then
+    fail "--all and --outdated cannot be combined"
+fi
 
-    if [ -n "$hosts" ]; then
-        fail "--all cannot be combined with host names"
-    fi
+if [ $((all_hosts + outdated)) = 1 ] || [ "$status_mode" = 1 ] || [ "$refresh" = 1 ]; then
 
     if [ "$interactive" = 1 ]; then
         fail "--configure works on one host at a time"
     fi
+fi
 
-    hosts=$(all_targets | tr '\n' ' ')
+if [ $((all_hosts + outdated)) = 1 ] && [ -n "$hosts" ]; then
+    fail "--all and --outdated cannot be combined with host names"
+fi
+
+# --status and --refresh: the hosts named, or all of them
+if [ "$outdated" = 0 ] && { [ "$status_mode" = 1 ] || [ "$refresh" = 1 ]; }; then
 
     if [ -z "$hosts" ]; then
-        fail "--all: no hosts in $(hosts_file) or $(deploy_log_file)"
+        hosts=$(all_targets | tr '\n' ' ')
     fi
+
+    # shellcheck disable=SC2046,SC2086
+    set -- $(exclude_hosts $hosts)
+
+    if [ $# = 0 ]; then
+        fail "no hosts in $(hosts_file) or $(deploy_log_file)"
+    fi
+
+    if [ "$refresh" = 1 ]; then
+        refresh_run "$@"
+    fi
+
+    status_show "$@"
+    exit 0
+fi
+
+if [ $((all_hosts + outdated)) = 1 ]; then
+    # shellcheck disable=SC2046
+    set -- $(exclude_hosts $(all_targets))
+
+    if [ $# = 0 ]; then
+        fail "no hosts in $(hosts_file) or $(deploy_log_file)"
+    fi
+
+    hosts="$*"
+fi
+
+# --outdated: the hosts with an older version, as last known (asked again
+# first with --refresh)
+if [ "$outdated" = 1 ]; then
+
+    if [ "$refresh" = 1 ]; then
+        refresh_run "$@"
+    fi
+
+    _od_build=$(checkout_build)
+    status_table "$@" >"$stage/outdated"
+    hosts=$(awk -F '\t' -v b="$_od_build" '$3 == "ok" && $4 != b { print $1 }' "$stage/outdated" | tr '\n' ' ')
+    _od_skip=$(awk -F '\t' '$3 != "ok" { printf "%s%s (%s)", s, $1, ($3 == "none" ? "not installed" : $3); s = ", " }' "$stage/outdated")
+
+    if [ -n "$_od_skip" ]; then
+        printf 'Left out: %s\n' "$_od_skip"
+    fi
+
+    if [ -z "$hosts" ]; then
+        echo "Every host has $_od_build."
+        exit 0
+    fi
+
+    printf 'Outdated: %s\n' "$hosts"
+elif [ -n "$hosts" ] && [ -n "$excludes" ]; then
+    # shellcheck disable=SC2086
+    hosts=$(exclude_hosts $hosts | tr '\n' ' ')
 fi
 
 if [ -z "$hosts" ]; then
@@ -3090,6 +3721,11 @@ if [ -n "${INIT:-}" ]; then
 fi
 
 check_mode=problems
+install_phase=installing
+
+if [ "$uninstall" = 1 ]; then
+    install_phase=removing
+fi
 
 if [ "$run_check" = 2 ]; then
     check_mode=full
@@ -3111,16 +3747,20 @@ if [ -f \"\$prog\" ]; then
 else
     echo '#installed -'
 fi
+echo '#phase $install_phase'
 \$as_root env $remote_env sh tools/install.sh $install_args
 if [ $configure = 1 ]; then
+    echo '#phase configuring'
     \$as_root env $remote_env sh tools/configure.sh \"\$tmp/deploy\"
 fi
 root_fs=\$(awk '\$2 == \"/\" { t = \$3 } END { print t }' '${DEPLOY_REMOTE_ROOT:-}/proc/mounts' 2>/dev/null || true)
 if [ $lbu_commit = 1 ] && [ \"\$root_fs\" = tmpfs ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then
+    echo '#phase lbu commit'
     echo 'diskless: lbu commit'
     \$as_root lbu commit
 fi
 if [ $run_check != 0 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_CHECK_CMD:-}' ]; }; then
+    echo '#phase checking'
     echo
     \$as_root sh tools/check-report.sh $check_mode ${DEPLOY_CHECK_CMD:-/usr/local/sbin/autoupgrade --check}
 fi"
@@ -3147,99 +3787,43 @@ elif [ "$configure" = 1 ]; then
     action=install+configure
 fi
 
-for host_arg in $hosts; do
-    host_resolve "$host_arg"
-    host=$h_name
-    echo "==> $(host_label)"
-    : >"$stage/hostline"
-    : >"$stage/checkline"
+# Every host gets a directory for what its deploy leaves behind
+# shellcheck disable=SC2086
+set -- $hosts
 
-    if ! host_connect; then
-        echo "==> $host: ${o_red}FAILED${o_off} (no tunnel)" >&2
-        deploy_log "$host" "$action" FAILED
-        rc=1
-        continue
-    fi
+if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
+    # In parallel nothing can ask for a password or a host key
+    job_limit=${job_timeout:-900}
+    ssh_extra=$ssh_batch
+    echo "Deploying to $# hosts, $jobs at a time (at most ${job_limit}s each) ..."
+    jobs_run "$stage/deploy-jobs" deploy_host "$@"
+    jobs_summary "$stage/deploy-jobs"
+else
+    _dj_i=0
 
-    # The output is shown as it comes, the "#host" line kept aside; the exit
-    # status of ssh is kept in a file, a pipe would lose it
-    {
-        # shellcheck disable=SC2086
-        if (cd "$stage" && tar -cf - dist etc tools deploy) | $ssh_cmd $h_opts "$h_target" "$remote_script"; then
-            echo 0 >"$stage/host.rc"
-        else
-            echo 1 >"$stage/host.rc"
-        fi
-    } | awk -v f="$stage/hostline" -v c="$stage/checkline" \
-        -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
-        -v ver="$version" -v rev="$gitrev" '
-        # A tag in its colour
-        function tag(line, t, col) {
-            match(line, "\\[" t "\\]")
-            return substr(line, 1, RSTART - 1) col "[" t "]" off substr(line, RSTART + RLENGTH)
-        }
+    for _dj_name in "$@"; do
+        _dj_i=$((_dj_i + 1))
+        mkdir -p "$stage/deploy-jobs/$_dj_i"
+        printf '%s\n' "$_dj_name" >"$stage/deploy-jobs/$_dj_i/name"
+        deploy_host "$_dj_name" "$stage/deploy-jobs/$_dj_i"
+    done
+fi
 
-        /^#host / { print > f; next }
-        /^#check / { sub(/^#check /, ""); print > c; next }
+status_merge "$stage/deploy-jobs"
+_dj_i=1
 
-        # The version on the host before this deploy: green the same as
-        # this build, yellow another one, red none
-        /^#installed / {
-            build = ver (rev != "" ? " (" rev ")" : "")
+while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
 
-            if ($2 == "-") {
-                print "on the host: " r "not installed" off ", deploying " build
-            } else {
-                have = $2 ($3 != "" ? " (" $3 ")" : "")
-
-                if (have == build)
-                    print "on the host: " g have off ", the same as this build"
-                else
-                    print "on the host: " y have off ", deploying " build
-            }
-
-            fflush()
-            next
-        }
-
-        off != "" && /^ *\[ok\]/ { $0 = tag($0, "ok", g) }
-        off != "" && /^ *\[warn\]/ { $0 = tag($0, "warn", y) }
-        off != "" && /^ *\[FAIL\]/ { $0 = tag($0, "FAIL", r) }
-
-        off != "" && /^ *Result: / {
-            col = g
-
-            if ($0 ~ /, [1-9][0-9]* warning|Result: REBOOT/)
-                col = y
-
-            if ($0 ~ /ACTION NEEDED|Result: FAILED|Result: [1-9][0-9]* failure/)
-                col = r
-
-            match($0, /Result: .*/)
-            $0 = substr($0, 1, RSTART - 1) col substr($0, RSTART) off
-        }
-
-        { print; fflush() }'
-
-    # Hosts whose check found problems, for the summary at the end
-    check_result=$(cat "$stage/checkline")
-
-    case "$check_result" in
-    "" | "0 failure(s), 0 warning(s)."*) ;;
-    *) check_problems="$check_problems$host: ${check_result%%. Log:*}
-" ;;
-    esac
-
-    if [ "$(cat "$stage/host.rc")" = 0 ]; then
-        echo "==> $host: ${o_green}done${o_off}"
-        deploy_log "$host" "$action" ok
-    else
-        echo "==> $host: ${o_red}FAILED${o_off}" >&2
-        deploy_log "$host" "$action" FAILED
+    if [ "$(cat "$stage/deploy-jobs/$_dj_i/rc" 2>/dev/null)" != 0 ]; then
         rc=1
     fi
 
-    tunnel_close "$host"
+    if [ -f "$stage/deploy-jobs/$_dj_i/problem" ]; then
+        check_problems="$check_problems$(cat "$stage/deploy-jobs/$_dj_i/problem")
+"
+    fi
+
+    _dj_i=$((_dj_i + 1))
 done
 
 if [ -n "$check_problems" ]; then

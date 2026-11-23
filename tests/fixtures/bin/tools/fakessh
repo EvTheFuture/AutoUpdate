@@ -2,7 +2,10 @@
 # Test stub for ssh: drops the options and the host, runs the command
 # locally. The sudo stub next to it runs commands as the current user.
 # FAKESSH_LOG gets every call's arguments; a forward (-N) or a control
-# command (-O) does nothing. FAKESSH_FAIL_N makes -N fail.
+# command (-O) does nothing. FAKESSH_FAIL_N makes -N fail; FAKESSH_SLEEP
+# waits that many seconds before a command. With FAKESSH_LOCK (a directory
+# name) commands run one at a time, as parallel deploys to one test root
+# would get in each other's way.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PATH="$here/sudo-stub:$PATH"
 export PATH
@@ -31,4 +34,20 @@ while [ $# -gt 2 ]; do
 done
 
 shift
-exec sh -c "$1"
+
+if [ -n "${FAKESSH_SLEEP:-}" ]; then
+    sleep "$FAKESSH_SLEEP"
+fi
+
+if [ -z "${FAKESSH_LOCK:-}" ]; then
+    exec sh -c "$1"
+fi
+
+while ! mkdir "$FAKESSH_LOCK" 2>/dev/null; do
+    sleep 0.1
+done
+
+sh -c "$1"
+rc=$?
+rmdir "$FAKESSH_LOCK"
+exit "$rc"
