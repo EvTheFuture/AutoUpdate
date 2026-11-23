@@ -5,7 +5,11 @@
 # command (-O) does nothing. FAKESSH_FAIL_N makes -N fail; FAKESSH_SLEEP
 # waits that many seconds before a command. With FAKESSH_LOCK (a directory
 # name) commands run one at a time, as parallel deploys to one test root
-# would get in each other's way.
+# would get in each other's way. FAKESSH_DOWN lists addresses (and jump
+# hosts) that do not answer; a forward notes its target in FAKESSH_STATE
+# (a directory) so a connection through it fails for those too.
+# FAKESSH_PROHIBIT makes the jump host refuse to forward: the forward says
+# so on its stderr and a connection through it is reset.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PATH="$here/sudo-stub:$PATH"
 export PATH
@@ -14,26 +18,80 @@ if [ -n "${FAKESSH_LOG:-}" ]; then
     printf '%s\n' "$*" >>"$FAKESSH_LOG"
 fi
 
+# down ADDR - true when ADDR (without the user) does not answer
+down() {
+    case " ${FAKESSH_DOWN:-} " in
+    *" ${1#*@} "*) return 0 ;;
+    esac
+
+    return 1
+}
+
+forward=""
+lport=""
+prev=""
+tunnel=0
+
 for arg in "$@"; do
 
-    case "$arg" in
-    -N)
-        if [ -n "${FAKESSH_FAIL_N:-}" ]; then
-            echo "ssh: connect to host jump port 22: Connection refused" >&2
-            exit 255
-        fi
-
-        exit 0
-        ;;
-    -O) exit 0 ;;
+    case "$prev" in
+    -L) forward=$arg ;;
+    -p) lport=$arg ;;
     esac
+
+    case "$arg" in
+    -O) exit 0 ;;
+    -N) tunnel=1 ;;
+    esac
+
+    prev=$arg
 done
+
+eval "last=\${$#}"
+
+if [ "$tunnel" = 1 ]; then
+
+    if [ -n "${FAKESSH_FAIL_N:-}" ] || down "$last"; then
+        echo "ssh: connect to host jump port 22: Connection refused" >&2
+        exit 255
+    fi
+
+    if [ -n "${FAKESSH_PROHIBIT:-}" ]; then
+        echo "channel 2: open failed: administratively prohibited: open failed" >&2
+    fi
+
+    # 127.0.0.1:PORT:ADDRESS:PORT
+    if [ -n "${FAKESSH_STATE:-}" ] && [ -n "$forward" ]; then
+        _f=${forward#*:}
+        _p=${_f%%:*}
+        _f=${_f#*:}
+        printf '%s\n' "${_f%%:*}" >"$FAKESSH_STATE/port.$_p"
+    fi
+
+    exit 0
+fi
 
 while [ $# -gt 2 ]; do
     shift
 done
 
+target=$1
 shift
+
+if [ -n "${FAKESSH_PROHIBIT:-}" ] && [ "${target#*@}" = 127.0.0.1 ]; then
+    echo "kex_exchange_identification: read: Connection reset by peer" >&2
+    exit 255
+fi
+
+# Through a forward: the address it leads to
+if [ "${target#*@}" = 127.0.0.1 ] && [ -n "${FAKESSH_STATE:-}" ] && [ -f "$FAKESSH_STATE/port.$lport" ]; then
+    target=$(cat "$FAKESSH_STATE/port.$lport")
+fi
+
+if down "$target"; then
+    echo "ssh: connect to host ${target#*@} port 22: Connection timed out" >&2
+    exit 255
+fi
 
 if [ -n "${FAKESSH_SLEEP:-}" ]; then
     sleep "$FAKESSH_SLEEP"

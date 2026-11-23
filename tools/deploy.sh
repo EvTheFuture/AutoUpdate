@@ -27,6 +27,9 @@
 #                          reach the host through JUMP: a local port forward
 #                          (ssh -L) to it is opened first, the host key is
 #                          kept under the host's name
+#   --route auto|primary|alt
+#                          the route for hosts with two (auto: the one that
+#                          answers; DEPLOY_ROUTE sets it too)
 #   --all                  every host of the hosts file; without one, every
 #                          host of the deployment log not uninstalled
 #   --outdated             the hosts of --all with an older version than
@@ -51,7 +54,11 @@
 #
 # Hosts file (hosts/hosts.conf, DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
-# A NAME given on the command line is looked up there. Hosts with the same
+#        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
+# A NAME given on the command line is looked up there. alt= and alt-via=
+# give a second route (the alt address, or the usual one, through alt-via
+# or directly), taken when the first does not answer; the one that worked
+# is tried first next time (hosts/routes.cache). Hosts with the same
 # address behind different jump hosts get their own name each; the
 # deployment log and the host keys use the name.
 #
@@ -97,6 +104,7 @@ refresh=0
 outdated=0
 excludes=""
 jobs=8
+route_mode=${DEPLOY_ROUTE:-auto}
 job_timeout=""
 job_limit=0
 # ssh gives up on a host that does not answer; in parallel runs it never
@@ -2541,6 +2549,7 @@ interactive_configure() {
             >"$stage/current" 2>"$stage/current.err"; then
         ui_finish
         cat "$stage/current.err" >&2
+        tunnel_report
         fail "cannot read the configuration of $1"
     fi
 
@@ -2709,7 +2718,8 @@ clock_time() {
 }
 
 # The hosts file: one host per line, "NAME [USER@]ADDRESS [port=N]
-# [via=[USER@]JUMP[:PORT]]"; # starts a comment
+# [via=[USER@]JUMP[:PORT]] [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]";
+# # starts a comment
 hosts_file() {
     printf '%s' "${DEPLOY_HOSTS:-$top/hosts/hosts.conf}"
 }
@@ -2727,15 +2737,23 @@ hosts_names() {
 }
 
 # host_resolve ARG - h_name, h_dest, h_port and h_via for a name of the
-# hosts file, otherwise ARG itself with -p and --via
+# hosts file, otherwise ARG itself with -p and --via. A host with alt= or
+# alt-via= has a second route (h_dest2, h_via2): the alt address (or the
+# usual one) through alt-via (or directly)
 host_resolve() {
     h_name=$1
     h_dest=$1
     h_port=$port
     h_via=$via
+    h_dest2=""
+    h_via2=""
+    _hr_alt=""
+    _hr_altvia=""
     _hr_line=$(hosts_lines | awk -v n="$1" '$1 == n { print; exit }')
 
     if [ -z "$_hr_line" ]; then
+        h_dest1=$h_dest
+        h_via1=$h_via
         return 0
     fi
 
@@ -2760,31 +2778,198 @@ host_resolve() {
         case "$_hr_opt" in
         port=*) h_port=${_hr_opt#port=} ;;
         via=*) h_via=${_hr_opt#via=} ;;
+        alt=*) _hr_alt=${_hr_opt#alt=} ;;
+        alt-via=*) _hr_altvia=${_hr_opt#alt-via=} ;;
         *) fail "$(hosts_file): unknown option '$_hr_opt' for $h_name" ;;
         esac
     done
+
+    h_dest1=$h_dest
+    h_via1=$h_via
+
+    if [ -z "$_hr_alt$_hr_altvia" ]; then
+        return 0
+    fi
+
+    # The alternative address takes the user of the usual one unless it
+    # names its own
+    h_dest2=${_hr_alt:-$h_dest}
+
+    case "$h_dest2" in
+    *@*) ;;
+    *)
+        case "$h_dest" in
+        *@*) h_dest2="${h_dest%@*}@$h_dest2" ;;
+        esac
+        ;;
+    esac
+
+    h_via2=$_hr_altvia
+}
+
+# route_use primary|alt - take that route for h_dest and h_via
+route_use() {
+    if [ "$1" = alt ]; then
+        h_dest=$h_dest2
+        h_via=$h_via2
+    else
+        h_dest=$h_dest1
+        h_via=$h_via1
+    fi
+}
+
+# route_text - the route in use, for messages
+route_text() {
+    printf '%s%s' "$h_dest" "${h_via:+ via $h_via}"
+}
+
+# The routes cache: the route that worked last for each host with two,
+# tried first next time. hosts/routes.cache, DEPLOY_ROUTES moves it
+routes_file() {
+    printf '%s' "${DEPLOY_ROUTES:-$top/hosts/routes.cache}"
+}
+
+# route_last - the route that worked last for h_name (primary when unknown)
+route_last() {
+    _rl=""
+
+    if status_used && [ -f "$(routes_file)" ]; then
+        _rl=$(awk -F '\t' -v n="$h_name" '$1 == n { r = $2 } END { print r }' "$(routes_file)")
+    fi
+
+    printf '%s' "${_rl:-primary}"
+}
+
+# routes_merge - the routes chosen in this run into the routes cache
+routes_merge() {
+    if ! status_used || [ ! -d "$stage/routes" ]; then
+        return 0
+    fi
+
+    cat "$stage"/routes/* >"$stage/routes.new" 2>/dev/null || true
+
+    if [ ! -s "$stage/routes.new" ]; then
+        return 0
+    fi
+
+    _rm_file=$(routes_file)
+    mkdir -p "$(dirname "$_rm_file")"
+    touch "$_rm_file"
+    awk -F '\t' -v old="$_rm_file" '
+        FILENAME == old { if (!($1 in r)) name[++n] = $1; r[$1] = $0; next }
+        { if (!($1 in r)) name[++n] = $1; r[$1] = $0 }
+        END { for (i = 1; i <= n; i++) print r[name[i]] }' "$_rm_file" "$stage/routes.new" >"$_rm_file.tmp"
+    mv "$_rm_file.tmp" "$_rm_file"
+}
+
+# route_probe - true when ssh gets an answer from the host on the route set
+# up in h_opts and h_target: logged in, or refused a login or a host key,
+# which takes an answer too. Never asks, gives up after a few seconds
+route_probe() {
+    _rp_err="$stage/probe-$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_').err"
+    _rp_t=""
+
+    if command -v timeout >/dev/null 2>&1; then
+        _rp_t="timeout 12"
+    fi
+
+    # shellcheck disable=SC2086
+    if $_rp_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=5 $h_opts "$h_target" true \
+        </dev/null >/dev/null 2>"$_rp_err"; then
+        return 0
+    fi
+
+    grep -qi 'permission denied\|host key verification failed\|host key for .* has changed' "$_rp_err"
 }
 
 # host_label - the host as shown in the output: the name, and where it is
 # reached when that is not the name itself
 host_label() {
-    if [ "$h_dest" = "$h_name" ] && [ -z "$h_via" ]; then
+    if [ -n "$h_dest2" ]; then
+        printf '%s (%s%s, or %s%s)' "$h_name" "$h_dest1" "${h_via1:+ via $h_via1}" "$h_dest2" \
+            "${h_via2:+ via $h_via2}"
+    elif [ "$h_dest" = "$h_name" ] && [ -z "$h_via" ]; then
         printf '%s' "$h_name"
     else
         printf '%s (%s%s)' "$h_name" "$h_dest" "${h_via:+ via $h_via}"
     fi
 }
 
-# host_connect - h_opts and h_target for ssh. With a jump host a local
-# port forward (-L) is opened first and ssh goes through it; the host key
-# is kept under the name, so hosts with the same address behind different
-# jump hosts do not clash in known_hosts
+# host_connect - h_opts and h_target for ssh. A host with two routes takes
+# the one that answers (the one that worked last is tried first, --route
+# picks one); within a run the choice is kept
 host_connect() {
+    if [ -z "$h_dest2" ]; then
+        route_connect
+        return
+    fi
+
+    _hc_mem="$stage/routes/$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_')"
+
+    if [ -f "$_hc_mem" ]; then
+        route_use "$(cut -f 2 "$_hc_mem")"
+        route_connect
+        return
+    fi
+
+    case "$route_mode" in
+    primary) _hc_order=primary ;;
+    alt) _hc_order=alt ;;
+    *)
+        if [ "$(route_last)" = alt ]; then
+            _hc_order="alt primary"
+        else
+            _hc_order="primary alt"
+        fi
+        ;;
+    esac
+
+    for _hc_r in $_hc_order; do
+        route_use "$_hc_r"
+
+        # One route only (--route): nothing to choose, nothing to probe
+        if [ "$_hc_order" = "$_hc_r" ]; then
+            route_connect || return 1
+            break
+        fi
+
+        if route_connect && route_probe; then
+            break
+        fi
+
+        echo "route: $(route_text) does not answer"
+        tunnel_report
+        tunnel_close "$h_name"
+        _hc_r=""
+    done
+
+    if [ -z "$_hc_r" ]; then
+        return 1
+    fi
+
+    if [ "$_hc_r" = alt ]; then
+        echo "route: the alternative, $(route_text)"
+    fi
+
+    mkdir -p "$stage/routes"
+    printf '%s\t%s\n' "$h_name" "$_hc_r" >"$_hc_mem"
+}
+
+# route_connect - h_opts and h_target for the route in h_dest and h_via.
+# With a jump host a local port forward (-L) is opened first and ssh goes
+# through it. The host key is kept under the name when the address can
+# vary (a jump host or two routes), so hosts with the same address behind
+# different jump hosts do not clash in known_hosts
+route_connect() {
     h_opts=$ssh_extra
     h_target=$h_dest
 
     if [ -n "$h_port" ]; then
         h_opts="$h_opts -p $h_port"
+    fi
+
+    if [ -z "$h_via" ] && [ -n "$h_dest2" ]; then
+        h_opts="$h_opts -o HostKeyAlias=$h_name"
     fi
 
     if [ -z "$h_via" ]; then
@@ -2855,6 +3040,17 @@ tunnel_open() {
     cat "$_to_sock.err" >&2
     echo "deploy.sh: cannot open the tunnel to $_to_addr via $h_via" >&2
     return 1
+}
+
+# tunnel_report - what the forward of h_name said: a jump host that cannot
+# reach the host, or does not allow forwarding, says so only there
+tunnel_report() {
+    _tr_err="$stage/tunnel-$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_').err"
+
+    if [ -n "$h_via" ] && [ -s "$_tr_err" ]; then
+        echo "tunnel via $h_via:" >&2
+        sed 's/^/    /' "$_tr_err" >&2
+    fi
 }
 
 # tunnel_close NAME - close the forward of one host
@@ -3056,6 +3252,7 @@ deploy_host() {
         deploy_log "$host" "$action" FAILED "$_dh_dir"
         phase_set "$_dh_dir" "timed out"
     else
+        tunnel_report
         echo "==> $host: ${o_red}FAILED${o_off}" >&2
         deploy_log "$host" "$action" FAILED "$_dh_dir"
         phase_set "$_dh_dir" FAILED
@@ -3153,6 +3350,8 @@ utc_now() {
 # status_merge ROOT - the status lines of the jobs under ROOT into the
 # cache. An unreachable host keeps the version and system last seen
 status_merge() {
+    routes_merge
+
     if ! status_used; then
         return 0
     fi
@@ -3447,8 +3646,10 @@ refresh_host() {
 
         phase_set "$_rh_dir" "done"
     else
+        tunnel_report 2>>"$_rh_dir/err"
+
         # Why, in ssh's words rather than ours
-        _rh_why=$(grep -v '^ *$' "$_rh_dir/err" 2>/dev/null | grep -v '^deploy.sh:' | tail -n 1)
+        _rh_why=$(sed 's/^ *//' "$_rh_dir/err" 2>/dev/null | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
 
         if [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
             _rh_why="no answer within ${job_limit}s"
@@ -3541,6 +3742,11 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --all) all_hosts=1 ;;
+    --route)
+        need_arg $# "$1"
+        route_mode=$2
+        shift
+        ;;
     --status) status_mode=1 ;;
     --refresh) refresh=1 ;;
     --outdated) outdated=1 ;;
@@ -3605,6 +3811,11 @@ while [ $# -gt 0 ]; do
 
     shift
 done
+
+case "$route_mode" in
+auto | primary | alt) ;;
+*) fail "--route takes auto, primary or alt" ;;
+esac
 
 if [ $((all_hosts + outdated)) -gt 1 ]; then
     fail "--all and --outdated cannot be combined"

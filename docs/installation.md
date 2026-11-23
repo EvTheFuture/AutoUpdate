@@ -81,10 +81,11 @@ the hosts, one per line:
 
 ```
 # NAME     [USER@]ADDRESS     [port=N] [via=[USER@]JUMP[:PORT]]
+#                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
 gurkhost   root@gurkhost
 minibomb   root@192.168.139.21 port=2222
-vpn-home   root@10.99.0.1     via=root@192.168.132.253
-vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222
+vpn-home   root@10.99.0.1     via=root@192.168.132.253  alt=10.8.0.5
+vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222  alt-via=root@relay.example.org
 ```
 
 A name works wherever a host does (`tools/deploy.sh vpn-home`,
@@ -150,11 +151,31 @@ closes it after that host. `port=` is the ssh port of the host itself, the
 `:PORT` after the jump host that of the jump host. `--via JUMP` does the
 same for a host given on the command line.
 
+`alt=` and `alt-via=` give a host a second route, for instance over a VPN
+when you are not in the office: the `alt` address (or the usual one when
+only `alt-via` is given), through the `alt-via` jump host or directly. The
+usual route is tried first; when ssh gets no answer there within a few
+seconds the alternative is taken, and the output says so (`route: the
+alternative, ...`). The route that worked is kept in `hosts/routes.cache`
+(`DEPLOY_ROUTES` moves it) and tried first next time, so away from the
+office no time is lost on the office address. `--route primary` or
+`--route alt` (or `DEPLOY_ROUTE`) takes one route without trying.
+
 Through a tunnel the host key is kept under the name (`HostKeyAlias`), so
 `vpn-home` and `vpn-cabin` do not clash in `known_hosts` although both are
 10.99.0.1; the first connection asks to accept the key under the new
 name. The deployment log and `--list` use the name too, and `--list` shows
-the hosts of the file not deployed to yet as `not installed`.
+the hosts of the file not deployed to yet as `not installed`. A host
+with two routes also keeps its key under the name, so both addresses use
+the same entry.
+
+When a connection through a tunnel fails, deploy shows what the forward
+itself reported under `tunnel via JUMP:`. `channel N: open failed:
+administratively prohibited` means the jump host does not allow
+forwarding (OpenSSH `AllowTcpForwarding`, `DisableForwarding`; dropbear
+started with `-j`); `open failed: connect failed: ...` means the jump host
+cannot reach the host's ssh port. On the client side both show as
+`kex_exchange_identification: ... Connection reset by peer`.
 
 ### Where it is installed
 

@@ -2525,6 +2525,56 @@ assert_contains "outdated none" "$dout" "Every host has $pbuild."
 dout=$(deploy_par --status --exclude nosuch)
 assert_contains "exclude unknown" "$dout" "--exclude: nosuch is not one of the hosts"
 
+# Two routes: the usual one, or alt= (directly, or through alt-via=) when
+# it does not answer; the one that worked is tried first next time
+cat >"$work/r-hosts.conf" <<'HOSTS'
+ra   root@10.99.0.1  via=root@jump1  alt=10.8.0.5
+rb   root@10.99.0.2  alt=root@10.8.0.6 alt-via=root@relay
+HOSTS
+mkdir -p "$work/fstate"
+rm -f "$work/routes.cache"
+
+# deploy_routes ARGS... - deploy.sh with the two-route test hosts
+deploy_routes() {
+    DEPLOY_HOSTS="$work/r-hosts.conf" DEPLOY_ROUTES="$work/routes.cache" DEPLOY_STATUS="$work/r-status.cache" \
+        DEPLOY_LOG="$work/r.log" FAKESSH_LOG="$work/ssh.log" FAKESSH_STATE="$work/fstate" \
+        FAKESSH_LOCK="$work/ssh.lock" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" \
+        DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+
+rm -f "$work/ssh.log"
+dout=$(deploy_routes --refresh)
+assert_not_contains "routes office" "$dout" "route: "
+assert_contains "routes probe" "$(cat "$work/ssh.log")" "-o BatchMode=yes -o ConnectTimeout=5"
+assert_eq "routes office cache" "ra primary rb primary" "$(sort "$work/routes.cache" | tr '\t\n' '  ' | sed 's/ $//')"
+dout=$(FAKESSH_DOWN="jump1 10.99.0.2" deploy_routes --refresh)
+assert_contains "routes away first fails" "$dout" "route: root@10.99.0.1 via root@jump1 does not answer"
+assert_contains "routes away alt" "$dout" "route: the alternative, root@10.8.0.5"
+assert_contains "routes away alt via" "$dout" "route: the alternative, root@10.8.0.6 via root@relay"
+assert_contains "routes away version" "$dout" "==> rb: $pbuild"
+assert_contains "routes alt host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=ra root@10.8.0.5"
+assert_eq "routes away cache" "ra alt rb alt" "$(sort "$work/routes.cache" | tr '\t\n' '  ' | sed 's/ $//')"
+rm -f "$work/ssh.log"
+dout=$(FAKESSH_DOWN="jump1 10.99.0.2" deploy_routes --no-check -j 1 ra)
+rc=$?
+assert_rc "routes deploy exit" 0
+assert_contains "routes deploy label" "$dout" "==> ra (root@10.99.0.1 via root@jump1, or root@10.8.0.5)"
+assert_not_contains "routes last one first" "$dout" "does not answer"
+assert_not_contains "routes no tunnel tried" "$(cat "$work/ssh.log")" "jump1"
+dout=$(FAKESSH_DOWN="jump1 10.99.0.2" deploy_routes --refresh --route primary ra)
+assert_contains "routes forced primary" "$dout" "==> ra: unreachable"
+dout=$(FAKESSH_DOWN="jump1 10.8.0.5" deploy_routes --refresh ra)
+assert_contains "routes both down" "$dout" "==> ra: unreachable"
+assert_eq "routes kept when none answers" "ra alt rb alt" "$(sort "$work/routes.cache" | tr '\t\n' '  ' | sed 's/ $//')"
+# A jump host that will not forward: its own words are shown
+dout=$(FAKESSH_PROHIBIT=1 deploy_routes --no-check --route primary ra)
+rc=$?
+assert_rc "tunnel prohibited exit" 1
+assert_contains "tunnel prohibited reason" "$dout" "tunnel via root@jump1:"
+assert_contains "tunnel prohibited message" "$dout" "    channel 2: open failed: administratively prohibited"
+dout=$(deploy_routes --route nowhere --status)
+assert_contains "routes bad value" "$dout" "--route takes auto, primary or alt"
+
 # A host that takes too long is stopped and reported, the others go on
 dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)
 rc=$?
