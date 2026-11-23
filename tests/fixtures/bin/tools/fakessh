@@ -1,9 +1,30 @@
 #!/bin/sh
 # Test stub for ssh: drops the options and the host, runs the command
 # locally. The sudo stub next to it runs commands as the current user.
+# FAKESSH_LOG gets every call's arguments; a forward (-N) or a control
+# command (-O) does nothing. FAKESSH_FAIL_N makes -N fail.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PATH="$here/sudo-stub:$PATH"
 export PATH
+
+if [ -n "${FAKESSH_LOG:-}" ]; then
+    printf '%s\n' "$*" >>"$FAKESSH_LOG"
+fi
+
+for arg in "$@"; do
+
+    case "$arg" in
+    -N)
+        if [ -n "${FAKESSH_FAIL_N:-}" ]; then
+            echo "ssh: connect to host jump port 22: Connection refused" >&2
+            exit 255
+        fi
+
+        exit 0
+        ;;
+    -O) exit 0 ;;
+    esac
+done
 
 while [ $# -gt 2 ]; do
     shift

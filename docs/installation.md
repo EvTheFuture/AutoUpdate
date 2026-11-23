@@ -74,6 +74,45 @@ process list; prefer `--ask-secret` or a file. Spaces are removed from
 pasted as shown (`abcd efgh ijkl mnop`); autoupgrade drops them too when
 it reads the secrets file.
 
+### Hosts file, jump hosts and updating all of them
+
+`hosts/hosts.conf` (git ignores `hosts/`; `DEPLOY_HOSTS` moves it) names
+the hosts, one per line:
+
+```
+# NAME     [USER@]ADDRESS     [port=N] [via=[USER@]JUMP[:PORT]]
+gurkhost   root@gurkhost
+minibomb   root@192.168.139.21 port=2222
+vpn-home   root@10.99.0.1     via=root@192.168.132.253
+vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222
+```
+
+A name works wherever a host does (`tools/deploy.sh vpn-home`,
+`--configure vpn-home`), and
+
+```sh
+tools/deploy.sh --all
+```
+
+deploys to every host in the file, one after the other, with the same
+options as for one host. A host that fails does not stop the others; the
+exit status is 1 when any failed. Without a hosts file `--all` takes every
+host of the deployment log whose last successful action was not an
+uninstall.
+
+`via=` reaches a host through a jump host: deploy first opens a local port
+forward (`ssh -f -N -L 127.0.0.1:PORT:ADDRESS:22 JUMP`, on a free port, as
+a control master so it can be closed again), then connects through it, and
+closes it after that host. `port=` is the ssh port of the host itself, the
+`:PORT` after the jump host that of the jump host. `--via JUMP` does the
+same for a host given on the command line.
+
+Through a tunnel the host key is kept under the name (`HostKeyAlias`), so
+`vpn-home` and `vpn-cabin` do not clash in `known_hosts` although both are
+10.99.0.1; the first connection asks to accept the key under the new
+name. The deployment log and `--list` use the name too, and `--list` shows
+the hosts of the file not deployed to yet as `not installed`.
+
 ### Where it is installed
 
 Every install and uninstall from `tools/deploy.sh` is noted in

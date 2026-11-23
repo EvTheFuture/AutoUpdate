@@ -2045,6 +2045,10 @@ assert_eq "staging auto valid" yes "$(staging_ok auto)"
 assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
 assert_eq "staging relative path refused" no "$(staging_ok data)"
 
+# A hosts file in the checkout is not used by the deploy tests
+DEPLOY_HOSTS="$work/no-hosts.conf"
+export DEPLOY_HOSTS
+
 # Deploy --configure: menus over the host's values; invalid answers are
 # refused, only the changes are sent, the daily run time is kept or changed
 droot="$work/droot"
@@ -2055,8 +2059,13 @@ sed 's/^MAIL_TO=.*/MAIL_TO="old@example.org"/; s/^REBOOT=.*/REBOOT="auto"/' \
 printf 'SMTP_PASSWORD="old"\n' >"$droot/etc/autoupgrade/secrets"
 echo '20 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1' >"$droot/etc/crontabs/root"
 deploy_configure() {
+    deploy_configure_name root@test
+}
+
+# deploy_configure_name HOST - the same for another host argument
+deploy_configure_name() {
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$droot" \
-        DESTDIR="$droot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
+        DESTDIR="$droot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure "$1" 2>&1
 }
 
 # Leaving without applying changes nothing
@@ -2372,6 +2381,81 @@ assert_contains "deploy list header" "$dout" "HOST"
 assert_contains "deploy list removed" "$dout" "uninstall          removed"
 assert_eq "deploy list order" "root@guest root@gone root@old" "$(printf '%s\n' "$dout" | awk 'NR > 1 && /^root@/ { printf "%s%s", s, $1; s = " " }')"
 assert_eq "deploy staged not noted" no "$([ -e "$top/hosts/deployments.log" ] && echo yes || echo no)"
+
+# --all without a hosts file: the hosts of the log, not the uninstalled one
+cp "$dlog" "$work/all.log"
+dout=$(DEPLOY_LOG="$work/all.log" SSH=false DESTDIR="$hroot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --all --no-check 2>&1)
+assert_contains "deploy all from log" "$dout" "==> root@guest"
+assert_contains "deploy all from log failed host" "$dout" "==> root@gone"
+assert_not_contains "deploy all skips removed" "$dout" "==> root@old"
+dout=$($AU_TEST_SHELL "$top/tools/deploy.sh" --all root@guest 2>&1)
+assert_contains "deploy all with names refused" "$dout" "--all cannot be combined with host names"
+
+# A hosts file: names, the same address behind two jump hosts through ssh
+# -L forwards, host keys and the log under the name
+cat >"$work/hosts.conf" <<'HOSTS'
+# Test hosts
+vpn-a   root@10.99.0.1  via=root@192.168.132.253
+vpn-b   root@10.99.0.1  via=admin@192.168.140.1:2222 port=2200   # second site
+plain   root@guest
+HOSTS
+rm -f "$work/ssh.log" "$work/inv.log"
+dout=$(DEPLOY_HOSTS="$work/hosts.conf" DEPLOY_LOG="$work/inv.log" FAKESSH_LOG="$work/ssh.log" \
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --all --no-check 2>&1)
+rc=$?
+assert_rc "deploy hosts file exit" 0
+assert_contains "deploy hosts label" "$dout" "==> vpn-a (root@10.99.0.1 via root@192.168.132.253)"
+assert_contains "deploy hosts plain label" "$dout" "==> plain (root@guest)"
+sshlog=$(cat "$work/ssh.log")
+assert_contains "deploy tunnel forward" "$sshlog" "-o ExitOnForwardFailure=yes -L 127.0.0.1:"
+assert_contains "deploy tunnel target" "$sshlog" ":10.99.0.1:22 root@192.168.132.253"
+assert_contains "deploy tunnel jump port" "$sshlog" "-p 2222 -L 127.0.0.1:"
+assert_contains "deploy tunnel host port" "$sshlog" ":10.99.0.1:2200 admin@192.168.140.1"
+assert_contains "deploy tunnel host key a" "$sshlog" "-o HostKeyAlias=vpn-a root@127.0.0.1"
+assert_contains "deploy tunnel host key b" "$sshlog" "-o HostKeyAlias=vpn-b root@127.0.0.1"
+assert_contains "deploy tunnel closed" "$sshlog" "-O exit root@192.168.132.253"
+assert_not_contains "deploy plain no alias" "$(grep 'root@guest' "$work/ssh.log")" "HostKeyAlias"
+assert_eq "deploy hosts log names" "vpn-a vpn-b plain" "$(cut -f 2 "$work/inv.log" | tr '\n' ' ' | sed 's/ $//')"
+
+# --list shows a host of the file never deployed to
+printf 'never root@nowhere\n' >>"$work/hosts.conf"
+dout=$(DEPLOY_HOSTS="$work/hosts.conf" DEPLOY_LOG="$work/inv.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --list)
+assert_contains "deploy list never deployed" "$(printf '%s\n' "$dout" | grep '^never ')" "not installed"
+assert_eq "deploy list order with file" "vpn-a vpn-b plain never" \
+    "$(printf '%s\n' "$dout" | awk 'NR > 1 && NF > 1 && $1 != "Every" { printf "%s%s", s, $1; s = " " }')"
+
+# A tunnel that cannot be opened fails that host only
+rm -f "$work/inv.log"
+dout=$(DEPLOY_HOSTS="$work/hosts.conf" DEPLOY_LOG="$work/inv.log" FAKESSH_FAIL_N=1 \
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check vpn-a plain 2>&1)
+rc=$?
+assert_rc "deploy tunnel failure exit" 1
+assert_contains "deploy tunnel failure message" "$dout" "cannot open the tunnel to 10.99.0.1 via root@192.168.132.253"
+assert_contains "deploy tunnel failure ssh error" "$dout" "Connection refused"
+assert_eq "deploy tunnel failure log" "vpn-a FAILED plain ok" \
+    "$(awk -F '\t' '{ printf "%s%s %s", s, $2, $4; s = " " }' "$work/inv.log")"
+
+# --configure takes a name of the file and reads through the tunnel
+printf 'cfg root@test via=root@jump\n' >"$work/cfg-hosts.conf"
+printf 'q\n' >"$work/answers"
+rm -f "$work/ssh.log"
+dout=$(DEPLOY_HOSTS="$work/cfg-hosts.conf" FAKESSH_LOG="$work/ssh.log" deploy_configure_name cfg)
+assert_contains "configure by name" "$dout" "Email:     to old@example.org"
+assert_contains "configure by name tunnel" "$(cat "$work/ssh.log")" "-o HostKeyAlias=cfg root@127.0.0.1"
+assert_contains "configure by name closed" "$(cat "$work/ssh.log")" "-O exit root@jump"
+
+# --via for a host not in the file; an unknown option in the file is refused
+rm -f "$work/ssh.log"
+SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_LOG="$work/ssh.log" DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" \
+    INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --via jump.example root@10.99.0.1 >/dev/null 2>&1
+assert_contains "deploy via option" "$(cat "$work/ssh.log")" ":10.99.0.1:22 jump.example"
+assert_contains "deploy via host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=10.99.0.1 root@127.0.0.1"
+printf 'bad root@x tunnel=1\n' >"$work/bad-hosts.conf"
+dout=$(DEPLOY_HOSTS="$work/bad-hosts.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check bad 2>&1)
+assert_contains "deploy hosts unknown option" "$dout" "unknown option 'tunnel=1' for bad"
 
 # Times may be typed as H:MM; they are written as HH:MM
 printf '2\n2\n0:00-9:00\ns\n4:05\nb\na\n' >"$work/answers"

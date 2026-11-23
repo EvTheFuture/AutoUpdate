@@ -1,7 +1,8 @@
 #!/bin/sh
 # deploy.sh - build autoupgrade, install and configure it on hosts over ssh
 #
-# Usage: tools/deploy.sh [options] [user@]host [[user@]host ...]
+# Usage: tools/deploy.sh [options] [user@]host|name [...]
+#        tools/deploy.sh [options] --all
 #
 # Installation:
 #   --schedule-time HH:MM  daily run at this time (keep it inside
@@ -21,6 +22,18 @@
 #                          version and the kind of system; DEPLOY_LOG
 #                          moves the file)
 #   -p, --port N           ssh port
+#   --via [USER@]JUMP[:PORT]
+#                          reach the host through JUMP: a local port forward
+#                          (ssh -L) to it is opened first, the host key is
+#                          kept under the host's name
+#   --all                  every host of the hosts file; without one, every
+#                          host of the deployment log not uninstalled
+#
+# Hosts file (hosts/hosts.conf, DEPLOY_HOSTS moves it): one host per line,
+#   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
+# A NAME given on the command line is looked up there. Hosts with the same
+# address behind different jump hosts get their own name each; the
+# deployment log and the host keys use the name.
 #
 # Interactive:
 #   --configure            menus over the host's current settings, a full
@@ -57,6 +70,8 @@ run_check=1
 lbu_commit=1
 uninstall=0
 port=""
+via=""
+all_hosts=0
 hosts=""
 configure=0
 interactive=0
@@ -66,12 +81,15 @@ V_OFF=""
 # Local staging area for the configuration, readable by us only
 umask 077
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+# deploy_cleanup also closes the ssh forwards; until it is defined only
+# the staging area goes
+trap 'deploy_cleanup 2>/dev/null || rm -rf "$stage"' EXIT
+trap 'exit 1' INT TERM HUP
 mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -2445,6 +2463,14 @@ confirm_apply() {
 interactive_configure() {
     open_tty
     setup_colors
+
+    # A tunnel is opened before the full screen, its login may ask
+    host_resolve "$1"
+
+    if ! host_connect; then
+        exit 1
+    fi
+
     answer_eof=0
     tui=0
     mkdir -p "$stage/pos" "$stage/pending"
@@ -2460,7 +2486,7 @@ interactive_configure() {
         ui_drew=0
         scr_valid=0
         scr_dirty=0
-        trap 'ui_finish; rm -rf "$stage"' EXIT
+        trap 'ui_finish; deploy_cleanup' EXIT
         trap 'exit 1' INT TERM HUP
 
         # The line by line styles are not used inside the frame
@@ -2485,7 +2511,7 @@ interactive_configure() {
     # The remote command is expanded on the host, not here
     # shellcheck disable=SC2086,SC2016
     if ! { printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"; remote_read_script; } |
-        $ssh_cmd ${port:+-p "$port"} "$1" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
+        $ssh_cmd $h_opts "$h_target" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
             >"$stage/current" 2>"$stage/current.err"; then
         ui_finish
         cat "$stage/current.err" >&2
@@ -2592,7 +2618,7 @@ interactive_configure() {
 
     if [ "$tui" = 1 ]; then
         ui_finish
-        trap 'rm -rf "$stage"' EXIT
+        trap 'deploy_cleanup' EXIT
         setup_colors
     fi
 
@@ -2656,6 +2682,201 @@ clock_time() {
     esac
 }
 
+# The hosts file: one host per line, "NAME [USER@]ADDRESS [port=N]
+# [via=[USER@]JUMP[:PORT]]"; # starts a comment
+hosts_file() {
+    printf '%s' "${DEPLOY_HOSTS:-$top/hosts/hosts.conf}"
+}
+
+# hosts_lines - the entries of the hosts file, without comments
+hosts_lines() {
+    if [ -f "$(hosts_file)" ]; then
+        sed 's/#.*//; /^[[:space:]]*$/d' "$(hosts_file)"
+    fi
+}
+
+# hosts_names - the names in the hosts file, in its order
+hosts_names() {
+    hosts_lines | awk '{ print $1 }'
+}
+
+# host_resolve ARG - h_name, h_dest, h_port and h_via for a name of the
+# hosts file, otherwise ARG itself with -p and --via
+host_resolve() {
+    h_name=$1
+    h_dest=$1
+    h_port=$port
+    h_via=$via
+    _hr_line=$(hosts_lines | awk -v n="$1" '$1 == n { print; exit }')
+
+    if [ -z "$_hr_line" ]; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $_hr_line
+
+    case "$1" in
+    *[!A-Za-z0-9._-]*) fail "$(hosts_file): '$1' is not a valid name (letters, digits, . _ -)" ;;
+    esac
+
+    if [ $# -lt 2 ]; then
+        fail "$(hosts_file): no address for $1"
+    fi
+
+    h_dest=$2
+    h_port=""
+    h_via=""
+    shift 2
+
+    for _hr_opt in "$@"; do
+
+        case "$_hr_opt" in
+        port=*) h_port=${_hr_opt#port=} ;;
+        via=*) h_via=${_hr_opt#via=} ;;
+        *) fail "$(hosts_file): unknown option '$_hr_opt' for $h_name" ;;
+        esac
+    done
+}
+
+# host_label - the host as shown in the output: the name, and where it is
+# reached when that is not the name itself
+host_label() {
+    if [ "$h_dest" = "$h_name" ] && [ -z "$h_via" ]; then
+        printf '%s' "$h_name"
+    else
+        printf '%s (%s%s)' "$h_name" "$h_dest" "${h_via:+ via $h_via}"
+    fi
+}
+
+# host_connect - h_opts and h_target for ssh. With a jump host a local
+# port forward (-L) is opened first and ssh goes through it; the host key
+# is kept under the name, so hosts with the same address behind different
+# jump hosts do not clash in known_hosts
+host_connect() {
+    h_opts=""
+    h_target=$h_dest
+
+    if [ -n "$h_port" ]; then
+        h_opts="-p $h_port"
+    fi
+
+    if [ -z "$h_via" ]; then
+        return 0
+    fi
+
+    if ! tunnel_open; then
+        return 1
+    fi
+
+    case "$h_dest" in
+    *@*) h_target="${h_dest%@*}@127.0.0.1" ;;
+    *) h_target=127.0.0.1 ;;
+    esac
+
+    h_opts="-p $tunnel_port -o HostKeyAlias=${h_name#*@}"
+}
+
+# tunnel_free_port - a port number to try for the local end
+tunnel_free_port() {
+    _tf_n=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ')
+    printf '%s\n' $((20000 + ${_tf_n:-$$} % 40000))
+}
+
+# tunnel_open - the forward for h_name, reused while it is open; sets
+# tunnel_port
+tunnel_open() {
+    _to_id=$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_')
+    _to_sock="$stage/tunnel-$_to_id"
+    _to_jump=$h_via
+    _to_jport=""
+
+    case "$_to_jump" in
+    *:*)
+        _to_jport=${_to_jump##*:}
+        _to_jump=${_to_jump%:*}
+        ;;
+    esac
+
+    if [ -f "$_to_sock.port" ] &&
+        $ssh_cmd -S "$_to_sock" -O check "$_to_jump" 2>/dev/null; then
+        tunnel_port=$(cat "$_to_sock.port")
+        return 0
+    fi
+
+    _to_addr=${h_dest#*@}
+    _to_try=0
+
+    while [ "$_to_try" -lt 10 ]; do
+        _to_try=$((_to_try + 1))
+        tunnel_port=$(tunnel_free_port)
+
+        # In the background once the forward listens; a busy port is tried
+        # again with another one
+        if $ssh_cmd -f -N -M -S "$_to_sock" -o ExitOnForwardFailure=yes ${_to_jport:+-p "$_to_jport"} \
+            -L "127.0.0.1:$tunnel_port:$_to_addr:${h_port:-22}" "$_to_jump" 2>"$stage/tunnel.err"; then
+            echo "$tunnel_port" >"$_to_sock.port"
+            printf '%s\t%s\n' "$_to_sock" "$_to_jump" >>"$stage/tunnels"
+            return 0
+        fi
+
+        if ! grep -qi 'address already in use\|cannot listen' "$stage/tunnel.err"; then
+            break
+        fi
+    done
+
+    cat "$stage/tunnel.err" >&2
+    echo "deploy.sh: cannot open the tunnel to $_to_addr via $h_via" >&2
+    return 1
+}
+
+# tunnel_close NAME - close the forward of one host
+tunnel_close() {
+    _tc_sock="$stage/tunnel-$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+
+    if [ ! -f "$_tc_sock.port" ]; then
+        return 0
+    fi
+
+    _tc_jump=$(awk -F '\t' -v s="$_tc_sock" '$1 == s { j = $2 } END { print j }' "$stage/tunnels")
+    $ssh_cmd -S "$_tc_sock" -O exit "$_tc_jump" >/dev/null 2>&1 || true
+    rm -f "$_tc_sock.port"
+}
+
+# deploy_cleanup - close the forwards still open, remove the staging area
+# (run from the EXIT trap)
+# shellcheck disable=SC2317
+deploy_cleanup() {
+    if [ -f "$stage/tunnels" ]; then
+
+        while IFS="$(printf '\t')" read -r _dc_sock _dc_jump; do
+
+            if [ -f "$_dc_sock.port" ]; then
+                $ssh_cmd -S "$_dc_sock" -O exit "$_dc_jump" >/dev/null 2>&1 || true
+                rm -f "$_dc_sock.port"
+            fi
+        done <"$stage/tunnels"
+    fi
+
+    rm -rf "$stage"
+}
+
+# all_targets - the names of the hosts file; without one, every host of
+# the deployment log whose last successful action was not an uninstall
+all_targets() {
+    if [ -f "$(hosts_file)" ]; then
+        hosts_names
+        return 0
+    fi
+
+    if [ -s "$(deploy_log_file)" ]; then
+        awk -F '\t' '
+            $4 == "ok" { gone[$2] = ($3 == "uninstall") }
+            !($2 in seen) { seen[$2] = 1; name[++n] = $2 }
+            END { for (i = 1; i <= n; i++) if (!gone[name[i]]) print name[i] }' "$(deploy_log_file)"
+    fi
+}
+
 # Where every install and uninstall is noted: hosts/deployments.log in the
 # checkout (git ignores hosts/), or DEPLOY_LOG. A staged test install
 # (DESTDIR) is only noted when DEPLOY_LOG is set
@@ -2708,16 +2929,27 @@ deploy_list() {
     _ls_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit)
     _ls_build="$_ls_build${_ls_rev:+ ($_ls_rev)}"
 
-    if [ ! -s "$_ls_file" ]; then
+    hosts_names >"$stage/names"
+
+    if [ ! -s "$_ls_file" ] && [ ! -s "$stage/names" ]; then
         echo "No deployments noted yet ($_ls_file)."
         return 0
     fi
 
+    if [ ! -f "$_ls_file" ]; then
+        : >"$stage/empty.log"
+        _ls_file="$stage/empty.log"
+    fi
+
     printf '%-24s %-20s %-18s %-7s %-18s %s\n' HOST "LAST RUN" ACTION RESULT VERSION SYSTEM
 
-    # One line per host, the latest run, in the order they were last run
+    # One line per host, the latest run, in the order they were last run;
+    # hosts of the hosts file never deployed to at the end
     # The version: green this checkout's, blue an older one, red removed
-    awk -F '\t' -v build="$_ls_build" -v g="$o_green" -v b="$o_blue" -v r="$o_red" -v off="$o_off" '
+    # or not installed
+    awk -F '\t' -v build="$_ls_build" -v g="$o_green" -v b="$o_blue" -v r="$o_red" -v off="$o_off" \
+        -v nf="$stage/names" '
+        FILENAME == nf { if (!($1 in want)) { want[$1] = 1; names[++n] = $1 }; next }
         { last[$2] = $0; order[$2] = NR }
         END {
             for (h in last) {
@@ -2727,7 +2959,10 @@ deploy_list() {
                 col = (state == "removed" ? r : (f[5] == build ? g : b))
                 printf "%09d\t%-24s %-20s %-18s %-7s %s%-18s%s %s\n", order[h], h, f[1], f[3], state, col, f[5], off, f[6]
             }
-        }' "$_ls_file" | sort | sed 's/^[0-9]*\t//'
+            for (i = 1; i <= n; i++)
+                if (!(names[i] in last))
+                    printf "%09d\t%-24s %-20s %-18s %-7s %s%-18s%s\n", 999999999, names[i], "-", "-", "-", r, "not installed", off
+        }' "$stage/names" "$_ls_file" | sort -s -k1,1 | sed 's/^[0-9]*\t//'
     echo
     echo "Every run: $_ls_file"
 }
@@ -2764,6 +2999,12 @@ while [ $# -gt 0 ]; do
         port=$2
         shift
         ;;
+    --via)
+        need_arg $# "$1"
+        via=$2
+        shift
+        ;;
+    --all) all_hosts=1 ;;
     --config)
         need_arg $# "$1"
         [ -f "$2" ] || fail "config file $2 not found"
@@ -2800,6 +3041,23 @@ while [ $# -gt 0 ]; do
 
     shift
 done
+
+if [ "$all_hosts" = 1 ]; then
+
+    if [ -n "$hosts" ]; then
+        fail "--all cannot be combined with host names"
+    fi
+
+    if [ "$interactive" = 1 ]; then
+        fail "--configure works on one host at a time"
+    fi
+
+    hosts=$(all_targets | tr '\n' ' ')
+
+    if [ -z "$hosts" ]; then
+        fail "--all: no hosts in $(hosts_file) or $(deploy_log_file)"
+    fi
+fi
 
 if [ -z "$hosts" ]; then
     usage 1
@@ -2884,12 +3142,6 @@ ROOT='${DEPLOY_REMOTE_ROOT:-}'
 $(remote_host_script)
 )"
 
-set --
-
-if [ -n "$port" ]; then
-    set -- -p "$port"
-fi
-
 rc=0
 check_problems=""
 
@@ -2903,15 +3155,25 @@ elif [ "$configure" = 1 ]; then
     action=install+configure
 fi
 
-for host in $hosts; do
-    echo "==> $host"
+for host_arg in $hosts; do
+    host_resolve "$host_arg"
+    host=$h_name
+    echo "==> $(host_label)"
     : >"$stage/hostline"
     : >"$stage/checkline"
+
+    if ! host_connect; then
+        echo "==> $host: ${o_red}FAILED${o_off} (no tunnel)" >&2
+        deploy_log "$host" "$action" FAILED
+        rc=1
+        continue
+    fi
 
     # The output is shown as it comes, the "#host" line kept aside; the exit
     # status of ssh is kept in a file, a pipe would lose it
     {
-        if (cd "$stage" && tar -cf - dist etc tools deploy) | $ssh_cmd "$@" "$host" "$remote_script"; then
+        # shellcheck disable=SC2086
+        if (cd "$stage" && tar -cf - dist etc tools deploy) | $ssh_cmd $h_opts "$h_target" "$remote_script"; then
             echo 0 >"$stage/host.rc"
         else
             echo 1 >"$stage/host.rc"
@@ -2984,6 +3246,8 @@ for host in $hosts; do
         deploy_log "$host" "$action" FAILED
         rc=1
     fi
+
+    tunnel_close "$host"
 done
 
 if [ -n "$check_problems" ]; then
