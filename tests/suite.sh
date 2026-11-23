@@ -2105,38 +2105,38 @@ assert_eq "deploy configure password" abcd "$(. "$droot/etc/autoupgrade/secrets"
 # The menu tells whether the program on the host differs from this build
 printf 'q\n' >"$work/answers"
 dout=$(deploy_configure)
-assert_contains "configure program same" "$dout" "Program: $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$top/dist/autoupgrade")"
+assert_contains "configure program same" "$dout" "Program:   $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$top/dist/autoupgrade")"
 assert_contains "configure program same note" "$dout" "the same as this build"
 sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$droot/usr/local/sbin/autoupgrade"
 dout=$(deploy_configure)
-assert_contains "configure program update" "$dout" "Program: 0.0.1 (abc1234) installed, will be updated to "
+assert_contains "configure program update" "$dout" "Program:   0.0.1 (abc1234) installed, will be updated to "
 mv "$droot/usr/local/sbin/autoupgrade" "$work/autoupgrade.keep"
 dout=$(deploy_configure)
-assert_contains "configure program not installed" "$dout" "Program: not installed yet, "
+assert_contains "configure program not installed" "$dout" "Program:   not installed yet, "
 cp "$top/dist/autoupgrade" "$droot/usr/local/sbin/autoupgrade"
 
 # The menu header shows the email and schedule state, with pending changes
 printf 'q\n' >"$work/answers"
 dout=$(deploy_configure)
-assert_contains "configure status email" "$dout" "Email: to old@example.org via smtp.gmail.com, level "
-assert_contains "configure status schedule" "$dout" "Schedule: daily at 05:30, no automatic reboot (REBOOT=notify)"
+assert_contains "configure status email" "$dout" "Email:     to old@example.org via smtp.gmail.com, level "
+assert_contains "configure status schedule" "$dout" "Schedule:  daily at 05:30, no automatic reboot (REBOOT=notify)"
 printf 'REBOOT\nauto\nREBOOT_WINDOW\n03:00-05:00\nq\n' >"$work/answers"
 dout=$(deploy_configure)
 assert_contains "configure status outside window" "$dout" \
-    "Schedule: daily at 05:30, outside REBOOT_WINDOW 03:00-05:00, so it never reboots"
+    "Schedule:  daily at 05:30, outside REBOOT_WINDOW 03:00-05:00, so it never reboots"
 printf 'REBOOT\nauto\nREBOOT_WINDOW\n5:00-6:00\nq\n' >"$work/answers"
 dout=$(deploy_configure)
 assert_contains "configure status auto reboot" "$dout" \
-    "Schedule: daily at 05:30, reboots automatically within 05:00-06:00"
+    "Schedule:  daily at 05:30, reboots automatically within 05:00-06:00"
 printf 'SMTP_PASSWORD\n-\nq\n' >"$work/answers"
 dout=$(deploy_configure)
-assert_contains "configure status mx" "$dout" "Email: to old@example.org straight to the MX servers, no SMTP_PASSWORD set"
+assert_contains "configure status mx" "$dout" "Email:     to old@example.org straight to the MX servers, no SMTP_PASSWORD set"
 printf 'MAIL_TO\n-\nq\n' >"$work/answers"
 dout=$(deploy_configure)
-assert_contains "configure status email off" "$dout" "Email: off, MAIL_TO is empty"
+assert_contains "configure status email off" "$dout" "Email:     off, MAIL_TO is empty"
 printf 'MAIL_TRANSPORT\nsubmission\nSMTP_PASSWORD\n-\nq\n' >"$work/answers"
 dout=$(deploy_configure)
-assert_contains "configure status no password" "$dout" "Email: incomplete, to old@example.org via submission but SMTP_PASSWORD is not set"
+assert_contains "configure status no password" "$dout" "Email:     incomplete, to old@example.org via submission but SMTP_PASSWORD is not set"
 
 # A plain redeploy keeps the daily run time
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
@@ -2320,9 +2320,9 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
         /dev/null >"$work/tui-esc.out" 2>&1
     tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui-esc.out")
-    assert_contains "tui program row green" "$(cat "$work/tui-esc.out")" "$(printf '\033')[32m     Program: "
-    assert_contains "tui email row" "$tui_plain" "Email: "
-    assert_contains "tui schedule row coloured" "$(cat "$work/tui-esc.out")" "$(printf '\033')[33m     Schedule: daily at "
+    assert_contains "tui program row green" "$(cat "$work/tui-esc.out")" "$(printf '\033')[32m     Program:   $(printf '\033')[1m"
+    assert_contains "tui email row" "$tui_plain" "Email:     "
+    assert_contains "tui schedule row coloured" "$(cat "$work/tui-esc.out")" "$(printf '\033')[33m     Schedule:  daily at $(printf '\033')[1m"
     assert_contains "tui esc prompt" "$tui_plain" "Esc goes back"
     assert_contains "tui esc nothing done" "$tui_plain" "Nothing done."
     assert_not_contains "tui esc no change" "$tui_plain" "[1 changed]"
@@ -2348,7 +2348,7 @@ dout=$(
         DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --configure root@test 2>&1
 )
 assert_contains "configure host kind" "$dout" "This host: Alpine Linux v3.24, root on disk, Xen guest (PVH)"
-assert_contains "configure left out" "$dout" "Not shown, they do not apply here: Xen dom0, Diskless Alpine"
+assert_contains "configure left out" "$dout" "Not shown: Xen dom0, Diskless Alpine (they do not apply here)"
 assert_contains "configure guest section" "$dout" "Xen guest"
 assert_not_contains "configure no diskless section" "$dout" ") Diskless Alpine"
 assert_not_contains "configure no dom0 section" "$dout" ") Xen dom0"

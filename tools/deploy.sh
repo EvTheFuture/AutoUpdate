@@ -60,6 +60,8 @@ port=""
 hosts=""
 configure=0
 interactive=0
+V_ON=""
+V_OFF=""
 
 # Local staging area for the configuration, readable by us only
 umask 077
@@ -156,6 +158,7 @@ setup_colors() {
     c_err=""
     c_ok=""
     c_blue=""
+    c_unbold=""
     c_off=""
 
     if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
@@ -167,6 +170,7 @@ setup_colors() {
         c_err="${esc}[31m"
         c_ok="${esc}[32m"
         c_blue="${esc}[34m"
+        c_unbold="${esc}[22m"
         c_off="${esc}[0m"
     fi
 }
@@ -419,6 +423,16 @@ host_field() {
     sed -n 's/^#host //p' "$stage/current" | head -n 1 | tr ' ' '\n' | sed -n "s/^$1=//p"
 }
 
+# hl LABEL - a label of the menu header, padded so the values line up
+hl() {
+    printf '%-11s' "$1:"
+}
+
+# hv VALUE - a value inside a header line, in bold
+hv() {
+    printf '%s%s%s' "$V_ON" "$1" "$V_OFF"
+}
+
 # host_filter - leave out the sections that cannot apply to this host, and
 # describe the host and what was left out in $stage/hostinfo
 host_filter() {
@@ -449,7 +463,7 @@ host_filter() {
 
     _hf_desc=$(host_describe "$(sed -n 's/^#host //p' "$stage/current" | head -n 1)")
 
-    printf '  This host: %s\n' "$_hf_desc" >"$stage/hostinfo"
+    printf '  %s%s\n' "$(hl "This host")" "$(hv "$_hf_desc")" >"$stage/hostinfo"
 
     # The sections left out, by the start of their title
     awk -F '\t' -v drop="$_hf_drop" '
@@ -468,7 +482,7 @@ host_filter() {
     mv "$stage/sections.new" "$stage/sections"
 
     if [ -s "$stage/sections.gone" ]; then
-        printf '  Not shown, they do not apply here: %s\n' \
+        printf '  %s%s (they do not apply here)\n' "$(hl "Not shown")" \
             "$(paste -s -d ',' "$stage/sections.gone" | sed 's/,/, /g')" >>"$stage/hostinfo"
     fi
 }
@@ -687,6 +701,9 @@ ui_marks() {
     M_SKIP=$(printf '\003')
     M_BLUE=$(printf '\004')
     M_BAD=$(printf '\005')
+    # A value inside a row is shown in bold between these two
+    V_ON=$(printf '\006')
+    V_OFF=$(printf '\025')
     E=$(printf '\033')
 }
 
@@ -891,12 +908,34 @@ ui_row_set() {
     done
 
     _rs_in=$((TERM_COLS - 2))
+    _rs_pad=""
 
-    if [ "${#_rs_text}" -gt $((_rs_in - 2)) ]; then
+    # Bold values: the markers take no room on the screen; a cut row loses
+    # the bold
+    case "$_rs_text" in
+    *"$V_ON"*)
+        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF")
+
+        if [ "${#_rs_vis}" -gt $((_rs_in - 2)) ]; then
+            _rs_text=$_rs_vis
+        else
+            _rs_pad=$(printf '%*s' $((_rs_in - 1 - ${#_rs_vis})) "")
+            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g")
+        fi
+        ;;
+    esac
+
+    if [ -n "$_rs_pad" ]; then
+        _rs_text="$_rs_text$_rs_pad"
+    elif [ "${#_rs_text}" -gt $((_rs_in - 2)) ]; then
         _rs_text="$(printf '%s' "$_rs_text" | cut -c1-$((_rs_in - 5)))..."
     fi
 
-    if [ "${3:-}" = highlight ]; then
+    if [ -n "$_rs_pad" ] && [ "${3:-}" = highlight ]; then
+        _rs_row=$(printf '%s[7m%s %s%s[0m' "$E" "$_rs_col" "$_rs_text" "$E")
+    elif [ -n "$_rs_pad" ]; then
+        _rs_row=$(printf '%s %s%s[0m' "$_rs_col" "$_rs_text" "$E")
+    elif [ "${3:-}" = highlight ]; then
         _rs_row=$(printf '%s[7m%s %-*s%s[0m' "$E" "$_rs_col" $((_rs_in - 1)) "$_rs_text" "$E")
     else
         _rs_row=$(printf '%s %-*s%s[0m' "$_rs_col" $((_rs_in - 1)) "$_rs_text" "$E")
@@ -2186,7 +2225,7 @@ jump_to() {
 }
 
 # program_compare - the program on the host against this build: sets
-# program_note (a sentence) and program_same (1 when version and revision
+# program_note (a sentence), program_head (the header line) and program_same (1 when version and revision
 # are the same)
 program_compare() {
     _pc_new=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$top/dist/autoupgrade" | head -n 1)
@@ -2207,12 +2246,15 @@ program_compare() {
     if [ -z "$_pc_line" ]; then
         program_state=none
         program_note="Program: not installed yet, $_pc_new will be installed"
+        program_head="$(hl Program)not installed yet, $(hv "$_pc_new") will be installed"
     elif [ "$_pc_old" = "$_pc_new" ]; then
         program_same=1
         program_state=same
         program_note="Program: $_pc_new, the same as this build"
+        program_head="$(hl Program)$(hv "$_pc_new"), the same as this build"
     else
         program_note="Program: $_pc_old installed, will be updated to $_pc_new"
+        program_head="$(hl Program)$(hv "$_pc_old") installed, will be updated to $(hv "$_pc_new")"
     fi
 }
 
@@ -2227,7 +2269,7 @@ program_row() {
         *) _pr_mark=$M_BAD ;;
         esac
 
-        printf '%s  %s\n' "$_pr_mark" "$program_note"
+        printf '%s  %s\n' "$_pr_mark" "$program_head"
         return 0
     fi
 
@@ -2237,7 +2279,7 @@ program_row() {
     *) _pr_col=$c_err ;;
     esac
 
-    printf '  %s%s%s\n' "$_pr_col" "$program_note" "$c_off"
+    printf '  %s%s%s\n' "$_pr_col" "$program_head" "$c_off"
 }
 
 # status_row good|warn|bad TEXT - a header line in its colour
@@ -2299,6 +2341,8 @@ in_window() {
 status_rows() {
     _st_to=$(value_of MAIL_TO)
     _st_tr=$(value_of MAIL_TRANSPORT)
+    _st_lvl=$(value_of MAIL_LEVEL)
+    _st_e=$(hl Email)
 
     if [ "$_st_tr" = auto ]; then
 
@@ -2310,7 +2354,7 @@ status_rows() {
     fi
 
     if [ -z "$_st_to" ]; then
-        status_row bad "Email: off, MAIL_TO is empty"
+        status_row bad "${_st_e}off, MAIL_TO is empty"
     else
         case "$_st_tr" in
         submission)
@@ -2319,42 +2363,47 @@ status_rows() {
             _st_url=${_st_url%%[:/]*}
 
             if ! password_set; then
-                status_row warn "Email: incomplete, to $_st_to via submission but SMTP_PASSWORD is not set"
+                status_row warn "${_st_e}incomplete, to $(hv "$_st_to") via submission but SMTP_PASSWORD is not set"
             elif [ -z "$_st_url" ] && [ -z "$(value_of MAIL_FROM)" ]; then
-                status_row warn "Email: incomplete, no SMTP_URL and no MAIL_FROM to find the server from"
+                status_row warn "${_st_e}incomplete, no SMTP_URL and no MAIL_FROM to find the server from"
+            elif [ -z "$_st_url" ]; then
+                status_row good "${_st_e}to $(hv "$_st_to") via the $(hv "$(value_of MAIL_FROM)") provider, level $(hv "$_st_lvl")"
             else
-                status_row good "Email: to $_st_to via ${_st_url:-the MAIL_FROM provider}, level $(value_of MAIL_LEVEL)"
+                status_row good "${_st_e}to $(hv "$_st_to") via $(hv "$_st_url"), level $(hv "$_st_lvl")"
             fi
             ;;
         auto-mx)
-            status_row warn "Email: to $_st_to straight to the MX servers, no SMTP_PASSWORD set"
+            status_row warn "${_st_e}to $(hv "$_st_to") straight to the MX servers, no SMTP_PASSWORD set"
             ;;
         *)
-            status_row good "Email: to $_st_to via $_st_tr, level $(value_of MAIL_LEVEL)"
+            status_row good "${_st_e}to $(hv "$_st_to") via $(hv "$_st_tr"), level $(hv "$_st_lvl")"
             ;;
         esac
     fi
 
+    _st_s=$(hl Schedule)
+
     if [ "$schedule_new" = off ]; then
-        status_row bad "Schedule: not scheduled, no daily run"
+        status_row bad "${_st_s}not scheduled, no daily run"
         return 0
     fi
 
     _st_reboot=$(value_of REBOOT)
     _st_win=$(value_of REBOOT_WINDOW)
+    _st_at="daily at $(hv "$schedule_new")"
 
     case "$_st_reboot" in
     auto)
         if ! in_window "$schedule_new" "$_st_win"; then
-            status_row warn "Schedule: daily at $schedule_new, outside REBOOT_WINDOW $_st_win, so it never reboots"
+            status_row warn "$_st_s$_st_at, outside REBOOT_WINDOW $(hv "$_st_win"), so it never reboots"
         elif [ -z "$_st_win" ] || [ "$_st_win" = always ]; then
-            status_row good "Schedule: daily at $schedule_new, reboots automatically"
+            status_row good "$_st_s$_st_at, reboots automatically at any time"
         else
-            status_row good "Schedule: daily at $schedule_new, reboots automatically within $_st_win"
+            status_row good "$_st_s$_st_at, reboots automatically within $(hv "$_st_win")"
         fi
         ;;
     *)
-        status_row warn "Schedule: daily at $schedule_new, no automatic reboot (REBOOT=$_st_reboot)"
+        status_row warn "$_st_s$_st_at, no automatic reboot (REBOOT=$(hv "$_st_reboot"))"
         ;;
     esac
 }
@@ -2426,6 +2475,8 @@ interactive_configure() {
     else
         M_GOOD=""
         M_WARN=""
+        V_ON=$c_bold
+        V_OFF=$c_unbold
         printf 'Reading the current configuration of %s%s%s ...\n' "$c_bold" "$1" "$c_off" >&2
     fi
 
