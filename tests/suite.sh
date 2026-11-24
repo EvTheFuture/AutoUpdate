@@ -2399,7 +2399,6 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 else
     echo "== script(1) not available, full screen menu test skipped"
-fi
 
     # After the install, the run box: Space checks the run, two Down to
     # "No reboot", Space, Enter; the run gets --no-reboot
@@ -2423,7 +2422,8 @@ fi
     assert_contains "tui run box" "$tui_plain" "Run autoupgrade on the host right after the install?"
     assert_contains "tui run options" "$tui_plain" "[x] Run autoupgrade now"
     assert_contains "tui run started" "$tui_plain" "stub autoupgrade --no-reboot"
-    assert_contains "tui run result" "$tui_plain" "==> root@test: done, autoupgrade: reboot scheduled"
+    assert_contains "tui run result" "$tui_plain" "==> root@test: done, autoupgrade: reboot pending"
+fi
 
 # The menus leave out what cannot apply: an installed Alpine Xen guest
 # shows no diskless or dom0 settings, and says so
@@ -2538,7 +2538,7 @@ rc=$?
 assert_rc "run exit" 0
 assert_contains "run command" "$dout" "autoupgrade --dry-run --no-reboot"
 assert_contains "run stub called" "$dout" "stub autoupgrade --dry-run --no-reboot"
-assert_contains "run result" "$dout" "==> root@guest: done, autoupgrade: reboot scheduled"
+assert_contains "run result" "$dout" "==> root@guest: done, autoupgrade: reboot pending"
 assert_not_contains "run marker hidden" "$dout" "#run-rc"
 dout=$(deploy_run root@guest)
 assert_not_contains "no run without the option" "$dout" "stub autoupgrade"
@@ -2559,7 +2559,7 @@ printf 'ra root@10.99.0.1 via=root@jump1\nrb root@10.99.0.2 via=root@jump2\nrc r
 dout=$(DEPLOY_HOSTS="$work/run-hosts.conf" DEPLOY_STATUS="$work/run-status" FAKESSH_LOCK="$work/ssh.lock" \
     deploy_run --run --all)
 assert_contains "run parallel timeout" "$dout" "(at most 3600s each)"
-assert_eq "run parallel summary" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'done, autoupgrade: reboot scheduled$')"
+assert_eq "run parallel summary" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'done, autoupgrade: reboot pending$')"
 
 # --configure takes a name of the file and reads through the tunnel
 printf 'cfg root@test via=root@jump\n' >"$work/cfg-hosts.conf"

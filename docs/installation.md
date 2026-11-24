@@ -193,7 +193,8 @@ the check), with any of its options: `dry-run` (all checks, no changes),
 also outside `REBOOT_WINDOW`), `no-notify`, `verbose`. `--run` alone is an
 ordinary run, rebooting as `REBOOT` says. Its report is shown with the
 deploy's output and the end line says how it went: `done, autoupgrade:
-upgraded`, `reboot scheduled`, `ok, nothing to do`, `action needed`
+upgraded`, `reboot pending` (scheduled, or left for you with
+`no-reboot`), `ok, nothing to do`, `action needed`
 (listed with the problems at the end) or `failed` (the deploy then exits 1).
 With several hosts the runs go in parallel like the installs, 3600 seconds
 at most each unless `--timeout` says otherwise.

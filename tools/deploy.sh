@@ -3779,7 +3779,7 @@ run_meaning() {
     case "$1" in
     0) printf '%s%s%s' "$o_green" "ok, nothing to do" "$o_off" ;;
     10) printf '%s%s%s' "$o_green" "upgraded" "$o_off" ;;
-    20) printf '%s%s%s' "$o_green" "reboot scheduled" "$o_off" ;;
+    20) printf '%s%s%s' "$o_green" "reboot pending" "$o_off" ;;
     30) printf '%s%s%s' "$o_yellow" "action needed" "$o_off" ;;
     2) printf '%s%s%s' "$o_red" "already running" "$o_off" ;;
     *) printf '%s%s%s' "$o_red" "failed (exit $1)" "$o_off" ;;
