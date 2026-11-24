@@ -122,14 +122,53 @@ check_boot_mounts() {
     fi
 }
 
+# any_file PATH... - true when one of the paths (globs) is a file
+any_file() {
+    for _af in "$@"; do
+
+        if [ -f "$_af" ]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# check_diskless_xen_hypervisor - a diskless dom0 renews xen.gz on the boot
+# media from the xen-hypervisor package with each kernel set; without it
+# the hypervisor stays as it is. DISKLESS_XEN_HYPERVISOR=install installs
+# it in a run, otherwise the fix is shown
+check_diskless_xen_hypervisor() {
+    if ! any_file "$AU_ROOT/media/${AU_ALPINE_MEDIA:-none}"/boot/xen*.gz || any_file "$AU_ROOT"/boot/xen*.gz; then
+        return 0
+    fi
+
+    if [ "$DISKLESS_XEN_HYPERVISOR" = install ] && [ "$AU_MODE" = run ] && [ "$AU_DRY_RUN" = 0 ]; then
+
+        if apk add -q xen-hypervisor >>"${AU_LOG_FILE:-/dev/null}" 2>&1; then
+            check_item ok "xen-hypervisor installed (DISKLESS_XEN_HYPERVISOR=install): the hypervisor on the boot media follows it with the next kernel set"
+            return 0
+        fi
+
+        check_item warn "could not install xen-hypervisor (DISKLESS_XEN_HYPERVISOR=install), see the log"
+        return 0
+    fi
+
+    check_item warn "xen-hypervisor is not installed, so xen.gz on the boot media is never updated: apk add xen-hypervisor && lbu commit (or DISKLESS_XEN_HYPERVISOR=install)"
+}
+
 # Xen dom0 or guest: what that means for kernel updates
 check_xen() {
     case "$(xen_role)" in
     dom0)
-        if ls "$AU_ROOT"/boot/xen*.gz "$AU_ROOT/media/${AU_ALPINE_MEDIA:-none}"/boot/xen*.gz >/dev/null 2>&1; then
+        if any_file "$AU_ROOT"/boot/xen*.gz "$AU_ROOT/media/${AU_ALPINE_MEDIA:-none}"/boot/xen*.gz; then
             check_item info "Xen dom0: the hypervisor (xen*.gz) is part of the kernel set and its fallback"
         else
             check_item info "Xen dom0"
+        fi
+
+        if [ "$AU_BACKEND" = alpine-diskless ]; then
+            check_diskless_xen_hypervisor
         fi
 
         xen_check_auto

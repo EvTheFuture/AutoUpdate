@@ -322,6 +322,12 @@ DISKLESS_STAGING="auto"
 # xtables-addons-<flavor> for xtables-addons), e.g. "rtl8821ce-lts"
 DISKLESS_MODULE_PKGS=""
 
+# Xen dom0: xen.gz on the boot media is renewed from the xen-hypervisor
+# package with each kernel set. Without the package it is never updated:
+# "report" warns and shows the fix (apk add xen-hypervisor && lbu commit),
+# "install" installs the package in a run
+DISKLESS_XEN_HYPERVISOR="report"
+
 # lbu commit after an upgrade: auto commits only when lbu had no
 # uncommitted changes before the run, yes always, no never
 LBU_COMMIT="auto"

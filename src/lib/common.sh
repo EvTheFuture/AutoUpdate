@@ -212,6 +212,7 @@ config_defaults() {
     PROTECTED_PKGS="auto"
     MAX_REMOVALS=5
     LBU_COMMIT="auto"
+    DISKLESS_XEN_HYPERVISOR="report"
     DISKLESS_KERNEL="yes"
     DISKLESS_STAGING="auto"
     DISKLESS_KEEP_SETS="3"
@@ -283,6 +284,7 @@ config_validate() {
     config_check_enum MAIL_MX_TLS "$MAIL_MX_TLS" opportunistic verify none
     config_check_enum NOTIFY_NOOP "$NOTIFY_NOOP" yes no
     config_check_enum LBU_COMMIT "$LBU_COMMIT" auto yes no
+    config_check_enum DISKLESS_XEN_HYPERVISOR "$DISKLESS_XEN_HYPERVISOR" report install
     config_check_enum INITRAMFS_FIX "$INITRAMFS_FIX" yes no
     config_check_enum FALLBACK "$FALLBACK" yes no
     config_check_enum DISKLESS_KERNEL "$DISKLESS_KERNEL" yes no

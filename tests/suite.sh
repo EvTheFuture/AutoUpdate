@@ -1166,6 +1166,7 @@ mkdir -p "$broot/media/sda1/boot/grub" "$broot/media/sda1/boot/syslinux" "$broot
 cp "$AU_FIXTURES/output/minibomb-grub.cfg" "$broot/media/sda1/boot/grub/grub.cfg"
 cp "$AU_FIXTURES/output/minibomb-syslinux.cfg" "$broot/media/sda1/boot/syslinux/syslinux.cfg"
 printf 'release=6.18.63-0-lts\n' >"$broot/media/sda1/boot/backup/autoupgrade-set.info"
+echo xen >"$broot/media/sda1/boot/backup/xen.gz"
 
 # bcheck FIX - the boot entry check on the fixture
 bcheck() {
@@ -1193,6 +1194,60 @@ bout=$(bcheck 1)
 assert_contains "boot entry rewritten" "$bout" '[ok]   previous kernel boot entries in boot/grub/grub.cfg rewritten (they were out of date)'
 assert_contains "boot entry rewritten has modloop" "$(bootcfg_block "$broot/media/sda1/boot/grub/grub.cfg")" "modloop=/boot/backup/modloop-lts"
 assert_eq "boot entry up to date" "" "$(bcheck 0)"
+
+# The previous entry boots backup/xen.gz; a set kept with only its version
+# named hypervisor gets that copy under the name, the check warns first
+rm -rf "$broot"
+mkdir -p "$broot/media/sda1/boot/syslinux" "$broot/media/sda1/boot/backup"
+printf 'DEFAULT xen\nLABEL xen\n  KERNEL /boot/syslinux/mboot.c32\n  APPEND /boot/xen.gz dom0_mem=4096M --- /boot/vmlinuz-lts modloop=/boot/modloop-lts quiet --- /boot/initramfs-lts\n' \
+    >"$broot/media/sda1/boot/syslinux/syslinux.cfg"
+printf 'release=6.18.39-0-lts\n' >"$broot/media/sda1/boot/backup/autoupgrade-set.info"
+echo "xen 4.21.1" >"$broot/media/sda1/boot/backup/xen-4.21.1.gz"
+echo "xen 4.21" >"$broot/media/sda1/boot/backup/xen-4.gz"
+bcheck 1 >/dev/null
+bout=$(rm -f "$broot/media/sda1/boot/backup/xen.gz"; bcheck 0)
+assert_contains "previous xen missing found" "$bout" \
+    "[warn] previous kernel set backup has no xen.gz, which its boot entry uses (it has xen-4.21.1.gz): the next run copies it"
+assert_eq "previous xen check copies nothing" no "$([ -e "$broot/media/sda1/boot/backup/xen.gz" ] && echo yes || echo no)"
+bout=$(bcheck 1)
+assert_contains "previous xen copied" "$bout" "[ok]   previous kernel set backup: xen-4.21.1.gz copied to xen.gz, the name its boot entry uses"
+assert_eq "previous xen copy" "xen 4.21.1" "$(cat "$broot/media/sda1/boot/backup/xen.gz")"
+assert_eq "previous xen then fine" "" "$(bcheck 0)"
+rm -f "$broot/media/sda1/boot/backup"/xen*.gz
+assert_contains "previous xen none" "$(bcheck 0)" "[warn] previous kernel set backup has no xen.gz: its boot entry cannot start Xen"
+
+# A diskless dom0 without xen-hypervisor: the fix is shown, or with
+# DISKLESS_XEN_HYPERVISOR=install a run installs it
+xroot="$work/xroot"
+rm -rf "$xroot"
+mkdir -p "$xroot/media/usb/boot" "$xroot/boot" "$work/xbin"
+echo xen >"$xroot/media/usb/boot/xen.gz"
+printf '#!/bin/sh\necho "apk $*" >>"%s"\n' "$work/xapk.log" >"$work/xbin/apk"
+chmod +x "$work/xbin/apk"
+
+# xcheck MODE SETTING - the hypervisor check on that root
+xcheck() {
+    (
+        AU_ROOT="$xroot"
+        AU_ALPINE_MEDIA=usb
+        AU_MODE=$1
+        AU_DRY_RUN=0
+        AU_LOG_FILE=/dev/null
+        DISKLESS_XEN_HYPERVISOR=$2
+        PATH="$work/xbin:$PATH"
+        check_diskless_xen_hypervisor
+    )
+}
+
+rm -f "$work/xapk.log"
+assert_contains "xen hypervisor missing" "$(xcheck run report)" \
+    "[warn] xen-hypervisor is not installed, so xen.gz on the boot media is never updated: apk add xen-hypervisor && lbu commit (or DISKLESS_XEN_HYPERVISOR=install)"
+assert_contains "xen hypervisor check does not install" "$(xcheck check install)" "[warn] xen-hypervisor is not installed"
+assert_eq "xen hypervisor nothing installed" no "$([ -e "$work/xapk.log" ] && echo yes || echo no)"
+assert_contains "xen hypervisor installed" "$(xcheck run install)" "[ok]   xen-hypervisor installed (DISKLESS_XEN_HYPERVISOR=install)"
+assert_eq "xen hypervisor apk add" "apk add -q xen-hypervisor" "$(cat "$work/xapk.log")"
+echo xen >"$xroot/boot/xen-4.21.2.gz"
+assert_eq "xen hypervisor present" "" "$(xcheck run report)"
 
 # ---- previous kernel sets on diskless media ----
 # The release of an x86 kernel image: the setup header points to it

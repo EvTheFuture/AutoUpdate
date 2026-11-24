@@ -108,6 +108,7 @@ services:
 | `DISKLESS_KEEP_SETS` | `3` | previous kernel sets kept on the media (`boot/backup/`, `boot/backup.2/`, ...), each with a boot entry; fewer when the media is short of room (1-9) |
 | `DISKLESS_MODULE_PKGS` | empty | extra modloop packages besides the installed `*-<flavor>` ones and those of loaded ZFS (`zfs-<flavor>`) and xtables-addons modules |
 | `LBU_COMMIT` | `auto` | commit only when nothing else was uncommitted |
+| `DISKLESS_XEN_HYPERVISOR` | `report` | Xen dom0 without xen-hypervisor: `report` shows the fix, `install` installs it in a run (xen.gz on the media is renewed from it) |
 
 ### Release upgrades
 

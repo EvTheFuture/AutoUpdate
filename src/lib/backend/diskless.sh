@@ -400,7 +400,7 @@ alpine_diskless_build() {
         done
 
         if [ "$_dk_found" = 0 ]; then
-            log WARN "the boot media has xen.gz but xen-hypervisor is not installed, the current xen.gz is kept"
+            log WARN "the boot media has xen.gz but xen-hypervisor is not installed, the current xen.gz is kept (apk add xen-hypervisor && lbu commit, or DISKLESS_XEN_HYPERVISOR=install)"
         fi
     fi
 }
@@ -766,6 +766,7 @@ alpine_diskless_install_set() {
     alpine_diskless_prev_list "$_di_boot" >"$AU_TMP/prev-list"
 
     if [ -s "$AU_TMP/prev-list" ]; then
+        alpine_diskless_prev_xen "$_di_boot" "$AU_TMP/prev-list" 1
         alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs"
 
         while IFS="$AU_TAB" read -r _di_cfg _di_type; do
@@ -782,6 +783,45 @@ alpine_diskless_install_set() {
     check_item ok "kernel set $2 installed on the boot media"
 }
 
+# alpine_diskless_prev_xen BOOT LIST FIX - every hypervisor file the
+# previous entries of LIST (see alpine_diskless_prev_list) boot must exist.
+# An entry is a copy of the default one, which boots e.g. /boot/xen.gz; a
+# set kept by hand or by an older version can have it only under its
+# version name (xen-4.21.1.gz). FIX=1 copies the most specific xen*.gz of
+# that set to the name; otherwise, or when the set has none, a warning
+alpine_diskless_prev_xen() {
+    alpine_diskless_bootcfgs | while IFS="$AU_TAB" read -r _px_cfg _px_type; do
+        bootcfg_want "$_px_cfg" "$_px_type" "$2"
+    done | grep -o '/boot/backup[^ /]*/xen[^ /]*\.gz' | sed 's,^/boot/,,' | sort -u >"$AU_TMP/prev-xen"
+
+    while IFS= read -r _px_want; do
+        _px_dir=${_px_want%%/*}
+        _px_name=${_px_want#*/}
+
+        if [ -f "$1/$_px_want" ]; then
+            continue
+        fi
+
+        # The longest name is the most specific version
+        _px_src=$(for _px_f in "$1/$_px_dir"/xen*.gz; do
+            if [ -f "$_px_f" ]; then
+                printf '%s\t%s\n' "${#_px_f}" "$_px_f"
+            fi
+        done | sort -n | tail -n 1 | cut -f 2)
+
+        if [ -z "$_px_src" ]; then
+            check_item warn "previous kernel set $_px_dir has no $_px_name: its boot entry cannot start Xen"
+        elif [ "$3" = 1 ] && alpine_diskless_media_rw && cp -p -- "$_px_src" "$1/$_px_want"; then
+            sync
+            check_item ok "previous kernel set $_px_dir: ${_px_src##*/} copied to $_px_name, the name its boot entry uses"
+        elif [ "$3" = 1 ]; then
+            check_item warn "previous kernel set $_px_dir: could not copy ${_px_src##*/} to $_px_name, which its boot entry uses"
+        else
+            check_item warn "previous kernel set $_px_dir has no $_px_name, which its boot entry uses (it has ${_px_src##*/}): the next run copies it"
+        fi
+    done <"$AU_TMP/prev-xen"
+}
+
 # alpine_diskless_bootcfg_check FIX - the owned "Previous kernel" entries
 # must be what this version writes (older ones lacked modloop=, so the old
 # kernel would mount the new modloop). FIX=1 rewrites them (a run)
@@ -792,6 +832,8 @@ alpine_diskless_bootcfg_check() {
     if [ ! -s "$AU_TMP/prev-list-check" ]; then
         return 0
     fi
+
+    alpine_diskless_prev_xen "$_dc_media/boot" "$AU_TMP/prev-list-check" "$1"
 
     alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs-check"
 
