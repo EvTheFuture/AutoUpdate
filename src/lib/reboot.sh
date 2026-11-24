@@ -154,6 +154,7 @@ reboot_phase() {
     state_set reboot_expected "${AU_KERNEL_TARGET:-$(kernel_running)}"
     state_set reboot_tried "${AU_KERNEL_TARGET:-$(kernel_running)}"
     state_set reboot_run_id "$AU_RUN_ID"
+    state_set reboot_at "$(date +%s)"
     state_set reboot_zpools "$(reboot_zpools)"
     state_set reboot_xen_role "$(xen_role)"
     state_clear reboot_trial
@@ -232,6 +233,11 @@ service_is_running() {
     fi
 }
 
+# min_sec SECONDS - "4m05s"
+min_sec() {
+    printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+}
+
 # --post-boot: report on the boot that autoupgrade asked for
 postboot_main() {
     AU_CHECK_FAILS=0
@@ -286,6 +292,20 @@ postboot_main() {
         fi
     fi
 
+    # How long the reboot took: from the run's decision until the new kernel
+    # started (domains, shutdown, firmware, boot loader), then the boot
+    _pb_at=$(state_get reboot_at 2>/dev/null)
+    _pb_up=$(awk '{ printf "%d", $1 }' "$AU_ROOT/proc/uptime" 2>/dev/null)
+
+    if [ -n "$_pb_at" ] && [ -n "$_pb_up" ]; then
+        _pb_start=$(($(date +%s) - _pb_up))
+        _pb_down=$((_pb_start - _pb_at))
+
+        if [ "$_pb_down" -ge 0 ]; then
+            check_item info "the new kernel started $(min_sec "$_pb_down") after the reboot began (domains, shutdown, firmware); this report runs $(min_sec "$_pb_up") after that"
+        fi
+    fi
+
     _pb_pools=$(state_get reboot_zpools 2>/dev/null)
     _pb_now=" $(reboot_zpools) "
 
@@ -303,6 +323,7 @@ postboot_main() {
 
     hooks_run post-boot
     state_clear reboot_expected
+    state_clear reboot_at
     state_clear reboot_zpools
     state_clear reboot_xen_role
     state_clear pending_reboot

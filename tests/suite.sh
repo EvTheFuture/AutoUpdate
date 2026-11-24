@@ -2578,6 +2578,18 @@ dout=$(STUB_RC=1 deploy_run --run root@guest)
 rc=$?
 assert_rc "run failed exit" 1
 assert_contains "run failed" "$dout" "done, autoupgrade: failed (exit 1)"
+
+# A run that reboots: the connection ends after "Result: REBOOTING", which
+# is no failure
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "Result: REBOOTING - 1 pkgs."\nkill -9 $PPID\n' >"$work/reboot-stub"
+chmod +x "$work/reboot-stub"
+dout=$(DEPLOY_LOG="$work/reboot.log" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_RUN_CMD="$work/reboot-stub" \
+    DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --run root@guest 2>&1)
+rc=$?
+assert_rc "run rebooting exit" 0
+assert_contains "run rebooting" "$dout" "==> root@guest: done, autoupgrade: rebooting (the connection ended with the shutdown)"
+assert_eq "run rebooting logged ok" ok "$(cut -f 4 "$work/reboot.log")"
 assert_contains "run bad option" "$(deploy_run --run=fast root@guest)" "--run: unknown option 'fast'"
 assert_contains "run conflicting options" "$(deploy_run --run=no-reboot,reboot-if-needed root@guest)" \
     "--run: no-reboot and reboot-if-needed exclude each other"
@@ -3212,7 +3224,7 @@ post_boot() {
         printf '%s\n' "$2" >"$work/pb/state/reboot_xen_role"
     fi
     out=$(
-        AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+        AU_TEST_SOURCE=0 AU_ROOT="${PB_ROOT:-$AU_FIXTURES/roots/debian}" PATH="$AU_FIXTURES/bin/debian:$PATH" \
             AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/pb" AU_LOG_DIR="$work/pb/log" \
             AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
             $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --post-boot 2>&1
@@ -3225,6 +3237,34 @@ assert_rc "post-boot ok exit" 0
 assert_contains "post-boot ok" "$out" "Result: BOOT OK"
 assert_eq "post-boot clears state" "no no" \
     "$([ -f "$work/pb/state/reboot_expected" ] && echo yes || echo no) $([ -f "$work/pb/state/reboot_tried" ] && echo yes || echo no)"
+
+assert_not_contains "post-boot no timing without the state" "$out" "the new kernel started"
+
+# The time the reboot took: 3m05s down, then up 6m40s (as /proc/uptime says)
+rm -rf "$work/pbroot"
+cp -R "$AU_FIXTURES/roots/debian" "$work/pbroot"
+mkdir -p "$work/pbroot/proc"
+printf '400.25 1000.00\n' >"$work/pbroot/proc/uptime"
+# post_boot writes the state, so the start time goes in through a wrapper
+pb_at=$(($(date +%s) - 400 - 185))
+PB_ROOT="$work/pbroot"
+post_boot_at() {
+    rm -rf "$work/pb"
+    mkdir -p "$work/pb/state"
+    printf '%s\n' "$(uname -r)" >"$work/pb/state/reboot_expected"
+    printf '%s\n' "$1" >"$work/pb/state/reboot_at"
+    out=$(
+        AU_TEST_SOURCE=0 AU_ROOT="$PB_ROOT" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/pb" AU_LOG_DIR="$work/pb/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --post-boot 2>&1
+    )
+}
+post_boot_at "$pb_at"
+assert_contains "post-boot timing" "$out" "the new kernel started 3m0"
+assert_contains "post-boot timing boot" "$out" "this report runs 6m40s after that"
+assert_eq "post-boot timing state cleared" no "$([ -f "$work/pb/state/reboot_at" ] && echo yes || echo no)"
+unset PB_ROOT
 
 post_boot "$(uname -r)" dom0
 assert_rc "post-boot dom0 without xen exit" 30

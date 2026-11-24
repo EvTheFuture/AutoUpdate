@@ -196,6 +196,10 @@ deploy's output and the end line says how it went: `done, autoupgrade:
 upgraded`, `reboot pending` (scheduled, or left for you with
 `no-reboot`), `ok, nothing to do`, `action needed`
 (listed with the problems at the end) or `failed` (the deploy then exits 1).
+A run that reboots the host ends the connection, often in the middle of
+shutting the Xen domains down when a driver domain carries the network;
+once it said `Result: REBOOTING` that counts as `done, autoupgrade:
+rebooting`, not as a failure.
 With several hosts the runs go in parallel like the installs, 3600 seconds
 at most each unless `--timeout` says otherwise.
 

@@ -223,6 +223,12 @@ pools that were imported before, runs `post-boot.d` hooks and reports:
 | BOOT FELL BACK | another kernel runs (e.g. the previous entry was chosen) |
 | BOOT PROBLEM | expected kernel, but failed services, missing pools or hook failures |
 
+The report also says how long the reboot took, in two parts: from the
+run's decision until the new kernel started (shutting the Xen domains down,
+the shutdown, the firmware and the boot loader), and from the kernel start
+until the report (which waits `POSTBOOT_DELAY` seconds, 60 by default, on
+OpenRC).
+
 ## Xen
 
 autoupgrade detects whether it runs in a Xen dom0 (`control_d` in

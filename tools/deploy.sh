@@ -3200,6 +3200,7 @@ deploy_host() {
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
+        -v rb="$_dh_dir/run.rebooting" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3209,7 +3210,12 @@ deploy_host() {
         }
 
         /^#host / { print > f; next }
+        /^#phase running autoupgrade/ { inrun = 1 }
         /^#phase / { sub(/^#phase /, ""); print > p; close(p); next }
+
+        # The run reboots the host: the connection may end with it
+        inrun && /^Result: REBOOTING/ { print 1 > rb; close(rb) }
+
         /^#check / { sub(/^#check /, ""); print > c; next }
         /^#run-rc / { print $2 > rr; close(rr); next }
 
@@ -3286,6 +3292,14 @@ deploy_host() {
             echo "==> $host: ${o_green}done${o_off}"
             phase_set "$_dh_dir" "done"
         fi
+    elif [ -s "$_dh_dir/run.rebooting" ]; then
+        # Installed, and the run said REBOOTING before the connection went
+        # (a Xen driver domain or the shutdown takes the network along)
+        deploy_log "$host" "$action" ok "$_dh_dir"
+        echo 0 >"$_dh_dir/rc"
+        echo "==> $host: ${o_green}done${o_off}, autoupgrade: ${o_green}rebooting${o_off} (the connection ended with the shutdown)"
+        phase_set "$_dh_dir" "done, autoupgrade: rebooting"
+        _dh_rc=0
     elif [ "${job_limit:-0}" -gt 0 ] && [ "$_dh_took" -ge "$job_limit" ]; then
         echo "==> $host: ${o_red}FAILED${o_off}, timed out after ${job_limit}s" >&2
         deploy_log "$host" "$action" FAILED "$_dh_dir"
