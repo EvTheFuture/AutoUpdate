@@ -548,11 +548,11 @@ check_notify() {
         esac
 
         if [ "$_cn_transport" != sendmail ] && ! have curl; then
-            check_item fail "email needs curl, which is not installed"
+            check_item fail "email needs curl, which is not installed (autoupgrade --install-deps installs it)"
         fi
 
         if [ "$_cn_transport" = mx ] && ! dns_tool >/dev/null; then
-            check_item fail "email via mx needs dig, drill, host or nslookup, or DOH_URL"
+            check_item fail "email via mx needs dig, drill, host or nslookup, or DOH_URL (autoupgrade --install-deps installs one)"
         fi
 
         if [ "$_cn_transport" = sendmail ] && ! have sendmail; then
@@ -566,7 +566,7 @@ check_notify() {
         check_item info "webhook: $(url_redact "$WEBHOOK_URL"), level >= $WEBHOOK_LEVEL"
 
         if ! have curl; then
-            check_item fail "webhook needs curl, which is not installed"
+            check_item fail "webhook needs curl, which is not installed (autoupgrade --install-deps installs it)"
         fi
     fi
 

@@ -5,6 +5,62 @@
 # whose minimum level it reaches. A failed delivery is spooled and resent
 # by the next run (notify_flush_spool).
 
+# notify_needs - the tools the configured notifications need and the host
+# lacks: "curl" (email other than sendmail, webhook), "dns" (email straight
+# to the MX servers without DOH_URL)
+notify_needs() {
+    _nn_curl=0
+
+    if [ -n "$MAIL_TO" ] && [ "$(mail_transport)" != sendmail ]; then
+        _nn_curl=1
+    fi
+
+    if [ -n "$WEBHOOK_URL" ]; then
+        _nn_curl=1
+    fi
+
+    if [ "$_nn_curl" = 1 ] && ! have curl; then
+        echo curl
+    fi
+
+    if [ -n "$MAIL_TO" ] && [ "$(mail_transport)" = mx ] && [ -z "${DOH_URL:-}" ] && ! dns_tool >/dev/null; then
+        echo dns
+    fi
+}
+
+# install_deps_main - --install-deps: install what notify_needs names with
+# the platform's package manager
+install_deps_main() {
+    _id_needs=$(notify_needs)
+
+    if [ -z "$_id_needs" ]; then
+        echo "install-deps: nothing needed"
+        return 0
+    fi
+
+    if ! be_has install_pkgs; then
+        echo "install-deps: cannot install on $AU_BACKEND, install by hand: $(printf '%s\n' "$_id_needs" | words_line)" >&2
+        return 1
+    fi
+
+    _id_pkgs=""
+
+    for _id_need in $_id_needs; do
+        _id_pkgs="$_id_pkgs $(be dep_pkg "$_id_need")"
+    done
+
+    log INFO "installing$_id_pkgs (needed by the notifications)"
+
+    # shellcheck disable=SC2086
+    if be install_pkgs $_id_pkgs; then
+        echo "install-deps: installed$_id_pkgs (needed by the notifications)"
+        return 0
+    fi
+
+    echo "install-deps: installing$_id_pkgs failed, see $AU_LOG_FILE" >&2
+    return 1
+}
+
 # Level of a status: info, notice, warning or critical
 notify_status_level() {
     case "$1" in

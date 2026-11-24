@@ -216,8 +216,21 @@ With several hosts the runs go in parallel like the installs, 3600 seconds
 at most each unless `--timeout` says otherwise.
 
 `--configure` asks after **Apply and install** is confirmed: a box with
-"Run autoupgrade now" and the options to check (Up and Down to move, Space
-to check, Enter to go on, Esc to install without a run).
+"Install what the notifications need" (checked), "Run autoupgrade now" and
+its options to check (Up and Down to move, Space to check, Enter to go on,
+Esc to install without a run).
+
+### Tools the notifications need
+
+Email (other than `MAIL_TRANSPORT=sendmail`) and webhooks need `curl`;
+email straight to the MX servers without `DOH_URL` also needs a DNS tool.
+After the install and configuration deploy runs `autoupgrade
+--install-deps`, which installs what is missing with the platform's package
+manager (`apk add curl bind-tools`, `apt-get install curl dnsutils`,
+`pacman -S curl bind` with the PiKVM root remounted read-write; on diskless
+Alpine also into the apk cache, and the deploy's `lbu commit` keeps it). It
+says nothing when nothing is missing. `--no-deps` leaves it out; on a host
+`autoupgrade --install-deps` does the same by hand.
 
 ### Where it is installed
 

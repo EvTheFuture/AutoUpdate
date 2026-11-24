@@ -74,6 +74,27 @@ debian_protected_default() {
     echo "openssh-server sudo systemd systemd-sysv init apt dpkg"
 }
 
+# The package for a need of notify_needs
+debian_dep_pkg() {
+    case "$1" in
+    dns) echo dnsutils ;;
+    *) echo "$1" ;;
+    esac
+}
+
+# debian_install_pkgs PKG... - install packages (the package lists are
+# refreshed once when apt does not find one)
+debian_install_pkgs() {
+    set -- -y -q --no-install-recommends -o DPkg::Lock::Timeout=600 install "$@"
+
+    if DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get "$@" >>"$AU_LOG_FILE" 2>&1; then
+        return 0
+    fi
+
+    debian_refresh &&
+        DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get "$@" >>"$AU_LOG_FILE" 2>&1
+}
+
 # debian_upgrade HELD PLANFILE - apt-get full-upgrade, keeping the HELD
 # packages at their installed version through a temporary apt preferences
 # file (no apt-mark state is left behind if the run is interrupted)

@@ -1444,6 +1444,48 @@ assert_eq "trial boot armed and confirmed" "armed confirmed" "$(printf '%s\n' "$
 assert_eq "trial boot commands" "proxmox-boot-tool kernel pin 6.8.12-9-pve|proxmox-boot-tool kernel pin 6.8.12-43-pve --next-boot|proxmox-boot-tool kernel unpin" \
     "$(paste -s -d '|' "$work/cmd.log")"
 
+# ---- what the notifications need (--install-deps) ----
+mkdir -p "$work/idbin"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "apk $*" >>"%s"\n' "$work/id.log" >"$work/idbin/apk"
+chmod +x "$work/idbin/apk"
+
+# idrun MAIL_TO TRANSPORT WEBHOOK - --install-deps without curl and any
+# DNS tool on an Alpine host
+idrun() {
+    (
+        PATH="$work/idbin:$PATH"
+        AU_ROOT="$work/idroot"
+        AU_BACKEND="alpine-sys"
+        AU_BACKEND_PREFIXES="alpine"
+        AU_LOG_FILE="$work/id-run.log"
+        MAIL_TO=$1
+        MAIL_TRANSPORT=$2
+        WEBHOOK_URL=$3
+        DOH_URL=""
+        # shellcheck disable=SC2317,SC2329
+        have() {
+            case "$1" in
+            curl | dig | drill | host | nslookup) return 1 ;;
+            esac
+
+            command -v "$1" >/dev/null 2>&1
+        }
+        install_deps_main
+    )
+}
+
+mkdir -p "$work/idroot"
+rm -f "$work/id.log"
+assert_eq "install-deps nothing" "install-deps: nothing needed" "$(idrun "" auto "")"
+assert_eq "install-deps nothing for sendmail" "install-deps: nothing needed" "$(idrun me@example.org sendmail "")"
+assert_eq "install-deps nothing installed" no "$([ -e "$work/id.log" ] && echo yes || echo no)"
+assert_eq "install-deps curl" "install-deps: installed curl (needed by the notifications)" "$(idrun me@example.org submission "")"
+assert_eq "install-deps apk" "apk add -q curl" "$(cat "$work/id.log")"
+assert_contains "install-deps webhook" "$(idrun "" auto https://hook.example.org/x)" "installed curl"
+rm -f "$work/id.log"
+assert_eq "install-deps mx" "install-deps: installed curl bind-tools (needed by the notifications)" "$(idrun me@example.org mx "")"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \
@@ -2466,8 +2508,9 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     # shellcheck source=/dev/null
     assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 
-    # After the install, the run box: Space checks the run, two Down to
-    # "No reboot", Space, Enter; the run gets --no-reboot
+    # After the install, the run box: what the notifications need comes
+    # checked; Down to the run, Space, two Down to "No reboot", Space,
+    # Enter; the run gets --no-reboot
     # shellcheck disable=SC2016
     printf '#!/bin/sh\necho "stub autoupgrade $*"\necho "Result: REBOOT PENDING - test"\nexit 20\n' >"$work/au-stub"
     chmod +x "$work/au-stub"
@@ -2477,7 +2520,7 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         sleep 1
         printf 'y'
         sleep 1
-        printf ' \033[B\033[B '
+        printf '\033[B \033[B\033[B '
         sleep 1
         printf '\r'
     ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
@@ -2485,7 +2528,8 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --no-check --configure root@test" \
         /dev/null >"$work/tui-run.out" 2>&1
     tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui-run.out")
-    assert_contains "tui run box" "$tui_plain" "Run autoupgrade on the host right after the install?"
+    assert_contains "tui run box" "$tui_plain" "With the install on the host:"
+    assert_contains "tui run box deps checked" "$tui_plain" "[x] Install what the notifications need (curl, a DNS tool)"
     assert_contains "tui run options" "$tui_plain" "[x] Run autoupgrade now"
     assert_contains "tui run started" "$tui_plain" "stub autoupgrade --no-reboot"
     assert_contains "tui run result" "$tui_plain" "==> root@test: done, autoupgrade: reboot pending"
@@ -2683,6 +2727,17 @@ dout=$(DEPLOY_HOSTS="$work/run-hosts.conf" DEPLOY_STATUS="$work/run-status" FAKE
     deploy_run --run --all -v)
 assert_contains "run parallel timeout" "$dout" "(at most 3600s each)"
 assert_eq "run parallel summary" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'done, autoupgrade: reboot pending$')"
+
+# The deploy installs what the notifications need, quietly when nothing
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "install-deps: ${DEPS_SAY:-nothing needed}"\n' >"$work/deps-stub"
+chmod +x "$work/deps-stub"
+dout=$(DEPS_SAY="installed curl (needed by the notifications)" DEPLOY_DEPS_CMD="$work/deps-stub" deploy_run root@guest)
+assert_contains "deploy installs deps" "$dout" "install-deps: installed curl (needed by the notifications)"
+dout=$(DEPLOY_DEPS_CMD="$work/deps-stub" deploy_run root@guest)
+assert_not_contains "deploy deps quiet" "$dout" "install-deps"
+dout=$(DEPS_SAY="installed curl" DEPLOY_DEPS_CMD="$work/deps-stub" deploy_run --no-deps root@guest)
+assert_not_contains "deploy no deps" "$dout" "install-deps"
 
 # --configure takes a name of the file and reads through the tunnel
 printf 'cfg root@test via=root@jump\n' >"$work/cfg-hosts.conf"

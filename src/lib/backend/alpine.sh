@@ -141,6 +141,24 @@ alpine_protected_default() {
     echo "alpine-base apk-tools busybox openrc openssh openssh-server musl"
 }
 
+# The package for a need of notify_needs
+alpine_dep_pkg() {
+    case "$1" in
+    dns) echo bind-tools ;;
+    *) echo "$1" ;;
+    esac
+}
+
+# alpine_install_pkgs PKG... - install packages; diskless Alpine also puts
+# them in the apk cache for the next boot (lbu commit is the caller's)
+alpine_install_pkgs() {
+    apk add -q "$@" >>"$AU_LOG_FILE" 2>&1 || return 1
+
+    if [ -L "$AU_ROOT/etc/apk/cache" ]; then
+        apk cache download >>"$AU_LOG_FILE" 2>&1 || log WARN "apk cache download failed, the next boot may lack $*"
+    fi
+}
+
 # alpine_upgrade HELD PLANFILE - apk upgrade; with HELD packages only the
 # other planned packages are named, so apk leaves the held ones alone
 alpine_upgrade() {

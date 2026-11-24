@@ -15,6 +15,9 @@
 #                          afterwards (by default only its failures and
 #                          warnings are shown)
 #   --no-check             no check after the install
+#   --no-deps              do not install what the configured notifications
+#                          need (curl, a DNS tool; autoupgrade --install-deps
+#                          does it by default after the install)
 #   --run[=OPTION,...]     run autoupgrade on the host right after the
 #                          install, with these of its options: dry-run,
 #                          no-reboot, reboot-if-needed, no-notify, verbose
@@ -107,6 +110,7 @@ top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 ssh_cmd=${SSH:-ssh}
 install_args=""
 run_check=1
+install_deps=1
 run_now=0
 run_list=""
 verbose=0
@@ -4071,18 +4075,24 @@ done"
 run_choose() {
     _rc_on=""
 
-    if [ "$run_now" = 1 ]; then
-        _rc_on="run $run_list"
+    # Installing what the notifications need comes checked
+    if [ "$install_deps" = 1 ]; then
+        _rc_on="deps"
     fi
 
+    if [ "$run_now" = 1 ]; then
+        _rc_on="$_rc_on run $run_list"
+    fi
+
+    _rc_items="deps run $(run_choices | cut -f 1 | tr '\n' ' ')"
     _rc_pos=1
-    _rc_n=$(($(run_choices | wc -l) + 1))
+    _rc_n=$(($(run_choices | wc -l) + 2))
 
     while :; do
         set --
         _rc_i=0
 
-        for _rc_w in run $(run_choices | cut -f 1); do
+        for _rc_w in $_rc_items; do
             _rc_i=$((_rc_i + 1))
             _rc_text=$(run_choices | awk -F '\t' -v w="$_rc_w" '$1 == w { print $2 }')
             _rc_box="[ ]"
@@ -4091,11 +4101,11 @@ run_choose() {
             *" $_rc_w "*) _rc_box="[x]" ;;
             esac
 
-            if [ "$_rc_w" = run ]; then
-                _rc_text="Run autoupgrade now"
-            else
-                _rc_text="    $_rc_text"
-            fi
+            case "$_rc_w" in
+            deps) _rc_text="Install what the notifications need (curl, a DNS tool)" ;;
+            run) _rc_text="Run autoupgrade now" ;;
+            *) _rc_text="    $_rc_text" ;;
+            esac
 
             if [ "$_rc_i" = "$_rc_pos" ]; then
                 set -- "$@" "${S_BOLD}> $_rc_box $_rc_text$S_OFF"
@@ -4107,13 +4117,13 @@ run_choose() {
         ui_term_raw
         ui_measure
         ui_box_draw "After installing on $1" "Space toggles, Enter goes on, Esc installs without a run" \
-            "Run autoupgrade on the host right after the install?" "" "$@"
+            "With the install on the host:" "" "$@"
 
         case "$(tui_key)" in
         up | k) _rc_pos=$((_rc_pos > 1 ? _rc_pos - 1 : _rc_n)) ;;
         down | j) _rc_pos=$((_rc_pos < _rc_n ? _rc_pos + 1 : 1)) ;;
         " " | x)
-            _rc_w=$(printf '%s\n' run $(run_choices | cut -f 1) | sed -n "${_rc_pos}p")
+            _rc_w=$(printf '%s\n' $_rc_items | sed -n "${_rc_pos}p")
 
             case " $_rc_on " in
             *" $_rc_w "*)
@@ -4121,7 +4131,7 @@ run_choose() {
 
                 # Without the run no option is left
                 if [ "$_rc_w" = run ]; then
-                    _rc_on=""
+                    _rc_on=$(printf '%s\n' $_rc_on | grep -x deps | tr '\n' ' ')
                 fi
                 ;;
             *)
@@ -4133,8 +4143,8 @@ run_choose() {
                 esac
 
                 # An option means a run
-                case " $_rc_on " in
-                *" run "*) ;;
+                case "$_rc_w $_rc_on " in
+                deps* | *" run "*) ;;
                 *) _rc_on="run $_rc_on" ;;
                 esac
                 ;;
@@ -4142,16 +4152,21 @@ run_choose() {
             ;;
         enter) break ;;
         esc | q | eof)
-            _rc_on=""
+            _rc_on=$(printf '%s\n' $_rc_on | grep -x deps | tr '\n' ' ')
             break
             ;;
         esac
     done
 
     case " $_rc_on " in
+    *" deps "*) install_deps=1 ;;
+    *) install_deps=0 ;;
+    esac
+
+    case " $_rc_on " in
     *" run "*)
         run_now=1
-        run_list=$(printf '%s\n' $_rc_on | grep -vx run | tr '\n' ' ')
+        run_list=$(printf '%s\n' $_rc_on | grep -vx -e run -e deps | tr '\n' ' ')
         ;;
     *)
         run_now=0
@@ -4205,6 +4220,7 @@ while [ $# -gt 0 ]; do
         ;;
     --check) run_check=2 ;;
     --no-check) run_check=0 ;;
+    --no-deps) install_deps=0 ;;
     --run) run_now=1 ;;
     --run=*)
         run_now=1
@@ -4469,6 +4485,10 @@ echo '#phase $install_phase'
 if [ $configure = 1 ]; then
     echo '#phase configuring'
     \$as_root env $remote_env sh tools/configure.sh \"\$tmp/deploy\"
+fi
+if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_DEPS_CMD:-}' ]; }; then
+    echo '#phase installing what the notifications need'
+    \$as_root ${DEPLOY_DEPS_CMD:-/usr/local/sbin/autoupgrade --install-deps} 2>&1 | grep -v 'install-deps: nothing needed' || true
 fi
 root_fs=\$(awk '\$2 == \"/\" { t = \$3 } END { print t }' '${DEPLOY_REMOTE_ROOT:-}/proc/mounts' 2>/dev/null || true)
 if [ $lbu_commit = 1 ] && [ \"\$root_fs\" = tmpfs ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then

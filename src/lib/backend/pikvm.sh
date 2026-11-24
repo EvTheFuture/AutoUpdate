@@ -48,6 +48,28 @@ pikvm_protected_default() {
     echo "kvmd kvmd-platform-* openssh pacman systemd linux-rpi*"
 }
 
+# The package for a need of notify_needs
+pikvm_dep_pkg() {
+    case "$1" in
+    dns) echo bind ;;
+    *) echo "$1" ;;
+    esac
+}
+
+# pikvm_install_pkgs PKG... - install packages, the root read-write meanwhile
+pikvm_install_pkgs() {
+    if ! ${AU_RW_CMD:-rw} >>"$AU_LOG_FILE" 2>&1; then
+        log ERROR "cannot remount the root filesystem read-write (rw)"
+        return 1
+    fi
+
+    LC_ALL=C pacman -S --needed --noconfirm "$@" >>"$AU_LOG_FILE" 2>&1
+    _pi_rc=$?
+    sync
+    ${AU_RO_CMD:-ro} >>"$AU_LOG_FILE" 2>&1
+    return "$_pi_rc"
+}
+
 # pikvm_upgrade HELD PLANFILE - the root filesystem is read-only, so it is
 # remounted with rw for the upgrade and back with ro afterwards (also on
 # errors through the exit cleanup)

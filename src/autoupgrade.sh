@@ -72,6 +72,7 @@ Usage:
   autoupgrade --post-boot
   autoupgrade --boot-previous [--once]
   autoupgrade --test-notify
+  autoupgrade --install-deps
   autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
 
@@ -88,6 +89,8 @@ Options:
                   containers now (checks and verification still apply);
                   no reboot when nothing needs it. Old name: --force-reboot
   --no-notify     do not send this run's notification
+  --install-deps  install what the configured notifications need and is
+                  missing (curl; a DNS tool for email straight to MX)
   --config FILE   another configuration file
   --decompress-kernel IMAGE
                   Xen PV/PVH guest: replace a compressed kernel image with
@@ -110,6 +113,7 @@ parse_args() {
         --post-boot) AU_MODE="post-boot" ;;
         --boot-previous) AU_MODE="boot-previous" ;;
         --test-notify) AU_MODE="test-notify" ;;
+        --install-deps) AU_MODE="install-deps" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --decompress-kernel)
 
@@ -227,6 +231,11 @@ main() {
     test-notify)
         secrets_load
         notify_test
+        exit $?
+        ;;
+    install-deps)
+        secrets_load
+        install_deps_main
         exit $?
         ;;
     run)
