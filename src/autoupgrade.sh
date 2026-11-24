@@ -186,7 +186,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | post-boot | release-upgrade | decompress-kernel) ;;
+    run | check | status | test-notify | install-deps | post-boot | release-upgrade | decompress-kernel) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;

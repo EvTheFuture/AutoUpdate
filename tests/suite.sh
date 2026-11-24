@@ -1568,6 +1568,17 @@ dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_H
 assert_not_contains "deploy no-xen-net" "$dout" "Xen network"
 
 # ---- what the notifications need (--install-deps) ----
+
+# Every mode main handles gets past the check for unbuilt modes
+au_built=$(sed -n '/Refuse modes that are planned/,/esac/p' "$top/src/autoupgrade.sh" | sed -n 's/^ *\(run |.*\)) ;;$/ \1 /p' | tr -d '|')
+
+# shellcheck disable=SC2016
+au_handled=$(sed -n '/^main() {/,/^}/p' "$top/src/autoupgrade.sh" |
+    sed -n -e 's/^    \([a-z-]*\))$/\1/p' -e 's/.*"\$AU_MODE" = \([a-z-]*\) .*/\1/p' | sort -u)
+
+for au_m in $au_handled; do
+    assert_contains "mode $au_m is built" "$au_built" " $au_m "
+done
 mkdir -p "$work/idbin"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "apk $*" >>"%s"\n' "$work/id.log" >"$work/idbin/apk"
