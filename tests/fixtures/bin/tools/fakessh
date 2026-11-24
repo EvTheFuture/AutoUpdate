@@ -88,6 +88,15 @@ if [ "${target#*@}" = 127.0.0.1 ] && [ -n "${FAKESSH_STATE:-}" ] && [ -f "$FAKES
     target=$(cat "$FAKESSH_STATE/port.$lport")
 fi
 
+# FAKESSH_NEWKEY: addresses whose host key is not known yet (ssh ends the
+# line with a carriage return)
+case " ${FAKESSH_NEWKEY:-} " in
+*" ${target#*@} "*)
+    printf 'Host key verification failed.\r\n' >&2
+    exit 255
+    ;;
+esac
+
 if down "$target"; then
     echo "ssh: connect to host ${target#*@} port 22: Connection timed out" >&2
     exit 255

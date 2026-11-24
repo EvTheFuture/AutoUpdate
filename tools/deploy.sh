@@ -2895,7 +2895,7 @@ route_probe() {
 
 # route_probe_why - why the last probe got no answer, in ssh's words
 route_probe_why() {
-    _rw=$(grep -v '^ *$' "$_rp_err" 2>/dev/null | grep -v '^Warning: Permanently added' | tail -n 1)
+    _rw=$(tr -d '\r' <"$_rp_err" 2>/dev/null | grep -v '^ *$' | grep -v '^Warning: Permanently added' | tail -n 1)
     printf '%s' "${_rw:-no answer within 12 s}"
 }
 
@@ -2966,7 +2966,7 @@ host_connect() {
 
         if ! route_connect 2>"$_hc_err"; then
             # The forward to the jump host failed: its words
-            _hc_why=$(grep -v '^ *$' "$_hc_err" | grep -v '^deploy.sh:' | tail -n 1)
+            _hc_why=$(tr -d '\r' <"$_hc_err" | grep -v '^ *$' | grep -v '^deploy.sh:' | tail -n 1)
             echo "route: $(route_text) does not answer (${_hc_why:-the tunnel could not be opened})"
         elif route_probe; then
             break
@@ -3752,7 +3752,14 @@ refresh_host() {
         tunnel_report 2>>"$_rh_dir/err"
 
         # Why, in ssh's words rather than ours
-        _rh_why=$(sed 's/^ *//' "$_rh_dir/err" 2>/dev/null | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
+        _rh_why=$(tr -d '\r' <"$_rh_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
+
+        # A key not accepted yet: nobody can say yes in a parallel run
+        case "$_rh_why" in
+        *"Host key verification failed"*)
+            _rh_why="${_rh_why%.}: accept the key once with tools/deploy.sh --configure $h_name (q quits)"
+            ;;
+        esac
 
         if [ -z "$_rh_why" ] && [ -n "$h_dest2" ]; then
             _rh_why="neither route answered, see above"

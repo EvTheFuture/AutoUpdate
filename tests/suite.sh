@@ -2788,6 +2788,12 @@ rc=$?
 assert_rc "tunnel prohibited exit" 1
 assert_contains "tunnel prohibited reason" "$dout" "tunnel via root@jump1:"
 assert_contains "tunnel prohibited message" "$dout" "    channel 2: open failed: administratively prohibited"
+# A key not accepted yet: the reason without its carriage return, and how
+# to accept it
+dout=$(FAKESSH_NEWKEY="10.99.0.2" deploy_routes --refresh --route primary rb)
+assert_contains "refresh new host key" "$dout" \
+    "==> rb: unreachable (Host key verification failed: accept the key once with tools/deploy.sh --configure rb (q quits))"
+assert_not_contains "refresh no carriage return" "$dout" "$(printf '\r')"
 dout=$(deploy_routes --route nowhere --status)
 assert_contains "routes bad value" "$dout" "--route takes auto, primary or alt"
 
