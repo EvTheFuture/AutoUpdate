@@ -58,8 +58,9 @@ while [ $# -gt 0 ]; do
 done
 
 tmp=$(mktemp -d) || exit 1
+sleeper=
 trap 'rm -rf "$tmp"' EXIT
-trap 'exit 0' INT TERM
+trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; exit 0' INT TERM
 
 # log MESSAGE - to syslog and stderr
 log() {
@@ -241,5 +242,10 @@ while :; do
         break
     fi
 
-    sleep "$interval"
+    # In the background: a shell waits for a foreground sleep before it
+    # runs a trap, so a stop would take up to a whole interval
+    sleep "$interval" &
+    sleeper=$!
+    wait "$sleeper"
+    sleeper=
 done

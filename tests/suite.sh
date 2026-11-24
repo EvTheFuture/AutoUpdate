@@ -1445,6 +1445,18 @@ assert_eq "trial boot commands" "proxmox-boot-tool kernel pin 6.8.12-9-pve|proxm
     "$(paste -s -d '|' "$work/cmd.log")"
 
 # ---- Xen network helpers (tools/xen-net-setup.sh) ----
+
+# The reattach loop stops at once on TERM, not after its sleep
+mkdir -p "$work/xn-bin"
+printf '#!/bin/sh\nexit 0\n' >"$work/xn-bin/xl"
+chmod 755 "$work/xn-bin/xl"
+PATH="$work/xn-bin:$PATH" $AU_TEST_SHELL "$top/extras/xen-net/xen-vif-reattach" --interval 30 2>/dev/null &
+xn_pid=$!
+sleep 1
+xn_t=$(date +%s)
+kill -TERM "$xn_pid"
+wait "$xn_pid"
+assert_eq "xen-vif-reattach stops at once" yes "$([ $(($(date +%s) - xn_t)) -lt 5 ] && echo yes || echo no)"
 mkdir -p "$work/xnbin"
 
 # Stubs for the service and lbu commands: they log, pgrep finds one devd
@@ -1488,6 +1500,7 @@ xout=$(xn "$xd")
 assert_contains "xen-net dom0 section" "$xout" "Xen network"
 assert_contains "xen-net dom0 installed" "$xout" "[ok]   dom0: xen-vif-reattach installed and running, for the vifs on fw"
 assert_not_contains "xen-net dom0 disk backend is no vif" "$xout" "nvmehost"
+assert_not_contains "xen-net dom0 mac set" "$xout" "without mac="
 assert_eq "xen-net dom0 script" yes "$([ -x "$xd/usr/local/sbin/xen-vif-reattach" ] && echo yes || echo no)"
 assert_eq "xen-net dom0 initd" yes "$([ -x "$xd/etc/init.d/xen-vif-reattach" ] && echo yes || echo no)"
 assert_contains "xen-net dom0 service" "$(cat "$work/xn.log")" "rc-update add xen-vif-reattach default"
@@ -1499,6 +1512,10 @@ xout=$(xn "$xd")
 assert_eq "xen-net dom0 keeps settings" "INTERVAL=5" "$(cat "$xd/etc/conf.d/xen-vif-reattach")"
 assert_contains "xen-net dom0 driver_domain missing" "$xout" \
     "[warn] dom0: fw serves vifs but /etc/xen/auto/fw.cfg has no driver_domain = 1"
+printf 'name = "web"\nvif = [ "bridge=br0,backend=fw" ]\n' >"$xd/etc/xen/auto/web.cfg"
+assert_contains "xen-net dom0 no mac" "$(xn "$xd")" \
+    "[warn] dom0: /etc/xen/auto/web.cfg has 1 vif(s) on a driver domain without mac="
+rm -f "$xd/etc/xen/auto/web.cfg"
 xout=$(xn "$xd" --remove)
 assert_contains "xen-net dom0 removed" "$xout" "[ok]   dom0: xen-vif-reattach removed"
 assert_eq "xen-net dom0 script gone" no "$([ -e "$xd/usr/local/sbin/xen-vif-reattach" ] && echo yes || echo no)"

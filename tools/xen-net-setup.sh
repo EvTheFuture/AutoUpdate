@@ -90,10 +90,11 @@ cfg_files() {
     done
 }
 
-# cfg_vif_backends FILE - the backend= of each vif of a config (the list
+# cfg_vif_backends FILE [nomac] - the backend= of each vif of a config, or
+# with nomac only of those without a mac= (the list
 # may span lines; comments are ignored)
 cfg_vif_backends() {
-    awk '
+    awk -v nomac="${2:-}" '
         { sub(/#.*/, "") }
         !on && /^[ \t]*vif[ \t]*=/ { on = 1 }
 
@@ -113,12 +114,21 @@ cfg_vif_backends() {
                 spec = substr(s, RSTART + 1, RLENGTH - 2)
                 s = substr(s, RSTART + RLENGTH)
                 n = split(spec, kv, ",")
+                be = ""
+                mac = 0
 
-                for (i = 1; i <= n; i++)
+                for (i = 1; i <= n; i++) {
+                    if (kv[i] ~ /^[ \t]*mac=/)
+                        mac = 1
+
                     if (kv[i] ~ /^[ \t]*backend=/) {
-                        sub(/^[ \t]*backend=/, "", kv[i])
-                        print kv[i]
+                        be = kv[i]
+                        sub(/^[ \t]*backend=/, "", be)
                     }
+                }
+
+                if (be != "" && !(nomac && mac))
+                    print be
             }
         }
     ' "$1"
@@ -206,6 +216,16 @@ setup_dom0() {
     else
         item warn "dom0: xen-vif-reattach installed, but its service did not start"
     fi
+
+    # Without mac= xl makes up a new MAC at every attach: another DHCP
+    # lease, and a NetworkManager profile bound to the MAC no longer fits
+    cfg_files | while IFS= read -r _sd_f; do
+        _sd_n=$(cfg_vif_backends "$_sd_f" nomac | wc -l)
+
+        if [ "$_sd_n" -gt 0 ]; then
+            item warn "dom0: ${_sd_f#"$ROOT"} has $((_sd_n)) vif(s) on a driver domain without mac=, each reattach gives a new MAC (add mac= to keep it)"
+        fi
+    done
 
     # A driver domain needs driver_domain = 1 in its own cfg
     for _sd_be in $_sd_backends; do
