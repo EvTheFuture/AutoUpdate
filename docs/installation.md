@@ -104,8 +104,11 @@ uninstall.
 With several hosts deploy works on 8 at a time (`-j N` changes it, `-j 1`
 runs them one after the other). On a terminal each host has a status line
 saying what it is doing (queued, connecting, installing, configuring, lbu
-commit, checking) and for how long; a host's whole output is shown at once
-when it ends, so the outputs do not mix, and a summary ends the run. In
+commit, checking) and for how long. A host that went well then gets one
+line (`done, updated from 0.4.67 (3e95380), check ok`); one that failed, or
+whose check or run found something, gets its whole output, so nothing that
+needs a look is hidden. A count ends the run (`9 host(s): 9 done`). `-v`
+shows every host's whole output and a summary instead. In
 parallel ssh runs with `BatchMode=yes`: it cannot ask for a password or
 accept a new host key, so connect to a new host once on its own (or with
 `-j 1`). A host taking longer than `--timeout` seconds (900 by default in

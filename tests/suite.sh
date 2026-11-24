@@ -2639,7 +2639,7 @@ assert_contains "run conflicting options" "$(deploy_run --run=no-reboot,reboot-i
 assert_contains "run with uninstall" "$(deploy_run --run --uninstall root@guest)" "--run cannot be combined with --uninstall"
 printf 'ra root@10.99.0.1 via=root@jump1\nrb root@10.99.0.2 via=root@jump2\nrc root@guest\n' >"$work/run-hosts.conf"
 dout=$(DEPLOY_HOSTS="$work/run-hosts.conf" DEPLOY_STATUS="$work/run-status" FAKESSH_LOCK="$work/ssh.lock" \
-    deploy_run --run --all)
+    deploy_run --run --all -v)
 assert_contains "run parallel timeout" "$dout" "(at most 3600s each)"
 assert_eq "run parallel summary" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'done, autoupgrade: reboot pending$')"
 
@@ -2689,10 +2689,19 @@ deploy_par() {
         DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
 }
 
+# By default a host that went well gets one line
 dout=$(deploy_par --all --no-check)
 rc=$?
+assert_rc "parallel deploy short exit" 0
+assert_contains "parallel deploy header" "$dout" "Deploying $pbuild to 3 hosts, 8 at a time (at most 900s each)"
+assert_eq "parallel deploy one line each" 3 "$(printf '%s\n' "$dout" | grep -c '^  p[abc]  *done, ')"
+assert_not_contains "parallel deploy short no output" "$dout" "on the host:"
+assert_contains "parallel deploy count" "$dout" "3 host(s): 3 done"
+
+# -v: every output, and the summary
+dout=$(deploy_par --all --no-check -v)
+rc=$?
 assert_rc "parallel deploy exit" 0
-assert_contains "parallel deploy header" "$dout" "Deploying to 3 hosts, 8 at a time (at most 900s each)"
 assert_contains "parallel deploy summary" "$dout" "Summary:"
 assert_eq "parallel deploy all done" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c ' done$')"
 assert_eq "parallel deploy output kept together" ok "$(printf '%s\n' "$dout" | awk '
@@ -2802,7 +2811,7 @@ dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)
 rc=$?
 assert_rc "timeout exit" 1
 assert_contains "timeout message" "$dout" "timed out after 2s"
-assert_eq "timeout summary" 2 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'timed out$')"
+assert_contains "timeout count" "$dout" "2 host(s): 2 timed out"
 
 # Times may be typed as H:MM; they are written as HH:MM
 printf '2\n2\n0:00-9:00\ns\n4:05\nb\na\n' >"$work/answers"

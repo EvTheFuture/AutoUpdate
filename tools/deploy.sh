@@ -48,6 +48,9 @@
 #                          parallel ssh never asks for a password or a new
 #                          host key (BatchMode); -j 1 runs them one after
 #                          the other and may ask
+#   -v, --verbose          parallel runs: the whole output of every host (by
+#                          default a host that went well gets one line, the
+#                          others their whole output)
 #   --timeout SECONDS      a host taking longer is stopped (parallel runs:
 #                          900 for a deploy, 3600 with --run, 30 for
 #                          --refresh); ssh itself
@@ -106,6 +109,7 @@ install_args=""
 run_check=1
 run_now=0
 run_list=""
+verbose=0
 reboot_wait=30
 lbu_commit=1
 uninstall=0
@@ -3218,7 +3222,7 @@ deploy_host() {
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
-        -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" \
+        -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3252,6 +3256,8 @@ deploy_host() {
         # this build, yellow another one, red none
         /^#installed / {
             build = ver (rev != "" ? " (" rev ")" : "")
+            print ($2 == "-" ? "-" : $2 ($3 != "" ? " (" $3 ")" : "")) > hv
+            close(hv)
 
             if ($2 == "-") {
                 print "on the host: " r "not installed" off ", deploying " build
@@ -3664,7 +3670,7 @@ jobs_run() {
                 fi
 
                 _jr_ended=1
-                cat "$_jr_d/out"
+                "${jobs_show:-jobs_show_out}" "$_jr_d"
                 : >"$_jr_d/shown"
                 _jr_running=$((_jr_running - 1))
                 _jr_done=$((_jr_done + 1))
@@ -3692,6 +3698,78 @@ jobs_run() {
     wait
 }
 
+# jobs_show_out DIR - a finished job: its whole output
+# shellcheck disable=SC2317,SC2329
+jobs_show_out() {
+    cat "$1/out"
+}
+
+# phase_color PHASE - the colour for how a host ended
+phase_color() {
+    case "$1" in
+    *"action needed"* | *"no post-boot report"*) printf '%s' "$o_yellow" ;;
+    *"autoupgrade: failed"* | *"already running"* | *"not back"* | *"BOOT PROBLEM"* | *"BOOT FELL BACK"*) printf '%s' "$o_red" ;;
+    done* | "up to date") printf '%s' "$o_green" ;;
+    *) printf '%s' "$o_red" ;;
+    esac
+}
+
+# deploy_show DIR - a finished deploy: one line when it went well, the
+# whole output when it failed, its check found something or -v was given
+# shellcheck disable=SC2317,SC2329
+deploy_show() {
+    if [ "$verbose" = 1 ] || [ "$(cat "$1/rc" 2>/dev/null)" != 0 ] || [ -s "$1/problem" ]; then
+        cat "$1/out"
+        return 0
+    fi
+
+    _ds_name=$(cat "$1/name")
+    _ds_phase=$(cat "$1/phase")
+    _ds_have=$(cat "$1/have" 2>/dev/null)
+    _ds_build="$version${gitrev:+ ($gitrev)}"
+
+    if [ "$uninstall" = 1 ]; then
+        _ds_what="removed"
+    elif [ -z "$_ds_have" ] || [ "$_ds_have" = - ]; then
+        _ds_what="installed"
+    elif [ "$_ds_have" = "$_ds_build" ]; then
+        _ds_what="reinstalled"
+    else
+        _ds_what="updated from $_ds_have"
+    fi
+
+    if [ -s "$1/checkline" ]; then
+        _ds_what="$_ds_what, check ok"
+    fi
+
+    if [ "$(cut -f 2 "$stage/routes/$(printf '%s' "$_ds_name" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null)" = alt ]; then
+        _ds_what="$_ds_what, alternative route"
+    fi
+
+    printf '  %-20s %s%s%s, %s\n' "$_ds_name" "$(phase_color "$_ds_phase")" "$_ds_phase" "$o_off" "$_ds_what"
+}
+
+# jobs_count ROOT - how the hosts ended, counted
+jobs_count() {
+    _jc_i=1
+    : >"$stage/jobs-ends"
+
+    while [ -d "$1/$_jc_i" ]; do
+
+        case "$(cat "$1/$_jc_i/phase")" in
+        done*) echo "done" ;;
+        "timed out") echo "timed out" ;;
+        *) echo failed ;;
+        esac >>"$stage/jobs-ends"
+
+        _jc_i=$((_jc_i + 1))
+    done
+
+    echo
+    printf '%s host(s): %s\n' "$((_jc_i - 1))" "$(sort "$stage/jobs-ends" | uniq -c |
+        awk -v g="$o_green" -v r="$o_red" -v off="$o_off" '{ n = $1; $1 = ""; sub(/^ /, ""); printf "%s%s%s %s%s", s, ($0 == "done" ? g : r), n, $0, off; s = ", " }')"
+}
+
 # jobs_summary ROOT - one line per host with how it ended, in its colour
 jobs_summary() {
     _js_i=1
@@ -3700,13 +3778,7 @@ jobs_summary() {
 
     while [ -d "$1/$_js_i" ]; do
         _js_p=$(cat "$1/$_js_i/phase")
-        _js_c=$o_red
-
-        case "$_js_p" in
-        *"action needed"*) _js_c=$o_yellow ;;
-        *"autoupgrade: failed"* | *"already running"*) _js_c=$o_red ;;
-        done* | "up to date") _js_c=$o_green ;;
-        esac
+        _js_c=$(phase_color "$_js_p")
 
         printf '  %-20s %s%s%s\n' "$(cat "$1/$_js_i/name")" "$_js_c" "$_js_p" "$o_off"
         _js_i=$((_js_i + 1))
@@ -4071,6 +4143,7 @@ exclude_hosts() {
 while [ $# -gt 0 ]; do
 
     case "$1" in
+    -v | --verbose) verbose=1 ;;
     --list)
         deploy_list
         exit 0
@@ -4416,9 +4489,18 @@ if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
     fi
 
     ssh_extra=$ssh_batch
-    echo "Deploying to $# hosts, $jobs at a time (at most ${job_limit}s each) ..."
+    echo "Deploying $version${gitrev:+ ($gitrev)} to $# hosts, $jobs at a time (at most ${job_limit}s each) ..."
+    jobs_show=deploy_show
     jobs_run "$stage/deploy-jobs" deploy_host "$@"
-    jobs_summary "$stage/deploy-jobs"
+    jobs_show=""
+
+    # With -v every output was shown: the summary sums up; otherwise each
+    # host had its line already
+    if [ "$verbose" = 1 ]; then
+        jobs_summary "$stage/deploy-jobs"
+    else
+        jobs_count "$stage/deploy-jobs"
+    fi
 else
     _dj_i=0
 
