@@ -2403,6 +2403,7 @@ fi
 
     # After the install, the run box: Space checks the run, two Down to
     # "No reboot", Space, Enter; the run gets --no-reboot
+    # shellcheck disable=SC2016
     printf '#!/bin/sh\necho "stub autoupgrade $*"\necho "Result: REBOOT PENDING - test"\nexit 20\n' >"$work/au-stub"
     chmod +x "$work/au-stub"
     (
@@ -2522,6 +2523,7 @@ assert_eq "deploy tunnel failure log" "plain ok vpn-a FAILED" \
 
 # --run: autoupgrade right after the install, with the options asked for;
 # its exit status in words, problems in the summary
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho "stub autoupgrade $*"\nexit ${STUB_RC:-20}\n' >"$work/run-stub"
 chmod +x "$work/run-stub"
 
