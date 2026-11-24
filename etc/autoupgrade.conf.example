@@ -157,6 +157,12 @@ XEN_SHUTDOWN_FAIL="abort"
 # /etc/xen/auto
 XEN_AUTO_DIR=""
 
+# Domains started another way on purpose (by hand, or by a script after
+# unlocking encrypted storage): no warning that they are missing from the
+# auto start directory, only a note. They are shut down for a reboot like
+# the others and stay down until started again
+XEN_MANUAL_DOMAINS=""
+
 # ===========================================================================
 # Xen guest
 # ===========================================================================

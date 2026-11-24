@@ -192,6 +192,7 @@ config_defaults() {
     XEN_SHUTDOWN_TIMEOUT=300
     XEN_SHUTDOWN_FAIL="abort"
     XEN_AUTO_DIR=""
+    XEN_MANUAL_DOMAINS=""
     XEN_GUEST_KERNEL="auto"
     DOCKER_COMPOSE_DIRS=""
     DOCKER_LABEL=""

@@ -105,17 +105,29 @@ xen_check_auto() {
 
     _xc_auto=$(xen_auto_names | words_line)
     _xc_missing=""
+    _xc_manual=""
     xen_running >"$AU_TMP/xen-running"
 
     while IFS="$AU_TAB" read -r _xc_id _xc_name; do
 
-        if ! pkg_in_list "$_xc_name" "$_xc_auto"; then
+        if pkg_in_list "$_xc_name" "$_xc_auto"; then
+            continue
+        fi
+
+        # Started another way on purpose (XEN_MANUAL_DOMAINS)
+        if pkg_in_list "$_xc_name" "$XEN_MANUAL_DOMAINS"; then
+            _xc_manual="$_xc_manual $_xc_name"
+        else
             _xc_missing="$_xc_missing $_xc_name"
         fi
     done <"$AU_TMP/xen-running"
 
     if [ -n "$_xc_missing" ]; then
-        check_item warn "Xen domain(s) running but not in $_xc_dir, not started again after a reboot:$_xc_missing"
+        check_item warn "Xen domain(s) running but not in $_xc_dir, not started again after a reboot:$_xc_missing (started another way: XEN_MANUAL_DOMAINS)"
+    fi
+
+    if [ -n "$_xc_manual" ]; then
+        check_item info "Xen domain(s) started outside $_xc_dir (XEN_MANUAL_DOMAINS), not started by the reboot:$_xc_manual"
     fi
 }
 

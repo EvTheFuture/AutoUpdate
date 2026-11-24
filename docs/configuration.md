@@ -46,6 +46,7 @@ install -m 600 /etc/autoupgrade/secrets.example /etc/autoupgrade/secrets
 | `XEN_SHUTDOWN_TIMEOUT` | `300` | seconds per domain |
 | `XEN_SHUTDOWN_FAIL` | `abort` | `continue` reboots although a domain did not stop |
 | `XEN_AUTO_DIR` | empty | auto start directory, default from the xendomains config or `/etc/xen/auto` |
+| `XEN_MANUAL_DOMAINS` | empty | domains started another way on purpose (e.g. after unlocking encryption): a note instead of the missing-from-auto warning |
 | `XEN_GUEST_KERNEL` | `auto` | guest: unpack new kernels so the dom0 can load them; `auto` on x86 PV/PVH guests, `decompress` always, `keep` never |
 
 Schedule the daily run inside `REBOOT_WINDOW` (the installed timer and cron
