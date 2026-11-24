@@ -4100,6 +4100,8 @@ done"
 # choices are single words, split on purpose
 # shellcheck disable=SC2046,SC2086
 run_choose() {
+    # The item lines below take over the positional parameters
+    _rc_host=$1
     _rc_on=""
 
     # Installing what the notifications need and the Xen helpers come
@@ -4149,7 +4151,7 @@ run_choose() {
 
         ui_term_raw
         ui_measure
-        ui_box_draw "After installing on $1" "Space toggles, Enter goes on, Esc installs without a run" \
+        ui_box_draw "After installing on $_rc_host" "Space toggles, Enter goes on, Esc installs without a run" \
             "With the install on the host:" "" "$@"
 
         case "$(tui_key)" in
