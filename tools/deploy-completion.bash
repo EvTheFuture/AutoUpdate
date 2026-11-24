@@ -78,14 +78,20 @@ _deploy() {
     top=$(_deploy_top)
 
     # "--run=": bash splits the word at "=", so "--run" "=" "dry-r"
-    if [[ $prev == --run && $cur == = ]]; then
-        prev2=--run
+    if [[ ($prev == --run || $prev == --log) && $cur == = ]]; then
+        prev2=$prev
         prev="="
         cur=""
     fi
 
     if [[ $prev == = && $prev2 == --run ]]; then
         _deploy_list "$cur" dry-run no-reboot reboot-if-needed no-notify verbose wait
+        return 0
+    fi
+
+    # "--log=": the list, the newest few, or a file on the host
+    if [[ $prev == = && $prev2 == --log ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "list 1 2 3 4 5" -- "$cur")
         return 0
     fi
 

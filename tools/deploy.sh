@@ -4,6 +4,7 @@
 # Usage: tools/deploy.sh [options] [user@]host|name [...]
 #        tools/deploy.sh [options] --all | --outdated
 #        tools/deploy.sh --status | --refresh [name ...]
+#        tools/deploy.sh --log[=WHICH] name [...]
 #
 # Installation:
 #   --schedule-time HH:MM  daily run at this time (keep it inside
@@ -73,6 +74,12 @@
 #                          Nothing is asked
 #   --refresh              ask the hosts in parallel first, then the same;
 #                          with --outdated, before choosing the hosts
+#   --log[=WHICH]          show a log of the hosts named: the latest
+#                          autoupgrade run log, or WHICH: N (the Nth newest),
+#                          a log's name (20261124-181636-19888.log), any
+#                          file by its full path, or "list" (the 20 newest
+#                          with time and size). One host goes through PAGER
+#                          (less) on a terminal
 #
 # Hosts file (hosts/hosts.conf, DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
@@ -128,6 +135,8 @@ port=""
 via=""
 all_hosts=0
 status_mode=0
+log_mode=0
+log_which=""
 refresh=0
 outdated=0
 excludes=""
@@ -3912,6 +3921,115 @@ refresh_host() {
     tunnel_close "$h_name"
 }
 
+# log_script - run on the host as "sh -s -- WHICH ROOT": "#log PATH" and
+# the file, "#list DIR" and the newest run logs, or "#nolog WHY". The run
+# logs are in /var/log/autoupgrade, or /run/autoupgrade/log where /var/log
+# could not be written (PiKVM)
+log_script() {
+    cat <<'SCRIPT'
+w=$1
+d=$2/var/log/autoupgrade
+
+if ! ls "$d"/*.log >/dev/null 2>&1 && ls "$2"/run/autoupgrade/log/*.log >/dev/null 2>&1; then
+    d=$2/run/autoupgrade/log
+fi
+
+# The names start with the time, so the newest sort last
+logs() {
+    ls -1 "$d"/*.log 2>/dev/null | sort -r
+}
+
+case "$w" in
+list)
+    echo "#list $d"
+
+    logs | head -n 20 | while IFS= read -r f; do
+        printf '%s  %9s  %s\n' "$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$(wc -c <"$f" | tr -d ' ')" "${f##*/}"
+    done
+
+    exit 0
+    ;;
+"") f=$(logs | head -n 1) ;;
+*[!0-9]*)
+    case "$w" in
+    /*) f=$2$w ;;
+    *) f=$d/$w ;;
+    esac
+    ;;
+*) f=$(logs | sed -n "${w}p") ;;
+esac
+
+if [ -z "$f" ]; then
+    echo "#nolog no such run log in $d"
+    exit 1
+fi
+
+if [ ! -f "$f" ]; then
+    echo "#nolog $f: no such file"
+    exit 1
+fi
+
+echo "#log $f"
+cat "$f"
+SCRIPT
+}
+
+# log_show NAME... - --log: the chosen log of each host one after the other;
+# one host through the pager when the output is a terminal
+# shellcheck disable=SC2086
+log_show() {
+    _lsh_pager="cat"
+
+    if [ $# = 1 ] && [ -t 1 ]; then
+        _lsh_pager=${PAGER:-less}
+
+        if ! command -v "${_lsh_pager%% *}" >/dev/null 2>&1; then
+            _lsh_pager="cat"
+        fi
+    fi
+
+    _lsh_rc=0
+    _lsh_cmd="if [ \"\$(id -u)\" = 0 ]; then sh -s -- '$log_which' '${DEPLOY_REMOTE_ROOT:-}'; else sudo -n sh -s -- '$log_which' '${DEPLOY_REMOTE_ROOT:-}'; fi"
+
+    for _lsh_name in "$@"; do
+        host_resolve "$_lsh_name"
+
+        if host_connect 2>"$stage/log.err" &&
+            log_script | $ssh_cmd $h_opts "$h_target" "$_lsh_cmd" >"$stage/log.out" 2>>"$stage/log.err"; then
+            :
+        fi
+
+        _lsh_head=$(head -n 1 "$stage/log.out" 2>/dev/null)
+
+        case "$_lsh_head" in
+        "#log "*)
+            {
+                echo "==> $h_name: ${_lsh_head#\#log }"
+                sed 1d "$stage/log.out"
+            } | $_lsh_pager
+            ;;
+        "#list "*)
+            echo "==> $h_name: run logs in ${_lsh_head#\#list }, newest first (--log=N or --log=NAME shows one)"
+            sed 1d "$stage/log.out"
+            ;;
+        "#nolog "*)
+            echo "==> $h_name: ${o_red}${_lsh_head#\#nolog }${o_off}"
+            _lsh_rc=1
+            ;;
+        *)
+            tunnel_report 2>>"$stage/log.err"
+            _lsh_why=$(tr -d '\r' <"$stage/log.err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
+            echo "==> $h_name: ${o_red}no log${o_off}${_lsh_why:+ ($_lsh_why)}"
+            _lsh_rc=1
+            ;;
+        esac
+
+        tunnel_close "$h_name"
+    done
+
+    return "$_lsh_rc"
+}
+
 # refresh_run NAME... - ask every host in parallel, then keep the answers
 refresh_run() {
     job_limit=${job_timeout:-30}
@@ -4292,6 +4410,16 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --status) status_mode=1 ;;
+    --log) log_mode=1 ;;
+    --log=*)
+        log_mode=1
+        log_which=${1#--log=}
+
+        # It goes into the command on the host
+        case "$log_which" in
+        *[!A-Za-z0-9._/-]*) fail "--log takes N, list, a log's name or a full path (letters, digits and . _ / -)" ;;
+        esac
+        ;;
     --refresh) refresh=1 ;;
     --outdated) outdated=1 ;;
     --exclude)
@@ -4374,6 +4502,18 @@ fi
 
 if [ $((all_hosts + outdated)) = 1 ] && [ -n "$hosts" ]; then
     fail "--all and --outdated cannot be combined with host names"
+fi
+
+# --log: the hosts named, one after the other
+if [ "$log_mode" = 1 ]; then
+
+    if [ -z "$hosts" ]; then
+        fail "--log needs the hosts by name"
+    fi
+
+    # shellcheck disable=SC2086
+    log_show $hosts
+    exit $?
 fi
 
 # --status and --refresh: the hosts named, or all of them
@@ -4672,5 +4812,9 @@ while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
         done
     fi
 done
+
+if [ -n "$check_problems" ]; then
+    echo "A host's latest log: tools/deploy.sh --log NAME (--log=list for the others)"
+fi
 
 exit "$rc"

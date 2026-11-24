@@ -1,3 +1,17 @@
 #!/bin/sh
-# Test stub for sudo: runs the command as the current user
+# Test stub for sudo: runs the command as the current user, its options
+# (-n and the like) dropped
+
+while [ $# -gt 0 ]; do
+
+    case "$1" in
+    --)
+        shift
+        break
+        ;;
+    -*) shift ;;
+    *) break ;;
+    esac
+done
+
 exec "$@"

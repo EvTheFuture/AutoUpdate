@@ -148,6 +148,19 @@ update the hosts whose version is older than this checkout, in parallel,
 leaving out the excluded ones and those not installed, unreachable or not
 known (it says which). With `--refresh` the hosts are asked first.
 
+A host's logs, fetched over the same route:
+
+```sh
+tools/deploy.sh --log daburk                      # the latest run log
+tools/deploy.sh --log=list daburk                 # the 20 newest, with time and size
+tools/deploy.sh --log=2 daburk                    # the second newest
+tools/deploy.sh --log=20261124-181636-19888.log daburk
+tools/deploy.sh --log=/var/log/messages daburk    # any file
+```
+
+One host goes through `PAGER` (`less`) on a terminal; several are shown
+one after the other. A deploy that found problems ends with this hint.
+
 `via=` reaches a host through a jump host: deploy first opens a local port
 forward (`ssh -f -N -L 127.0.0.1:PORT:ADDRESS:22 JUMP`, on a free port, as
 a control master so it can be closed again), then connects through it, and

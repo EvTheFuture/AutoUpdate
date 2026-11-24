@@ -2969,6 +2969,34 @@ assert_eq "parallel check problem items under their host" "pa: [FAIL] pc: [FAIL]
     sed -n '/^Check found problems on:/,$p' | awk '/^  p[ac]: / || /^    \[FAIL\]/ { printf "%s ", $1 }' | sed 's/ $//')"
 assert_not_contains "parallel check problem no whole output" "$dout" "on the host: 0."
 
+assert_contains "parallel check log hint" "$dout" "A host's latest log: tools/deploy.sh --log NAME"
+
+# --log: the latest run log, the Nth, by name, a full path, the list
+rm -rf "$hroot/var/log/autoupgrade"
+mkdir -p "$hroot/var/log/autoupgrade" "$hroot/etc/xen"
+echo "older run" >"$hroot/var/log/autoupgrade/20261123-031500-11.log"
+echo "newest run" >"$hroot/var/log/autoupgrade/20261124-031500-22.log"
+echo "name = x" >"$hroot/etc/xen/x.cfg"
+dout=$(deploy_par --log pa)
+rc=$?
+assert_rc "log exit" 0
+assert_contains "log latest header" "$dout" "==> pa: $hroot/var/log/autoupgrade/20261124-031500-22.log"
+assert_contains "log latest" "$dout" "newest run"
+assert_not_contains "log only one" "$dout" "older run"
+assert_contains "log second newest" "$(deploy_par --log=2 pa)" "older run"
+assert_contains "log by name" "$(deploy_par --log=20261123-031500-11.log pa)" "older run"
+assert_contains "log full path" "$(deploy_par --log=/etc/xen/x.cfg pa)" "name = x"
+dout=$(deploy_par --log=list pa pb)
+assert_contains "log list" "$dout" "==> pb: run logs in $hroot/var/log/autoupgrade, newest first"
+assert_eq "log list newest first" "20261124-031500-22.log 20261123-031500-11.log" "$(printf '%s\n' "$dout" | sed -n '/==> pa/,/==> pb/p' | awk '/\.log$/ { printf "%s ", $NF }' | sed 's/ $//')"
+dout=$(deploy_par --log=/etc/nothing pa)
+rc=$?
+assert_rc "log missing exit" 1
+assert_contains "log missing" "$dout" "$hroot/etc/nothing: no such file"
+assert_contains "log bad name" "$(deploy_par --log='a;b' pa)" "--log takes N, list"
+assert_contains "log needs hosts" "$(deploy_par --log)" "--log needs the hosts by name"
+rm -rf "$hroot/var/log/autoupgrade"
+
 # -v: every output, and the summary
 dout=$(deploy_par --all --no-check -v)
 rc=$?
