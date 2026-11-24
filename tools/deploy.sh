@@ -3298,7 +3298,10 @@ deploy_host() {
 
     case "$_dh_check" in
     "" | "0 failure(s), 0 warning(s)."*) ;;
-    *) printf '%s: %s\n' "$host" "${_dh_check%%. Log:*}" >"$_dh_dir/problem" ;;
+    *". Log: "*)
+        printf '%s: %s, log on the host: %s\n' "$host" "${_dh_check%%. Log:*}" "${_dh_check##*. Log: }" >"$_dh_dir/problem"
+        ;;
+    *) printf '%s: %s\n' "$host" "$_dh_check" >"$_dh_dir/problem" ;;
     esac
 
     _dh_rc=$(cat "$_dh_dir/ssh.rc")
@@ -3714,17 +3717,33 @@ phase_color() {
     esac
 }
 
-# deploy_show DIR - a finished deploy: one line when it went well, the
-# whole output when it failed, its check found something or -v was given
+# deploy_problems OUT - the [FAIL] and [warn] items of a host's output with
+# the lines that belong to them, and where the reports' logs are
+# shellcheck disable=SC2317,SC2329
+deploy_problems() {
+    sed "s/$(printf '\033')\\[[0-9;]*m//g" "$1" | awk '
+        /^ *\[(FAIL|warn)\]/ { print "    " substr($0, index($0, "[")); item = 1; next }
+        item && /^           / { sub(/^ */, ""); print "           " $0; next }
+        { item = 0 }
+        /^ *Result: .*Log: / { sub(/.*Log: /, ""); print "    log on the host: " $0 }'
+}
+
+# deploy_show DIR - a finished deploy: one line when it went well; with
+# problems found by the check or the run the line, the problems and where
+# their log is; the whole output when the deploy failed or -v was given
 # shellcheck disable=SC2317,SC2329
 deploy_show() {
-    if [ "$verbose" = 1 ] || [ "$(cat "$1/rc" 2>/dev/null)" != 0 ] || [ -s "$1/problem" ]; then
+    _ds_phase=$(cat "$1/phase")
+
+    # A deploy that did not get through: everything it said
+    case "$verbose $_ds_phase" in
+    "1 "* | *" FAILED"* | *" timed out"*)
         cat "$1/out"
         return 0
-    fi
+        ;;
+    esac
 
     _ds_name=$(cat "$1/name")
-    _ds_phase=$(cat "$1/phase")
     _ds_have=$(cat "$1/have" 2>/dev/null)
     _ds_build="$version${gitrev:+ ($gitrev)}"
 
@@ -3738,15 +3757,35 @@ deploy_show() {
         _ds_what="updated from $_ds_have"
     fi
 
-    if [ -s "$1/checkline" ]; then
-        _ds_what="$_ds_what, check ok"
+    _ds_col=$(phase_color "$_ds_phase")
+    _ds_check=$(cat "$1/checkline" 2>/dev/null)
+
+    case "$_ds_check" in
+    "") ;;
+    "0 failure(s), 0 warning(s)."*) _ds_what="$_ds_what, check ok" ;;
+    "0 failure(s)"*)
+        _ds_what="$_ds_what, check: ${_ds_check%%. Log:*}"
+        _ds_col=$o_yellow
+        ;;
+    *)
+        _ds_what="$_ds_what, check: ${_ds_check%%. Log:*}"
+        _ds_col=$o_red
+        ;;
+    esac
+
+    if [ -s "$1/problem" ] && [ "$_ds_col" = "$(phase_color "$_ds_phase")" ]; then
+        _ds_col=$o_red
     fi
 
     if [ "$(cut -f 2 "$stage/routes/$(printf '%s' "$_ds_name" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null)" = alt ]; then
         _ds_what="$_ds_what, alternative route"
     fi
 
-    printf '  %-20s %s%s%s, %s\n' "$_ds_name" "$(phase_color "$_ds_phase")" "$_ds_phase" "$o_off" "$_ds_what"
+    printf '  %-20s %s%s, %s%s\n' "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
+
+    if [ -s "$1/problem" ]; then
+        deploy_problems "$1/out"
+    fi
 }
 
 # jobs_count ROOT - how the hosts ended, counted

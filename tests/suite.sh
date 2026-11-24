@@ -2297,7 +2297,7 @@ dout=$(DEPLOY_COLOR=always check_deploy)
 assert_contains "deploy check colour fail" "$dout" "    ${esc}[31m[FAIL]${esc}[0m 6.1: modules needed"
 assert_contains "deploy check colour warn" "$dout" "    ${esc}[33m[warn]${esc}[0m no fallback kernel"
 assert_contains "deploy check colour result" "$dout" "${esc}[31mResult: 1 failure(s), 1 warning(s)"
-assert_contains "deploy check colour summary" "$dout" "  ${esc}[31mroot@test: 1 failure(s), 1 warning(s)${esc}[0m"
+assert_contains "deploy check colour summary" "$dout" "  ${esc}[31mroot@test: 1 failure(s), 1 warning(s), log on the host: "
 assert_contains "deploy colour done" "$dout" "==> root@test: ${esc}[32mdone${esc}[0m"
 dout=$(check_deploy --check)
 assert_contains "deploy full check" "$dout" "critical modules available"
@@ -2697,6 +2697,27 @@ assert_contains "parallel deploy header" "$dout" "Deploying $pbuild to 3 hosts, 
 assert_eq "parallel deploy one line each" 3 "$(printf '%s\n' "$dout" | grep -c '^  p[abc]  *done, ')"
 assert_not_contains "parallel deploy short no output" "$dout" "on the host:"
 assert_contains "parallel deploy count" "$dout" "3 host(s): 3 done"
+
+# A check that finds something: the host's line, its items and the log
+cat >"$work/check-stub" <<'STUB'
+#!/bin/sh
+echo 'Pre-flight'
+echo '  [FAIL] package manager problems:'
+echo '         apt-get check failed:'
+echo '         E: Could not get lock /var/lib/dpkg/lock-frontend'
+echo '  [ok]   all fine here'
+echo 'Result: 1 failure(s), 0 warning(s). Log: /var/log/autoupgrade/x.log'
+STUB
+chmod +x "$work/check-stub"
+dout=$(DEPLOY_CHECK_CMD="$work/check-stub" deploy_par pc)
+dout=$(DEPLOY_CHECK_CMD="$work/check-stub" deploy_par pa pc)
+assert_contains "parallel check problem line" "$dout" "  pa                   done, reinstalled, check: 1 failure(s), 0 warning(s)"
+assert_contains "parallel check problem item" "$dout" "    [FAIL] package manager problems:"
+assert_contains "parallel check problem detail" "$dout" "           E: Could not get lock /var/lib/dpkg/lock-frontend"
+assert_not_contains "parallel check problem no ok items" "$dout" "all fine here"
+assert_contains "parallel check problem log" "$dout" "    log on the host: /var/log/autoupgrade/x.log"
+assert_contains "parallel check problem summary" "$dout" "  pa: 1 failure(s), 0 warning(s), log on the host: /var/log/autoupgrade/x.log"
+assert_not_contains "parallel check problem no whole output" "$dout" "on the host: 0."
 
 # -v: every output, and the summary
 dout=$(deploy_par --all --no-check -v)
