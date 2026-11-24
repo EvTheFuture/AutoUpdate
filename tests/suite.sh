@@ -2331,6 +2331,8 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         printf '\033[F\033[A\r'
         sleep 1
         printf 'y'
+        sleep 1
+        printf '\r'
     ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
         INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
         /dev/null >"$work/tui.out" 2>&1
@@ -2360,6 +2362,8 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         printf '\033[F\033[A\r'
         sleep 1
         printf 'y'
+        sleep 1
+        printf '\r'
     ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
         INIT=openrc timeout 60 script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --configure root@test" \
         /dev/null >"$work/tui-edit.out" 2>&1
@@ -2396,6 +2400,29 @@ if script -qec true /dev/null >/dev/null 2>&1; then
 else
     echo "== script(1) not available, full screen menu test skipped"
 fi
+
+    # After the install, the run box: Space checks the run, two Down to
+    # "No reboot", Space, Enter; the run gets --no-reboot
+    printf '#!/bin/sh\necho "stub autoupgrade $*"\necho "Result: REBOOT PENDING - test"\nexit 20\n' >"$work/au-stub"
+    chmod +x "$work/au-stub"
+    (
+        sleep 1
+        printf '\033[F\033[A\r'
+        sleep 1
+        printf 'y'
+        sleep 1
+        printf ' \033[B\033[B '
+        sleep 1
+        printf '\r'
+    ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
+        DEPLOY_RUN_CMD="$work/au-stub" INIT=openrc timeout 60 \
+        script -qec "stty rows 30 cols 100; $AU_TEST_SHELL $top/tools/deploy.sh --no-check --configure root@test" \
+        /dev/null >"$work/tui-run.out" 2>&1
+    tui_plain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$work/tui-run.out")
+    assert_contains "tui run box" "$tui_plain" "Run autoupgrade on the host right after the install?"
+    assert_contains "tui run options" "$tui_plain" "[x] Run autoupgrade now"
+    assert_contains "tui run started" "$tui_plain" "stub autoupgrade --no-reboot"
+    assert_contains "tui run result" "$tui_plain" "==> root@test: done, autoupgrade: reboot scheduled"
 
 # The menus leave out what cannot apply: an installed Alpine Xen guest
 # shows no diskless or dom0 settings, and says so
@@ -2492,6 +2519,45 @@ assert_contains "deploy tunnel failure message" "$dout" "cannot open the tunnel 
 assert_contains "deploy tunnel failure ssh error" "$dout" "Connection refused"
 assert_eq "deploy tunnel failure log" "plain ok vpn-a FAILED" \
     "$(sort -t "$(printf '\t')" -k 2,2 "$work/inv.log" | awk -F '\t' '{ printf "%s%s %s", s, $2, $4; s = " " }')"
+
+# --run: autoupgrade right after the install, with the options asked for;
+# its exit status in words, problems in the summary
+printf '#!/bin/sh\necho "stub autoupgrade $*"\nexit ${STUB_RC:-20}\n' >"$work/run-stub"
+chmod +x "$work/run-stub"
+
+# deploy_run ARGS... - a deploy with the stub as autoupgrade
+deploy_run() {
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_RUN_CMD="$work/run-stub" DEPLOY_REMOTE_ROOT="$hroot" \
+        DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check "$@" 2>&1
+}
+
+dout=$(deploy_run --run=dry-run,no-reboot root@guest)
+rc=$?
+assert_rc "run exit" 0
+assert_contains "run command" "$dout" "autoupgrade --dry-run --no-reboot"
+assert_contains "run stub called" "$dout" "stub autoupgrade --dry-run --no-reboot"
+assert_contains "run result" "$dout" "==> root@guest: done, autoupgrade: reboot scheduled"
+assert_not_contains "run marker hidden" "$dout" "#run-rc"
+dout=$(deploy_run root@guest)
+assert_not_contains "no run without the option" "$dout" "stub autoupgrade"
+dout=$(STUB_RC=30 deploy_run --run root@guest)
+rc=$?
+assert_rc "run action needed exit" 0
+assert_contains "run action needed" "$dout" "done, autoupgrade: action needed"
+assert_contains "run action needed summary" "$dout" "root@guest: autoupgrade: action needed"
+dout=$(STUB_RC=1 deploy_run --run root@guest)
+rc=$?
+assert_rc "run failed exit" 1
+assert_contains "run failed" "$dout" "done, autoupgrade: failed (exit 1)"
+assert_contains "run bad option" "$(deploy_run --run=fast root@guest)" "--run: unknown option 'fast'"
+assert_contains "run conflicting options" "$(deploy_run --run=no-reboot,reboot-if-needed root@guest)" \
+    "--run: no-reboot and reboot-if-needed exclude each other"
+assert_contains "run with uninstall" "$(deploy_run --run --uninstall root@guest)" "--run cannot be combined with --uninstall"
+printf 'ra root@10.99.0.1 via=root@jump1\nrb root@10.99.0.2 via=root@jump2\nrc root@guest\n' >"$work/run-hosts.conf"
+dout=$(DEPLOY_HOSTS="$work/run-hosts.conf" DEPLOY_STATUS="$work/run-status" FAKESSH_LOCK="$work/ssh.lock" \
+    deploy_run --run --all)
+assert_contains "run parallel timeout" "$dout" "(at most 3600s each)"
+assert_eq "run parallel summary" 3 "$(printf '%s\n' "$dout" | sed -n '/^Summary:/,$p' | grep -c 'done, autoupgrade: reboot scheduled$')"
 
 # --configure takes a name of the file and reads through the tunnel
 printf 'cfg root@test via=root@jump\n' >"$work/cfg-hosts.conf"

@@ -15,6 +15,11 @@
 #                          afterwards (by default only its failures and
 #                          warnings are shown)
 #   --no-check             no check after the install
+#   --run[=OPTION,...]     run autoupgrade on the host right after the
+#                          install, with these of its options: dry-run,
+#                          no-reboot, reboot-if-needed, no-notify, verbose
+#                          (--run alone: an ordinary run, which reboots as
+#                          REBOOT says). --configure asks on the full screen
 #   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
 #                          (by default "lbu commit" runs at the end)
 #   --list                 the machines it was installed on: the latest run
@@ -40,7 +45,8 @@
 #                          host key (BatchMode); -j 1 runs them one after
 #                          the other and may ask
 #   --timeout SECONDS      a host taking longer is stopped (parallel runs:
-#                          900 for a deploy, 30 for --refresh); ssh itself
+#                          900 for a deploy, 3600 with --run, 30 for
+#                          --refresh); ssh itself
 #                          gives up on a host not answering for a minute
 #
 # Overview:
@@ -94,6 +100,8 @@ top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 ssh_cmd=${SSH:-ssh}
 install_args=""
 run_check=1
+run_now=0
+run_list=""
 lbu_commit=1
 uninstall=0
 port=""
@@ -2627,6 +2635,11 @@ interactive_configure() {
         r) show_changes ;;
         a)
             if confirm_apply "$1"; then
+
+                if [ "$tui" = 1 ] && [ "$uninstall" = 0 ]; then
+                    run_choose "$1"
+                fi
+
                 break
             fi
             ;;
@@ -3186,7 +3199,7 @@ deploy_host() {
         else
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
-    } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" \
+    } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3198,6 +3211,7 @@ deploy_host() {
         /^#host / { print > f; next }
         /^#phase / { sub(/^#phase /, ""); print > p; close(p); next }
         /^#check / { sub(/^#check /, ""); print > c; next }
+        /^#run-rc / { print $2 > rr; close(rr); next }
 
         # The version on the host before this deploy: green the same as
         # this build, yellow another one, red none
@@ -3250,10 +3264,41 @@ deploy_host() {
     _dh_took=$(($(date +%s) - _dh_start))
 
     if [ "$_dh_rc" = 0 ]; then
-        echo "==> $host: ${o_green}done${o_off}"
         deploy_log "$host" "$action" ok "$_dh_dir"
         echo 0 >"$_dh_dir/rc"
-        phase_set "$_dh_dir" "done"
+
+        if [ -s "$_dh_dir/run.rc" ]; then
+            # Installed, then the run: its outcome in words
+            _dh_run=$(cat "$_dh_dir/run.rc")
+            _dh_said=$(o_green="" o_yellow="" o_red="" o_off="" run_meaning "$_dh_run")
+            echo "==> $host: ${o_green}done${o_off}, autoupgrade: $(run_meaning "$_dh_run")"
+            phase_set "$_dh_dir" "done, autoupgrade: $_dh_said"
+
+            case "$_dh_run" in
+            0 | 10 | 20) ;;
+            30) printf '%s: autoupgrade: %s\n' "$host" "$_dh_said" >>"$_dh_dir/problem" ;;
+            *)
+                printf '%s: autoupgrade: %s\n' "$host" "$_dh_said" >>"$_dh_dir/problem"
+                echo 1 >"$_dh_dir/rc"
+                ;;
+            esac
+        else
+            echo "==> $host: ${o_green}done${o_off}"
+            phase_set "$_dh_dir" "done"
+        fi
+    elif [ "${job_limit:-0}" -gt 0 ] && [ "$_dh_took" -ge "$job_limit" ]; then
+        echo "==> $host: ${o_red}FAILED${o_off}, timed out after ${job_limit}s" >&2
+        deploy_log "$host" "$action" FAILED "$_dh_dir"
+        phase_set "$_dh_dir" "timed out"
+    else
+        tunnel_report
+        echo "==> $host: ${o_red}FAILED${o_off}" >&2
+        deploy_log "$host" "$action" FAILED "$_dh_dir"
+        phase_set "$_dh_dir" FAILED
+    fi
+
+    # A host that has the program now, in the status cache
+    if [ "$_dh_rc" = 0 ]; then
         _dh_state=ok
         _dh_ver="$version${gitrev:+ ($gitrev)}"
 
@@ -3264,15 +3309,6 @@ deploy_host() {
 
         printf '%s\t%s\t%s\t%s\t%s\n' "$host" "$(utc_now)" "$_dh_state" "$_dh_ver" \
             "$(host_describe "$(head -n 1 "$_dh_dir/hostline")")" >"$_dh_dir/status"
-    elif [ "${job_limit:-0}" -gt 0 ] && [ "$_dh_took" -ge "$job_limit" ]; then
-        echo "==> $host: ${o_red}FAILED${o_off}, timed out after ${job_limit}s" >&2
-        deploy_log "$host" "$action" FAILED "$_dh_dir"
-        phase_set "$_dh_dir" "timed out"
-    else
-        tunnel_report
-        echo "==> $host: ${o_red}FAILED${o_off}" >&2
-        deploy_log "$host" "$action" FAILED "$_dh_dir"
-        phase_set "$_dh_dir" FAILED
     fi
 
     tunnel_close "$host"
@@ -3619,7 +3655,9 @@ jobs_summary() {
         _js_c=$o_red
 
         case "$_js_p" in
-        done | "up to date") _js_c=$o_green ;;
+        *"action needed"*) _js_c=$o_yellow ;;
+        *"autoupgrade: failed"* | *"already running"*) _js_c=$o_red ;;
+        done* | "up to date") _js_c=$o_green ;;
         esac
 
         printf '  %-20s %s%s%s\n' "$(cat "$1/$_js_i/name")" "$_js_c" "$_js_p" "$o_off"
@@ -3702,6 +3740,149 @@ $(remote_host_script)"
     ssh_extra=$ssh_interactive
 }
 
+# The run options offered after an install, with their texts
+run_choices() {
+    cat <<'CHOICES'
+dry-run	Dry run: all checks, no changes
+no-reboot	No reboot in this run
+reboot-if-needed	Reboot if needed: maintenance now, also outside REBOOT_WINDOW
+no-notify	No notification for this run
+verbose	Verbose output
+CHOICES
+}
+
+# run_flags LIST - autoupgrade's options for the words of --run (fails on
+# an unknown one or on no-reboot with reboot-if-needed)
+run_flags() {
+    _rf=""
+
+    for _rf_w in $1; do
+
+        if ! run_choices | cut -f 1 | grep -qx -- "$_rf_w"; then
+            fail "--run: unknown option '$_rf_w' (dry-run, no-reboot, reboot-if-needed, no-notify, verbose)"
+        fi
+
+        _rf="$_rf --$_rf_w"
+    done
+
+    case "$_rf " in
+    *"--no-reboot "*"--reboot-if-needed "* | *"--reboot-if-needed "*"--no-reboot "*)
+        fail "--run: no-reboot and reboot-if-needed exclude each other"
+        ;;
+    esac
+
+    printf '%s' "${_rf# }"
+}
+
+# run_meaning RC - what autoupgrade's exit status says, and its colour
+run_meaning() {
+    case "$1" in
+    0) printf '%s%s%s' "$o_green" "ok, nothing to do" "$o_off" ;;
+    10) printf '%s%s%s' "$o_green" "upgraded" "$o_off" ;;
+    20) printf '%s%s%s' "$o_green" "reboot scheduled" "$o_off" ;;
+    30) printf '%s%s%s' "$o_yellow" "action needed" "$o_off" ;;
+    2) printf '%s%s%s' "$o_red" "already running" "$o_off" ;;
+    *) printf '%s%s%s' "$o_red" "failed (exit $1)" "$o_off" ;;
+    esac
+}
+
+# run_choose HOST - on the full screen after the changes were confirmed:
+# whether to run autoupgrade right after the install, and how. Up and down
+# move, space toggles, Enter goes on, Esc installs without a run. The
+# choices are single words, split on purpose
+# shellcheck disable=SC2046,SC2086
+run_choose() {
+    _rc_on=""
+
+    if [ "$run_now" = 1 ]; then
+        _rc_on="run $run_list"
+    fi
+
+    _rc_pos=1
+    _rc_n=$(($(run_choices | wc -l) + 1))
+
+    while :; do
+        set --
+        _rc_i=0
+
+        for _rc_w in run $(run_choices | cut -f 1); do
+            _rc_i=$((_rc_i + 1))
+            _rc_text=$(run_choices | awk -F '\t' -v w="$_rc_w" '$1 == w { print $2 }')
+            _rc_box="[ ]"
+
+            case " $_rc_on " in
+            *" $_rc_w "*) _rc_box="[x]" ;;
+            esac
+
+            if [ "$_rc_w" = run ]; then
+                _rc_text="Run autoupgrade now"
+            else
+                _rc_text="    $_rc_text"
+            fi
+
+            if [ "$_rc_i" = "$_rc_pos" ]; then
+                set -- "$@" "${S_BOLD}> $_rc_box $_rc_text$S_OFF"
+            else
+                set -- "$@" "  $_rc_box $_rc_text"
+            fi
+        done
+
+        ui_term_raw
+        ui_measure
+        ui_box_draw "After installing on $1" "Space toggles, Enter goes on, Esc installs without a run" \
+            "Run autoupgrade on the host right after the install?" "" "$@"
+
+        case "$(tui_key)" in
+        up | k) _rc_pos=$((_rc_pos > 1 ? _rc_pos - 1 : _rc_n)) ;;
+        down | j) _rc_pos=$((_rc_pos < _rc_n ? _rc_pos + 1 : 1)) ;;
+        " " | x)
+            _rc_w=$(printf '%s\n' run $(run_choices | cut -f 1) | sed -n "${_rc_pos}p")
+
+            case " $_rc_on " in
+            *" $_rc_w "*)
+                _rc_on=$(printf '%s\n' $_rc_on | grep -vx -- "$_rc_w" | tr '\n' ' ')
+
+                # Without the run no option is left
+                if [ "$_rc_w" = run ]; then
+                    _rc_on=""
+                fi
+                ;;
+            *)
+                _rc_on="$_rc_on $_rc_w"
+
+                case "$_rc_w" in
+                no-reboot) _rc_on=$(printf '%s\n' $_rc_on | grep -vx reboot-if-needed | tr '\n' ' ') ;;
+                reboot-if-needed) _rc_on=$(printf '%s\n' $_rc_on | grep -vx no-reboot | tr '\n' ' ') ;;
+                esac
+
+                # An option means a run
+                case " $_rc_on " in
+                *" run "*) ;;
+                *) _rc_on="run $_rc_on" ;;
+                esac
+                ;;
+            esac
+            ;;
+        enter) break ;;
+        esc | q | eof)
+            _rc_on=""
+            break
+            ;;
+        esac
+    done
+
+    case " $_rc_on " in
+    *" run "*)
+        run_now=1
+        run_list=$(printf '%s\n' $_rc_on | grep -vx run | tr '\n' ' ')
+        ;;
+    *)
+        run_now=0
+        run_list=""
+        ;;
+    esac
+}
+
 # exclude_hosts NAME... - the names without those of --exclude
 exclude_hosts() {
     for _eh_x in $excludes; do
@@ -3746,6 +3927,11 @@ while [ $# -gt 0 ]; do
         ;;
     --check) run_check=2 ;;
     --no-check) run_check=0 ;;
+    --run) run_now=1 ;;
+    --run=*)
+        run_now=1
+        run_list=$(printf '%s' "${1#--run=}" | tr ',' ' ')
+        ;;
     --no-lbu-commit) lbu_commit=0 ;;
     --configure) interactive=1 ;;
     -p | --port)
@@ -3950,6 +4136,15 @@ fi
 
 check_mode=problems
 install_phase=installing
+run_flags=""
+
+if [ "$run_now" = 1 ] && [ "$uninstall" = 1 ]; then
+    fail "--run cannot be combined with --uninstall"
+fi
+
+if [ "$run_now" = 1 ]; then
+    run_flags=$(run_flags "$run_list")
+fi
 
 if [ "$uninstall" = 1 ]; then
     install_phase=removing
@@ -3991,6 +4186,15 @@ if [ $run_check != 0 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n 
     echo '#phase checking'
     echo
     \$as_root sh tools/check-report.sh $check_mode ${DEPLOY_CHECK_CMD:-/usr/local/sbin/autoupgrade --check}
+fi
+if [ $run_now = 1 ] && [ $uninstall = 0 ]; then
+    echo '#phase running autoupgrade'
+    echo
+    echo 'autoupgrade ${run_flags:-}'
+    set +e
+    \$as_root ${DEPLOY_RUN_CMD:-/usr/local/sbin/autoupgrade} ${run_flags:-}
+    echo \"#run-rc \$?\"
+    set -e
 fi"
 
 # What kind of host it is, for the deployment log (a "#host" line that is
@@ -4022,6 +4226,12 @@ set -- $hosts
 if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
     # In parallel nothing can ask for a password or a host key
     job_limit=${job_timeout:-900}
+
+    # A run can build a kernel set or upgrade a release
+    if [ "$run_now" = 1 ] && [ -z "$job_timeout" ]; then
+        job_limit=3600
+    fi
+
     ssh_extra=$ssh_batch
     echo "Deploying to $# hosts, $jobs at a time (at most ${job_limit}s each) ..."
     jobs_run "$stage/deploy-jobs" deploy_host "$@"

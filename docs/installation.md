@@ -179,6 +179,29 @@ started with `-j`); `open failed: connect failed: ...` means the jump host
 cannot reach the host's ssh port. On the client side both show as
 `kex_exchange_identification: ... Connection reset by peer`.
 
+### Running autoupgrade right after the install
+
+```sh
+tools/deploy.sh --run vpn-home
+tools/deploy.sh --run=dry-run --outdated
+tools/deploy.sh --run=reboot-if-needed,no-notify daburk
+```
+
+`--run` starts `autoupgrade` on the host as soon as it is installed (after
+the check), with any of its options: `dry-run` (all checks, no changes),
+`no-reboot`, `reboot-if-needed` (maintenance now: reboot if one is needed,
+also outside `REBOOT_WINDOW`), `no-notify`, `verbose`. `--run` alone is an
+ordinary run, rebooting as `REBOOT` says. Its report is shown with the
+deploy's output and the end line says how it went: `done, autoupgrade:
+upgraded`, `reboot scheduled`, `ok, nothing to do`, `action needed`
+(listed with the problems at the end) or `failed` (the deploy then exits 1).
+With several hosts the runs go in parallel like the installs, 3600 seconds
+at most each unless `--timeout` says otherwise.
+
+`--configure` asks after **Apply and install** is confirmed: a box with
+"Run autoupgrade now" and the options to check (Up and Down to move, Space
+to check, Enter to go on, Esc to install without a run).
+
 ### Where it is installed
 
 Every install and uninstall from `tools/deploy.sh` is noted in
