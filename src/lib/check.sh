@@ -523,6 +523,7 @@ check_pending() {
 
     if [ "$_ck_count" = 0 ]; then
         check_item ok "nothing to upgrade"
+        autoremove_phase
         return 0
     fi
 
@@ -530,6 +531,7 @@ check_pending() {
     plan_print "$AU_TMP/plan"
     plan_classify "$AU_TMP/plan"
     plan_report
+    autoremove_phase
 }
 
 # Notification settings, without sending anything

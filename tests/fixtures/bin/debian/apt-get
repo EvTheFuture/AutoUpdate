@@ -3,6 +3,12 @@
 
 case " $* " in
 *" update "*) echo "Reading package lists..." ;;
+*" -s autoremove "*)
+    if [ -f "$AU_ROOT/.fixture/apt-autoremove.txt" ]; then
+        cat "$AU_ROOT/.fixture/apt-autoremove.txt"
+    fi
+    ;;
+*" autoremove "*) printf 'apt-get %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
 *" check "*) echo "Reading package lists..." ;;
 *" -y "*" full-upgrade "*)
     printf 'apt-get %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"

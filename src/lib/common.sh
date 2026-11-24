@@ -208,6 +208,7 @@ config_defaults() {
     RESTART_FAIL_ACTION="report"
     REBOOT_IF_UPGRADED="musl libc6 glibc systemd"
     DISRUPTIVE_PKGS="auto"
+    AUTOREMOVE="no"
 
     PROTECTED_PKGS="auto"
     MAX_REMOVALS=5
@@ -300,6 +301,7 @@ config_validate() {
     config_check_enum XEN_GUEST_KERNEL "$XEN_GUEST_KERNEL" auto decompress keep
     config_check_enum DOCKER_IN_WINDOW "$DOCKER_IN_WINDOW" yes no
     config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no
+    config_check_enum AUTOREMOVE "$AUTOREMOVE" no yes purge
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot

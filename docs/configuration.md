@@ -56,6 +56,7 @@ entry run at 03:15), otherwise `REBOOT=auto` never finds the window open.
 | Key | Default | Notes |
 |---|---|---|
 | `DISRUPTIVE_PKGS` | `auto` | held back outside the window: Docker, kvmd |
+| `AUTOREMOVE` | `no` | Debian/Proxmox packages no longer needed (old kernels, leftover dependencies): `no` lists them, `yes` removes them after the upgrade, `purge` also their configuration |
 | `PROTECTED_PKGS` | `auto` | a run that would remove one stops |
 | `MAX_REMOVALS` | `5` | more removals stop the run |
 | `REBOOT_IF_UPGRADED` | `musl libc6 glibc systemd` | these need a reboot rather than restarts |

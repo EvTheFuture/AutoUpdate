@@ -1444,6 +1444,47 @@ assert_eq "trial boot armed and confirmed" "armed confirmed" "$(printf '%s\n' "$
 assert_eq "trial boot commands" "proxmox-boot-tool kernel pin 6.8.12-9-pve|proxmox-boot-tool kernel pin 6.8.12-43-pve --next-boot|proxmox-boot-tool kernel unpin" \
     "$(paste -s -d '|' "$work/cmd.log")"
 
+# ---- packages no longer needed (Debian autoremove) ----
+mkdir -p "$work/arroot/.fixture"
+printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \
+    >"$work/arroot/.fixture/apt-autoremove.txt"
+
+# ar MODE DRY SETTING - the autoremove phase on that root
+ar() {
+    (
+        PATH="$AU_FIXTURES/bin/debian:$PATH"
+        AU_ROOT="$work/arroot"
+        AU_CMD_LOG="$work/ar-cmd.log"
+        export AU_ROOT AU_CMD_LOG
+        AU_BACKEND_PREFIXES="debian"
+        AU_LOG_FILE="$work/ar.log"
+        AU_MODE=$1
+        AU_DRY_RUN=$2
+        AUTOREMOVE=$3
+        PROTECTED_PKGS=${4:-auto}
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        autoremove_phase
+    )
+}
+
+rm -f "$work/ar-cmd.log"
+assert_eq "autoremove listed" "  [info] 3 package(s) no longer needed: libslirp0 linux-image-6.1.0-25-amd64 slirp4netns (AUTOREMOVE=yes removes them)" \
+    "$(ar run 0 no)"
+assert_contains "autoremove check" "$(ar check 0 yes)" "[info] would remove 3 package(s) no longer needed"
+assert_contains "autoremove dry run" "$(ar run 1 yes)" "[info] would remove 3 package(s)"
+assert_eq "autoremove nothing yet" no "$([ -s "$work/ar-cmd.log" ] && echo yes || echo no)"
+assert_contains "autoremove run" "$(ar run 0 yes)" "[ok]   removed 3 package(s) no longer needed: libslirp0 linux-image-6.1.0-25-amd64 slirp4netns"
+assert_contains "autoremove command" "$(cat "$work/ar-cmd.log")" "-o DPkg::Lock::Timeout=600 autoremove"
+assert_not_contains "autoremove no purge" "$(cat "$work/ar-cmd.log")" "--purge"
+rm -f "$work/ar-cmd.log"
+ar run 0 purge >/dev/null
+assert_contains "autoremove purge" "$(cat "$work/ar-cmd.log")" "--purge autoremove"
+assert_contains "autoremove protected" "$(ar run 0 yes 'slirp*')" \
+    "[warn] not removing the packages no longer needed: slirp4netns is protected (PROTECTED_PKGS)"
+rm -f "$work/arroot/.fixture/apt-autoremove.txt"
+assert_eq "autoremove none" "" "$(ar run 0 yes)"
+
 # ---- release upgrades ----
 rroot="$work/rroot"
 mkdir -p "$rroot/etc/apk" "$rroot/etc/apt/sources.list.d"

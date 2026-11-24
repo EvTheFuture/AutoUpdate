@@ -13,6 +13,51 @@ run_protected_list() {
     fi
 }
 
+# autoremove_phase - packages no longer needed (Debian, Proxmox): AUTOREMOVE
+# =no reports them, yes or purge removes them in a run (not in a dry run or
+# a check). A protected package among them stops the removal
+autoremove_phase() {
+    if ! be_has autoremove_list; then
+        return 0
+    fi
+
+    _ap_list=$(be autoremove_list | sort -u)
+
+    if [ -z "$_ap_list" ]; then
+        return 0
+    fi
+
+    _ap_n=$(printf '%s\n' "$_ap_list" | wc -l | tr -d ' ')
+    _ap_words=$(printf '%s\n' "$_ap_list" | words_line)
+
+    if [ "$AUTOREMOVE" = no ]; then
+        check_item info "$_ap_n package(s) no longer needed: $_ap_words (AUTOREMOVE=yes removes them)"
+        return 0
+    fi
+
+    for _ap_pat in $(run_protected_list); do
+
+        for _ap_pkg in $_ap_list; do
+
+            # shellcheck disable=SC2254
+            case "$_ap_pkg" in
+            $_ap_pat)
+                check_item warn "not removing the packages no longer needed: $_ap_pkg is protected (PROTECTED_PKGS)"
+                return 0
+                ;;
+            esac
+        done
+    done
+
+    if [ "$AU_MODE" != run ] || [ "$AU_DRY_RUN" = 1 ]; then
+        check_item info "would remove $_ap_n package(s) no longer needed: $_ap_words"
+    elif be autoremove; then
+        check_item ok "removed $_ap_n package(s) no longer needed: $_ap_words"
+    else
+        check_item warn "removing the packages no longer needed failed, see $AU_LOG_FILE"
+    fi
+}
+
 # Finish a run: report line, notification, exit code
 # run_finish STATUS SUMMARY EXIT_CODE
 run_finish() {
@@ -186,6 +231,7 @@ run_main() {
 
     if [ "$AU_PLAN_COUNT" = 0 ]; then
         check_item ok "nothing to upgrade"
+        autoremove_phase
         docker_phase
 
         if [ -n "$_rm_pending" ]; then
@@ -265,6 +311,7 @@ run_main() {
 
     cleanup_run
     check_item ok "upgraded${_rm_held:+, held until the $REBOOT_WINDOW window: $_rm_held}"
+    autoremove_phase
 
     if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$FALLBACK" = yes ]; then
         lkg_restore_modules

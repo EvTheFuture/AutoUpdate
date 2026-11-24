@@ -182,6 +182,13 @@ XEN_GUEST_KERNEL="auto"
 # allowed, empty disables holding back.
 DISRUPTIVE_PKGS="auto"
 
+# Packages no longer needed (Debian, Proxmox VE: "apt autoremove"), such as
+# old kernels and leftover dependencies: "no" only lists them in the report,
+# "yes" removes them after the upgrade, "purge" also their configuration.
+# apt keeps the running and the newest kernels, autoupgrade the fallback
+# kernel; a protected package among them (PROTECTED_PKGS) stops the removal
+AUTOREMOVE="no"
+
 # Packages whose removal stops a run (shell patterns). "auto": the
 # platform's essentials, e.g. Debian "openssh-server sudo systemd
 # systemd-sysv init apt dpkg", Alpine "alpine-base apk-tools busybox openrc
