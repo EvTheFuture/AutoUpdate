@@ -3749,9 +3749,9 @@ deploy_problems() {
         /^ *Result: .*Log: / { sub(/.*Log: /, ""); print "    log on the host: " $0 }'
 }
 
-# deploy_show DIR - a finished deploy: one line when it went well; with
-# problems found by the check or the run the line, the problems and where
-# their log is; the whole output when the deploy failed or -v was given
+# deploy_show DIR - a finished deploy: one line, the problems found by the
+# check or the run come after all hosts; the whole output when the deploy
+# failed or -v was given
 # shellcheck disable=SC2317,SC2329
 deploy_show() {
     _ds_phase=$(cat "$1/phase")
@@ -3813,10 +3813,6 @@ deploy_show() {
     fi
 
     printf '  %-20s %s%s, %s%s\n' "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
-
-    if [ -s "$1/problem" ]; then
-        deploy_problems "$1/out"
-    fi
 }
 
 # jobs_count ROOT - how the hosts ended, counted
@@ -4625,32 +4621,56 @@ fi
 status_merge "$stage/deploy-jobs"
 _dj_i=1
 
-while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
+# The items were only on the hosts' one-line view when the deploys ran in
+# parallel without -v; otherwise their whole output was shown
+problem_items=0
 
-    if [ "$(cat "$stage/deploy-jobs/$_dj_i/rc" 2>/dev/null)" != 0 ]; then
+if [ $# -gt 1 ] && [ "$jobs" -gt 1 ] && [ "$verbose" != 1 ]; then
+    problem_items=1
+fi
+
+while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
+    _dj_dir="$stage/deploy-jobs/$_dj_i"
+    _dj_i=$((_dj_i + 1))
+
+    if [ "$(cat "$_dj_dir/rc" 2>/dev/null)" != 0 ]; then
         rc=1
     fi
 
-    if [ -f "$stage/deploy-jobs/$_dj_i/problem" ]; then
-        check_problems="$check_problems$(cat "$stage/deploy-jobs/$_dj_i/problem")
-"
+    if [ ! -s "$_dj_dir/problem" ]; then
+        continue
     fi
 
-    _dj_i=$((_dj_i + 1))
-done
-
-if [ -n "$check_problems" ]; then
-    echo
-    echo "Check found problems on:"
+    if [ -z "$check_problems" ]; then
+        check_problems=1
+        echo
+        echo "Check found problems on:"
+    fi
 
     # Red for a host with failures, yellow for one with only warnings
-    printf '%s' "$check_problems" | while IFS= read -r p_line; do
+    while IFS= read -r p_line; do
 
         case "$p_line" in
         *": 0 failure"*) printf '  %s%s%s\n' "$o_yellow" "$p_line" "$o_off" ;;
         *) printf '  %s%s%s\n' "$o_red" "$p_line" "$o_off" ;;
         esac
-    done
-fi
+    done <"$_dj_dir/problem"
+
+    # The items under their host; a log the line above names is not repeated
+    if [ "$problem_items" = 1 ] && [ -f "$_dj_dir/out" ]; then
+        deploy_problems "$_dj_dir/out" | while IFS= read -r p_line; do
+
+            case "$p_line" in
+            "    log on the host: "*)
+                if grep -qF -- "${p_line#    log on the host: }" "$_dj_dir/problem"; then
+                    continue
+                fi
+                ;;
+            esac
+
+            printf '%s\n' "$p_line"
+        done
+    fi
+done
 
 exit "$rc"

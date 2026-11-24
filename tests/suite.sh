@@ -2962,8 +2962,11 @@ assert_contains "parallel check problem line" "$dout" "  pa                   do
 assert_contains "parallel check problem item" "$dout" "    [FAIL] package manager problems:"
 assert_contains "parallel check problem detail" "$dout" "           E: Could not get lock /var/lib/dpkg/lock-frontend"
 assert_not_contains "parallel check problem no ok items" "$dout" "all fine here"
-assert_contains "parallel check problem log" "$dout" "    log on the host: /var/log/autoupgrade/x.log"
+assert_not_contains "parallel check problem log once" "$dout" "    log on the host: /var/log/autoupgrade/x.log"
 assert_contains "parallel check problem summary" "$dout" "  pa: 1 failure(s), 0 warning(s), log on the host: /var/log/autoupgrade/x.log"
+assert_eq "parallel check problem items after all hosts" "" "$(printf '%s\n' "$dout" | sed -n '/^Check found problems on:/q; /\[FAIL\]/p')"
+assert_eq "parallel check problem items under their host" "pa: [FAIL] pc: [FAIL]" "$(printf '%s\n' "$dout" | sed "s/$(printf '\033')\\[[0-9;]*m//g" |
+    sed -n '/^Check found problems on:/,$p' | awk '/^  p[ac]: / || /^    \[FAIL\]/ { printf "%s ", $1 }' | sed 's/ $//')"
 assert_not_contains "parallel check problem no whole output" "$dout" "on the host: 0."
 
 # -v: every output, and the summary
