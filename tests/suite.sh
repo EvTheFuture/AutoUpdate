@@ -2397,8 +2397,6 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_eq "tui reboot" 'REBOOT="notify"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
     # shellcheck source=/dev/null
     assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
-else
-    echo "== script(1) not available, full screen menu test skipped"
 
     # After the install, the run box: Space checks the run, two Down to
     # "No reboot", Space, Enter; the run gets --no-reboot
@@ -2423,6 +2421,8 @@ else
     assert_contains "tui run options" "$tui_plain" "[x] Run autoupgrade now"
     assert_contains "tui run started" "$tui_plain" "stub autoupgrade --no-reboot"
     assert_contains "tui run result" "$tui_plain" "==> root@test: done, autoupgrade: reboot pending"
+else
+    echo "== script(1) not available, full screen menu test skipped"
 fi
 
 # The menus leave out what cannot apply: an installed Alpine Xen guest
