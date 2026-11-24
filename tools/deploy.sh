@@ -2893,6 +2893,12 @@ route_probe() {
     grep -qi 'permission denied\|host key verification failed\|host key for .* has changed' "$_rp_err"
 }
 
+# route_probe_why - why the last probe got no answer, in ssh's words
+route_probe_why() {
+    _rw=$(grep -v '^ *$' "$_rp_err" 2>/dev/null | grep -v '^Warning: Permanently added' | tail -n 1)
+    printf '%s' "${_rw:-no answer within 12 s}"
+}
+
 # host_label - the host as shown in the output: the name, and where it is
 # reached when that is not the name itself
 host_label() {
@@ -2956,12 +2962,19 @@ host_connect() {
             break
         fi
 
-        if route_connect && route_probe; then
+        _hc_err="$stage/route-$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_').err"
+
+        if ! route_connect 2>"$_hc_err"; then
+            # The forward to the jump host failed: its words
+            _hc_why=$(grep -v '^ *$' "$_hc_err" | grep -v '^deploy.sh:' | tail -n 1)
+            echo "route: $(route_text) does not answer (${_hc_why:-the tunnel could not be opened})"
+        elif route_probe; then
             break
+        else
+            echo "route: $(route_text) does not answer ($(route_probe_why))"
+            tunnel_report
         fi
 
-        echo "route: $(route_text) does not answer"
-        tunnel_report
         tunnel_close "$h_name"
         _hc_r=""
     done
@@ -3741,7 +3754,9 @@ refresh_host() {
         # Why, in ssh's words rather than ours
         _rh_why=$(sed 's/^ *//' "$_rh_dir/err" 2>/dev/null | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
 
-        if [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
+        if [ -z "$_rh_why" ] && [ -n "$h_dest2" ]; then
+            _rh_why="neither route answered, see above"
+        elif [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
             _rh_why="no answer within ${job_limit}s"
         fi
         printf '%s\t%s\tunreachable\t-\t-\n' "$h_name" "$(utc_now)" >"$_rh_dir/status"

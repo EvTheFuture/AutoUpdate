@@ -2761,7 +2761,10 @@ assert_not_contains "routes office" "$dout" "route: "
 assert_contains "routes probe" "$(cat "$work/ssh.log")" "-o BatchMode=yes -o ConnectTimeout=5"
 assert_eq "routes office cache" "ra primary rb primary" "$(sort "$work/routes.cache" | tr '\t\n' '  ' | sed 's/ $//')"
 dout=$(FAKESSH_DOWN="jump1 10.99.0.2" deploy_routes --refresh)
-assert_contains "routes away first fails" "$dout" "route: root@10.99.0.1 via root@jump1 does not answer"
+assert_contains "routes away first fails" "$dout" \
+    "route: root@10.99.0.1 via root@jump1 does not answer (ssh: connect to host jump port 22: Connection refused)"
+assert_contains "routes away reason" "$dout" \
+    "route: root@10.99.0.2 does not answer (ssh: connect to host 10.99.0.2 port 22: Connection timed out)"
 assert_contains "routes away alt" "$dout" "route: the alternative, root@10.8.0.5"
 assert_contains "routes away alt via" "$dout" "route: the alternative, root@10.8.0.6 via root@relay"
 assert_contains "routes away version" "$dout" "==> rb: $pbuild"
