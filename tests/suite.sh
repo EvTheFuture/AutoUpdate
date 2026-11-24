@@ -2590,6 +2590,49 @@ rc=$?
 assert_rc "run rebooting exit" 0
 assert_contains "run rebooting" "$dout" "==> root@guest: done, autoupgrade: rebooting (the connection ended with the shutdown)"
 assert_eq "run rebooting logged ok" ok "$(cut -f 4 "$work/reboot.log")"
+
+# "wait": the host comes back with another boot id and writes its
+# post-boot report, which is shown; a host that stays away is reported
+mkdir -p "$hroot/proc/sys/kernel/random" "$work/pblogs"
+echo old-boot >"$hroot/proc/sys/kernel/random/boot_id"
+rm -f "$work/pblogs"/*
+cat >"$work/wait-stub" <<STUB
+#!/bin/sh
+echo 'Result: REBOOTING - 1 pkgs. Log: $work/pblogs/20261124-100000-1.log'
+echo new-boot >'$hroot/proc/sys/kernel/random/boot_id'
+cat >'$work/pblogs/20261124-101000-2.log' <<'LOG'
+2026-11-24 10:10:00 [INFO] autoupgrade 9 run 2 mode post-boot
+autoupgrade 9 post-boot report on h
+Boot
+  [ok]   running the expected kernel 6.18.65
+2026-11-24 10:10:01 [INFO] noise
+Result: BOOT OK - 6.18.65. Log: x
+LOG
+kill -9 \$PPID
+STUB
+chmod +x "$work/wait-stub"
+dout=$(DEPLOY_LOG="$work/reboot.log" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_RUN_CMD="$work/wait-stub" DEPLOY_WAIT_STEP=1 \
+    DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --run=wait root@guest 2>&1)
+rc=$?
+assert_rc "run wait exit" 0
+assert_contains "run wait waits" "$dout" "waiting for root@guest to reboot and come back (at most 30 min)"
+assert_contains "run wait back" "$dout" "root@guest is back after"
+assert_contains "run wait report" "$dout" "  [ok]   running the expected kernel 6.18.65"
+assert_not_contains "run wait report without log lines" "$dout" "[INFO] noise"
+assert_contains "run wait result" "$dout" "==> root@guest: rebooted, BOOT OK"
+assert_not_contains "run wait not passed on" "$dout" "autoupgrade --wait"
+cat >"$work/away-stub" <<STUB
+#!/bin/sh
+echo 'Result: REBOOTING - 1 pkgs. Log: $work/pblogs/20261124-110000-1.log'
+kill -9 \$PPID
+STUB
+chmod +x "$work/away-stub"
+dout=$(DEPLOY_LOG="$work/reboot.log" SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_RUN_CMD="$work/away-stub" DEPLOY_WAIT_STEP=1 \
+    DEPLOY_WAIT_LIMIT_SEC=3 DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --run=wait --reboot-wait 5 root@guest 2>&1)
+rc=$?
+assert_rc "run wait away exit" 1
+assert_contains "run wait away" "$dout" "==> root@guest: not back after 5 min"
 assert_contains "run bad option" "$(deploy_run --run=fast root@guest)" "--run: unknown option 'fast'"
 assert_contains "run conflicting options" "$(deploy_run --run=no-reboot,reboot-if-needed root@guest)" \
     "--run: no-reboot and reboot-if-needed exclude each other"

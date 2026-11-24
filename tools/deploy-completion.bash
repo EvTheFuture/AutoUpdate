@@ -85,7 +85,7 @@ _deploy() {
     fi
 
     if [[ $prev == = && $prev2 == --run ]]; then
-        _deploy_list "$cur" dry-run no-reboot reboot-if-needed no-notify verbose
+        _deploy_list "$cur" dry-run no-reboot reboot-if-needed no-notify verbose wait
         return 0
     fi
 
@@ -119,7 +119,7 @@ _deploy() {
         mapfile -t COMPREPLY < <(compgen -W "$(_deploy_keys "$top/etc/secrets.example")" -- "$cur")
         return 0
         ;;
-    -p | --port | -j | --jobs | --timeout | --schedule-time | --via)
+    -p | --port | -j | --jobs | --timeout | --reboot-wait | --schedule-time | --via)
         return 0
         ;;
     esac

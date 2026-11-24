@@ -19,7 +19,11 @@
 #                          install, with these of its options: dry-run,
 #                          no-reboot, reboot-if-needed, no-notify, verbose
 #                          (--run alone: an ordinary run, which reboots as
-#                          REBOOT says). --configure asks on the full screen
+#                          REBOOT says); and "wait": when the run reboots
+#                          the host, wait until it is back and show its
+#                          post-boot report. --configure asks on the full
+#                          screen
+#   --reboot-wait MINUTES  how long "wait" waits for the host (30)
 #   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
 #                          (by default "lbu commit" runs at the end)
 #   --list                 the machines it was installed on: the latest run
@@ -102,6 +106,7 @@ install_args=""
 run_check=1
 run_now=0
 run_list=""
+reboot_wait=30
 lbu_commit=1
 uninstall=0
 port=""
@@ -3200,7 +3205,7 @@ deploy_host() {
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
-        -v rb="$_dh_dir/run.rebooting" \
+        -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3213,8 +3218,19 @@ deploy_host() {
         /^#phase running autoupgrade/ { inrun = 1 }
         /^#phase / { sub(/^#phase /, ""); print > p; close(p); next }
 
-        # The run reboots the host: the connection may end with it
-        inrun && /^Result: REBOOTING/ { print 1 > rb; close(rb) }
+        /^#bootid / { print $2 > bi; close(bi); next }
+
+        # The run reboots the host: the connection may end with it. Its log
+        # tells where the post-boot report will be
+        inrun && /^Result: REBOOTING/ {
+            print 1 > rb
+            close(rb)
+
+            if (match($0, /Log: [^ ]+/)) {
+                print substr($0, RSTART + 5, RLENGTH - 5) > rl
+                close(rl)
+            }
+        }
 
         /^#check / { sub(/^#check /, ""); print > c; next }
         /^#run-rc / { print $2 > rr; close(rr); next }
@@ -3309,6 +3325,11 @@ deploy_host() {
         echo "==> $host: ${o_red}FAILED${o_off}" >&2
         deploy_log "$host" "$action" FAILED "$_dh_dir"
         phase_set "$_dh_dir" FAILED
+    fi
+
+    # "wait": the host reboots, its post-boot report is the end of it
+    if [ "$_dh_rc" = 0 ] && [ -s "$_dh_dir/run.rebooting" ] && [ "$run_wait" = 1 ]; then
+        run_wait_host "$_dh_dir"
     fi
 
     # A host that has the program now, in the status cache
@@ -3762,21 +3783,24 @@ no-reboot	No reboot in this run
 reboot-if-needed	Reboot if needed: maintenance now, also outside REBOOT_WINDOW
 no-notify	No notification for this run
 verbose	Verbose output
+wait	When it reboots: wait for the host, show the post-boot report
 CHOICES
 }
 
 # run_flags LIST - autoupgrade's options for the words of --run (fails on
-# an unknown one or on no-reboot with reboot-if-needed)
+# an unknown one or on no-reboot with reboot-if-needed); "wait" is deploy's
 run_flags() {
     _rf=""
 
     for _rf_w in $1; do
 
         if ! run_choices | cut -f 1 | grep -qx -- "$_rf_w"; then
-            fail "--run: unknown option '$_rf_w' (dry-run, no-reboot, reboot-if-needed, no-notify, verbose)"
+            fail "--run: unknown option '$_rf_w' (dry-run, no-reboot, reboot-if-needed, no-notify, verbose, wait)"
         fi
 
-        _rf="$_rf --$_rf_w"
+        if [ "$_rf_w" != wait ]; then
+            _rf="$_rf --$_rf_w"
+        fi
     done
 
     case "$_rf " in
@@ -3798,6 +3822,112 @@ run_meaning() {
     2) printf '%s%s%s' "$o_red" "already running" "$o_off" ;;
     *) printf '%s%s%s' "$o_red" "failed (exit $1)" "$o_off" ;;
     esac
+}
+
+# run_wait_host DIR - after a run that reboots h_name: ask every 15 s until
+# the host answers with another boot id (a firmware that takes long is
+# waited for, up to --reboot-wait minutes), then until its post-boot report
+# is written; show it. Only key logins work here (BatchMode)
+run_wait_host() {
+    _rw_dir=$1
+    _rw_old=$(cat "$_rw_dir/bootid" 2>/dev/null)
+    _rw_log=$(cat "$_rw_dir/run.log" 2>/dev/null)
+    _rw_start=$(date +%s)
+    _rw_back=""
+    _rw_step=${DEPLOY_WAIT_STEP:-15}
+    _rw_script="b=\$(cat '${DEPLOY_REMOTE_ROOT:-}/proc/sys/kernel/random/boot_id' 2>/dev/null)
+echo \"#bootid \$b\"
+for f in \$(ls '${_rw_log%/*}'/*.log 2>/dev/null | awk -v a='$_rw_log' '\$0 > a'); do
+    if grep -q 'mode post-boot' \"\$f\" && grep -q '^Result: BOOT' \"\$f\"; then
+        echo '#report'
+        sed -n '/post-boot report on/,/^Result: /p' \"\$f\" | grep -v '^[0-9][0-9]*-[0-9][0-9]-[0-9][0-9] [0-9:]* '
+    fi
+done"
+
+    echo "waiting for $host to reboot and come back (at most $reboot_wait min) ..."
+    _rw_extra=$ssh_extra
+    ssh_extra=$ssh_batch
+
+    while :; do
+        sleep "$_rw_step"
+        _rw_took=$(($(date +%s) - _rw_start))
+
+        if [ "$_rw_took" -ge "${DEPLOY_WAIT_LIMIT_SEC:-$((reboot_wait * 60))}" ]; then
+
+            if [ -n "$_rw_back" ]; then
+                echo "==> $host: ${o_yellow}back after $(printf '%dm%02ds' $((_rw_back / 60)) $((_rw_back % 60))), no post-boot report within $reboot_wait min${o_off} (autoupgrade --status on the host)"
+                phase_set "$_rw_dir" "done, rebooted, no post-boot report"
+            else
+                echo "==> $host: ${o_red}not back after $reboot_wait min${o_off}" >&2
+                phase_set "$_rw_dir" "done, not back after the reboot"
+                printf '%s: not back %s min after the reboot\n' "$host" "$reboot_wait" >>"$_rw_dir/problem"
+                echo 1 >"$_rw_dir/rc"
+            fi
+
+            break
+        fi
+
+        if [ -z "$_rw_back" ]; then
+            phase_set "$_rw_dir" "rebooting, waiting $(printf '%d:%02d' $((_rw_took / 60)) $((_rw_took % 60)))"
+        fi
+
+        # The old route and its forward died with the host
+        tunnel_close "$host"
+        rm -f "$stage/routes/$(printf '%s' "$host" | tr -c 'A-Za-z0-9._-' '_')"
+
+        if ! host_connect >/dev/null 2>&1; then
+            continue
+        fi
+
+        # At most 40 s per try
+        # shellcheck disable=SC2086
+        if ! _rw_reply=$(
+            job_limit=40
+            limited $ssh_cmd $h_opts "$h_target" "$_rw_script" </dev/null 2>/dev/null
+        ); then
+            continue
+        fi
+
+        _rw_id=$(printf '%s\n' "$_rw_reply" | sed -n 's/^#bootid //p' | head -n 1)
+
+        if [ -z "$_rw_id" ] || [ "$_rw_id" = "$_rw_old" ]; then
+            # Still shutting down
+            continue
+        fi
+
+        if [ -z "$_rw_back" ]; then
+            _rw_back=$_rw_took
+            echo "$host is back after $(printf '%dm%02ds' $((_rw_took / 60)) $((_rw_took % 60))), waiting for its post-boot report ..."
+            phase_set "$_rw_dir" "back, waiting for the post-boot report"
+        fi
+
+        if printf '%s\n' "$_rw_reply" | grep -qx '#report'; then
+            echo
+            printf '%s\n' "$_rw_reply" | sed '1,/^#report$/d' | awk -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" '
+                off != "" && /^ *\[ok\]/ { sub(/\[ok\]/, g "[ok]" off) }
+                off != "" && /^ *\[warn\]/ { sub(/\[warn\]/, y "[warn]" off) }
+                off != "" && /^ *\[FAIL\]/ { sub(/\[FAIL\]/, r "[FAIL]" off) }
+                { print }'
+            _rw_res=$(printf '%s\n' "$_rw_reply" | sed -n 's/^Result: \(BOOT [A-Z ]*\) - .*/\1/p' | tail -n 1)
+
+            case "$_rw_res" in
+            "BOOT OK")
+                echo "==> $host: ${o_green}rebooted, BOOT OK${o_off}"
+                phase_set "$_rw_dir" "done, rebooted, BOOT OK"
+                ;;
+            *)
+                echo "==> $host: ${o_red}rebooted, ${_rw_res:-no result}${o_off}" >&2
+                phase_set "$_rw_dir" "done, rebooted, ${_rw_res:-no result}"
+                printf '%s: after the reboot %s\n' "$host" "${_rw_res:-no result}" >>"$_rw_dir/problem"
+                echo 1 >"$_rw_dir/rc"
+                ;;
+            esac
+
+            break
+        fi
+    done
+
+    ssh_extra=$_rw_extra
 }
 
 # run_choose HOST - on the full screen after the changes were confirmed:
@@ -3945,6 +4075,16 @@ while [ $# -gt 0 ]; do
     --run=*)
         run_now=1
         run_list=$(printf '%s' "${1#--run=}" | tr ',' ' ')
+        ;;
+    --reboot-wait)
+        need_arg $# "$1"
+
+        case "$2" in
+        '' | *[!0-9]* | 0) fail "$1 needs a number of minutes" ;;
+        esac
+
+        reboot_wait=$2
+        shift
         ;;
     --no-lbu-commit) lbu_commit=0 ;;
     --configure) interactive=1 ;;
@@ -4156,8 +4296,14 @@ if [ "$run_now" = 1 ] && [ "$uninstall" = 1 ]; then
     fail "--run cannot be combined with --uninstall"
 fi
 
+run_wait=0
+
 if [ "$run_now" = 1 ]; then
     run_flags=$(run_flags "$run_list")
+
+    case " $run_list " in
+    *" wait "*) run_wait=1 ;;
+    esac
 fi
 
 if [ "$uninstall" = 1 ]; then
@@ -4203,6 +4349,7 @@ if [ $run_check != 0 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n 
 fi
 if [ $run_now = 1 ] && [ $uninstall = 0 ]; then
     echo '#phase running autoupgrade'
+    echo \"#bootid \$(cat '${DEPLOY_REMOTE_ROOT:-}/proc/sys/kernel/random/boot_id' 2>/dev/null)\"
     echo
     echo 'autoupgrade ${run_flags:-}'
     set +e

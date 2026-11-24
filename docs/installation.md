@@ -200,6 +200,14 @@ A run that reboots the host ends the connection, often in the middle of
 shutting the Xen domains down when a driver domain carries the network;
 once it said `Result: REBOOTING` that counts as `done, autoupgrade:
 rebooting`, not as a failure.
+
+`--run=...,wait` follows the host through that reboot: deploy asks every
+15 seconds until the host answers with a new boot id, then until its
+post-boot report is written, shows the report and ends with `rebooted,
+BOOT OK` (or BOOT PROBLEM / BOOT FELL BACK, which count as problems). A
+host whose firmware takes long to start is waited for up to
+`--reboot-wait` minutes (30 by default). The waiting needs ssh to log in
+with a key, as nobody is asked for a password meanwhile.
 With several hosts the runs go in parallel like the installs, 3600 seconds
 at most each unless `--timeout` says otherwise.
 
