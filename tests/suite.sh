@@ -1444,6 +1444,129 @@ assert_eq "trial boot armed and confirmed" "armed confirmed" "$(printf '%s\n' "$
 assert_eq "trial boot commands" "proxmox-boot-tool kernel pin 6.8.12-9-pve|proxmox-boot-tool kernel pin 6.8.12-43-pve --next-boot|proxmox-boot-tool kernel unpin" \
     "$(paste -s -d '|' "$work/cmd.log")"
 
+# ---- Xen network helpers (tools/xen-net-setup.sh) ----
+mkdir -p "$work/xnbin"
+
+# Stubs for the service and lbu commands: they log, pgrep finds one devd
+for xn_cmd in rc-update rc-service lbu systemctl; do
+    printf '#!/bin/sh\necho "%s $*" >>"%s"\n' "$xn_cmd" "$work/xn.log" >"$work/xnbin/$xn_cmd"
+    chmod +x "$work/xnbin/$xn_cmd"
+done
+
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "${XN_DEVD:-123}"\n' >"$work/xnbin/pgrep"
+chmod +x "$work/xnbin/pgrep"
+
+# xn ROOT [--remove] - the setup on a test root
+xn() {
+    _xn_root=$1
+    shift
+    rm -f "$work/xn.log"
+    PATH="$work/xnbin:$PATH" ROOT="$_xn_root" INIT=${XN_INIT:-openrc} \
+        $AU_TEST_SHELL "$top/tools/xen-net-setup.sh" "$@" "$top/extras/xen-net" 2>&1
+}
+
+# Not Xen: nothing at all
+mkdir -p "$work/xn-none/proc"
+assert_eq "xen-net not xen" "" "$(xn "$work/xn-none")"
+
+# dom0 with guests on driver domains: the reattach service, kept by lbu
+xd="$work/xn-dom0"
+rm -rf "$xd"
+mkdir -p "$xd/proc/xen" "$xd/etc/xen/auto"
+echo "control_d" >"$xd/proc/xen/capabilities"
+echo "tmpfs / tmpfs rw 0 0" >"$xd/proc/mounts"
+cat >"$xd/etc/xen/auto/vpn.cfg" <<'CFG'
+name = "vpn"
+disk = [ 'phy:/dev/zvol/vpn,xvda,w,backend=nvmehost' ]
+vif = [ 'mac=00:16:3e:00:00:01,bridge=br0,backend=fw',  # the network
+        'mac=00:16:3e:00:00:02,bridge=usbip' ]
+CFG
+printf 'name = "fw"\ndriver_domain = 1\n' >"$xd/etc/xen/auto/fw.cfg"
+printf 'name = "nvmehost"\n' >"$xd/etc/xen/auto/nvmehost.cfg"
+xout=$(xn "$xd")
+assert_contains "xen-net dom0 section" "$xout" "Xen network"
+assert_contains "xen-net dom0 installed" "$xout" "[ok]   dom0: xen-vif-reattach installed and running, for the vifs on fw"
+assert_not_contains "xen-net dom0 disk backend is no vif" "$xout" "nvmehost"
+assert_eq "xen-net dom0 script" yes "$([ -x "$xd/usr/local/sbin/xen-vif-reattach" ] && echo yes || echo no)"
+assert_eq "xen-net dom0 initd" yes "$([ -x "$xd/etc/init.d/xen-vif-reattach" ] && echo yes || echo no)"
+assert_contains "xen-net dom0 service" "$(cat "$work/xn.log")" "rc-update add xen-vif-reattach default"
+assert_contains "xen-net dom0 started" "$(cat "$work/xn.log")" "rc-service xen-vif-reattach restart"
+assert_contains "xen-net dom0 lbu" "$(cat "$work/xn.log")" "lbu include /usr/local/sbin/xen-vif-reattach"
+echo "INTERVAL=5" >"$xd/etc/conf.d/xen-vif-reattach"
+sed -i '/driver_domain/d' "$xd/etc/xen/auto/fw.cfg"
+xout=$(xn "$xd")
+assert_eq "xen-net dom0 keeps settings" "INTERVAL=5" "$(cat "$xd/etc/conf.d/xen-vif-reattach")"
+assert_contains "xen-net dom0 driver_domain missing" "$xout" \
+    "[warn] dom0: fw serves vifs but /etc/xen/auto/fw.cfg has no driver_domain = 1"
+xout=$(xn "$xd" --remove)
+assert_contains "xen-net dom0 removed" "$xout" "[ok]   dom0: xen-vif-reattach removed"
+assert_eq "xen-net dom0 script gone" no "$([ -e "$xd/usr/local/sbin/xen-vif-reattach" ] && echo yes || echo no)"
+rm -f "$xd/etc/xen/auto/vpn.cfg"
+assert_contains "xen-net dom0 nothing to do" "$(xn "$xd")" "[info] dom0: no guest has a vif on a network driver domain"
+
+# dom0 on systemd (Debian)
+rm -rf "$xd"
+mkdir -p "$xd/proc/xen" "$xd/etc/xen"
+echo "control_d" >"$xd/proc/xen/capabilities"
+printf "name = \"web\"\nvif = [ 'bridge=br0,backend=net' ]\n" >"$xd/etc/xen/web.cfg"
+xout=$(XN_INIT=systemd xn "$xd")
+assert_eq "xen-net dom0 systemd unit" yes "$([ -f "$xd/etc/systemd/system/xen-vif-reattach.service" ] && echo yes || echo no)"
+assert_contains "xen-net dom0 systemd enabled" "$(cat "$work/xn.log")" "systemctl enable xen-vif-reattach"
+assert_not_contains "xen-net dom0 not diskless no lbu" "$(cat "$work/xn.log")" "lbu"
+assert_contains "xen-net dom0 no cfg for the driver" "$xout" "[warn] dom0: no cfg with name = \"net\""
+
+# Driver domain: xendriverdomain moves to boot, one devd
+xr="$work/xn-driver"
+rm -rf "$xr"
+mkdir -p "$xr/proc/xen" "$xr/etc/init.d" "$xr/etc/runlevels/default"
+touch "$xr/etc/init.d/xendriverdomain" "$xr/etc/runlevels/default/xendriverdomain"
+xout=$(xn "$xr")
+assert_contains "xen-net driver boot" "$xout" "[ok]   driver domain: xendriverdomain added to the boot runlevel"
+assert_contains "xen-net driver moved" "$(cat "$work/xn.log")" "rc-update del xendriverdomain default"
+assert_contains "xen-net driver two devd" "$(XN_DEVD="$(printf '1\n2')" xn "$xr")" "[warn] driver domain: 2 xl devd running"
+
+# Alpine guest with mdev: vif-reup and the rule on line 1, once
+xg="$work/xn-guest"
+rm -rf "$xg"
+mkdir -p "$xg/proc/xen" "$xg/proc/sys/kernel" "$xg/etc"
+echo "/sbin/mdev" >"$xg/proc/sys/kernel/hotplug"
+echo "3.24.4" >"$xg/etc/alpine-release"
+printf 'SUBSYSTEM=net;INTERFACE=.*;.* root:root 600 @nameif\n' >"$xg/etc/mdev.conf"
+assert_contains "xen-net guest mdev" "$(xn "$xg")" "[ok]   guest: vif-reup installed, run by mdev when a vif comes back"
+xn "$xg" >/dev/null
+assert_eq "xen-net guest rule first and once" "1" "$(grep -c vif-reup "$xg/etc/mdev.conf")"
+assert_contains "xen-net guest rule line 1" "$(head -n 1 "$xg/etc/mdev.conf")" "@/etc/network/vif-reup \$INTERFACE"
+assert_eq "xen-net guest script" yes "$([ -x "$xg/etc/network/vif-reup" ] && echo yes || echo no)"
+xn "$xg" --remove >/dev/null
+assert_eq "xen-net guest removed" "0 no" "$(grep -c vif-reup "$xg/etc/mdev.conf") $([ -e "$xg/etc/network/vif-reup" ] && echo yes || echo no)"
+
+# Debian guest: an "auto" NIC is reported
+xb="$work/xn-debian"
+rm -rf "$xb"
+mkdir -p "$xb/sys/hypervisor" "$xb/etc/network"
+echo xen >"$xb/sys/hypervisor/type"
+printf 'auto lo\niface lo inet loopback\nauto enX0\niface enX0 inet dhcp\n' >"$xb/etc/network/interfaces"
+assert_contains "xen-net debian auto" "$(xn "$xb")" "[warn] guest: enX0 is \"auto\" in /etc/network/interfaces; make it \"allow-hotplug enX0\""
+sed -i 's/^auto enX0/allow-hotplug enX0/' "$xb/etc/network/interfaces"
+assert_contains "xen-net debian hotplug" "$(xn "$xb")" "[ok]   guest: the network comes back by itself"
+
+# The deploy runs it and counts its warnings as problems
+dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_HOSTS="$work/no-hosts" \
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@guest 2>&1)
+assert_not_contains "deploy xen-net ok quiet in problems" "$dout" "Xen network: "
+sed -i 's/^allow-hotplug enX0/auto enX0/' "$xb/etc/network/interfaces"
+dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_HOSTS="$work/no-hosts" \
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@guest 2>&1)
+assert_contains "deploy xen-net runs" "$dout" "guest: enX0 is \"auto\""
+assert_contains "deploy xen-net problem" "$dout" "root@guest: Xen network: 1 warning(s)"
+dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_HOSTS="$work/no-hosts" \
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --no-xen-net root@guest 2>&1)
+assert_not_contains "deploy no-xen-net" "$dout" "Xen network"
+
 # ---- what the notifications need (--install-deps) ----
 mkdir -p "$work/idbin"
 # shellcheck disable=SC2016
@@ -2508,9 +2631,9 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     # shellcheck source=/dev/null
     assert_eq "tui password" xyz "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 
-    # After the install, the run box: what the notifications need comes
-    # checked; Down to the run, Space, two Down to "No reboot", Space,
-    # Enter; the run gets --no-reboot
+    # After the install, the run box: what the notifications need and the
+    # Xen helpers come checked; two Down to the run, Space, two Down to
+    # "No reboot", Space, Enter; the run gets --no-reboot
     # shellcheck disable=SC2016
     printf '#!/bin/sh\necho "stub autoupgrade $*"\necho "Result: REBOOT PENDING - test"\nexit 20\n' >"$work/au-stub"
     chmod +x "$work/au-stub"
@@ -2520,7 +2643,7 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         sleep 1
         printf 'y'
         sleep 1
-        printf '\033[B \033[B\033[B '
+        printf '\033[B\033[B \033[B\033[B '
         sleep 1
         printf '\r'
     ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \

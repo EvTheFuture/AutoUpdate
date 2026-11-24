@@ -1,0 +1,377 @@
+#!/bin/sh
+# xen-net-setup.sh - set up what a Xen host needs so that guests get their
+# network back when a network driver domain restarts (run by deploy.sh)
+#
+# Usage: xen-net-setup.sh [--remove] DIR
+#   DIR       the files to install (extras/xen-net of the checkout)
+#   --remove  take away what an earlier run installed
+#
+# What it does depends on what the host is:
+#   dom0 with guests whose vifs are on a driver domain (backend= in a vif
+#       line of a cfg in /etc/xen/auto or /etc/xen): xen-vif-reattach in
+#       /usr/local/sbin and its service (OpenRC or systemd), started now
+#       and at boot; diskless Alpine keeps the script with lbu. Driver
+#       domains whose cfg lacks "driver_domain = 1" are reported
+#   driver domain (a guest with the xendriverdomain service): the service
+#       in the boot runlevel, exactly one xl devd running
+#   other guests: Alpine gets /etc/network/vif-reup and the mdev rule (or
+#       the udev rule with eudev) that runs it when a vif comes back;
+#       Debian is checked: an ifupdown NIC needs "allow-hotplug", a
+#       NetworkManager profile autoconnect
+#   no Xen: nothing, and no output
+# The output is a report section ("Xen network" and [ok]/[warn]/[info]
+# items). ROOT prefixes every path (tests).
+
+set -u
+
+ROOT=${ROOT:-}
+remove=0
+
+if [ "${1:-}" = --remove ]; then
+    remove=1
+    shift
+fi
+
+src=${1:?usage: xen-net-setup.sh [--remove] DIR}
+header=0
+
+# item TAG TEXT - a report line, the section header before the first one
+item() {
+    if [ "$header" = 0 ]; then
+        echo "Xen network"
+        header=1
+    fi
+
+    case "$1" in
+    ok) printf '  [ok]   %s\n' "$2" ;;
+    warn) printf '  [warn] %s\n' "$2" ;;
+    *) printf '  [info] %s\n' "$2" ;;
+    esac
+}
+
+# role - dom0, driver (a guest serving vifs), guest, or none
+role() {
+    if grep -q control_d "$ROOT/proc/xen/capabilities" 2>/dev/null; then
+        echo dom0
+    elif [ ! -e "$ROOT/proc/xen" ] && [ "$(cat "$ROOT/sys/hypervisor/type" 2>/dev/null)" != xen ]; then
+        echo none
+    elif [ -e "$ROOT/etc/init.d/xendriverdomain" ] || [ -e "$ROOT/lib/systemd/system/xendriverdomain.service" ] ||
+        [ -e "$ROOT/usr/lib/systemd/system/xendriverdomain.service" ]; then
+        echo driver
+    else
+        echo guest
+    fi
+}
+
+# init_system - openrc or systemd
+init_system() {
+    if [ -n "${INIT:-}" ]; then
+        echo "$INIT"
+    elif [ -d "$ROOT/run/systemd/system" ]; then
+        echo systemd
+    else
+        echo openrc
+    fi
+}
+
+# diskless - true on Alpine with the root in RAM (lbu keeps the changes)
+diskless() {
+    [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ] &&
+        command -v lbu >/dev/null 2>&1
+}
+
+# cfg_files - the guest configs dom0 knows
+cfg_files() {
+    for _cf in "$ROOT"/etc/xen/auto/*.cfg "$ROOT"/etc/xen/*.cfg; do
+
+        if [ -f "$_cf" ]; then
+            printf '%s\n' "$_cf"
+        fi
+    done
+}
+
+# cfg_vif_backends FILE - the backend= of each vif of a config (the list
+# may span lines; comments are ignored)
+cfg_vif_backends() {
+    awk '
+        { sub(/#.*/, "") }
+        !on && /^[ \t]*vif[ \t]*=/ { on = 1 }
+
+        on {
+            buf = buf " " $0
+
+            if (index($0, "]"))
+                exit
+        }
+
+        END {
+            q = "\047"
+            re = q "[^" q "]*" q "|\"[^\"]*\""
+            s = buf
+
+            while (match(s, re)) {
+                spec = substr(s, RSTART + 1, RLENGTH - 2)
+                s = substr(s, RSTART + RLENGTH)
+                n = split(spec, kv, ",")
+
+                for (i = 1; i <= n; i++)
+                    if (kv[i] ~ /^[ \t]*backend=/) {
+                        sub(/^[ \t]*backend=/, "", kv[i])
+                        print kv[i]
+                    }
+            }
+        }
+    ' "$1"
+}
+
+# cfg_value FILE KEY - a plain setting of a config ("name", "driver_domain")
+cfg_value() {
+    awk -v k="$2" '
+        { sub(/#.*/, "") }
+        $0 ~ "^[ \t]*" k "[ \t]*=" {
+            v = $0
+            sub(/^[^=]*=[ \t]*/, "", v)
+            gsub(/["\047 \t]/, "", v)
+            print v
+            exit
+        }
+    ' "$1"
+}
+
+# svc_enable NAME RUNLEVEL - OpenRC service in a runlevel or systemd unit
+# enabled, and (re)started so a new version runs
+svc_enable() {
+    if [ "$(init_system)" = systemd ]; then
+        systemctl daemon-reload
+        systemctl enable "$1" >/dev/null 2>&1
+        systemctl restart "$1"
+    else
+
+        if [ ! -e "$ROOT/etc/runlevels/$2/$1" ]; then
+            rc-update add "$1" "$2" >/dev/null
+        fi
+
+        rc-service "$1" restart >/dev/null 2>&1 || rc-service "$1" start >/dev/null
+    fi
+}
+
+# svc_disable NAME - stop it and keep it from starting at boot
+svc_disable() {
+    if [ "$(init_system)" = systemd ]; then
+        systemctl disable --now "$1" >/dev/null 2>&1
+    else
+        rc-service "$1" stop >/dev/null 2>&1
+        rc-update del "$1" >/dev/null 2>&1
+    fi
+}
+
+# setup_dom0 - xen-vif-reattach when guests have vifs on driver domains
+setup_dom0() {
+    _sd_backends=$(cfg_files | while IFS= read -r _sd_f; do cfg_vif_backends "$_sd_f"; done | sort -u)
+
+    if [ -z "$_sd_backends" ]; then
+        item info "dom0: no guest has a vif on a network driver domain, xen-vif-reattach is not needed"
+        return 0
+    fi
+
+    mkdir -p "$ROOT/usr/local/sbin"
+    cp "$src/xen-vif-reattach" "$ROOT/usr/local/sbin/xen-vif-reattach"
+    chmod 755 "$ROOT/usr/local/sbin/xen-vif-reattach"
+
+    if [ "$(init_system)" = systemd ]; then
+        mkdir -p "$ROOT/etc/systemd/system" "$ROOT/etc/default"
+        cp "$src/xen-vif-reattach.service" "$ROOT/etc/systemd/system/xen-vif-reattach.service"
+
+        # The settings stay as they were made
+        if [ ! -f "$ROOT/etc/default/xen-vif-reattach" ]; then
+            cp "$src/xen-vif-reattach.default" "$ROOT/etc/default/xen-vif-reattach"
+        fi
+    else
+        mkdir -p "$ROOT/etc/init.d" "$ROOT/etc/conf.d"
+        cp "$src/xen-vif-reattach.initd" "$ROOT/etc/init.d/xen-vif-reattach"
+        chmod 755 "$ROOT/etc/init.d/xen-vif-reattach"
+
+        if [ ! -f "$ROOT/etc/conf.d/xen-vif-reattach" ]; then
+            cp "$src/xen-vif-reattach.confd" "$ROOT/etc/conf.d/xen-vif-reattach"
+        fi
+    fi
+
+    # /usr/local is not in lbu's default paths
+    if diskless && ! lbu include -l 2>/dev/null | grep -qx 'usr/local/sbin/xen-vif-reattach'; then
+        lbu include /usr/local/sbin/xen-vif-reattach
+    fi
+
+    if svc_enable xen-vif-reattach default; then
+        item ok "dom0: xen-vif-reattach installed and running, for the vifs on $(printf '%s\n' "$_sd_backends" | paste -s -d ' ' | sed 's/ /, /g')"
+    else
+        item warn "dom0: xen-vif-reattach installed, but its service did not start"
+    fi
+
+    # A driver domain needs driver_domain = 1 in its own cfg
+    for _sd_be in $_sd_backends; do
+        _sd_cfg=$(cfg_files | while IFS= read -r _sd_f; do
+            if [ "$(cfg_value "$_sd_f" name)" = "$_sd_be" ]; then
+                printf '%s\n' "$_sd_f"
+                break
+            fi
+        done)
+
+        if [ -z "$_sd_cfg" ]; then
+            item warn "dom0: no cfg with name = \"$_sd_be\" in /etc/xen/auto or /etc/xen, its guests' vifs cannot be checked"
+        elif [ "$(cfg_value "$_sd_cfg" driver_domain)" != 1 ]; then
+            item warn "dom0: $_sd_be serves vifs but ${_sd_cfg#"$ROOT"} has no driver_domain = 1 (add it; it takes effect when $_sd_be is created next)"
+        fi
+    done
+}
+
+# setup_driver - xl devd from the xendriverdomain service, once
+setup_driver() {
+    if [ "$(init_system)" = systemd ]; then
+        if systemctl enable --now xendriverdomain >/dev/null 2>&1; then
+            item ok "driver domain: xendriverdomain enabled"
+        else
+            item warn "driver domain: could not enable xendriverdomain"
+        fi
+    else
+
+        # It belongs in boot, with networking, before the guests come
+        if [ -e "$ROOT/etc/runlevels/default/xendriverdomain" ]; then
+            rc-update del xendriverdomain default >/dev/null 2>&1
+        fi
+
+        if [ ! -e "$ROOT/etc/runlevels/boot/xendriverdomain" ]; then
+            rc-update add xendriverdomain boot >/dev/null
+            item ok "driver domain: xendriverdomain added to the boot runlevel"
+        else
+            item ok "driver domain: xendriverdomain in the boot runlevel"
+        fi
+    fi
+
+    _sv_devd=$(pgrep -f 'xl devd' 2>/dev/null | wc -l | tr -d ' ')
+
+    case "$_sv_devd" in
+    1) ;;
+    0) item warn "driver domain: no xl devd running, start it: rc-service xendriverdomain start" ;;
+    *) item warn "driver domain: $_sv_devd xl devd running, stop the one without --pidfile (pgrep -a xl)" ;;
+    esac
+}
+
+# setup_guest - Alpine: vif-reup and its hotplug rule; Debian: checks
+setup_guest() {
+    if [ -f "$ROOT/etc/alpine-release" ]; then
+        mkdir -p "$ROOT/etc/network"
+        cp "$src/vif-reup" "$ROOT/etc/network/vif-reup"
+        chmod 755 "$ROOT/etc/network/vif-reup"
+
+        # mdev when the kernel calls it, or when there is no udev
+        _sg_mdev=0
+
+        if grep -q mdev "$ROOT/proc/sys/kernel/hotplug" 2>/dev/null; then
+            _sg_mdev=1
+        elif [ ! -d "$ROOT/etc/udev/rules.d" ] && ! command -v udevadm >/dev/null 2>&1; then
+            _sg_mdev=1
+        fi
+
+        if [ "$_sg_mdev" = 1 ]; then
+            # mdev stops at the first matching line: the rule goes first,
+            # its "-" lets mdev go on to the usual net line
+            _sg_conf="$ROOT/etc/mdev.conf"
+            touch "$_sg_conf"
+            grep -v 'vif-reup' "$_sg_conf" >"$_sg_conf.tmp"
+            {
+                # shellcheck disable=SC2016
+                echo '-SUBSYSTEM=net;INTERFACE=eth[0-9]+;.* root:root 600 @/etc/network/vif-reup $INTERFACE'
+                cat "$_sg_conf.tmp"
+            } >"$_sg_conf"
+            rm -f "$_sg_conf.tmp"
+            item ok "guest: vif-reup installed, run by mdev when a vif comes back"
+        else
+            mkdir -p "$ROOT/etc/udev/rules.d"
+            # shellcheck disable=SC2016
+            echo 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth*", RUN+="/etc/network/vif-reup $name"' \
+                >"$ROOT/etc/udev/rules.d/90-xen-vif-reup.rules"
+            item ok "guest: vif-reup installed, run by udev when a vif comes back"
+        fi
+
+        return 0
+    fi
+
+    # Debian: ifupdown brings an "allow-hotplug" NIC up when it comes back
+    _sg_auto=$(awk '$1 == "auto" { for (i = 2; i <= NF; i++) if ($i ~ /^(eth|enX)[0-9]/) print $i }' \
+        "$ROOT/etc/network/interfaces" 2>/dev/null)
+
+    _sg_warned=0
+
+    for _sg_nic in $_sg_auto; do
+        item warn "guest: $_sg_nic is \"auto\" in /etc/network/interfaces; make it \"allow-hotplug $_sg_nic\" so it comes up again when its vif is attached anew"
+        _sg_warned=1
+    done
+
+    _sg_off=""
+
+    if command -v nmcli >/dev/null 2>&1; then
+        _sg_off=$(nmcli -t -f NAME,AUTOCONNECT,TYPE con show 2>/dev/null | awk -F: '$3 ~ /ethernet/ && $2 != "yes" { print $1 }')
+    fi
+
+    if [ -n "$_sg_off" ]; then
+        printf '%s\n' "$_sg_off" >"${TMPDIR:-/tmp}/xen-net-nm.$$"
+
+        while IFS= read -r _sg_con; do
+            item warn "guest: NetworkManager profile \"$_sg_con\" has autoconnect off, it will not come back by itself"
+        done <"${TMPDIR:-/tmp}/xen-net-nm.$$"
+
+        rm -f "${TMPDIR:-/tmp}/xen-net-nm.$$"
+        _sg_warned=1
+    fi
+
+    if [ "$_sg_warned" = 0 ]; then
+        item ok "guest: the network comes back by itself (ifupdown allow-hotplug or NetworkManager)"
+    fi
+}
+
+# remove_all - what setup installed
+remove_all() {
+    case "$(role)" in
+    dom0)
+
+        if [ -f "$ROOT/usr/local/sbin/xen-vif-reattach" ]; then
+            svc_disable xen-vif-reattach
+            rm -f "$ROOT/usr/local/sbin/xen-vif-reattach" "$ROOT/etc/init.d/xen-vif-reattach" \
+                "$ROOT/etc/systemd/system/xen-vif-reattach.service"
+
+            if diskless; then
+                lbu include -r /usr/local/sbin/xen-vif-reattach >/dev/null 2>&1
+            fi
+
+            item ok "dom0: xen-vif-reattach removed (its settings are kept)"
+        fi
+        ;;
+    guest)
+
+        if [ -f "$ROOT/etc/network/vif-reup" ]; then
+            rm -f "$ROOT/etc/network/vif-reup" "$ROOT/etc/udev/rules.d/90-xen-vif-reup.rules"
+
+            if [ -f "$ROOT/etc/mdev.conf" ]; then
+                grep -v 'vif-reup' "$ROOT/etc/mdev.conf" >"$ROOT/etc/mdev.conf.tmp"
+                cat "$ROOT/etc/mdev.conf.tmp" >"$ROOT/etc/mdev.conf"
+                rm -f "$ROOT/etc/mdev.conf.tmp"
+            fi
+
+            item ok "guest: vif-reup and its rule removed"
+        fi
+        ;;
+    esac
+}
+
+if [ "$remove" = 1 ]; then
+    remove_all
+    exit 0
+fi
+
+case "$(role)" in
+dom0) setup_dom0 ;;
+driver) setup_driver ;;
+guest) setup_guest ;;
+esac
+
+exit 0

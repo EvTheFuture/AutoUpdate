@@ -1,0 +1,111 @@
+# Xen: guests get their network back after a driver domain restarts
+
+When a network driver domain (a guest that serves other guests' vifs, for
+example a firewall or `netdriver`) restarts, it gets a new domain ID. The
+vifs of the guests it serves still point at the old ID and stay dead until
+they are detached and attached again, and the guests then have to bring
+their interface up again. `tools/deploy.sh` sets up what each host needs
+for that to happen by itself; `--no-xen-net` leaves it out.
+
+## What each host gets
+
+`tools/xen-net-setup.sh` runs on every host during a deploy (after the
+install and configuration, before `lbu commit`) and looks at what the host
+is. On a host without Xen it does nothing and prints nothing.
+
+| Host | How it is recognised | What it gets |
+|---|---|---|
+| dom0 | `control_d` in `/proc/xen/capabilities`, and a guest cfg in `/etc/xen/auto` or `/etc/xen` with `backend=` in a vif line | `/usr/local/sbin/xen-vif-reattach` and its service (OpenRC `/etc/init.d/xen-vif-reattach` with `/etc/conf.d/xen-vif-reattach`, or systemd `xen-vif-reattach.service` with `/etc/default/xen-vif-reattach`), started now and at boot; on diskless Alpine the script is added to lbu |
+| network driver domain | a guest with the `xendriverdomain` service | the service in the boot runlevel (moved there from default), a warning unless exactly one `xl devd` runs |
+| Alpine guest | any other Alpine guest | `/etc/network/vif-reup` and the rule that runs it when a vif comes back: line 1 of `/etc/mdev.conf` with mdev, `/etc/udev/rules.d/90-xen-vif-reup.rules` with eudev |
+| Debian guest | any other Debian guest | nothing installed, checked: a NIC that is `auto` in `/etc/network/interfaces` should be `allow-hotplug`, a NetworkManager ethernet profile needs autoconnect |
+
+Settings in `/etc/conf.d/xen-vif-reattach` or `/etc/default/xen-vif-reattach`
+are kept when the deploy installs a new version. Warnings appear in the
+deploy's output and in its list of problems (`host: Xen network: 1
+warning(s)`).
+
+`tools/deploy.sh --uninstall` also removes what the setup installed (the
+settings files stay).
+
+## How it works
+
+1. The driver domain restarts and gets a new domain ID.
+2. In dom0, `xen-vif-reattach` checks every 15 seconds (`INTERVAL`) each
+   running guest whose cfg has vifs with `backend=`, and finds vifs that
+   point at the old ID or are missing.
+3. Once the driver domain has been up for 30 seconds (`SETTLE`), it
+   detaches each such vif and attaches it again with the vif line from the
+   guest's cfg, at its own position (`devid=`), so the guest's interface
+   names stay the same. Vifs served by dom0 are left alone.
+4. In the driver domain, `xl devd` (the `xendriverdomain` service) runs
+   Xen's `vif-bridge` hotplug script for the new vif, which brings `vifX.Y`
+   up and puts it on the bridge named in the vif line. No script of your
+   own is needed there; every bridge a guest names must be defined in the
+   driver domain's `/etc/network/interfaces`.
+5. In an Alpine guest, mdev (or udev) sees the new `eth0` and runs
+   `/etc/network/vif-reup eth0`, which brings the link up and runs `ifdown`
+   and `ifup`. At boot it does nothing, the `networking` service configures
+   the interface then. A Debian guest needs no script: ifupdown's own
+   hotplug brings an `allow-hotplug` NIC up, NetworkManager activates an
+   autoconnect profile.
+
+A guest's config is the file in `/etc/xen/auto` or `/etc/xen` whose
+`name =` is the guest's name (the first one found, `/etc/xen/auto` first).
+The driver domain's own cfg needs `driver_domain = 1`; the setup warns when
+it is missing (it takes effect the next time the domain is created).
+
+## By hand
+
+```sh
+# dom0: what it would do now, without doing it
+xen-vif-reattach --once --dry-run
+
+# dom0: the service
+rc-service xen-vif-reattach status
+grep xen-vif-reattach /var/log/messages | tail
+
+# driver domain: exactly one devd, the one with --pidfile
+pgrep -a xl
+
+# guest: did vif-reup run, is the address back
+grep vif-reup /var/log/messages | tail -n 2
+ip -br addr
+```
+
+## Test the whole chain
+
+Restart the driver domain once on purpose and check that every guest comes
+back on its own within about a minute (15 s check interval plus 30 s
+settle time):
+
+```sh
+xl shutdown -w fw
+xl create /etc/xen/auto/fw.cfg
+sleep 60
+xl network-list vpn    # BE is the driver domain's new ID
+```
+
+## Troubleshooting
+
+| Symptom | Check | Fix |
+|---|---|---|
+| nothing in dom0's log after the restart | `rc-service xen-vif-reattach status`; `xen-vif-reattach --once --dry-run` | start the service; the guest needs a cfg with `name = "<guest>"` |
+| "attaching ... failed, trying again later" | `xl list` (is the driver domain up?); `pgrep -a xl` in the driver domain | it retries every 15 s; raise `SETTLE` if the driver domain needs longer for its bridges |
+| `BE` is right but the guest has no network | in the guest: `ip -br addr`, `grep vif-reup /var/log/messages` | no vif-reup line: check that its rule is line 1 of `/etc/mdev.conf`; run `/etc/network/vif-reup eth0` by hand meanwhile |
+| the interface came back as `eth1` | `ip -br link` in the guest | the old `eth0` was not removed; reboot the guest once |
+| a vif is not on its bridge | in the driver domain: `rc-service xendriverdomain stop; xl -vvv devd -F` | shows each hotplug call and why it fails; Ctrl-C, then start the service again |
+
+The storage driver domain is not covered: a guest's disks cannot be pulled
+away while it runs, so restarting a storage driver domain means shutting
+its guests down first.
+
+## autoupgrade settings that go with it
+
+A driver domain must never reboot by itself, and dom0 must shut it down
+last:
+
+| Host | Setting | Why |
+|---|---|---|
+| driver domains | `REBOOT="notify"` | their reboot cuts off every guest; a kernel update there waits as "reboot pending" until dom0 reboots |
+| dom0 | `XEN_DRIVER_DOMAINS="netdriver nvmehost"` | shut down last, in this order (a domain that uses another comes first) |

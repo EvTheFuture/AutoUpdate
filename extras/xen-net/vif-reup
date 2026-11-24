@@ -1,0 +1,22 @@
+#!/bin/sh
+# vif-reup - configure a network interface again after Xen attached it anew
+#
+# Runs in an Alpine guest. When the network driver domain restarts, dom0
+# (xen-vif-reattach) attaches the guest's vif again and the guest sees a
+# new eth0 that is down, while ifupdown still lists it as configured.
+# Called with the interface name by mdev (a line at the top of
+# /etc/mdev.conf) or udev (/etc/udev/rules.d/90-xen-vif-reup.rules).
+# Installed by autoupgrade's tools/xen-net-setup.sh.
+
+# At boot the networking service configures it, nothing to do yet
+if ! rc-service networking status >/dev/null 2>&1; then
+    exit 0
+fi
+
+# The link up first: ifdown's commands need it
+ip link set "$1" up
+
+# ifupdown still lists it as configured, so down and up again
+ifdown "$1"
+ifup "$1"
+logger -t vif-reup "$1 configured again"

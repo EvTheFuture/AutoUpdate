@@ -17,7 +17,7 @@ FORCE:
 # shellcheck is run on the merged file, so cross-library use is checked too
 lint: dist
 	shellcheck -s bash etc/bash-completion/autoupgrade tools/deploy-completion.bash
-	shellcheck -s sh dist/autoupgrade tools/build.sh tools/check-report.sh tools/configure.sh tools/deploy.sh tools/install.sh etc/openrc/autoupgrade-postboot.initd tests/run.sh tests/suite.sh
+	shellcheck -s sh dist/autoupgrade tools/build.sh tools/check-report.sh tools/configure.sh tools/deploy.sh tools/install.sh tools/xen-net-setup.sh extras/xen-net/xen-vif-reattach extras/xen-net/vif-reup etc/openrc/autoupgrade-postboot.initd tests/run.sh tests/suite.sh
 
 test: dist
 	tests/run.sh

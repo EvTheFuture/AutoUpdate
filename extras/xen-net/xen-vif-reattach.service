@@ -1,0 +1,15 @@
+# xen-vif-reattach - attach guest vifs again after a network driver domain
+# restarted (options in /etc/default/xen-vif-reattach)
+[Unit]
+Description=Reattach guest network devices after a driver domain restart
+After=xenstored.service xendomains.service
+Requires=xenstored.service
+
+[Service]
+Environment=INTERVAL=15 SETTLE=30
+EnvironmentFile=-/etc/default/xen-vif-reattach
+ExecStart=/usr/local/sbin/xen-vif-reattach --interval ${INTERVAL} --settle ${SETTLE}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

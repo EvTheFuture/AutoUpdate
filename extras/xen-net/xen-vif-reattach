@@ -1,0 +1,245 @@
+#!/bin/sh
+# xen-vif-reattach - give guests their network back after a network driver
+# domain restarted
+#
+# A guest's vif keeps the ID its backend domain had when the vif was made.
+# A driver domain that restarts gets a new ID, and the guest's vif stays
+# dead until it is detached and attached again. This script, run in dom0,
+# finds such vifs (and configured vifs that are missing) and attaches them
+# again with the parameters from the guest's config file.
+#
+# Every vif of every running guest that is served by a driver domain is
+# checked, and each one is attached again at its own position: the first
+# entry of "vif = [ ... ]" is vif 0 and so on, as xl creates them. Vifs
+# without backend= (served by dom0) are left alone.
+#
+# Usage: xen-vif-reattach [--once] [--dry-run] [--interval SEC] [--settle SEC]
+#   --once        check once and exit (default: check every --interval)
+#   --dry-run     only report what would be done
+#   --interval    seconds between checks (default 15)
+#   --settle      seconds a backend domain must be up before vifs are
+#                 attached to it (default 30)
+#
+# Every running guest is checked: its config is the file whose name = line
+# is the guest's name, searched in CFG_DIRS (environment, default
+# "/etc/xen/auto /etc/xen"); when two files carry the same name, the first
+# one found is used, /etc/xen/auto before /etc/xen
+
+CFG_DIRS=${CFG_DIRS:-/etc/xen/auto /etc/xen}
+interval=15
+settle=30
+once=0
+dry=0
+
+while [ $# -gt 0 ]; do
+
+    case "$1" in
+    --once) once=1 ;;
+    --dry-run) dry=1 ;;
+    --interval)
+        interval=$2
+        shift
+        ;;
+    --settle)
+        settle=$2
+        shift
+        ;;
+    -h | --help)
+        awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"
+        exit 0
+        ;;
+    *)
+        echo "xen-vif-reattach: unknown option $1" >&2
+        exit 2
+        ;;
+    esac
+
+    shift
+done
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 0' INT TERM
+
+# log MESSAGE - to syslog and stderr
+log() {
+    logger -t xen-vif-reattach "$*" 2>/dev/null
+    echo "xen-vif-reattach: $*" >&2
+}
+
+# The running domains except dom0: "name id" lines
+running_domains() {
+    xl list 2>/dev/null | awk 'NR > 1 && $2 != 0 { print $1, $2 }'
+}
+
+# domain_id NAME - the current ID of a running domain, empty when it is not
+domain_id() {
+    awk -v n="$1" '$1 == n { print $2 }' "$tmp/domains"
+}
+
+# domain_uptime NAME - seconds a domain has been up ("1:02:03" or
+# "2 days, 1:02:03" in the last column of xl uptime)
+domain_uptime() {
+    xl uptime "$1" 2>/dev/null | awk 'NR == 2 {
+        n = split($NF, t, ":")
+        s = t[n] + t[n - 1] * 60 + (n > 2 ? t[n - 2] * 3600 : 0)
+
+        if (match($0, /[0-9]+ days?/))
+            s += substr($0, RSTART, RLENGTH) * 86400
+
+        print s
+    }'
+}
+
+# domain_cfg NAME - the config file of a guest
+domain_cfg() {
+    for _dc_dir in $CFG_DIRS; do
+
+        for _dc_file in "$_dc_dir"/*.cfg; do
+            [ -f "$_dc_file" ] || continue
+
+            if awk -v n="$1" '
+                /^[ \t]*name[ \t]*=/ {
+                    v = $0
+                    sub(/#.*/, "", v)
+                    sub(/^[^=]*=[ \t]*/, "", v)
+                    gsub(/["\047 \t]/, "", v)
+
+                    if (v == n)
+                        found = 1
+                }
+                END { exit !found }
+            ' "$_dc_file"; then
+                printf '%s\n' "$_dc_file"
+                return 0
+            fi
+        done
+    done
+
+    return 1
+}
+
+# cfg_vifs FILE - the vif specs of a config, one per line, in order (the
+# list may span lines; comments, whole lines or after a value, are ignored)
+cfg_vifs() {
+    awk '
+        { sub(/#.*/, "") }
+        !on && /^[ \t]*vif[ \t]*=/ { on = 1 }
+
+        on {
+            buf = buf " " $0
+
+            if (index($0, "]"))
+                exit
+        }
+
+        END {
+            q = "\047"
+            re = q "[^" q "]*" q "|\"[^\"]*\""
+            s = buf
+
+            while (match(s, re)) {
+                print substr(s, RSTART + 1, RLENGTH - 2)
+                s = substr(s, RSTART + RLENGTH)
+            }
+        }
+    ' "$1"
+}
+
+# spec_get SPEC KEY - a value of a vif spec ("mac=..,bridge=..,backend=..")
+spec_get() {
+    printf '%s\n' "$1" | tr ',' '\n' | sed -n "s/^[[:space:]]*$2=//p" | head -n 1
+}
+
+# run COMMAND... - run, or only report in a dry run
+run() {
+    if [ "$dry" = 1 ]; then
+        log "dry run: $*"
+        return 0
+    fi
+
+    "$@"
+}
+
+# check_guest NAME - attach again the vifs of a guest whose backend domain
+# was restarted (or that are missing)
+check_guest() {
+    if ! _cg_cfg=$(domain_cfg "$1"); then
+        return 0
+    fi
+
+    cfg_vifs "$_cg_cfg" >"$tmp/vifs"
+    xl network-list "$1" 2>/dev/null >"$tmp/nics"
+    _cg_idx=0
+
+    while IFS= read -r _cg_spec; do
+        _cg_be=$(spec_get "$_cg_spec" backend)
+        _cg_this=$_cg_idx
+        _cg_idx=$((_cg_idx + 1))
+
+        # Served by dom0, not affected by driver domain restarts
+        if [ -z "$_cg_be" ]; then
+            continue
+        fi
+
+        _cg_beid=$(domain_id "$_cg_be")
+
+        # The backend is down: nothing to attach to yet
+        if [ -z "$_cg_beid" ]; then
+            continue
+        fi
+
+        _cg_now=$(awk -v i="$_cg_this" 'NR > 1 && $1 == i { print $2 }' "$tmp/nics")
+
+        if [ "$_cg_now" = "$_cg_beid" ]; then
+            continue
+        fi
+
+        # A fresh backend needs a moment (its xl devd, its bridges)
+        _cg_up=$(domain_uptime "$_cg_be")
+
+        if [ "${_cg_up:-0}" -lt "$settle" ]; then
+            continue
+        fi
+
+        if [ -n "$_cg_now" ]; then
+            log "$1: vif $_cg_this points to old backend domain $_cg_now, $_cg_be is now $_cg_beid: attaching it again"
+
+            if ! run xl network-detach "$1" "$_cg_this"; then
+                log "$1: detaching vif $_cg_this failed, trying again later"
+                continue
+            fi
+        else
+            log "$1: vif $_cg_this ($_cg_be) is missing: attaching it"
+        fi
+
+        # The spec as separate key=value arguments, at its own position:
+        # without devid= xl takes the number after the highest in use, so a
+        # guest with more vifs would get this one back in another slot
+        # shellcheck disable=SC2046
+        if run xl network-attach "$1" $(printf '%s\n' "$_cg_spec" | tr ',' ' ') "devid=$_cg_this"; then
+            log "$1: vif $_cg_this attached to $_cg_be"
+        else
+            log "$1: attaching vif $_cg_this to $_cg_be failed, trying again later"
+        fi
+    done <"$tmp/vifs"
+}
+
+# check_all - every running guest
+check_all() {
+    running_domains >"$tmp/domains"
+
+    while read -r _ca_name _ca_id; do
+        check_guest "$_ca_name"
+    done <"$tmp/domains"
+}
+
+while :; do
+    check_all
+
+    if [ "$once" = 1 ]; then
+        break
+    fi
+
+    sleep "$interval"
+done

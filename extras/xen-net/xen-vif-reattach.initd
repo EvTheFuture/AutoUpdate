@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# xen-vif-reattach - attach guest vifs again after a network driver domain
+# restarted (options in /etc/conf.d/xen-vif-reattach; installed by
+# autoupgrade's tools/xen-net-setup.sh)
+
+name="xen-vif-reattach"
+description="Reattach guest network devices after a driver domain restart"
+command="/usr/local/sbin/xen-vif-reattach"
+command_args="--interval ${INTERVAL:-15} --settle ${SETTLE:-30}"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+    need xenstored
+    after xendomains
+    use logger
+}

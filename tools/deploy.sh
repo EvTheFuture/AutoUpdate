@@ -18,6 +18,12 @@
 #   --no-deps              do not install what the configured notifications
 #                          need (curl, a DNS tool; autoupgrade --install-deps
 #                          does it by default after the install)
+#   --no-xen-net           leave out the Xen network helpers. By default a
+#                          Xen host gets what its role needs so guests get
+#                          their network back after a network driver domain
+#                          restarts: dom0 xen-vif-reattach, a driver domain
+#                          its xl devd service, an Alpine guest vif-reup
+#                          (tools/xen-net-setup.sh, docs/xen-network.md)
 #   --run[=OPTION,...]     run autoupgrade on the host right after the
 #                          install, with these of its options: dry-run,
 #                          no-reboot, reboot-if-needed, no-notify, verbose
@@ -111,6 +117,7 @@ ssh_cmd=${SSH:-ssh}
 install_args=""
 run_check=1
 install_deps=1
+xen_net=1
 run_now=0
 run_list=""
 verbose=0
@@ -3220,13 +3227,14 @@ deploy_host() {
     # aside; the exit status of ssh is kept in a file, a pipe would lose it
     {
         # shellcheck disable=SC2086
-        if (cd "$stage" && tar -cf - dist etc tools deploy) | limited $ssh_cmd $h_opts "$h_target" "$remote_script"; then
+        if (cd "$stage" && tar -cf - dist etc tools deploy extras) | limited $ssh_cmd $h_opts "$h_target" "$remote_script"; then
             echo 0 >"$_dh_dir/ssh.rc"
         else
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
+        -v xw="$_dh_dir/xennet.warn" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3240,6 +3248,11 @@ deploy_host() {
         /^#phase / { sub(/^#phase /, ""); print > p; close(p); next }
 
         /^#bootid / { print $2 > bi; close(bi); next }
+
+        # The Xen network helpers: their warnings count as problems
+        /^Xen network$/ { xn = 1 }
+        /^$/ || /^Checks after/ { xn = 0 }
+        xn && /^  \[warn\]/ { print > xw }
 
         # The run reboots the host: the connection may end with it. Its log
         # tells where the post-boot report will be
@@ -3307,6 +3320,10 @@ deploy_host() {
         ;;
     *) printf '%s: %s\n' "$host" "$_dh_check" >"$_dh_dir/problem" ;;
     esac
+
+    if [ -s "$_dh_dir/xennet.warn" ]; then
+        printf '%s: Xen network: %s warning(s)\n' "$host" "$(wc -l <"$_dh_dir/xennet.warn" | tr -d ' ')" >>"$_dh_dir/problem"
+    fi
 
     _dh_rc=$(cat "$_dh_dir/ssh.rc")
     _dh_took=$(($(date +%s) - _dh_start))
@@ -3777,8 +3794,18 @@ deploy_show() {
         ;;
     esac
 
+    # Problems besides the check's: red for failures, yellow for warnings
     if [ -s "$1/problem" ] && [ "$_ds_col" = "$(phase_color "$_ds_phase")" ]; then
-        _ds_col=$o_red
+
+        if grep -qE ': [1-9][0-9]* failure|failed|not back|BOOT (PROBLEM|FELL)' "$1/problem"; then
+            _ds_col=$o_red
+        else
+            _ds_col=$o_yellow
+        fi
+    fi
+
+    if [ -s "$1/xennet.warn" ]; then
+        _ds_what="$_ds_what, Xen network: $(wc -l <"$1/xennet.warn" | tr -d ' ') warning(s)"
     fi
 
     if [ "$(cut -f 2 "$stage/routes/$(printf '%s' "$_ds_name" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null)" = alt ]; then
@@ -4075,18 +4102,23 @@ done"
 run_choose() {
     _rc_on=""
 
-    # Installing what the notifications need comes checked
+    # Installing what the notifications need and the Xen helpers come
+    # checked
     if [ "$install_deps" = 1 ]; then
         _rc_on="deps"
+    fi
+
+    if [ "$xen_net" = 1 ]; then
+        _rc_on="$_rc_on xennet"
     fi
 
     if [ "$run_now" = 1 ]; then
         _rc_on="$_rc_on run $run_list"
     fi
 
-    _rc_items="deps run $(run_choices | cut -f 1 | tr '\n' ' ')"
+    _rc_items="deps xennet run $(run_choices | cut -f 1 | tr '\n' ' ')"
     _rc_pos=1
-    _rc_n=$(($(run_choices | wc -l) + 2))
+    _rc_n=$(($(run_choices | wc -l) + 3))
 
     while :; do
         set --
@@ -4103,6 +4135,7 @@ run_choose() {
 
             case "$_rc_w" in
             deps) _rc_text="Install what the notifications need (curl, a DNS tool)" ;;
+            xennet) _rc_text="Set up the Xen network helpers this host needs" ;;
             run) _rc_text="Run autoupgrade now" ;;
             *) _rc_text="    $_rc_text" ;;
             esac
@@ -4131,7 +4164,7 @@ run_choose() {
 
                 # Without the run no option is left
                 if [ "$_rc_w" = run ]; then
-                    _rc_on=$(printf '%s\n' $_rc_on | grep -x deps | tr '\n' ' ')
+                    _rc_on=$(printf '%s\n' $_rc_on | grep -x -e deps -e xennet | tr '\n' ' ')
                 fi
                 ;;
             *)
@@ -4144,7 +4177,7 @@ run_choose() {
 
                 # An option means a run
                 case "$_rc_w $_rc_on " in
-                deps* | *" run "*) ;;
+                deps* | xennet* | *" run "*) ;;
                 *) _rc_on="run $_rc_on" ;;
                 esac
                 ;;
@@ -4152,7 +4185,7 @@ run_choose() {
             ;;
         enter) break ;;
         esc | q | eof)
-            _rc_on=$(printf '%s\n' $_rc_on | grep -x deps | tr '\n' ' ')
+            _rc_on=$(printf '%s\n' $_rc_on | grep -x -e deps -e xennet | tr '\n' ' ')
             break
             ;;
         esac
@@ -4164,9 +4197,14 @@ run_choose() {
     esac
 
     case " $_rc_on " in
+    *" xennet "*) xen_net=1 ;;
+    *) xen_net=0 ;;
+    esac
+
+    case " $_rc_on " in
     *" run "*)
         run_now=1
-        run_list=$(printf '%s\n' $_rc_on | grep -vx -e run -e deps | tr '\n' ' ')
+        run_list=$(printf '%s\n' $_rc_on | grep -vx -e run -e deps -e xennet | tr '\n' ' ')
         ;;
     *)
         run_now=0
@@ -4221,6 +4259,7 @@ while [ $# -gt 0 ]; do
     --check) run_check=2 ;;
     --no-check) run_check=0 ;;
     --no-deps) install_deps=0 ;;
+    --no-xen-net) xen_net=0 ;;
     --run) run_now=1 ;;
     --run=*)
         run_now=1
@@ -4425,7 +4464,9 @@ fi
 mkdir -p "$stage/dist" "$stage/tools"
 cp "$top/dist/autoupgrade" "$stage/dist/"
 cp -R "$top/etc" "$stage/"
-cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$stage/tools/"
+cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" "$stage/tools/"
+mkdir -p "$stage/extras"
+cp -R "$top/extras/xen-net" "$stage/extras/"
 
 # Environment for a staged install, only when set by the caller
 remote_env=""
@@ -4489,6 +4530,14 @@ fi
 if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_DEPS_CMD:-}' ]; }; then
     echo '#phase installing what the notifications need'
     \$as_root ${DEPLOY_DEPS_CMD:-/usr/local/sbin/autoupgrade --install-deps} 2>&1 | grep -v 'install-deps: nothing needed' || true
+fi
+if [ $xen_net = 1 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then
+    echo '#phase Xen network helpers'
+    if [ $uninstall = 1 ]; then
+        \$as_root env ROOT='${DEPLOY_REMOTE_ROOT:-}' sh tools/xen-net-setup.sh --remove extras/xen-net
+    else
+        \$as_root env ROOT='${DEPLOY_REMOTE_ROOT:-}' sh tools/xen-net-setup.sh extras/xen-net
+    fi
 fi
 root_fs=\$(awk '\$2 == \"/\" { t = \$3 } END { print t }' '${DEPLOY_REMOTE_ROOT:-}/proc/mounts' 2>/dev/null || true)
 if [ $lbu_commit = 1 ] && [ \"\$root_fs\" = tmpfs ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then

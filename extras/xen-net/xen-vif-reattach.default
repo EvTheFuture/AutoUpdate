@@ -1,0 +1,8 @@
+# Seconds between checks
+INTERVAL=15
+
+# Seconds a restarted driver domain must be up before vifs are attached to it
+SETTLE=30
+
+# Where guest configs are found (the first file with name = "<guest>" wins)
+CFG_DIRS="/etc/xen/auto /etc/xen"
