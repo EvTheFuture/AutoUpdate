@@ -5,8 +5,10 @@
 # proven to boot. Per platform:
 #   Alpine sys  copies vmlinuz/initramfs/System.map/config-<flavor> to
 #               *-<flavor>-lkg in /boot; update-extlinux and grub-mkconfig
-#               list them as their own boot entry. The modules directory
-#               apk deletes on upgrade is copied first and put back after.
+#               list them as their own boot entry, a hand written
+#               /boot/grub/grub.cfg (a Xen PVH guest's grub reads one) gets
+#               an owned entry. The modules directory apk deletes on
+#               upgrade is copied first and put back after.
 #   PiKVM       kernel images, device trees, overlays, cmdline.txt and
 #               config.txt to FALLBACK_DIR (os_prefix layout), modules as
 #               on Alpine
@@ -99,6 +101,7 @@ lkg_snapshot() {
 
         if [ -n "$(lkg_release)" ]; then
             check_item info "a reboot is pending, the fallback kernel stays $(lkg_release)"
+            lkg_grub_entry "$(lkg_release)"
         else
             check_item warn "no fallback kernel: the running kernel $(kernel_running) was replaced before autoupgrade could save it"
         fi
@@ -164,6 +167,43 @@ lkg_snapshot() {
     lkg_write_info "$_ls_rel"
     lkg_prune "$_ls_old" "$_ls_rel"
     check_item ok "fallback kernel: $_ls_rel saved"
+    lkg_grub_entry "$_ls_rel"
+}
+
+# A grub.cfg written by hand: grub-mkconfig leaves its "### BEGIN
+# /etc/grub.d/..." sections in the files it makes
+lkg_grub_cfg_by_hand() {
+    [ "$AU_BACKEND" = alpine-sys ] && [ -f "$AU_ROOT/boot/grub/grub.cfg" ] &&
+        ! grep -q '^### BEGIN /etc/grub.d/' "$AU_ROOT/boot/grub/grub.cfg"
+}
+
+# lkg_grub_entry RELEASE - in a hand written /boot/grub/grub.cfg, an owned
+# entry for the fallback kernel: a copy of the first menuentry booting the
+# *-lkg files. grub-mkconfig and update-extlinux find them by themselves
+lkg_grub_entry() {
+    if ! lkg_grub_cfg_by_hand; then
+        return 0
+    fi
+
+    _lg_cfg="$AU_ROOT/boot/grub/grub.cfg"
+
+    # The diskless entry points to /boot/DIR/FILE; here FILE-lkg
+    bootcfg_grub_previous "Previous kernel $1 (autoupgrade fallback)" autoupgrade-previous @lkg@ <"$_lg_cfg" |
+        sed 's,/boot/@lkg@/\([^ /]*\),/boot/\1-lkg,g' >"$AU_TMP/lkg-grub"
+
+    if ! grep -q -- '-lkg' "$AU_TMP/lkg-grub"; then
+        check_item warn "fallback kernel $1: no menuentry with /boot/vmlinuz-... in /boot/grub/grub.cfg to copy, add an entry for /boot/vmlinuz-<flavor>-lkg by hand"
+        return 0
+    fi
+
+    {
+        bootcfg_strip <"$_lg_cfg"
+        printf '%s\n' "$AU_CFG_BEGIN"
+        cat "$AU_TMP/lkg-grub"
+        printf '%s\n' "$AU_CFG_END"
+    } >"$_lg_cfg.autoupgrade.tmp" && mv -f "$_lg_cfg.autoupgrade.tmp" "$_lg_cfg"
+
+    check_item ok "fallback kernel $1: boot entry in the hand written /boot/grub/grub.cfg"
 }
 
 # lkg_write_info RELEASE - release, date and checksums of the LKG set
@@ -322,5 +362,9 @@ lkg_check() {
 
     if [ "$_lc_bad" = 0 ]; then
         check_item ok "fallback kernel $_lc_rel, saved $(sed -n 's/^saved=//p' "$(lkg_info_file)")"
+    fi
+
+    if lkg_grub_cfg_by_hand && ! grep -qxF "$AU_CFG_BEGIN" "$AU_ROOT/boot/grub/grub.cfg"; then
+        check_item warn "fallback kernel $_lc_rel has no entry in the hand written /boot/grub/grub.cfg (the next kernel upgrade adds it)"
     fi
 }

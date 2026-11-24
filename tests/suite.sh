@@ -1071,6 +1071,29 @@ printf 'vmlinuz new\n' >"$lroot/boot/vmlinuz-lts"
 rm -rf "$lroot/lib/modules/6.12.48-0-lts"
 assert_contains "lkg restore modules" "$(lkg_env lkg_restore_modules)" "modules of the running kernel 6.12.48-0-lts restored"
 assert_eq "lkg restored marker" yes "$([ -f "$lroot/lib/modules/6.12.48-0-lts/.autoupgrade-restored" ] && echo yes || echo no)"
+# A hand written grub.cfg (a Xen PVH guest's) gets an owned fallback entry
+mkdir -p "$lroot/boot/grub"
+cat >"$lroot/boot/grub/grub.cfg" <<'GRUB'
+set timeout=2
+set default=0
+menuentry "alpine" {
+    linux /boot/vmlinuz-lts modules=ext4 console=hvc0 root=/dev/xvda1 rootfstype=ext4
+    initrd /boot/initramfs-lts
+}
+GRUB
+assert_contains "lkg grub missing entry" "$(lkg_env lkg_check)" "has no entry in the hand written /boot/grub/grub.cfg"
+assert_contains "lkg grub entry" "$(lkg_env lkg_snapshot)" "boot entry in the hand written /boot/grub/grub.cfg"
+assert_eq "lkg grub entry lines" "menuentry \"Previous kernel 6.12.48-0-lts (autoupgrade fallback)\" { linux /boot/vmlinuz-lts-lkg modules=ext4 console=hvc0 root=/dev/xvda1 rootfstype=ext4 initrd /boot/initramfs-lts-lkg }" \
+    "$(sed -n "/^# BEGIN autoupgrade/,/^# END autoupgrade/p" "$lroot/boot/grub/grub.cfg" | sed '1d;$d' | tr -s ' \n' '  ' | sed 's/^ //;s/ $//')"
+assert_eq "lkg grub default kept" 'menuentry "alpine" {' "$(grep -m 1 menuentry "$lroot/boot/grub/grub.cfg")"
+lkg_env lkg_snapshot >/dev/null
+assert_eq "lkg grub entry once" 1 "$(grep -c 'autoupgrade fallback' "$lroot/boot/grub/grub.cfg")"
+assert_not_contains "lkg grub check ok" "$(lkg_env lkg_check)" "grub.cfg"
+printf '### BEGIN /etc/grub.d/10_linux ###\n' >"$lroot/boot/grub/grub.cfg"
+lkg_env lkg_snapshot >/dev/null
+assert_eq "lkg grub-mkconfig file left alone" "### BEGIN /etc/grub.d/10_linux ###" "$(cat "$lroot/boot/grub/grub.cfg")"
+rm -rf "$lroot/boot/grub"
+
 assert_contains "lkg pending reboot keeps set" "$(lkg_env lkg_snapshot)" "a reboot is pending, the fallback kernel stays 6.12.48-0-lts"
 assert_eq "lkg not overwritten" "vmlinuz old" "$(cat "$lroot/boot/vmlinuz-lts-lkg")"
 
