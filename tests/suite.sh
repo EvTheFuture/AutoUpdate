@@ -2288,6 +2288,15 @@ for gt in PV PVH HVM; do
     assert_eq "xen kernel auto $gt" "$want" "$(xen_wanted "$xg" auto)"
 done
 
+# A PVH guest booted by grub keeps the bzImage: grub cannot load an ELF
+echo PVH >"$xg/sys/hypervisor/guest_type"
+echo 'BOOT_IMAGE=/boot/vmlinuz-lts root=/dev/xvda1 modules=ext4' >"$xg/proc/cmdline"
+assert_eq "xen kernel auto PVH grub" no "$(xen_wanted "$xg" auto)"
+assert_eq "xen kernel decompress PVH grub" yes "$(xen_wanted "$xg" decompress)"
+echo PV >"$xg/sys/hypervisor/guest_type"
+assert_eq "xen kernel auto PV grub" yes "$(xen_wanted "$xg" auto)"
+rm -f "$xg/proc/cmdline"
+
 echo PV >"$xg/sys/hypervisor/guest_type"
 assert_eq "xen kernel keep" no "$(xen_wanted "$xg" keep)"
 assert_eq "xen kernel auto bare metal" no "$(xen_wanted "$work/no-such-root" auto)"
@@ -2327,6 +2336,91 @@ if command -v xz >/dev/null 2>&1; then
     rc=$?
     assert_rc "xen verify unknown format does not block" 0
     assert_contains "xen verify unknown format" "$out" "unknown format, left as it is"
+
+    # PVH booted by grub: an unpacked image is put back from its package
+    echo PVH >"$xg/sys/hypervisor/guest_type"
+    echo 'BOOT_IMAGE=/boot/vmlinuz-lts root=/dev/xvda1' >"$xg/proc/cmdline"
+    make_bzimage xz "$work/vmlinuz-pvh.bz"
+    cp "$work/kimg.elf" "$work/vmlinuz-pvh"
+    out=$(
+        AU_ROOT=$xg
+        AU_MODE=check
+        XEN_GUEST_KERNEL=auto
+        xen_kernel_verify 6.18.65-0-lts "$work/vmlinuz-pvh"
+    )
+    assert_contains "xen pvh grub check" "$out" "[FAIL] 6.18.65-0-lts: kernel image for Xen (PVH booted by grub) is uncompressed, grub cannot load it"
+    assert_eq "xen pvh grub check leaves it" yes "$(kimg_is_elf "$work/vmlinuz-pvh" && echo yes || echo no)"
+    out=$(
+        # shellcheck disable=SC2317,SC2329
+        apk() {
+            case "$1 $2" in
+            "info -W") echo "$3 is owned by linux-lts-6.18.65-r0" ;;
+            "fix -q") echo "apk fix $3" >"$work/pvh.log" && cp "$work/vmlinuz-pvh.bz" "$work/vmlinuz-pvh" ;;
+            esac
+        }
+        AU_ROOT=$xg
+        AU_MODE=run
+        AU_BACKEND=alpine-sys
+        AU_TMP=$work
+        XEN_GUEST_KERNEL=auto
+        xen_kernel_verify 6.18.65-0-lts "$work/vmlinuz-pvh"
+    )
+    rc=$?
+    assert_rc "xen pvh grub run repairs" 0
+    assert_contains "xen pvh grub reinstalled" "$out" "[ok]   6.18.65-0-lts: kernel image for Xen (PVH booted by grub) was uncompressed, grub cannot load that: linux-lts reinstalled"
+    assert_eq "xen pvh grub apk fix" "apk fix linux-lts" "$(cat "$work/pvh.log")"
+    assert_eq "xen pvh grub bzImage back" xz "$(kimg_payload "$work/vmlinuz-pvh" | awk '{ print $3 }')"
+    out=$(
+        AU_ROOT=$xg
+        AU_MODE=run
+        XEN_GUEST_KERNEL=auto
+        xen_kernel_verify 6.18.65-0-lts "$work/vmlinuz-pvh"
+    )
+    assert_eq "xen pvh grub bzImage left alone" "" "$out"
+    cp "$work/kimg.elf" "$work/vmlinuz-pvh"
+    out=$(
+        # shellcheck disable=SC2317,SC2329
+        apk() {
+            :
+        }
+        AU_ROOT=$xg
+        AU_MODE=run
+        AU_BACKEND=alpine-sys
+        AU_TMP=$work
+        XEN_GUEST_KERNEL=auto
+        xen_kernel_verify 6.18.65-0-lts "$work/vmlinuz-pvh"
+    )
+    rc=$?
+    assert_rc "xen pvh grub unrepaired blocks" 1
+    assert_contains "xen pvh grub unrepaired" "$out" "no package owns $work/vmlinuz-pvh"
+
+    # Diskless: the image comes from the package of the set's release
+    mkdir -p "$work/pvh-pkg/boot"
+    cp "$work/vmlinuz-pvh.bz" "$work/pvh-pkg/boot/vmlinuz-virt"
+    tar -czf "$work/pvh-pkg.apk" -C "$work/pvh-pkg" boot/vmlinuz-virt
+    cp "$work/kimg.elf" "$work/vmlinuz-pvh"
+    out=$(
+        # shellcheck disable=SC2317,SC2329
+        apk() {
+            if [ "$1" = fetch ]; then
+                echo "apk $*" >"$work/pvh.log"
+                cp "$work/pvh-pkg.apk" "$4/linux-virt-6.18.65-r0.apk"
+            fi
+        }
+        AU_ROOT=$xg
+        AU_MODE=run
+        AU_BACKEND=alpine-diskless
+        AU_TMP=$work
+        XEN_GUEST_KERNEL=auto
+        xen_kernel_verify 6.18.65-0-virt "$work/vmlinuz-pvh"
+    )
+    rc=$?
+    assert_rc "xen pvh grub diskless repairs" 0
+    assert_contains "xen pvh grub diskless fetch" "$(cat "$work/pvh.log")" "fetch -q -o $work/kimg-fetch linux-virt=6.18.65-r0"
+    assert_contains "xen pvh grub diskless item" "$out" "was uncompressed, grub cannot load that: the image from linux-virt=6.18.65-r0 put back"
+    assert_eq "xen pvh grub diskless bzImage" xz "$(kimg_payload "$work/vmlinuz-pvh" | awk '{ print $3 }')"
+    rm -f "$xg/proc/cmdline"
+    echo PV >"$xg/sys/hypervisor/guest_type"
 
     # The hook mode of the built script
     make_bzimage xz "$work/vmlinuz-hook"

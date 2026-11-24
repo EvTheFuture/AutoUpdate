@@ -172,7 +172,10 @@ XEN_MANUAL_DOMAINS=""
 # from the kernel install hook (Debian, also for a manual apt upgrade) and
 # before every reboot into a new kernel; a failure blocks the reboot.
 # Needs the unpacker of the kernel's compression (zstd, xz-utils, ...).
-#   auto        on PV and PVH guests, not HVM or bare metal
+#   auto        on PV and PVH guests, not HVM or bare metal, and not a PVH
+#               guest booted by grub (grub loads only the packaged
+#               bzImage; one unpacked earlier is reinstalled before a
+#               reboot)
 #   decompress  always
 #   keep        never
 XEN_GUEST_KERNEL="auto"

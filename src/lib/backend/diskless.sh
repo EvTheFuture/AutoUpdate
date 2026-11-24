@@ -196,6 +196,12 @@ alpine_diskless_verify_target() {
         return
     fi
 
+    # A PVH guest booted by grub needs the bzImage; an older autoupgrade
+    # unpacked it in sets it built
+    if xen_guest_pvh_grub && ! xen_kernel_pvh_grub_verify "$1" "$(alpine_boot_dir)/vmlinuz-$(alpine_flavor)"; then
+        return 1
+    fi
+
     if grep -q '^verified=yes' "$(alpine_diskless_set_info "$(alpine_diskless_media)/boot")" 2>/dev/null; then
         check_item ok "$1: kernel set on the boot media was verified when it was built"
         return 0

@@ -10,10 +10,29 @@
 #
 # Only standard tools are used: od, head, tail and the unpacker of the
 # payload (gzip, xz, bzip2, lzop, lz4 or zstd).
+#
+# A PVH guest booted by grub (grub's xen_pvh build as the guest's kernel,
+# reading the guest's grub.cfg) is different: grub's linux command loads
+# only a bzImage ("invalid magic number" for an ELF), and the kernel then
+# unpacks itself. Its kernel stays as packaged, and one that was unpacked
+# before is put back by reinstalling its package.
 
 # Xen guest type from the hypervisor: PV, PVH, HVM or empty
 xen_guest_type() {
     cat "$AU_ROOT/sys/hypervisor/guest_type" 2>/dev/null
+}
+
+# True when grub in the guest started the running kernel: grub's linux
+# command adds BOOT_IMAGE= to the command line, pygrub and direct kernel
+# boot do not
+xen_guest_grub() {
+    grep -q 'BOOT_IMAGE=' "$AU_ROOT/proc/cmdline" 2>/dev/null
+}
+
+# True for a PVH guest booted by grub, which needs bzImage kernels
+xen_guest_pvh_grub() {
+    [ "$XEN_GUEST_KERNEL" = auto ] && [ "$(xen_role)" = domU ] &&
+        [ "$(xen_guest_type)" = PVH ] && xen_guest_grub
 }
 
 # Whether this system needs uncompressed kernels (XEN_GUEST_KERNEL)
@@ -35,7 +54,15 @@ xen_kernel_wanted() {
 
     case "$(xen_guest_type)" in
     HVM) return 1 ;;
-    # PV, PVH, and old PV kernels without guest_type
+    PVH)
+        # grub's linux command needs the bzImage
+        if xen_guest_grub; then
+            return 1
+        fi
+
+        return 0
+        ;;
+    # PV, and old PV kernels without guest_type
     *) return 0 ;;
     esac
 }
@@ -186,9 +213,119 @@ kimg_decompress() {
     return 0
 }
 
+# kimg_from_package IMAGE KVER - diskless Alpine: the kernel image of
+# release KVER (6.18.65-0-virt) taken from its package (linux-virt=6.18.65-r0)
+# in place of IMAGE; prints the package, or why it cannot be done
+kimg_from_package() {
+    _kf_flavor=${2##*-}
+    _kf_rest=${2%-*}
+    _kf_pkg="linux-$_kf_flavor=${_kf_rest%-*}-r${_kf_rest##*-}"
+    _kf_dir="$AU_TMP/kimg-fetch"
+    rm -rf "$_kf_dir"
+    mkdir -p "$_kf_dir"
+
+    if ! apk fetch -q -o "$_kf_dir" "$_kf_pkg" >"$AU_TMP/kimg-reinstall" 2>&1; then
+        echo "apk fetch $_kf_pkg failed: $(tail -n 1 "$AU_TMP/kimg-reinstall")"
+        return 1
+    fi
+
+    # A v2 package is a gzipped tar; apk-tools 3 also has "apk extract"
+    for _kf_apk in "$_kf_dir"/*.apk; do
+        tar -xzf "$_kf_apk" -C "$_kf_dir" "boot/vmlinuz-$_kf_flavor" 2>/dev/null ||
+            apk extract --allow-untrusted --destination "$_kf_dir" "$_kf_apk" >/dev/null 2>&1
+    done
+
+    _kf_img="$_kf_dir/boot/vmlinuz-$_kf_flavor"
+
+    if ! kimg_payload "$_kf_img" >/dev/null 2>&1; then
+        echo "$_kf_pkg holds no bzImage boot/vmlinuz-$_kf_flavor"
+        return 1
+    fi
+
+    if ! cp -- "$_kf_img" "$1.autoupgrade-tmp" || ! mv -f -- "$1.autoupgrade-tmp" "$1"; then
+        rm -f -- "$1.autoupgrade-tmp"
+        echo "cannot replace $1"
+        return 1
+    fi
+
+    echo "the image from $_kf_pkg put back"
+}
+
+# kimg_reinstall IMAGE KVER - put the packaged kernel image back by
+# reinstalling the package that owns it (diskless Alpine: from the package
+# of KVER); prints what was done, or why it cannot be done
+kimg_reinstall() {
+    _kr_file=${1#"$AU_ROOT"}
+
+    case "$AU_BACKEND" in
+    alpine-diskless)
+        kimg_from_package "$1" "$2"
+        return
+        ;;
+    alpine-*)
+        # "linux-lts-6.18.65-r0" from "... is owned by linux-lts-6.18.65-r0"
+        _kr_pkg=$(apk info -W "$_kr_file" 2>/dev/null | awk '{ print $NF }' | head -n 1 |
+            sed 's/-[0-9][^-]*-r[0-9]*$//')
+        ;;
+    debian | proxmox)
+        _kr_pkg=$(dpkg -S "$_kr_file" 2>/dev/null | head -n 1 | cut -d: -f1)
+        ;;
+    *)
+        echo "reinstalling the kernel package is not supported on $AU_BACKEND"
+        return 1
+        ;;
+    esac
+
+    if [ -z "$_kr_pkg" ]; then
+        echo "no package owns $_kr_file"
+        return 1
+    fi
+
+    case "$AU_BACKEND" in
+    alpine-*) apk fix -q "$_kr_pkg" >"$AU_TMP/kimg-reinstall" 2>&1 ;;
+    *) DEBIAN_FRONTEND=noninteractive apt-get install -y -q --reinstall "$_kr_pkg" >"$AU_TMP/kimg-reinstall" 2>&1 ;;
+    esac
+
+    if ! kimg_payload "$1" >/dev/null; then
+        echo "reinstalling $_kr_pkg did not bring back a bzImage: $(tail -n 1 "$AU_TMP/kimg-reinstall" 2>/dev/null)"
+        return 1
+    fi
+
+    echo "$_kr_pkg reinstalled"
+}
+
+# xen_kernel_pvh_grub_verify KVER IMAGE - a PVH guest booted by grub needs
+# the bzImage: an unpacked one (by an older autoupgrade) is put back, or
+# blocks the reboot
+xen_kernel_pvh_grub_verify() {
+    if ! kimg_is_elf "$2"; then
+        return 0
+    fi
+
+    _xg_label="$1: kernel image for Xen (PVH booted by grub)"
+
+    if [ "$AU_MODE" = check ] || [ "${AU_DRY_RUN:-0}" = 1 ]; then
+        check_item fail "$_xg_label is uncompressed, grub cannot load it (\"invalid magic number\"); a run puts the packaged image back before the reboot"
+        return 0
+    fi
+
+    if _xg_out=$(kimg_reinstall "$2" "$1"); then
+        check_item ok "$_xg_label was uncompressed, grub cannot load that: $_xg_out"
+        return 0
+    fi
+
+    check_item fail "$_xg_label is uncompressed, grub cannot load it: $_xg_out; reinstall the kernel package by hand (apk fix linux-<flavor>, apt-get install --reinstall linux-image-...)"
+    return 1
+}
+
 # xen_kernel_verify KVER IMAGE - check item for a guest kernel image; the
 # image is unpacked unless this is --check or --dry-run
 xen_kernel_verify() {
+    if xen_guest_pvh_grub; then
+        xen_kernel_pvh_grub_verify "$@"
+        return
+    fi
+
     if ! xen_kernel_wanted; then
         return 0
     fi

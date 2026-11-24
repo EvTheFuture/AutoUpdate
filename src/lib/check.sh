@@ -177,7 +177,9 @@ check_xen() {
     domU)
         check_item info "Xen guest ($(xen_guest_type || true)): kernel updates only take effect if the guest boots its own /boot (pvgrub, pygrub, PVH/HVM grub), not a kernel given by dom0"
 
-        if xen_kernel_wanted; then
+        if xen_guest_pvh_grub; then
+            check_item info "Xen guest: PVH booted by grub, kernels stay as packaged (grub loads only a bzImage)"
+        elif xen_kernel_wanted; then
             check_item info "Xen guest: new kernels are unpacked so the dom0 can load them (XEN_GUEST_KERNEL=$XEN_GUEST_KERNEL)"
         fi
         ;;
