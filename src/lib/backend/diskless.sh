@@ -238,9 +238,21 @@ alpine_diskless_bootcfgs() {
     done
 }
 
-# Module packages built into the modloop: installed <name>-<flavor>
+# Module packages built into the modloop: installed <name>-<flavor>, the
+# packages of out-of-tree modules loaded now (ZFS, xtables-addons; the
+# running modloop can have them from an update-kernel -p without the
+# package being installed) and DISKLESS_MODULE_PKGS
 alpine_diskless_module_pkgs() {
     apk info 2>/dev/null | grep -- "-$1\$" | grep -v -x -e "linux-$1" -e "linux-firmware-$1"
+
+    for _dm_mod in $(kernel_loaded_modules); do
+
+        case "$_dm_mod" in
+        zfs | spl) echo "zfs-$1" ;;
+        compat_xtables) echo "xtables-addons-$1" ;;
+        esac
+    done
+
     # shellcheck disable=SC2086
     printf '%s\n' $DISKLESS_MODULE_PKGS
 }
@@ -353,7 +365,7 @@ alpine_diskless_build() {
     _dk_watch=$!
 
     # Also when the run is stopped meanwhile
-    cleanup_add "kill $_dk_watch 2>/dev/null"
+    cleanup_add "kill $_dk_watch 2>/dev/null || true"
 
     # update-kernel keeps its scratch files in TMPDIR, by default RAM. The
     # exit status is kept in a file, the pipe would lose it
@@ -876,6 +888,11 @@ alpine_diskless_kernel_update() {
                 return 1
             fi
         else
+
+            if [ -n "${_kv_lost_crit:-}" ]; then
+                check_item info "the package with$_kv_lost_crit for the $(alpine_flavor) kernel goes into DISKLESS_MODULE_PKGS"
+            fi
+
             check_item fail "the new kernel set failed verification, the boot media is unchanged"
             return 1
         fi

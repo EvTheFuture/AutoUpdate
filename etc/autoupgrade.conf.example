@@ -317,7 +317,9 @@ DISKLESS_KEEP_SETS="3"
 #            directory stops the kernel update before the media is touched
 DISKLESS_STAGING="auto"
 
-# Extra packages for the modloop besides the installed *-<flavor> ones
+# Extra packages for the modloop besides the installed *-<flavor> ones and
+# those of loaded out-of-tree modules (zfs-<flavor> when ZFS is loaded,
+# xtables-addons-<flavor> for xtables-addons), e.g. "rtl8821ce-lts"
 DISKLESS_MODULE_PKGS=""
 
 # lbu commit after an upgrade: auto commits only when lbu had no

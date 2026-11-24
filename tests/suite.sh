@@ -2808,6 +2808,19 @@ case "$cmds" in
 esac
 assert_contains "diskless dirty lbu warning" "$out" "lbu had uncommitted changes before the upgrade"
 
+# The modloop gets the packages of loaded out-of-tree modules also when
+# they are not installed
+mkdir -p "$work/mp/proc" "$work/mpbin"
+printf 'zfs 1 0 - Live 0\nspl 1 1 zfs, Live 0\ncompat_xtables 1 0 - Live 0\nloop 1 0 - Live 0\n' >"$work/mp/proc/modules"
+printf '#!/bin/sh\necho linux-lts\necho xtables-addons-lts\n' >"$work/mpbin/apk"
+chmod +x "$work/mpbin/apk"
+assert_eq "diskless module pkgs from loaded modules" "xtables-addons-lts zfs-lts rtl8821ce-lts" "$(
+    AU_ROOT="$work/mp"
+    PATH="$work/mpbin:$PATH"
+    DISKLESS_MODULE_PKGS="rtl8821ce-lts"
+    alpine_diskless_module_pkgs lts | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//'
+)"
+
 # Diskless kernel set update on a copy of the fixture root
 if have cpio; then
     dl="$work/roots/diskless-copy"
