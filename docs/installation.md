@@ -415,6 +415,25 @@ is added to lbu), so a deploy brings it too. It needs the
 `bash-completion` package on the host and completes the options and the
 file after `--config` and `--decompress-kernel`.
 
+For `tools/deploy.sh` on your own machine there is
+`tools/deploy-completion.bash`. Load it from `~/.bashrc`:
+
+```sh
+. ~/git/EvTheFuture/AutoUpdate/tools/deploy-completion.bash
+```
+
+or link it where bash-completion loads it on demand:
+
+```sh
+ln -s "$PWD/tools/deploy-completion.bash" ~/.local/share/bash-completion/completions/deploy.sh
+```
+
+It completes the options (read from `deploy.sh --help`, so new ones come
+along), the host names of `hosts/hosts.conf` and the deployment log, the
+`--run=` options as a comma list, `--route`, `--exclude`, the setting names
+after `--set`, the secrets after `--secret` and `--ask-secret`, and files
+after `--config` and `--secrets`.
+
 ## First steps
 
 1. Edit `/etc/autoupgrade/autoupgrade.conf`: at least `MAIL_TO` if you want

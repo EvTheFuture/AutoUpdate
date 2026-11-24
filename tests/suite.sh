@@ -1871,6 +1871,33 @@ if have bash; then
     # shellcheck disable=SC2016
     bout=$(cd "$work" && bash -c '. "$1"; COMP_WORDS=(autoupgrade --config compf); COMP_CWORD=2; _autoupgrade; printf "%s\n" "${COMPREPLY[@]}"' _ "$bcomp")
     assert_eq "completion of a file" "compfile.conf" "$bout"
+
+    # deploy.sh: options from its usage, hosts from the hosts file, the
+    # --run options in a comma list, setting names
+    printf 'vpn-home root@10.99.0.1\ncabin root@guest # comment\n' >"$work/comp-hosts.conf"
+
+    # dcomp WORD... - what the deploy completion offers for the last word
+    dcomp() {
+        # shellcheck disable=SC2016
+        DEPLOY_HOSTS="$work/comp-hosts.conf" DEPLOY_LOG="$work/no-log" bash -c '
+            . "$1"
+            shift
+            compopt() { :; }
+            COMP_WORDS=("$@")
+            COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+            _deploy
+            printf "%s\n" "${COMPREPLY[@]}"' _ "$top/tools/deploy-completion.bash" "$top/tools/deploy.sh" "$@" |
+            tr '\n' ' ' | sed 's/ $//'
+    }
+
+    assert_eq "deploy completion option" "--outdated" "$(dcomp --outd)"
+    assert_contains "deploy completion all options" "$(dcomp -)" "--configure"
+    assert_not_contains "deploy completion no text" "$(dcomp -)" ");"
+    assert_eq "deploy completion hosts" "cabin vpn-home" "$(dcomp '')"
+    assert_eq "deploy completion run options" "dry-run,no-reboot dry-run,no-notify" "$(dcomp --run = dry-run,no)"
+    assert_eq "deploy completion route" "primary" "$(dcomp --route pr)"
+    assert_eq "deploy completion exclude" "vpn-home,cabin" "$(dcomp --exclude vpn-home,ca)"
+    assert_eq "deploy completion setting" "REBOOT_WINDOW=" "$(dcomp --set REBOOT_WI)"
 else
     echo "(bash not installed, completion tests skipped)"
 fi
