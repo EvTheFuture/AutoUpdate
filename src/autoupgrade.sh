@@ -73,6 +73,7 @@ Usage:
   autoupgrade --boot-previous [--once]
   autoupgrade --test-notify
   autoupgrade --install-deps
+  autoupgrade --fallback-entry
   autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
 
@@ -91,6 +92,10 @@ Options:
   --no-notify     do not send this run's notification
   --install-deps  install what the configured notifications need and is
                   missing (curl; a DNS tool for email straight to MX)
+  --fallback-entry
+                  add the boot entry of the saved fallback kernel to a hand
+                  written /boot/grub/grub.cfg now (every run does it too);
+                  prints nothing when there is nothing to add
   --config FILE   another configuration file
   --decompress-kernel IMAGE
                   Xen PV/PVH guest: replace a compressed kernel image with
@@ -114,6 +119,7 @@ parse_args() {
         --boot-previous) AU_MODE="boot-previous" ;;
         --test-notify) AU_MODE="test-notify" ;;
         --install-deps) AU_MODE="install-deps" ;;
+        --fallback-entry) AU_MODE="fallback-entry" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --decompress-kernel)
 
@@ -186,7 +192,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | post-boot | release-upgrade | decompress-kernel) ;;
+    run | check | status | test-notify | install-deps | fallback-entry | post-boot | release-upgrade | decompress-kernel) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -237,6 +243,10 @@ main() {
         secrets_load
         install_deps_main
         exit $?
+        ;;
+    fallback-entry)
+        lkg_grub_entry_missing && lkg_grub_entry "$(lkg_release)"
+        exit 0
         ;;
     run)
         secrets_load

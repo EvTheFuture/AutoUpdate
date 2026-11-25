@@ -4669,6 +4669,10 @@ if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -
     echo '#phase installing what the notifications need'
     \$as_root ${DEPLOY_DEPS_CMD:-/usr/local/sbin/autoupgrade --install-deps} 2>&1 | grep -v 'install-deps: nothing needed' || true
 fi
+if [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_ENTRY_CMD:-}' ]; }; then
+    echo '#phase boot entries'
+    \$as_root ${DEPLOY_ENTRY_CMD:-/usr/local/sbin/autoupgrade --fallback-entry} 2>&1 || true
+fi
 if [ $xen_net = 1 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then
     echo '#phase Xen network helpers'
     if [ $uninstall = 1 ]; then

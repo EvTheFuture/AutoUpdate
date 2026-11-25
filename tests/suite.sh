@@ -1081,7 +1081,8 @@ menuentry "alpine" {
     initrd /boot/initramfs-lts
 }
 GRUB
-assert_contains "lkg grub missing entry" "$(lkg_env lkg_check)" "has no entry in the hand written /boot/grub/grub.cfg"
+assert_contains "lkg grub missing entry" "$(lkg_env lkg_check)" "has no entry in the hand written /boot/grub/grub.cfg (the next run adds it, or now: autoupgrade --fallback-entry)"
+assert_eq "lkg grub entry missing" yes "$(lkg_env lkg_grub_entry_missing && echo yes || echo no)"
 assert_contains "lkg grub entry" "$(lkg_env lkg_snapshot)" "boot entry in the hand written /boot/grub/grub.cfg"
 assert_eq "lkg grub entry lines" "menuentry \"Previous kernel 6.12.48-0-lts (autoupgrade fallback)\" { linux /boot/vmlinuz-lts-lkg modules=ext4 console=hvc0 root=/dev/xvda1 rootfstype=ext4 initrd /boot/initramfs-lts-lkg }" \
     "$(sed -n "/^# BEGIN autoupgrade/,/^# END autoupgrade/p" "$lroot/boot/grub/grub.cfg" | sed '1d;$d' | tr -s ' \n' '  ' | sed 's/^ //;s/ $//')"
@@ -1089,6 +1090,7 @@ assert_eq "lkg grub default kept" 'menuentry "alpine" {' "$(grep -m 1 menuentry 
 lkg_env lkg_snapshot >/dev/null
 assert_eq "lkg grub entry once" 1 "$(grep -c 'autoupgrade fallback' "$lroot/boot/grub/grub.cfg")"
 assert_not_contains "lkg grub check ok" "$(lkg_env lkg_check)" "grub.cfg"
+assert_eq "lkg grub entry present" no "$(lkg_env lkg_grub_entry_missing && echo yes || echo no)"
 printf '### BEGIN /etc/grub.d/10_linux ###\n' >"$lroot/boot/grub/grub.cfg"
 lkg_env lkg_snapshot >/dev/null
 assert_eq "lkg grub-mkconfig file left alone" "### BEGIN /etc/grub.d/10_linux ###" "$(cat "$lroot/boot/grub/grub.cfg")"
@@ -3032,6 +3034,13 @@ dout=$(DEPLOY_DEPS_CMD="$work/deps-stub" deploy_run root@guest)
 assert_not_contains "deploy deps quiet" "$dout" "install-deps"
 dout=$(DEPS_SAY="installed curl" DEPLOY_DEPS_CMD="$work/deps-stub" deploy_run --no-deps root@guest)
 assert_not_contains "deploy no deps" "$dout" "install-deps"
+
+# The deploy adds the fallback kernel's boot entry where it is missing
+printf '#!/bin/sh\necho "  [ok]   fallback kernel 6.18.64-0-virt: boot entry in the hand written /boot/grub/grub.cfg"\n' >"$work/entry-stub"
+chmod +x "$work/entry-stub"
+dout=$(DEPLOY_ENTRY_CMD="$work/entry-stub" deploy_run root@guest)
+assert_contains "deploy fallback entry" "$dout" "boot entry in the hand written /boot/grub/grub.cfg"
+assert_not_contains "deploy fallback entry not on uninstall" "$(DEPLOY_ENTRY_CMD="$work/entry-stub" deploy_run --uninstall root@guest)" "boot entry"
 
 # --configure takes a name of the file and reads through the tunnel
 printf 'cfg root@test via=root@jump\n' >"$work/cfg-hosts.conf"

@@ -177,6 +177,12 @@ lkg_grub_cfg_by_hand() {
         ! grep -q '^### BEGIN /etc/grub.d/' "$AU_ROOT/boot/grub/grub.cfg"
 }
 
+# True when a saved fallback kernel has no entry in a hand written grub.cfg
+lkg_grub_entry_missing() {
+    [ "$FALLBACK" = yes ] && [ -n "$(lkg_release)" ] && lkg_grub_cfg_by_hand &&
+        ! grep -qxF "$AU_CFG_BEGIN" "$AU_ROOT/boot/grub/grub.cfg"
+}
+
 # lkg_grub_entry RELEASE - in a hand written /boot/grub/grub.cfg, an owned
 # entry for the fallback kernel: a copy of the first menuentry booting the
 # *-lkg files. grub-mkconfig and update-extlinux find them by themselves
@@ -364,7 +370,7 @@ lkg_check() {
         check_item ok "fallback kernel $_lc_rel, saved $(sed -n 's/^saved=//p' "$(lkg_info_file)")"
     fi
 
-    if lkg_grub_cfg_by_hand && ! grep -qxF "$AU_CFG_BEGIN" "$AU_ROOT/boot/grub/grub.cfg"; then
-        check_item warn "fallback kernel $_lc_rel has no entry in the hand written /boot/grub/grub.cfg (the next kernel upgrade adds it)"
+    if lkg_grub_entry_missing; then
+        check_item warn "fallback kernel $_lc_rel has no entry in the hand written /boot/grub/grub.cfg (the next run adds it, or now: autoupgrade --fallback-entry)"
     fi
 }

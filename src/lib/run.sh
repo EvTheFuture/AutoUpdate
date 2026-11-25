@@ -207,6 +207,12 @@ run_main() {
         return
     fi
 
+    # A fallback saved earlier gets its entry in a hand written grub.cfg,
+    # also in a run with nothing to upgrade
+    if [ "$AU_DRY_RUN" != 1 ] && lkg_grub_entry_missing; then
+        lkg_grub_entry "$(lkg_release)"
+    fi
+
     report_line ""
     report_line "Packages"
 

@@ -144,7 +144,7 @@ Before a kernel upgrade the running kernel, which is proven to boot, is kept:
 
 | Platform | How |
 |---|---|
-| Alpine installed | `vmlinuz`, `initramfs`, `System.map` and `config` of the running flavor copied to `*-<flavor>-lkg` in `/boot`. update-extlinux and grub-mkconfig list them as their own entry; a hand written `/boot/grub/grub.cfg` (the one a Xen PVH guest's grub reads) gets an owned "Previous kernel" entry, a copy of its first menuentry. The modules directory, which apk deletes, is copied and put back after the upgrade, so modules still load until the reboot and the fallback entry has its modules. |
+| Alpine installed | `vmlinuz`, `initramfs`, `System.map` and `config` of the running flavor copied to `*-<flavor>-lkg` in `/boot`. update-extlinux and grub-mkconfig list them as their own entry; a hand written `/boot/grub/grub.cfg` (the one a Xen PVH guest's grub reads) gets an owned "Previous kernel" entry, a copy of its first menuentry, added by every run and every deploy where it is missing (or now: `autoupgrade --fallback-entry`). The modules directory, which apk deletes, is copied and put back after the upgrade, so modules still load until the reboot and the fallback entry has its modules. |
 | PiKVM | kernel images, device trees, overlays, `cmdline.txt`, `config.txt` to `/boot/backup` (usable with `os_prefix=backup/`), modules as on Alpine |
 | Debian, Proxmox VE | apt keeps old kernels; the running one is added to `APT::NeverAutoRemove` in `/etc/apt/apt.conf.d/50autoupgrade-lkg` |
 
