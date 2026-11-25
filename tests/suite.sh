@@ -3010,6 +3010,18 @@ deploy_run() {
         DESTDIR="$hroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check "$@" 2>&1
 }
 
+# --test-notify: a test message sent from the host; a failure is a problem
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "stub test notification $*"\nexit ${STUB_NOTIFY_RC:-0}\n' >"$work/notify-stub"
+chmod +x "$work/notify-stub"
+dout=$(DEPLOY_NOTIFY_CMD="$work/notify-stub --test-notify" deploy_run --test-notify root@guest)
+assert_contains "test notify sent" "$dout" "stub test notification --test-notify"
+assert_not_contains "test notify ok no problem" "$dout" "test notification failed"
+assert_not_contains "test notify marker hidden" "$dout" "#notify-rc"
+dout=$(STUB_NOTIFY_RC=1 DEPLOY_NOTIFY_CMD="$work/notify-stub --test-notify" deploy_run --test-notify root@guest)
+assert_contains "test notify failed problem" "$dout" "root@guest: test notification failed (exit 1), autoupgrade --test-notify on the host shows why"
+assert_not_contains "no test notify unasked" "$(DEPLOY_NOTIFY_CMD="$work/notify-stub --test-notify" deploy_run root@guest)" "stub test notification"
+
 dout=$(deploy_run --run=dry-run,no-reboot root@guest)
 rc=$?
 assert_rc "run exit" 0

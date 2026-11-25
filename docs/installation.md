@@ -202,6 +202,18 @@ started with `-j`); `open failed: connect failed: ...` means the jump host
 cannot reach the host's ssh port. On the client side both show as
 `kex_exchange_identification: ... Connection reset by peer`.
 
+### A test notification
+
+```sh
+tools/deploy.sh --test-notify st101.valitron.net
+tools/deploy.sh --set MAIL_TO=me@example.com --test-notify --all
+```
+
+`--test-notify` runs `autoupgrade --test-notify` on the host after the
+install and the check: a test email and webhook with the host's current
+settings, so it also confirms a `--set` or `--configure` change. When it
+does not get through, the closing summary lists the host.
+
 ### Running autoupgrade right after the install
 
 ```sh

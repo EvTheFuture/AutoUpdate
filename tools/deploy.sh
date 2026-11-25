@@ -25,6 +25,9 @@
 #                          restarts: dom0 xen-vif-reattach, a driver domain
 #                          its xl devd service, an Alpine guest vif-reup
 #                          (tools/xen-net-setup.sh, docs/xen-network.md)
+#   --test-notify          send a test notification from the host after the
+#                          install (autoupgrade --test-notify): checks
+#                          MAIL_TO, the SMTP settings and the webhook
 #   --run[=OPTION,...]     run autoupgrade on the host right after the
 #                          install, with these of its options: dry-run,
 #                          no-reboot, reboot-if-needed, no-notify, verbose
@@ -126,6 +129,7 @@ run_check=1
 install_deps=1
 xen_net=1
 run_now=0
+test_notify=0
 run_list=""
 verbose=0
 reboot_wait=30
@@ -3267,7 +3271,7 @@ deploy_host() {
     host=$h_name
     echo "==> $(host_label)"
     : >"$_dh_dir/hostline"
-    rm -f "$_dh_dir/sched"
+    rm -f "$_dh_dir/sched" "$_dh_dir/notify.rc"
     : >"$_dh_dir/checkline"
     echo 1 >"$_dh_dir/rc"
     phase_set "$_dh_dir" connecting
@@ -3292,7 +3296,7 @@ deploy_host() {
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
-        -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" \
+        -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" -v nr="$_dh_dir/notify.rc" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3327,6 +3331,7 @@ deploy_host() {
 
         /^#check / { sub(/^#check /, ""); print > c; next }
         /^#run-rc / { print $2 > rr; close(rr); next }
+        /^#notify-rc / { print $2 > nr; close(nr); next }
 
         # The version on the host before this deploy: green the same as
         # this build, yellow another one, red none
@@ -3382,6 +3387,12 @@ deploy_host() {
 
     if [ -s "$_dh_dir/xennet.warn" ]; then
         printf '%s: Xen network: %s warning(s)\n' "$host" "$(wc -l <"$_dh_dir/xennet.warn" | tr -d ' ')" >>"$_dh_dir/problem"
+    fi
+
+    # --test-notify that did not get through
+    if [ -s "$_dh_dir/notify.rc" ] && [ "$(cat "$_dh_dir/notify.rc")" != 0 ]; then
+        printf '%s: test notification failed (exit %s), autoupgrade --test-notify on the host shows why\n' \
+            "$host" "$(cat "$_dh_dir/notify.rc")" >>"$_dh_dir/problem"
     fi
 
     _dh_rc=$(cat "$_dh_dir/ssh.rc")
@@ -4484,6 +4495,7 @@ while [ $# -gt 0 ]; do
     --no-deps) install_deps=0 ;;
     --no-xen-net) xen_net=0 ;;
     --run) run_now=1 ;;
+    --test-notify) test_notify=1 ;;
     --run=*)
         run_now=1
         run_list=$(printf '%s' "${1#--run=}" | tr ',' ' ')
@@ -4813,6 +4825,15 @@ if [ $run_check != 0 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n 
     echo '#phase checking'
     echo
     \$as_root sh tools/check-report.sh $check_mode ${DEPLOY_CHECK_CMD:-/usr/local/sbin/autoupgrade --check}
+fi
+if [ $test_notify = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_NOTIFY_CMD:-}' ]; }; then
+    echo '#phase test notification'
+    echo
+    echo 'autoupgrade --test-notify'
+    set +e
+    \$as_root ${DEPLOY_NOTIFY_CMD:-/usr/local/sbin/autoupgrade --test-notify}
+    echo \"#notify-rc \$?\"
+    set -e
 fi
 if [ $run_now = 1 ] && [ $uninstall = 0 ]; then
     echo '#phase running autoupgrade'
