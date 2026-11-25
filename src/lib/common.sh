@@ -359,6 +359,16 @@ config_load() {
     config_validate
 }
 
+# dirs_private DIR... - readable by root only: logs, spooled mails, the
+# release-upgrade backups (with /etc/apt/auth.conf) live there. Only the
+# directories; a global umask would also reach files the package managers'
+# scripts create (a CA bundle others must read)
+dirs_private() {
+    for _dp_dir in "$@"; do
+        chmod 700 "$_dp_dir" 2>/dev/null || true
+    done
+}
+
 # Create state and log directories. On a read-only root (PiKVM) fall back
 # to the run directory so that --check works without remounting.
 dirs_init() {
@@ -381,6 +391,7 @@ dirs_init() {
     done
 
     if [ -z "$_di_bad" ]; then
+        dirs_private "$AU_STATE_DIR" "$AU_LOG_DIR"
         return 0
     fi
 
@@ -389,6 +400,7 @@ dirs_init() {
     AU_LOG_DIR="$AU_RUN_DIR/log"
     mkdir -p "$AU_STATE_DIR/state" "$AU_STATE_DIR/spool" "$AU_LOG_DIR" ||
         die "cannot create$_di_bad or the fallback $AU_RUN_DIR"
+    dirs_private "$AU_STATE_DIR" "$AU_LOG_DIR"
     log WARN "not writable:$_di_bad - state and logs go to $AU_RUN_DIR (lost at reboot)"
 }
 

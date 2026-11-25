@@ -196,6 +196,11 @@ main() {
     *) AU_CONFIG="$(pwd)/$AU_CONFIG" ;;
     esac
 
+    case "$AU_SECRETS" in
+    /*) ;;
+    *) AU_SECRETS="$(pwd)/$AU_SECRETS" ;;
+    esac
+
     cd / || exit "$AU_EXIT_FAIL"
     color_init
 

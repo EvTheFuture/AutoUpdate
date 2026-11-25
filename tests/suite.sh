@@ -1813,6 +1813,13 @@ assert_eq "release marker cleared" no "$([ -f "$work/rl-state/state/release_swit
 assert_eq "release no old copy left" no "$([ -e "$rlroot/etc/apk.autoupgrade-old" ] && echo yes || echo no)"
 rm -rf "$rlroot" "$work/rl-state" "$work/rl-tmp" "$work/rl.log" "$work/rl-backup.tar.gz" "$work/rl-bad.tar.gz"
 
+# State and log directories are readable by root only
+mkdir -p "$work/priv-a" "$work/priv-b"
+chmod 755 "$work/priv-a" "$work/priv-b"
+dirs_private "$work/priv-a" "$work/priv-b"
+assert_eq "private dirs" "yes yes" "$([ -n "$(find "$work/priv-a" -prune -perm 700)" ] && echo yes) $([ -n "$(find "$work/priv-b" -prune -perm 700)" ] && echo yes)"
+rm -rf "$work/priv-a" "$work/priv-b"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \
@@ -2268,6 +2275,13 @@ stage="$work/stage"
 rm -rf "$stage"
 DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" >/dev/null 2>&1
 assert_eq "install creates config" yes "$([ -f "$stage/etc/autoupgrade/autoupgrade.conf" ] && echo yes || echo no)"
+assert_eq "install creates config root only" yes \
+    "$([ -n "$(find "$stage/etc/autoupgrade/autoupgrade.conf" -perm 600)" ] && echo yes || echo no)"
+chmod 644 "$stage/etc/autoupgrade/autoupgrade.conf"
+assert_contains "install tightens a readable config" "$(DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" 2>&1)" \
+    "made $stage/etc/autoupgrade/autoupgrade.conf readable by root only"
+assert_eq "install config now root only" yes \
+    "$([ -n "$(find "$stage/etc/autoupgrade/autoupgrade.conf" -perm 600)" ] && echo yes || echo no)"
 printf 'MAIL_TO="me@example.org"\n' >"$stage/etc/autoupgrade/autoupgrade.conf"
 chmod 600 "$stage/etc/autoupgrade/autoupgrade.conf"
 printf 'POSTBOOT_DELAY=5\n' >"$stage/etc/conf.d/autoupgrade-postboot"

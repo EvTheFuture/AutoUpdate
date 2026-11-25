@@ -193,13 +193,19 @@ chmod 644 "$conf_dir/autoupgrade.conf.example"
 cp "$top/etc/secrets.example" "$conf_dir/secrets.example"
 chmod 600 "$conf_dir/secrets.example"
 
-# The configuration is created once and never touched again: not its
-# content, not its mode
+# The configuration is created once and its content never touched again.
+# It is readable by root only: WEBHOOK_URL is the credential for Home
+# Assistant; an older one readable by others is made so too
 if [ -e "$conf_dir/autoupgrade.conf" ]; then
     echo "kept $conf_dir/autoupgrade.conf (compare with autoupgrade.conf.example for new settings)"
+
+    if [ -n "$(find "$conf_dir/autoupgrade.conf" -prune -perm -004 2>/dev/null)$(find "$conf_dir/autoupgrade.conf" -prune -perm -040 2>/dev/null)" ]; then
+        chmod go-rwx "$conf_dir/autoupgrade.conf"
+        echo "made $conf_dir/autoupgrade.conf readable by root only (it can hold WEBHOOK_URL)"
+    fi
 else
     cp "$top/etc/autoupgrade.conf.example" "$conf_dir/autoupgrade.conf"
-    chmod 644 "$conf_dir/autoupgrade.conf"
+    chmod 600 "$conf_dir/autoupgrade.conf"
     echo "created $conf_dir/autoupgrade.conf, edit it (MAIL_TO, REBOOT, ...)"
 fi
 

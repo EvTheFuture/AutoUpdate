@@ -127,7 +127,7 @@ for file in "$conf" "$secrets"; do
 done
 
 if [ -f "$conf" ]; then
-    chmod 644 "$conf"
+    chmod 600 "$conf"
 fi
 
 if [ -f "$secrets" ]; then
