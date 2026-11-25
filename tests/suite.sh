@@ -1703,6 +1703,28 @@ assert_contains "install-deps webhook" "$(idrun "" auto https://hook.example.org
 rm -f "$work/id.log"
 assert_eq "install-deps mx" "install-deps: installed curl bind-tools (needed by the notifications)" "$(idrun me@example.org mx "")"
 
+# A process the kernel killed for lack of memory during the upgrade
+mkdir -p "$work/oomroot/proc"
+printf 'MemTotal:         503808 kB\nSwapTotal:             0 kB\n' >"$work/oomroot/proc/meminfo"
+oom_note() {
+    (
+        # shellcheck disable=SC2317,SC2329
+        dmesg() {
+            printf '[  100.000000] Out of memory: Killed process 11 (old) total-vm:1kB\n'
+            printf '[ 2000.123456] Out of memory: Killed process 12000 (apk) total-vm:91234kB\n'
+        }
+        AU_ROOT="$work/oomroot"
+        AU_BACKEND=alpine-sys
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        run_oom_note "$1"
+    )
+}
+assert_eq "oom note" "  [FAIL] out of memory: the kernel killed apk during the upgrade (492 MB RAM, no swap); add memory or swap, then finish it with apk fix before a reboot" \
+    "$(oom_note 1990.5)"
+assert_eq "oom note older kill" "" "$(oom_note 2500)"
+rm -rf "$work/oomroot"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \

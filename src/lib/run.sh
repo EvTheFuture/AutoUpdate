@@ -155,6 +155,40 @@ run_summary() {
     printf '%s\n' "$_rs_text"
 }
 
+# run_oom_note SINCE - when the kernel killed a process for lack of memory
+# after SINCE (seconds of uptime): which one, the memory there is, and how
+# to finish the upgrade
+run_oom_note() {
+    _ro_kill=$(dmesg 2>/dev/null | awk -v since="$1" '
+        /Out of memory: Killed process|oom-kill:/ {
+            t = $0
+            sub(/^\[ */, "", t)
+            sub(/\].*/, "", t)
+
+            if (t + 0 >= since + 0 && match($0, /Killed process [0-9]+ \([^)]*\)/)) {
+                name = substr($0, RSTART, RLENGTH)
+                sub(/.*\(/, "", name)
+                sub(/\)$/, "", name)
+            }
+        }
+        END { print name }')
+
+    if [ -z "$_ro_kill" ]; then
+        return 0
+    fi
+
+    _ro_mem=$(awk '$1 == "MemTotal:" { m = int($2 / 1024) } $1 == "SwapTotal:" { s = int($2 / 1024) }
+        END { printf "%d MB RAM, %s", m, (s > 0 ? s " MB swap" : "no swap") }' "$AU_ROOT/proc/meminfo" 2>/dev/null)
+
+    case "$AU_BACKEND" in
+    alpine-*) _ro_fix="apk fix" ;;
+    debian | proxmox) _ro_fix="dpkg --configure -a" ;;
+    *) _ro_fix="" ;;
+    esac
+
+    check_item fail "out of memory: the kernel killed $_ro_kill during the upgrade (${_ro_mem:-memory unknown}); add memory or swap, then finish it${_ro_fix:+ with $_ro_fix} before a reboot"
+}
+
 run_main() {
     AU_CHECK_FAILS=0
     AU_CHECK_WARNS=0
@@ -307,10 +341,19 @@ run_main() {
 
     log INFO "upgrading $AU_PLAN_COUNT package(s)${_rm_held:+, holding $_rm_held}"
     AU_UPGRADE_STARTED=1
+    _rm_since=$(cut -d ' ' -f 1 "$AU_ROOT/proc/uptime" 2>/dev/null)
 
     if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
         cleanup_run
         check_item fail "the upgrade command failed, see $AU_LOG_FILE"
+        run_oom_note "${_rm_since:-0}"
+
+        # The running kernel keeps its modules, also when the upgrade
+        # stopped after removing them
+        if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$FALLBACK" = yes ]; then
+            lkg_restore_modules
+        fi
+
         run_finish FAILED "upgrade failed" "$AU_EXIT_FAIL"
         return
     fi
