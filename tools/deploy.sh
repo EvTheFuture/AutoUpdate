@@ -4714,6 +4714,14 @@ tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
 cd \"\$tmp\"
+# PiKVM: the root is read-only outside rw ... ro; writable for every step
+# here (install, configure, dependencies), read-only again at the end
+if [ -d /etc/kvmd ] && [ -z '${DESTDIR:-}' ] && command -v rw >/dev/null 2>&1; then
+    echo 'PiKVM: file systems read-write for the deploy'
+    \$as_root rw >/dev/null 2>&1 || true
+    trap 'rm -rf \"\$tmp\"; \$as_root ro >/dev/null 2>&1 || true; echo \"PiKVM: file systems read-only again\"' EXIT
+    export AU_PIKVM_RW=held
+fi
 prog='${DESTDIR:-}/usr/local/sbin/autoupgrade'
 if [ -f \"\$prog\" ]; then
     echo \"#installed \$(sed -n 's/^AU_VERSION=\\\"\\(.*\\)\\\"\$/\\1/p' \"\$prog\" | head -n 1) \$(sed -n 's/^AU_GITREV=\\\"\\(.*\\)\\\"\$/\\1/p' \"\$prog\" | head -n 1)\"
@@ -4721,7 +4729,7 @@ else
     echo '#installed -'
 fi
 echo '#phase $install_phase'
-\$as_root env $remote_env sh tools/install.sh $install_args
+\$as_root env $remote_env AU_PIKVM_RW=\${AU_PIKVM_RW:-} sh tools/install.sh $install_args
 if [ $configure = 1 ]; then
     echo '#phase configuring'
     \$as_root env $remote_env sh tools/configure.sh \"\$tmp/deploy\"
@@ -4729,6 +4737,10 @@ fi
 if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_DEPS_CMD:-}' ]; }; then
     echo '#phase installing what the notifications need'
     \$as_root ${DEPLOY_DEPS_CMD:-/usr/local/sbin/autoupgrade --install-deps} 2>&1 | grep -v 'install-deps: nothing needed' || true
+    # PiKVM: installing packages ends with ro
+    if [ \"\${AU_PIKVM_RW:-}\" = held ]; then
+        \$as_root rw >/dev/null 2>&1 || true
+    fi
 fi
 if [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_ENTRY_CMD:-}' ]; }; then
     echo '#phase boot entries'

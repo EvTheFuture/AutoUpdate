@@ -110,8 +110,9 @@ if [ "$(awk '$2 == "/" { t = $3 } END { print t }' /proc/mounts 2>/dev/null)" = 
     diskless=1
 fi
 
-# PiKVM: the root filesystem is read-only outside of rw ... ro
-if [ "$pikvm" = 1 ]; then
+# PiKVM: the root filesystem is read-only outside of rw ... ro. A deploy
+# keeps it writable for all its steps (AU_PIKVM_RW=held)
+if [ "$pikvm" = 1 ] && [ "${AU_PIKVM_RW:-}" != held ]; then
     rw
     trap 'ro' EXIT
 fi
