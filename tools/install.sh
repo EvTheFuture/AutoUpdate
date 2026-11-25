@@ -219,6 +219,11 @@ systemd)
         systemctl enable autoupgrade-postboot.service
 
         if [ "$schedule" = 1 ]; then
+            # A timer that was stopped over 03:15 would catch up at once
+            # (Persistent=true), and the deploy would race with a real
+            # run: the stamp says it ran now
+            mkdir -p /var/lib/systemd/timers
+            touch /var/lib/systemd/timers/stamp-autoupgrade.timer
             systemctl enable autoupgrade.timer
             systemctl restart autoupgrade.timer
             echo "scheduled daily at $sched_time (autoupgrade.timer)"
