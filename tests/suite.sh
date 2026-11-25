@@ -397,6 +397,9 @@ notify_env notify "ACTION NEEDED" "disk space" "$work/body"
 calls=$(cat "$work/curl.log")
 assert_contains "notify webhook call" "$calls" "[https://hook.example/api/webhook/abc]"
 assert_contains "notify webhook header" "$calls" "[-H] [Authorization: Bearer tok]"
+assert_not_contains "webhook url not on the command line" "$(cat "$work/curl.log.raw")" "hook.example"
+assert_not_contains "webhook header not on the command line" "$(cat "$work/curl.log.raw")" "Bearer tok"
+assert_eq "curl config quoting" '"a \"b\" c\\d"' "$(curl_cfg_quote 'a "b" c\d')"
 json=$(cat "$work/curl.log.upload.2")
 assert_contains "webhook json status" "$json" '"status":"ACTION NEEDED","level":"warning","summary":"disk space"'
 assert_contains "webhook json body" "$json" '"body":"line one"'

@@ -17,28 +17,38 @@ webhook_build() {
     printf '}\n'
 }
 
+# curl_cfg_quote VALUE - a value for a curl config file, in double quotes
+curl_cfg_quote() {
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
 # webhook_send FILE - POST the JSON document, extra headers from
-# WEBHOOK_HEADERS (one "Name: value" per line)
+# WEBHOOK_HEADERS (one "Name: value" per line). The URL (for Home
+# Assistant the credential) and the headers go to curl in a config file in
+# the run's private directory: on its command line any local user could
+# read them in /proc
 webhook_send() {
-    set -- -fsS -m 20 --retry 2 -X POST -H 'Content-Type: application/json' --data-binary "@$1"
-
-    if [ -n "$WEBHOOK_HEADERS" ]; then
-        printf '%s\n' "$WEBHOOK_HEADERS" >"$AU_TMP/webhook-headers"
-
-        while IFS= read -r _ws_header; do
-
-            if [ -n "$_ws_header" ]; then
-                set -- "$@" -H "$_ws_header"
-            fi
-        done <"$AU_TMP/webhook-headers"
-    fi
-
     if ! have curl; then
         log ERROR "curl not found, cannot call the webhook"
         return 1
     fi
 
-    if au_curl "$@" "$WEBHOOK_URL" >/dev/null 2>"$AU_TMP/curl.err"; then
+    (
+        umask 077
+        printf 'url = %s\n' "$(curl_cfg_quote "$WEBHOOK_URL")"
+
+        if [ -n "$WEBHOOK_HEADERS" ]; then
+            printf '%s\n' "$WEBHOOK_HEADERS" | while IFS= read -r _ws_header; do
+
+                if [ -n "$_ws_header" ]; then
+                    printf 'header = %s\n' "$(curl_cfg_quote "$_ws_header")"
+                fi
+            done
+        fi
+    ) >"$AU_TMP/webhook.curl"
+
+    if au_curl -fsS -m 20 --retry 2 -X POST -H 'Content-Type: application/json' --data-binary "@$1" \
+        -K "$AU_TMP/webhook.curl" >/dev/null 2>"$AU_TMP/curl.err"; then
         log INFO "webhook delivered to $(url_redact "$WEBHOOK_URL")"
         return 0
     fi

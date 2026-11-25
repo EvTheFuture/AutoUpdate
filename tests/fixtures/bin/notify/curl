@@ -5,6 +5,8 @@
 #   AU_CURL_FAIL_HOSTS   connection failure (exit 7)
 #   AU_CURL_PERM_HOSTS   permanent SMTP rejection (exit 55, 550)
 #   AU_CURL_AUTOCONFIG   file served for autoconfig URLs (else 404)
+# A config file (-K) is logged in place of its option as the arguments it
+# stands for ([-H] [value] and [url])
 
 log=${AU_CURL_LOG:-/dev/null}
 url=""
@@ -12,9 +14,18 @@ upload=""
 netrc=""
 prev=""
 
+# cfg_args FILE - the url and header lines of a curl config file
+cfg_args() {
+    awk '
+        /^header = "/ { print "-H"; print substr($0, 11, length($0) - 11) }
+        /^url = "/ { print substr($0, 8, length($0) - 8) }
+    ' "$1" | sed 's/\\"/"/g; s/\\\\/\\/g'
+}
+
 for arg in "$@"; do
 
     case "$prev" in
+    -K | --config) url=$(cfg_args "$arg" | sed -n '/^https*:/p' | tail -n 1) ;;
     --url) url=$arg ;;
     --upload-file) upload=$arg ;;
     --data-binary) upload=${arg#@} ;;
@@ -28,11 +39,29 @@ for arg in "$@"; do
     prev=$arg
 done
 
+# The command line as it was, for what must not be on it
+printf '%s\n' "$*" >>"$log.raw"
+
 {
     printf 'CALL'
+    prev=""
 
     for arg in "$@"; do
-        printf ' [%s]' "$arg"
+
+        case "$arg" in
+        -K | --config) ;;
+        *)
+            if [ "$prev" = -K ] || [ "$prev" = --config ]; then
+                cfg_args "$arg" | while IFS= read -r line; do
+                    printf ' [%s]' "$line"
+                done
+            else
+                printf ' [%s]' "$arg"
+            fi
+            ;;
+        esac
+
+        prev=$arg
     done
 
     printf '\n'
