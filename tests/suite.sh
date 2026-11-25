@@ -632,9 +632,11 @@ if have cpio; then
     printf '/sbin/lvm\n/etc/lvm/lvm.conf\n' >"$froot/etc/mkinitfs/features.d/lvm.files"
     printf 'kernel/drivers/md/dm-mod.ko*\n' >"$froot/etc/mkinitfs/features.d/lvm.modules"
     printf '/sbin/cryptsetup\n' >"$froot/etc/mkinitfs/features.d/cryptsetup.files"
+    printf '/sbin/bootchartd\n' >"$froot/etc/mkinitfs/features.d/bootchart.files"
     printf '/etc/modprobe.d/*.conf\n' >"$froot/etc/mkinitfs/features.d/base.files"
     printf 'features="base squashfs"\n' >"$froot/etc/mkinitfs/mkinitfs.conf"
     : >"$work/finit/sbin/lvm"
+    : >"$work/finit/sbin/bootchartd"
     : >"$work/finit/init"
     (cd "$work/finit" && find . | cpio -o -H newc 2>/dev/null | gzip) >"$froot/boot/initramfs-lts"
 
@@ -655,7 +657,7 @@ if have cpio; then
     }
 
     fout=$(INITRAMFS_EXTRA_MODULES="" INITRAMFS_FIX=yes fcheck 0)
-    assert_contains "features lvm would be lost" "$fout" "[warn] the next initramfs would lack: lvm"
+    assert_contains "features lvm would be lost" "$fout" "[warn] the next initramfs would lack: lvm ("
     assert_eq "features check changes nothing" 'features="base squashfs"' "$(cat "$froot/etc/mkinitfs/mkinitfs.conf")"
     fout=$(INITRAMFS_EXTRA_MODULES="cryptsetup" INITRAMFS_FIX=no fcheck 1)
     assert_contains "features extra wanted" "$fout" "would lack: lvm cryptsetup"

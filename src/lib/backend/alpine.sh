@@ -425,7 +425,9 @@ alpine_initramfs_features_check() {
     rm -f "$AU_TMP/initrd-now"
 
     if [ -s "$_ac_initrd" ] && initramfs_list "$_ac_initrd" | sed 's|^\./||; s|^/||' >"$AU_TMP/initrd-now"; then
-        _ac_want=$(alpine_features_in_initramfs "$AU_TMP/initrd-now" | words_line)
+        # bootchart (the ISO's initramfs has it) only records the boot:
+        # nothing needs it kept
+        _ac_want=$(alpine_features_in_initramfs "$AU_TMP/initrd-now" | grep -vx bootchart | words_line)
     fi
 
     for _ac_name in $INITRAMFS_EXTRA_MODULES; do
