@@ -1727,6 +1727,14 @@ assert_eq "oom note" "  [FAIL] out of memory: the kernel killed apk during the u
 assert_eq "oom note older kill" "" "$(oom_note 2500)"
 rm -rf "$work/oomroot"
 
+# A pattern list is never expanded to file names in the current directory
+mkdir -p "$work/globdir"
+: >"$work/globdir/docker-compose.yml"
+assert_eq "deny list not globbed" yes "$(cd "$work/globdir" && pkg_in_list docker.service "dbus* docker*" && echo yes || echo no)"
+assert_eq "glob back on after" yes "$(cd "$work/globdir" && set -- *.yml && [ "$1" = docker-compose.yml ] && echo yes || echo no)"
+assert_eq "noglob kept" f "$(set -f; pkg_in_list x "x*" >/dev/null; case $- in *f*) echo f ;; *) echo none ;; esac)"
+rm -rf "$work/globdir"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \

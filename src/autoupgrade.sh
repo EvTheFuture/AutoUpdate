@@ -188,6 +188,15 @@ cleanup() {
 
 main() {
     parse_args "$@"
+
+    # A relative --config from where it was started; then a working
+    # directory with nothing in it to surprise a glob or a relative path
+    case "$AU_CONFIG" in
+    /*) ;;
+    *) AU_CONFIG="$(pwd)/$AU_CONFIG" ;;
+    esac
+
+    cd / || exit "$AU_EXIT_FAIL"
     color_init
 
     # Refuse modes that are planned but not built yet, before touching anything

@@ -506,16 +506,35 @@ words_line() {
 # pkg_in_list NAME LIST - true if NAME matches one of the shell patterns in
 # the space separated LIST (docker-ce, linux-*, ...)
 pkg_in_list() {
+    _pl_hit=1
+
+    # Splitting LIST must not expand its patterns to file names (docker*
+    # would become docker-compose.yml from the current directory)
+    case $- in
+    *f*) _pl_noglob=1 ;;
+    *)
+        _pl_noglob=0
+        set -f
+        ;;
+    esac
+
     for _pl_pat in $2; do
 
         # The pattern is unquoted on purpose so that globs match
         # shellcheck disable=SC2254
         case "$1" in
-        $_pl_pat) return 0 ;;
+        $_pl_pat)
+            _pl_hit=0
+            break
+            ;;
         esac
     done
 
-    return 1
+    if [ "$_pl_noglob" = 0 ]; then
+        set +f
+    fi
+
+    return "$_pl_hit"
 }
 
 # time_hhmm TIME [end] - a time as HHMM digits; H:MM and HH:MM are both

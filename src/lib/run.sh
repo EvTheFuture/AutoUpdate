@@ -35,18 +35,14 @@ autoremove_phase() {
         return 0
     fi
 
-    for _ap_pat in $(run_protected_list); do
+    _ap_protected=$(run_protected_list)
 
-        for _ap_pkg in $_ap_list; do
+    for _ap_pkg in $_ap_list; do
 
-            # shellcheck disable=SC2254
-            case "$_ap_pkg" in
-            $_ap_pat)
-                check_item warn "not removing the packages no longer needed: $_ap_pkg is protected (PROTECTED_PKGS)"
-                return 0
-                ;;
-            esac
-        done
+        if pkg_in_list "$_ap_pkg" "$_ap_protected"; then
+            check_item warn "not removing the packages no longer needed: $_ap_pkg is protected (PROTECTED_PKGS)"
+            return 0
+        fi
     done
 
     if [ "$AU_MODE" != run ] || [ "$AU_DRY_RUN" = 1 ]; then
