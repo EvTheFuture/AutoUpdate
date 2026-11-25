@@ -9,7 +9,15 @@ case " $* " in
     fi
     ;;
 *" autoremove "*) printf 'apt-get %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
-*" check "*) echo "Reading package lists..." ;;
+*" check "*)
+    if [ -n "${AU_APT_LOCKED:-}" ]; then
+        echo "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process $AU_APT_LOCKED (apt-get)"
+        echo "E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?"
+        exit 100
+    fi
+
+    echo "Reading package lists..."
+    ;;
 *" -y "*" full-upgrade "*)
     printf 'apt-get %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
 

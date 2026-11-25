@@ -1701,6 +1701,32 @@ assert_contains "autoremove protected" "$(ar run 0 yes 'slirp*')" \
 rm -f "$work/arroot/.fixture/apt-autoremove.txt"
 assert_eq "autoremove none" "" "$(ar run 0 yes)"
 
+# apt busy with another process: a warning that names it, not a failure
+mkdir -p "$work/arroot/proc/4242"
+printf 'apt-get\0update\0' >"$work/arroot/proc/4242/cmdline"
+hout=$(
+    PATH="$AU_FIXTURES/bin/debian:$PATH"
+    AU_ROOT="$work/arroot"
+    AU_APT_LOCKED=4242
+    export AU_ROOT AU_APT_LOCKED
+    AU_BACKEND_PREFIXES="debian"
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    check_pm_health
+)
+assert_eq "apt busy warns" "  [warn] package manager busy: apt is in use by another process (PID 4242: apt-get update) for over a minute, apt-get check skipped" "$hout"
+hout=$(
+    PATH="$AU_FIXTURES/bin/debian:$PATH"
+    AU_ROOT="$work/arroot"
+    export AU_ROOT
+    AU_BACKEND_PREFIXES="debian"
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    check_pm_health
+)
+assert_eq "apt healthy" "  [ok]   package manager healthy" "$hout"
+rm -rf "$work/arroot/proc"
+
 # ---- release upgrades ----
 rroot="$work/rroot"
 mkdir -p "$rroot/etc/apk" "$rroot/etc/apt/sources.list.d"

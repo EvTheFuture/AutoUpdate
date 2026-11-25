@@ -13,7 +13,8 @@ debian_refresh() {
     LC_ALL=C apt-get update -q -o APT::Update::Error-Mode=any >>"$AU_LOG_FILE" 2>&1
 }
 
-# Package manager sanity checks, problems on stdout
+# Package manager sanity checks, problems on stdout; returns 2 when apt is
+# in use by another process (not a problem of the system)
 debian_health() {
     _dh_rc=0
     _dh_audit=$(LC_ALL=C dpkg --audit 2>&1)
@@ -23,9 +24,30 @@ debian_health() {
         _dh_rc=1
     fi
 
-    if ! _dh_check=$(LC_ALL=C apt-get check -q 2>&1); then
-        printf 'apt-get check failed:\n%s\n' "$_dh_check"
-        _dh_rc=1
+    # A short apt-get update or install elsewhere is waited for
+    if ! _dh_check=$(LC_ALL=C apt-get check -q -o DPkg::Lock::Timeout=60 2>&1); then
+
+        case "$_dh_check" in
+        *"Could not get lock"* | *"Unable to acquire the dpkg"*)
+            _dh_pid=$(printf '%s\n' "$_dh_check" | sed -n 's/.*held by process \([0-9][0-9]*\).*/\1/p' | head -n 1)
+            _dh_who=""
+
+            if [ -n "$_dh_pid" ]; then
+                _dh_cmd=$(tr '\0' ' ' <"$AU_ROOT/proc/$_dh_pid/cmdline" 2>/dev/null | sed 's/ *$//')
+                _dh_who=" (PID $_dh_pid${_dh_cmd:+: $_dh_cmd})"
+            fi
+
+            printf 'apt is in use by another process%s for over a minute, apt-get check skipped\n' "$_dh_who"
+
+            if [ "$_dh_rc" = 0 ]; then
+                return 2
+            fi
+            ;;
+        *)
+            printf 'apt-get check failed:\n%s\n' "$_dh_check"
+            _dh_rc=1
+            ;;
+        esac
     fi
 
     return "$_dh_rc"
@@ -140,7 +162,7 @@ debian_upgrade() {
 # per line. apt keeps the running and the newest kernels, autoupgrade's
 # fallback kernel is in APT::NeverAutoRemove
 debian_autoremove_list() {
-    LC_ALL=C apt-get -s autoremove 2>>"$AU_LOG_FILE" | awk '$1 == "Remv" { print $2 }'
+    LC_ALL=C apt-get -o Debug::NoLocking=1 -s autoremove 2>>"$AU_LOG_FILE" | awk '$1 == "Remv" { print $2 }'
 }
 
 # Remove them; AUTOREMOVE=purge also removes their configuration

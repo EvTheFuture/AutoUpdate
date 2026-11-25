@@ -192,8 +192,17 @@ check_pm_health() {
         return 0
     fi
 
-    if _cp_out=$(be health 2>&1); then
+    _cp_out=$(be health 2>&1)
+    _cp_rc=$?
+
+    if [ "$_cp_rc" = 0 ]; then
         check_item ok "package manager healthy"
+        return 0
+    fi
+
+    # Busy with another job (2): checked again on the next run
+    if [ "$_cp_rc" = 2 ]; then
+        check_item warn "package manager busy: $_cp_out"
         return 0
     fi
 
