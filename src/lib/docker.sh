@@ -73,12 +73,39 @@ docker_labelled() {
     done
 }
 
-# Compose project directories to update: configured plus labelled
+# docker_dir_trusted DIR - a compose project directory root may run: the
+# directory and the files compose reads there (compose files, .env) owned
+# by root and writable by nobody else
+docker_dir_trusted() {
+    if [ ! -d "$1" ] || ! file_is_trusted "$1"; then
+        return 1
+    fi
+
+    for _dt_file in "$1"/compose*.y*ml "$1"/docker-compose*.y*ml "$1"/.env; do
+
+        if [ -e "$_dt_file" ] && ! file_is_trusted "$_dt_file"; then
+            return 1
+        fi
+    done
+
+    return 0
+}
+
+# Compose project directories to update: configured plus labelled. The
+# directory of a labelled container comes from its labels, which an image
+# can bring along: it is used only when root could have written it
 docker_project_dirs() {
     {
         # shellcheck disable=SC2086
         printf '%s\n' $DOCKER_COMPOSE_DIRS
-        docker_labelled | awk -F '|' '$9 == "" && $7 != "" { print $7 }'
+        docker_labelled | awk -F '|' '$9 == "" && $7 != "" { print $7 }' | while IFS= read -r _dp_dir; do
+
+            if docker_dir_trusted "$_dp_dir"; then
+                printf '%s\n' "$_dp_dir"
+            else
+                log WARN "docker: $_dp_dir (from a container label) is not root-owned or is writable by others, not updated"
+            fi
+        done
     } | awk 'NF && !seen[$0]++'
 }
 

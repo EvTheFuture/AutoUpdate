@@ -1973,6 +1973,17 @@ docker_reset
 AU_DOCKER_BROKEN=""
 assert_eq "docker project dirs: configured and labelled" "$work/stacks/web $work/stacks/mon" \
     "$(docker_env docker_project_dirs | grep -v updated= | words_line)"
+
+# A directory from a label is used only when nobody but root could write it
+chmod o+w "$work/stacks/mon"
+assert_eq "docker labelled dir writable by others skipped" "$work/stacks/web" \
+    "$(docker_env docker_project_dirs | grep -v updated= | words_line)"
+chmod o-w "$work/stacks/mon"
+: >"$work/stacks/mon/.env"
+chmod o+w "$work/stacks/mon/.env"
+assert_eq "docker labelled dir with a writable .env skipped" "$work/stacks/web" \
+    "$(docker_env docker_project_dirs | grep -v updated= | words_line)"
+rm -f "$work/stacks/mon/.env"
 dout=$(docker_env docker_phase)
 assert_contains "docker app updated" "$dout" "[ok]   web/app: nginx:1 updated (aaa1 -> aaa2)"
 assert_contains "docker db updated" "$dout" "[ok]   web/db: postgres:16 updated (bbb1 -> bbb2)"
