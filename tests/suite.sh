@@ -3786,7 +3786,42 @@ assert_contains "pikvm 404 gives up" "$pout" "rc=1"
 assert_eq "pikvm 404 tries" 6 "$(wc -l <"$work/pk.log" | tr -d ' ')"
 assert_contains "pikvm 404 why" "$pout" "download failed: cryptsetup-2.8.9-1-aarch64.pkg.tar.xz from mirror.archlinuxarm.org (The requested URL returned error: 404)
 the mirrors lag the package database; tried 6 time(s), the next run tries again"
-rm -rf "$work/pkroot" "$work/pkrun" "$work/pktmp" "$work/pk.log" "$work/pk.out"
+
+# ro busy right after the upgrade: tried again; when it stays busy, a note
+# and a reboot flagged
+cat >"$work/ro-busy" <<'STUB'
+#!/bin/sh
+n=$(cat "$RO_COUNT" 2>/dev/null || echo 0)
+echo $((n + 1)) >"$RO_COUNT"
+[ "$n" -ge "${RO_BUSY:-0}" ] || { echo "mount: /: mount point is busy."; exit 32; }
+STUB
+chmod +x "$work/ro-busy"
+RO_COUNT="$work/ro.n"
+export RO_COUNT
+pk_ro() {
+    (
+        AU_RUN_DIR="$work/pkrun"
+        AU_TMP="$work/pktmp"
+        AU_LOG_FILE="$work/pk.out"
+        AU_RO_CMD="$work/ro-busy"
+        AU_PIKVM_RO_SLEEP=0
+        AU_RUN_NOTES=""
+        pikvm_ro
+        printf '%s' "$AU_RUN_NOTES"
+        [ -f "$work/pkrun/pikvm-rw-left" ] && echo flagged
+    )
+}
+rm -f "$work/ro.n"
+assert_eq "pikvm ro busy once" "" "$(RO_BUSY=1 pk_ro)"
+assert_eq "pikvm ro busy once tries" 2 "$(cat "$work/ro.n")"
+rm -f "$work/ro.n"
+assert_eq "pikvm ro stays busy" "the file systems stayed read-write: ro failed (mount: /: mount point is busy.); a reboot makes them read-only again
+flagged" "$(RO_BUSY=9 pk_ro)"
+assert_eq "pikvm ro reboot flagged" yes "$(AU_RUN_DIR="$work/pkrun" AU_ROOT="$work/pkroot" pikvm_reboot_flagged && echo yes || echo no)"
+rm -f "$work/ro.n"
+pk_ro >/dev/null
+assert_eq "pikvm ro marker cleared" no "$([ -f "$work/pkrun/pikvm-rw-left" ] && echo yes || echo no)"
+rm -rf "$work/pkroot" "$work/pkrun" "$work/pktmp" "$work/pk.log" "$work/pk.out" "$work/ro-busy" "$work/ro.n"
 
 
 # ---- reboot policy and post-boot ----

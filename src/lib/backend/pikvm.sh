@@ -79,7 +79,10 @@ pikvm_upgrade() {
         return 1
     fi
 
-    cleanup_add "sync; ${AU_RO_CMD:-ro} >>'$AU_LOG_FILE' 2>&1"
+    # Read-only again also when the run is aborted; the normal way is
+    # pikvm_ro below, which tries harder and reports
+    rm -f "$AU_TMP/ro-done"
+    cleanup_add "[ -f '$AU_TMP/ro-done' ] || { sync; ${AU_RO_CMD:-ro} >>'$AU_LOG_FILE' 2>&1; }"
     _pu_ignore=""
 
     if [ -n "$1" ]; then
@@ -125,8 +128,44 @@ pikvm_upgrade() {
         echo "the mirrors lag the package database; tried $_pu_try time(s), the next run tries again (more Server lines in /etc/pacman.d/mirrorlist let pacman fall back)" >>"$AU_TMP/upgrade-why"
     fi
 
+    pikvm_ro
     cleanup_run
     return "$_pu_rc"
+}
+
+# Marker of a root that ro could not make read-only (gone with the reboot)
+pikvm_rw_marker() {
+    printf '%s\n' "$AU_RUN_DIR/pikvm-rw-left"
+}
+
+# pikvm_ro - the file systems read-only again after the upgrade. Right
+# after it, a process may still hold a file open for writing and the
+# remount is busy for a moment, so it is tried a few times. When they stay
+# writable: a note in the report, and a reboot is flagged (it mounts them
+# read-only)
+pikvm_ro() {
+    sync
+    _pr_try=1
+
+    while ! ${AU_RO_CMD:-ro} >"$AU_TMP/ro.out" 2>&1; do
+        cat "$AU_TMP/ro.out" >>"$AU_LOG_FILE"
+
+        if [ "$_pr_try" -ge "${AU_PIKVM_RO_TRIES:-4}" ]; then
+            _pr_why=$(grep -i 'busy\|mount' "$AU_TMP/ro.out" | grep -v '^+' | tail -n 1)
+            : >"$(pikvm_rw_marker)"
+            : >"$AU_TMP/ro-done"
+            AU_RUN_NOTES="${AU_RUN_NOTES:-}the file systems stayed read-write: ro failed${_pr_why:+ ($_pr_why)}; a reboot makes them read-only again
+"
+            return 0
+        fi
+
+        sleep "${AU_PIKVM_RO_SLEEP:-5}"
+        _pr_try=$((_pr_try + 1))
+    done
+
+    cat "$AU_TMP/ro.out" >>"$AU_LOG_FILE"
+    rm -f "$(pikvm_rw_marker)"
+    : >"$AU_TMP/ro-done"
 }
 
 # Kernel the machine boots next: the installed kernel's modules directory
@@ -155,8 +194,13 @@ pikvm_conffile_patterns() {
     echo "*.pacnew"
 }
 
-# True if the running kernel's modules were removed by the upgrade
+# True if the running kernel's modules were removed by the upgrade, or an
+# upgrade left the file systems read-write
 pikvm_reboot_flagged() {
+    if [ -f "$(pikvm_rw_marker)" ]; then
+        return 0
+    fi
+
     [ ! -d "$AU_ROOT/lib/modules/$(kernel_running)" ] && [ ! -d "$AU_ROOT/usr/lib/modules/$(kernel_running)" ]
 }
 
