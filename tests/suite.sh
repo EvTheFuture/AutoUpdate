@@ -2885,7 +2885,7 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         sleep 1
         printf 'y'
         sleep 1
-        printf '\033[B\033[B \033[B\033[B '
+        printf '\033[B\033[B\033[B \033[B\033[B '
         sleep 1
         printf '\r'
     ) | DEPLOY_ASCII=1 TERM=xterm SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
@@ -2896,6 +2896,7 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_contains "tui run box" "$tui_plain" "With the install on the host:"
     assert_contains "tui run box deps checked" "$tui_plain" "[x] Install what the notifications need (curl, a DNS tool)"
     assert_contains "tui run options" "$tui_plain" "[x] Run autoupgrade now"
+    assert_contains "tui test notify off" "$tui_plain" "[ ] Send a test notification (email, webhook) from the host"
     assert_contains "tui run started" "$tui_plain" "stub autoupgrade --no-reboot"
     assert_contains "tui run result" "$tui_plain" "==> root@test: done, autoupgrade: reboot pending"
 else

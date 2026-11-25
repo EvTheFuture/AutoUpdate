@@ -4346,13 +4346,18 @@ run_choose() {
         _rc_on="$_rc_on xennet"
     fi
 
+    # The test notification only when asked for (--test-notify)
+    if [ "$test_notify" = 1 ]; then
+        _rc_on="$_rc_on notify"
+    fi
+
     if [ "$run_now" = 1 ]; then
         _rc_on="$_rc_on run $run_list"
     fi
 
-    _rc_items="deps xennet run $(run_choices | cut -f 1 | tr '\n' ' ')"
+    _rc_items="deps xennet notify run $(run_choices | cut -f 1 | tr '\n' ' ')"
     _rc_pos=1
-    _rc_n=$(($(run_choices | wc -l) + 3))
+    _rc_n=$(($(run_choices | wc -l) + 4))
 
     while :; do
         set --
@@ -4370,6 +4375,7 @@ run_choose() {
             case "$_rc_w" in
             deps) _rc_text="Install what the notifications need (curl, a DNS tool)" ;;
             xennet) _rc_text="Set up the Xen network helpers this host needs" ;;
+            notify) _rc_text="Send a test notification (email, webhook) from the host" ;;
             run) _rc_text="Run autoupgrade now" ;;
             *) _rc_text="    $_rc_text" ;;
             esac
@@ -4398,7 +4404,7 @@ run_choose() {
 
                 # Without the run no option is left
                 if [ "$_rc_w" = run ]; then
-                    _rc_on=$(printf '%s\n' $_rc_on | grep -x -e deps -e xennet | tr '\n' ' ')
+                    _rc_on=$(printf '%s\n' $_rc_on | grep -x -e deps -e xennet -e notify | tr '\n' ' ')
                 fi
                 ;;
             *)
@@ -4411,7 +4417,7 @@ run_choose() {
 
                 # An option means a run
                 case "$_rc_w $_rc_on " in
-                deps* | xennet* | *" run "*) ;;
+                deps* | xennet* | notify* | *" run "*) ;;
                 *) _rc_on="run $_rc_on" ;;
                 esac
                 ;;
@@ -4419,7 +4425,7 @@ run_choose() {
             ;;
         enter) break ;;
         esc | q | eof)
-            _rc_on=$(printf '%s\n' $_rc_on | grep -x -e deps -e xennet | tr '\n' ' ')
+            _rc_on=$(printf '%s\n' $_rc_on | grep -x -e deps -e xennet -e notify | tr '\n' ' ')
             break
             ;;
         esac
@@ -4436,9 +4442,14 @@ run_choose() {
     esac
 
     case " $_rc_on " in
+    *" notify "*) test_notify=1 ;;
+    *) test_notify=0 ;;
+    esac
+
+    case " $_rc_on " in
     *" run "*)
         run_now=1
-        run_list=$(printf '%s\n' $_rc_on | grep -vx -e run -e deps -e xennet | tr '\n' ' ')
+        run_list=$(printf '%s\n' $_rc_on | grep -vx -e run -e deps -e xennet -e notify | tr '\n' ' ')
         ;;
     *)
         run_now=0
