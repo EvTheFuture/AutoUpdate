@@ -1820,6 +1820,13 @@ dirs_private "$work/priv-a" "$work/priv-b"
 assert_eq "private dirs" "yes yes" "$([ -n "$(find "$work/priv-a" -prune -perm 700)" ] && echo yes) $([ -n "$(find "$work/priv-b" -prune -perm 700)" ] && echo yes)"
 rm -rf "$work/priv-a" "$work/priv-b"
 
+# A submission server from SRV is taken only inside the sender's domain
+assert_eq "srv target in domain" yes "$(mail_srv_target_ok example.org "465 smtp.example.org." && echo yes || echo no)"
+assert_eq "srv target in parent" yes "$(mail_srv_target_ok st001.example.org "587 mail.example.org" && echo yes || echo no)"
+assert_eq "srv target elsewhere" no "$(mail_srv_target_ok example.org "465 smtp.attacker.example" && echo yes || echo no)"
+assert_eq "srv target suffix trick" no "$(mail_srv_target_ok example.org "465 evilexample.org" && echo yes || echo no)"
+assert_eq "srv target bare tld" no "$(mail_srv_target_ok example.org "465 org" && echo yes || echo no)"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \

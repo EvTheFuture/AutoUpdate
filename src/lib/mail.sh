@@ -301,6 +301,30 @@ mail_parse_autoconfig() {
     '
 }
 
+# mail_srv_target_ok DOMAIN SRV - true when the target of an SRV answer
+# ("port host") lies in DOMAIN or one of its parents with two labels or
+# more (st001.example.net: anything under example.net). DNS answers are
+# not authenticated, and the server named receives SMTP_PASSWORD: a target
+# elsewhere (as RFC 6186 says) is not taken; SMTP_URL can name it
+mail_srv_target_ok() {
+    _so_host=$(printf '%s\n' "${2#* }" | sed 's/\.$//' | tr '[:upper:]' '[:lower:]')
+    _so_dom=$(printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]')
+
+    while :; do
+
+        case "$_so_dom" in
+        *.*) ;;
+        *) return 1 ;;
+        esac
+
+        case "$_so_host" in
+        "$_so_dom" | *".$_so_dom") return 0 ;;
+        esac
+
+        _so_dom=${_so_dom#*.}
+    done
+}
+
 # Find the submission server for the MAIL_FROM domain, print its URL
 mail_submission_route() {
     if [ -n "$SMTP_URL" ]; then
@@ -321,6 +345,11 @@ mail_submission_route() {
     _sr_url=""
     _sr_srv=$(dns_srv "_submissions._tcp.$_sr_domain" | head -n 1)
 
+    if [ -n "$_sr_srv" ] && ! mail_srv_target_ok "$_sr_domain" "$_sr_srv"; then
+        notify_step "SRV _submissions._tcp.$_sr_domain names ${_sr_srv#* }, outside $_sr_domain: not used (set SMTP_URL to use it)"
+        _sr_srv=""
+    fi
+
     if [ -n "$_sr_srv" ]; then
         _sr_url="smtps://${_sr_srv#* }:${_sr_srv%% *}"
         notify_step "submission server from SRV _submissions._tcp.$_sr_domain: $_sr_url"
@@ -328,6 +357,11 @@ mail_submission_route() {
 
     if [ -z "$_sr_url" ]; then
         _sr_srv=$(dns_srv "_submission._tcp.$_sr_domain" | head -n 1)
+
+        if [ -n "$_sr_srv" ] && ! mail_srv_target_ok "$_sr_domain" "$_sr_srv"; then
+            notify_step "SRV _submission._tcp.$_sr_domain names ${_sr_srv#* }, outside $_sr_domain: not used (set SMTP_URL to use it)"
+            _sr_srv=""
+        fi
 
         if [ -n "$_sr_srv" ]; then
             _sr_url="smtp://${_sr_srv#* }:${_sr_srv%% *}"
