@@ -374,6 +374,54 @@ echo "#host os=$os mode=$mode xen=$xen guest=$guest name=$name"
 SCRIPT
 }
 
+# remote_sched_script - shell code for the host that prints its "#sched"
+# line: when the daily run starts, in the host's own time zone ("daily
+# 03:15 +07", "~30min" for the timer's random delay), "none" or "unknown".
+# $ROOT is a test root
+remote_sched_script() {
+    cat <<'SCRIPT'
+sched=none
+tz=$(date +%Z 2>/dev/null)
+timer=$ROOT/etc/systemd/system/autoupgrade.timer
+cron=$ROOT/etc/crontabs/root
+if [ -f "$timer" ] && [ -e "$ROOT/etc/systemd/system/timers.target.wants/autoupgrade.timer" ]; then
+    sched=$(awk -F= -v tz="$tz" '
+        $1 == "OnCalendar" { cal = $2 }
+        $1 == "RandomizedDelaySec" { d = $2 }
+        END {
+            s = cal
+            if (cal ~ /^\*-\*-\* [0-9][0-9]?:[0-9][0-9]/) {
+                split(substr(cal, 7), t, ":")
+                s = sprintf("daily %02d:%02d", t[1], t[2])
+            }
+            if (tz != "")
+                s = s " " tz
+            if (d != "" && d != "0")
+                s = s " ~" d
+            print s
+        }' "$timer")
+elif [ -f "$cron" ]; then
+    if crons=$(cat "$cron" 2>/dev/null || sudo -n cat "$cron" 2>/dev/null); then
+        sched=$(printf '%s\n' "$crons" | awk -v tz="$tz" '
+            !/^[ \t]*#/ && /sbin\/autoupgrade/ && $1 !~ /^@/ {
+                s = $1 " " $2 " " $3 " " $4 " " $5
+                if ($1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 == "*" && $4 == "*") {
+                    split("Sun Mon Tue Wed Thu Fri Sat Sun", day, " ")
+                    days = ($5 == "*" ? "daily" : ($5 ~ /^[0-7]$/ ? day[$5 + 1] : "days " $5))
+                    s = sprintf("%s %02d:%02d", days, $2, $1)
+                }
+                print s (tz != "" ? " " tz : "")
+                exit
+            }')
+        sched=${sched:-none}
+    else
+        sched=unknown
+    fi
+fi
+echo "#sched $sched"
+SCRIPT
+}
+
 # host_describe HOSTLINE - the "#host" line in words: "Alpine Linux v3.24,
 # root on disk, Xen guest (PVH)"
 host_describe() {
@@ -3219,6 +3267,7 @@ deploy_host() {
     host=$h_name
     echo "==> $(host_label)"
     : >"$_dh_dir/hostline"
+    rm -f "$_dh_dir/sched"
     : >"$_dh_dir/checkline"
     echo 1 >"$_dh_dir/rc"
     phase_set "$_dh_dir" connecting
@@ -3243,7 +3292,7 @@ deploy_host() {
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
-        -v xw="$_dh_dir/xennet.warn" \
+        -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -3253,6 +3302,7 @@ deploy_host() {
         }
 
         /^#host / { print > f; next }
+        /^#sched / { sub(/^#sched /, ""); print > sc; close(sc); next }
         /^#phase running autoupgrade/ { inrun = 1 }
         /^#phase / { sub(/^#phase /, ""); print > p; close(p); next }
 
@@ -3394,8 +3444,8 @@ deploy_host() {
             _dh_ver=-
         fi
 
-        printf '%s\t%s\t%s\t%s\t%s\n' "$host" "$(utc_now)" "$_dh_state" "$_dh_ver" \
-            "$(host_describe "$(head -n 1 "$_dh_dir/hostline")")" >"$_dh_dir/status"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$host" "$(utc_now)" "$_dh_state" "$_dh_ver" \
+            "$(host_describe "$(head -n 1 "$_dh_dir/hostline")")" "$(cat "$_dh_dir/sched" 2>/dev/null || echo -)" >"$_dh_dir/status"
     fi
 
     tunnel_close "$host"
@@ -3517,6 +3567,7 @@ status_merge() {
                 split(row[$1], o, "\t")
                 $4 = o[4]
                 $5 = o[5]
+                $6 = o[6]
             }
             if (!($1 in row))
                 name[++n] = $1
@@ -3526,8 +3577,9 @@ status_merge() {
     mv "$_sm_file.tmp" "$_sm_file"
 }
 
-# status_table NAME... - for each host: name, time, state, version, system
-# and where it is known from (cache, log, or "-" when it is not known)
+# status_table NAME... - for each host: name, time, state, version, system,
+# where it is known from (cache, log, or "-" when it is not known) and the
+# schedule ("-" when not known)
 status_table() {
     printf '%s\n' "$@" >"$stage/st.names"
     : >"$stage/st.cache"
@@ -3549,12 +3601,13 @@ status_table() {
             for (i = 1; i <= n; i++) {
                 h = name[i]
                 if (h in c) {
-                    print c[h], "cache"
+                    split(c[h], f, "\t")
+                    print f[1], f[2], f[3], f[4], f[5], "cache", (f[6] == "" ? "-" : f[6])
                 } else if (h in l) {
                     split(l[h], f, "\t")
-                    print h, f[1], (f[3] == "uninstall" ? "none" : "ok"), f[5], f[6], "log"
+                    print h, f[1], (f[3] == "uninstall" ? "none" : "ok"), f[5], f[6], "log", "-"
                 } else {
-                    print h, "-", "unknown", "-", "-", "-"
+                    print h, "-", "unknown", "-", "-", "-", "-"
                 }
             }
         }' "$stage/st.names" "$stage/st.cache" "$stage/st.log"
@@ -3565,7 +3618,7 @@ status_table() {
 # unreachable or unknown) as last known, not asked now
 status_show() {
     _ss_build=$(checkout_build)
-    printf '%-20s %-18s %-21s %s\n' HOST VERSION "AS OF" SYSTEM
+    printf '%-20s %-18s %-24s %-21s %s\n' HOST VERSION "DAILY RUN (HOST TIME)" "AS OF" SYSTEM
     status_table "$@" | awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
         -v off="$o_off" '
         {
@@ -3580,11 +3633,17 @@ status_show() {
                 ver = "unreachable"
                 col = r
             }
-            printf "%-20s %s%-18s%s %-21s %s\n", $1, col, ver, off, when, sys
+            sched = $7
+            scol = ""
+            if (sched == "none" || sched == "unknown")
+                scol = y
+            if ($3 == "none" || $3 == "unknown")
+                sched = "-"
+            printf "%-20s %s%-18s%s %s%-24s%s %-21s %s\n", $1, col, ver, off, scol, sched, (scol != "" ? off : ""), when, sys
         }'
     echo
     echo "Cached state, not asked now ($(status_file)); * from the deployment log."
-    echo "--refresh asks every host again."
+    echo "--refresh asks every host again (also for a schedule shown as -)."
 }
 
 # phase_set DIR TEXT - what the job in DIR is doing now
@@ -3873,9 +3932,10 @@ refresh_host() {
         _rh_inst=$(sed -n 's/^#installed //p' "$_rh_dir/reply" | head -n 1)
         _rh_kind=$(host_describe "$(sed -n '/^#host /p' "$_rh_dir/reply" | head -n 1)")
         _rh_build=$(checkout_build)
+        _rh_sched=$(sed -n 's/^#sched //p' "$_rh_dir/reply" | head -n 1)
 
         if [ "$_rh_inst" = - ]; then
-            printf '%s\t%s\tnone\t-\t%s\n' "$h_name" "$(utc_now)" "$_rh_kind" >"$_rh_dir/status"
+            printf '%s\t%s\tnone\t-\t%s\t%s\n' "$h_name" "$(utc_now)" "$_rh_kind" "${_rh_sched:--}" >"$_rh_dir/status"
             echo "==> $h_name: ${o_red}not installed${o_off}"
         else
             _rh_rev=""
@@ -3885,7 +3945,7 @@ refresh_host() {
             esac
 
             _rh_ver="${_rh_inst%% *}${_rh_rev:+ ($_rh_rev)}"
-            printf '%s\t%s\tok\t%s\t%s\n' "$h_name" "$(utc_now)" "$_rh_ver" "$_rh_kind" >"$_rh_dir/status"
+            printf '%s\t%s\tok\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "$_rh_ver" "$_rh_kind" "${_rh_sched:--}" >"$_rh_dir/status"
 
             if [ "$_rh_ver" = "$_rh_build" ]; then
                 echo "==> $h_name: ${o_green}$_rh_ver${o_off}"
@@ -3913,7 +3973,7 @@ refresh_host() {
         elif [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
             _rh_why="no answer within ${job_limit}s"
         fi
-        printf '%s\t%s\tunreachable\t-\t-\n' "$h_name" "$(utc_now)" >"$_rh_dir/status"
+        printf '%s\t%s\tunreachable\t-\t-\t-\n' "$h_name" "$(utc_now)" >"$_rh_dir/status"
         echo "==> $h_name: ${o_red}unreachable${o_off}${_rh_why:+ ($_rh_why)}"
         phase_set "$_rh_dir" unreachable
     fi
@@ -4044,7 +4104,8 @@ else
 fi
 SCRIPT
 )
-$(remote_host_script)"
+$(remote_host_script)
+$(remote_sched_script)"
     echo "Asking $# host(s), $jobs at a time (at most ${job_limit}s each) ..."
     jobs_run "$stage/refresh" refresh_host "$@"
     status_merge "$stage/refresh"
@@ -4703,13 +4764,14 @@ if [ $run_now = 1 ] && [ $uninstall = 0 ]; then
     set -e
 fi"
 
-# What kind of host it is, for the deployment log (a "#host" line that is
-# taken out of the output here)
+# What kind of host it is, for the deployment log, and its schedule as the
+# install left it ("#host" and "#sched" lines taken out of the output here)
 remote_script="$remote_script
 (
 set +e
 ROOT='${DEPLOY_REMOTE_ROOT:-}'
 $(remote_host_script)
+$(remote_sched_script)
 )"
 
 rc=0

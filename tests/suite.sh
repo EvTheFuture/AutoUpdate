@@ -3171,6 +3171,35 @@ assert_contains "status green" "$(printf '%s\n' "$dout" | grep '^pa ')" "${esc}[
 assert_contains "status note" "$dout" "Cached state, not asked now ($pstatus)"
 assert_eq "status asks nobody" no "$([ -s "$work/ssh.log" ] && echo yes || echo no)"
 
+# The schedule each host reported, in its own time zone
+assert_contains "status schedule header" "$dout" "DAILY RUN (HOST TIME)"
+assert_contains "status schedule cached" "$(awk -F '\t' '$1 == "pc" { print $6 }' "$pstatus")" "daily 03:15"
+assert_contains "status schedule shown" "$(printf '%s\n' "$dout" | grep '^pc ')" "daily 03:15"
+
+# The schedule script: timer (with its random delay), crontab, none
+eval "$(sed -n '/^remote_sched_script() {/,/^}/p' "$top/tools/deploy.sh")"
+sroot="$work/sched-root"
+rm -rf "$sroot"
+mkdir -p "$sroot/etc/systemd/system/timers.target.wants" "$sroot/etc/crontabs"
+sched_of() {
+    (
+        ROOT=$sroot
+        TZ=UTC
+        export TZ
+        eval "$(remote_sched_script)"
+    )
+}
+assert_eq "sched none" "#sched none" "$(sched_of)"
+printf '0 5 * * * run-parts\n15 4 * * 0 /usr/local/sbin/autoupgrade\n' >"$sroot/etc/crontabs/root"
+assert_eq "sched cron weekday" "#sched Sun 04:15 UTC" "$(sched_of)"
+printf '# 15 3 * * * /usr/local/sbin/autoupgrade\n' >"$sroot/etc/crontabs/root"
+assert_eq "sched cron commented" "#sched none" "$(sched_of)"
+printf '[Timer]\nOnCalendar=*-*-* 03:15:00\nRandomizedDelaySec=30min\n' >"$sroot/etc/systemd/system/autoupgrade.timer"
+assert_eq "sched timer disabled" "#sched none" "$(sched_of)"
+ln -s ../autoupgrade.timer "$sroot/etc/systemd/system/timers.target.wants/autoupgrade.timer"
+assert_eq "sched timer" "#sched daily 03:15 UTC ~30min" "$(sched_of)"
+rm -rf "$sroot"
+
 # --refresh asks every host in parallel; an older program shows yellow
 sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$hroot/usr/local/sbin/autoupgrade"
 dout=$(DEPLOY_COLOR=always deploy_par --refresh)

@@ -130,12 +130,18 @@ known yet. Nothing is asked; the data comes from `hosts/status.cache`
 says so. A host the cache does not know yet is taken from the deployment
 log, marked `*`.
 
+The DAILY RUN column is when the host's daily run starts, in the host's
+own time zone: `daily 03:15 +07` from the root crontab, with `~30min` when
+it is the systemd timer (its random delay), `none` (yellow) when it is not
+scheduled, `-` until a deploy or `--refresh` has asked the host.
+
 ```sh
 tools/deploy.sh --refresh
 ```
 
 asks every host in parallel (30 seconds at most each, `--timeout` changes
-it) which version it has and what kind of system it is, keeps the answers
+it) which version it has, what kind of system it is and when its daily run
+starts, keeps the answers
 and shows the overview. An unreachable host keeps the version it was last
 seen with. Both take host names to look at only those, and `--exclude`.
 
