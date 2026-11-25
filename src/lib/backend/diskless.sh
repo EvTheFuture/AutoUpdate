@@ -690,6 +690,19 @@ alpine_diskless_install_set() {
     done
 
     sync
+
+    # The new files first next to the current set under a temporary name:
+    # from RAM this is a copy that takes a while, and the boot media keeps
+    # a whole set until the renames below
+    for _di_file in "$_di_new"/*; do
+
+        if [ -e "$_di_file" ]; then
+            rm -rf -- "${_di_boot:?}/${_di_file##*/}.autoupgrade-new"
+            mv -- "$_di_file" "$_di_boot/${_di_file##*/}.autoupgrade-new" || return 1
+        fi
+    done
+
+    sync
     _di_current=$(alpine_diskless_set_release)
     _di_running=$(kernel_running)
     _di_keep=0
@@ -756,11 +769,12 @@ alpine_diskless_install_set() {
         fi
     fi
 
-    for _di_file in "$_di_new"/*; do
+    for _di_file in "$_di_boot"/*.autoupgrade-new; do
 
         if [ -e "$_di_file" ]; then
-            rm -rf -- "${_di_boot:?}/${_di_file##*/}"
-            mv -- "$_di_file" "$_di_boot/" || return 1
+            _di_final=${_di_file%.autoupgrade-new}
+            rm -rf -- "${_di_final:?}"
+            mv -- "$_di_file" "$_di_final" || return 1
         fi
     done
 

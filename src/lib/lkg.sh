@@ -207,7 +207,7 @@ lkg_grub_entry() {
         printf '%s\n' "$AU_CFG_BEGIN"
         cat "$AU_TMP/lkg-grub"
         printf '%s\n' "$AU_CFG_END"
-    } >"$_lg_cfg.autoupgrade.tmp" && mv -f "$_lg_cfg.autoupgrade.tmp" "$_lg_cfg"
+    } >"$_lg_cfg.autoupgrade.tmp" && file_replace "$_lg_cfg.autoupgrade.tmp" "$_lg_cfg"
 
     check_item ok "fallback kernel $1: boot entry in the hand written /boot/grub/grub.cfg"
 }

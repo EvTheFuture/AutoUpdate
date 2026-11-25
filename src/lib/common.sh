@@ -473,6 +473,20 @@ cleanup_run() {
     done
 }
 
+# file_replace NEW FILE - NEW in place of FILE on media that may lose power
+# (vfat has no journal): NEW on disk before the rename, the old FILE kept as
+# FILE.autoupgrade-bak
+file_replace() {
+    sync
+
+    if [ -f "$2" ]; then
+        cp -p -- "$2" "$2.autoupgrade-bak" || return 1
+    fi
+
+    mv -f -- "$1" "$2" || return 1
+    sync
+}
+
 # Current boot id, used to notice that a reboot happened
 boot_id() {
     cat "$AU_ROOT/proc/sys/kernel/random/boot_id" 2>/dev/null || echo unknown

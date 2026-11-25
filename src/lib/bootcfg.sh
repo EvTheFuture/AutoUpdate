@@ -191,7 +191,7 @@ bootcfg_write() {
         printf '%s\n' "$AU_CFG_BEGIN"
         cat "$AU_TMP/bootcfg-entry"
         printf '%s\n' "$AU_CFG_END"
-    } >"$_bu_file.autoupgrade.tmp" && mv -f "$_bu_file.autoupgrade.tmp" "$_bu_file"
+    } >"$_bu_file.autoupgrade.tmp" && file_replace "$_bu_file.autoupgrade.tmp" "$_bu_file"
 }
 
 # bootcfg_update FILE TYPE TEXT - the owned block with one entry for the
