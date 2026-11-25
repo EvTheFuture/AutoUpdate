@@ -4719,7 +4719,7 @@ cd \"\$tmp\"
 if [ -d /etc/kvmd ] && [ -z '${DESTDIR:-}' ] && command -v rw >/dev/null 2>&1; then
     echo 'PiKVM: file systems read-write for the deploy'
     \$as_root rw >/dev/null 2>&1 || true
-    trap 'rm -rf \"\$tmp\"; \$as_root ro >/dev/null 2>&1 || true; echo \"PiKVM: file systems read-only again\"' EXIT
+    trap 'rm -rf \"\$tmp\"; if \$as_root ro >/dev/null 2>&1; then echo \"PiKVM: file systems read-only again\"; else echo \"PiKVM: ro failed, the file systems stay read-write until a reboot\"; fi' EXIT
     export AU_PIKVM_RW=held
 fi
 prog='${DESTDIR:-}/usr/local/sbin/autoupgrade'

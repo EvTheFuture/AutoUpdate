@@ -3793,13 +3793,23 @@ cat >"$work/ro-busy" <<'STUB'
 #!/bin/sh
 n=$(cat "$RO_COUNT" 2>/dev/null || echo 0)
 echo $((n + 1)) >"$RO_COUNT"
-[ "$n" -ge "${RO_BUSY:-0}" ] || { echo "mount: /: mount point is busy."; exit 32; }
+[ "$n" -ge "${RO_BUSY:-0}" ] || {
+    echo "mount: /: mount point is busy."
+    echo "       dmesg(1) may have more information after failed mount system call."
+    exit 32
+}
 STUB
 chmod +x "$work/ro-busy"
 RO_COUNT="$work/ro.n"
 export RO_COUNT
+mkdir -p "$work/pkroot/proc/77" "$work/pkroot/proc/78"
+printf '7f00-7f01 r-xp 0 b3:02 1 /usr/lib/libssl.so.3 (deleted)\n' >"$work/pkroot/proc/77/maps"
+echo nginx >"$work/pkroot/proc/77/comm"
+printf '7f00-7f01 r-xp 0 b3:02 1 /usr/lib/libc.so.6\n' >"$work/pkroot/proc/78/maps"
+echo sshd >"$work/pkroot/proc/78/comm"
 pk_ro() {
     (
+        AU_ROOT="$work/pkroot"
         AU_RUN_DIR="$work/pkrun"
         AU_TMP="$work/pktmp"
         AU_LOG_FILE="$work/pk.out"
@@ -3815,7 +3825,7 @@ rm -f "$work/ro.n"
 assert_eq "pikvm ro busy once" "" "$(RO_BUSY=1 pk_ro)"
 assert_eq "pikvm ro busy once tries" 2 "$(cat "$work/ro.n")"
 rm -f "$work/ro.n"
-assert_eq "pikvm ro stays busy" "the file systems stayed read-write: ro failed (mount: /: mount point is busy.); a reboot makes them read-only again
+assert_eq "pikvm ro stays busy" "the file systems stayed read-write: ro failed (mount: /: mount point is busy.), replaced files still in use by: nginx; a reboot makes them read-only again
 flagged" "$(RO_BUSY=9 pk_ro)"
 assert_eq "pikvm ro reboot flagged" yes "$(AU_RUN_DIR="$work/pkrun" AU_ROOT="$work/pkroot" pikvm_reboot_flagged && echo yes || echo no)"
 rm -f "$work/ro.n"

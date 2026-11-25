@@ -138,6 +138,17 @@ pikvm_rw_marker() {
     printf '%s\n' "$AU_RUN_DIR/pikvm-rw-left"
 }
 
+# pikvm_ro_holders - processes still running files the upgrade replaced:
+# ext4 cannot become read-only while such deleted files are in use
+pikvm_ro_holders() {
+    for _ph_dir in "$AU_ROOT"/proc/[0-9]*; do
+
+        if grep -q ' (deleted)$' "$_ph_dir/maps" 2>/dev/null; then
+            cat "$_ph_dir/comm" 2>/dev/null
+        fi
+    done | sort -u | head -n 8 | awk '{ printf "%s%s", (NR > 1 ? " " : ""), $0 }'
+}
+
 # pikvm_ro - the file systems read-only again after the upgrade. Right
 # after it, a process may still hold a file open for writing and the
 # remount is busy for a moment, so it is tried a few times. When they stay
@@ -151,10 +162,14 @@ pikvm_ro() {
         cat "$AU_TMP/ro.out" >>"$AU_LOG_FILE"
 
         if [ "$_pr_try" -ge "${AU_PIKVM_RO_TRIES:-4}" ]; then
-            _pr_why=$(grep -i 'busy\|mount' "$AU_TMP/ro.out" | grep -v '^+' | tail -n 1)
+            # "mount: /: mount point is busy." rather than the dmesg hint
+            _pr_why=$(grep -i 'busy' "$AU_TMP/ro.out" | head -n 1)
+            _pr_why=${_pr_why:-$(grep '^mount' "$AU_TMP/ro.out" | head -n 1)}
+            _pr_why=$(printf '%s' "$_pr_why" | sed 's/^ *//')
+            _pr_held=$(pikvm_ro_holders)
             : >"$(pikvm_rw_marker)"
             : >"$AU_TMP/ro-done"
-            AU_RUN_NOTES="${AU_RUN_NOTES:-}the file systems stayed read-write: ro failed${_pr_why:+ ($_pr_why)}; a reboot makes them read-only again
+            AU_RUN_NOTES="${AU_RUN_NOTES:-}the file systems stayed read-write: ro failed${_pr_why:+ ($_pr_why)}${_pr_held:+, replaced files still in use by: $_pr_held}; a reboot makes them read-only again
 "
             return 0
         fi
