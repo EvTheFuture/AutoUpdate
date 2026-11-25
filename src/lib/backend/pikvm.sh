@@ -97,8 +97,9 @@ pikvm_upgrade() {
     fi
 
     # A package the database lists can still be missing on the mirror a
-    # download is sent to (404): another try later may reach one that has
-    # it, with freshly synced databases
+    # download is sent to (404). The redirector picks a mirror per file and
+    # what was fetched stays in the cache, so each try with the same
+    # databases gets further; syncing again could reach older ones
     _pu_try=1
     : >"$AU_TMP/upgrade-why"
 
@@ -108,20 +109,20 @@ pikvm_upgrade() {
         cat "$AU_TMP/pacman.out" >>"$AU_LOG_FILE"
 
         if [ "$_pu_rc" = 0 ] || ! grep -q 'failed to retrieve some files' "$AU_TMP/pacman.out" ||
-            [ "$_pu_try" -ge "${AU_PIKVM_TRIES:-3}" ]; then
+            [ "$_pu_try" -ge "${AU_PIKVM_TRIES:-6}" ]; then
             break
         fi
 
         log WARN "download failed (try $_pu_try), the mirrors may be out of step; trying again"
-        sleep "${AU_PIKVM_RETRY_SLEEP:-60}"
+        sleep "${AU_PIKVM_RETRY_SLEEP:-30}"
         _pu_try=$((_pu_try + 1))
-        _pu_sync=-Syyu
+        _pu_sync=-Su
     done
 
     if [ "$_pu_rc" != 0 ] && grep -q 'failed retrieving file' "$AU_TMP/pacman.out"; then
         sed -n "s/^error: failed retrieving file '\([^']*\)' from \([^ ]*\) : \(.*\)/download failed: \1 from \2 (\3)/p" \
             "$AU_TMP/pacman.out" | head -n 3 >"$AU_TMP/upgrade-why"
-        echo "the mirror lags the package database; tried $_pu_try time(s), the next run tries again" >>"$AU_TMP/upgrade-why"
+        echo "the mirrors lag the package database; tried $_pu_try time(s), the next run tries again (more Server lines in /etc/pacman.d/mirrorlist let pacman fall back)" >>"$AU_TMP/upgrade-why"
     fi
 
     cleanup_run

@@ -3778,14 +3778,14 @@ assert_eq "pikvm plan dbs copied" plan-db "$(cat "$work/pkroot/var/lib/pacman/sy
 rm -f "$work/pk.log"
 pout=$(PK_FAILS=1 pk_up)
 assert_contains "pikvm 404 retried ok" "$pout" "rc=0"
-assert_eq "pikvm 404 retry syncs" "pacman -Su --noconfirm --ignore kvmd,kvmd-platform
-pacman -Syyu --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
+assert_eq "pikvm 404 retry same dbs" "pacman -Su --noconfirm --ignore kvmd,kvmd-platform
+pacman -Su --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
 rm -f "$work/pk.log"
-pout=$(PK_FAILS=5 pk_up)
+pout=$(PK_FAILS=9 pk_up)
 assert_contains "pikvm 404 gives up" "$pout" "rc=1"
-assert_eq "pikvm 404 tries" 3 "$(wc -l <"$work/pk.log" | tr -d ' ')"
+assert_eq "pikvm 404 tries" 6 "$(wc -l <"$work/pk.log" | tr -d ' ')"
 assert_contains "pikvm 404 why" "$pout" "download failed: cryptsetup-2.8.9-1-aarch64.pkg.tar.xz from mirror.archlinuxarm.org (The requested URL returned error: 404)
-the mirror lags the package database; tried 3 time(s), the next run tries again"
+the mirrors lag the package database; tried 6 time(s), the next run tries again"
 rm -rf "$work/pkroot" "$work/pkrun" "$work/pktmp" "$work/pk.log" "$work/pk.out"
 
 
