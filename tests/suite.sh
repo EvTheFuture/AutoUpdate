@@ -1774,6 +1774,42 @@ st_env alpine_diskless_state_save
 assert_eq "diskless state on disk not saved" no "$([ -f "$sroot/media/usb/autoupgrade-state.tar" ] && echo yes || echo no)"
 rm -rf "$sroot" "$work/st-tmp" "$work/st.log"
 
+# Release upgrade: the old package sources come back from the backup, read
+# aside first (a bad backup leaves the current ones); only while the
+# upgrade has not started
+rlroot="$work/rlroot"
+rm -rf "$rlroot" "$work/rl-state" "$work/rl-tmp"
+mkdir -p "$rlroot/etc/apk" "$work/rl-state/state" "$work/rl-tmp"
+echo v3.20 >"$rlroot/etc/apk/repositories"
+tar -czf "$work/rl-backup.tar.gz" -C "$rlroot" etc/apk
+echo v3.21 >"$rlroot/etc/apk/repositories"
+rl_env() {
+    (
+        # shellcheck disable=SC2317,SC2329
+        be() {
+            case "$1" in
+            release_paths) echo etc/apk ;;
+            esac
+        }
+        AU_ROOT=$rlroot
+        AU_STATE_DIR="$work/rl-state"
+        AU_TMP="$work/rl-tmp"
+        AU_LOG_FILE="$work/rl.log"
+        "$@"
+    )
+}
+echo broken >"$work/rl-bad.tar.gz"
+rl_env release_restore "$work/rl-bad.tar.gz" 2>/dev/null
+assert_eq "release restore bad backup keeps sources" v3.21 "$(cat "$rlroot/etc/apk/repositories")"
+echo "$work/rl-backup.tar.gz" >"$work/rl-state/state/release_switched"
+AU_UPGRADE_STARTED=1 rl_env release_restore_unless_started
+assert_eq "release no restore once started" v3.21 "$(cat "$rlroot/etc/apk/repositories")"
+AU_UPGRADE_STARTED=0 rl_env release_restore_unless_started 2>/dev/null
+assert_eq "release restored" v3.20 "$(cat "$rlroot/etc/apk/repositories")"
+assert_eq "release marker cleared" no "$([ -f "$work/rl-state/state/release_switched" ] && echo yes || echo no)"
+assert_eq "release no old copy left" no "$([ -e "$rlroot/etc/apk.autoupgrade-old" ] && echo yes || echo no)"
+rm -rf "$rlroot" "$work/rl-state" "$work/rl-tmp" "$work/rl.log" "$work/rl-backup.tar.gz" "$work/rl-bad.tar.gz"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \

@@ -177,6 +177,46 @@ release_check() {
     fi
 }
 
+# release_restore BACKUP - the package sources from before the switch.
+# Extracted aside first, so a failing tar leaves the current ones in place
+release_restore() {
+    _rr_new="$AU_TMP/release-restore"
+    rm -rf "$_rr_new"
+    mkdir -p "$_rr_new"
+
+    if ! tar -xzf "$1" -C "$_rr_new" 2>>"$AU_LOG_FILE"; then
+        log ERROR "cannot read the backup $1, the package sources are left as they are"
+        return 1
+    fi
+
+    for _rr_path in $(be release_paths); do
+
+        if [ ! -e "$_rr_new/$_rr_path" ]; then
+            log ERROR "the backup $1 has no $_rr_path, the package sources are left as they are"
+            return 1
+        fi
+    done
+
+    for _rr_path in $(be release_paths); do
+        rm -rf -- "${AU_ROOT:-}/${_rr_path:?}.autoupgrade-old"
+        mv -- "${AU_ROOT:-}/$_rr_path" "${AU_ROOT:-}/$_rr_path.autoupgrade-old" &&
+            mv -- "$_rr_new/$_rr_path" "${AU_ROOT:-}/$_rr_path" &&
+            rm -rf -- "${AU_ROOT:-}/${_rr_path:?}.autoupgrade-old"
+    done
+
+    state_clear release_switched
+    log INFO "package sources restored from $1"
+}
+
+# On any exit of --release-upgrade (also Ctrl-C, TERM, HUP): sources that
+# were switched while nothing was upgraded go back
+release_restore_unless_started() {
+    if [ "${AU_UPGRADE_STARTED:-0}" = 0 ] && _rs_backup=$(state_get release_switched 2>/dev/null); then
+        log WARN "release upgrade stopped before the upgrade, restoring the package sources"
+        release_restore "$_rs_backup" && be refresh >/dev/null 2>&1
+    fi
+}
+
 # The --release-upgrade mode
 release_main() {
     case "$AU_BACKEND" in
@@ -219,21 +259,16 @@ release_main() {
     tar -czf "$_rl_backup" -C "$AU_ROOT/" $(be release_paths) || die "cannot back up the package sources"
     log INFO "package sources backed up to $_rl_backup"
     AU_RELEASE_TARGET=$_rl_next
-    be release_switch "$_rl_next"
     AU_UPGRADE_STARTED=0
+
+    # Switched sources stay marked until the upgrade starts: an interrupted
+    # switch is put back on exit, and a scheduled run will not go on with it
+    state_set release_switched "$_rl_backup"
+    cleanup_add release_restore_unless_started
+    be release_switch "$_rl_next"
     run_main
     _rl_rc=$?
-
-    # Nothing was changed yet: go back to the old sources
-    if [ "$AU_UPGRADE_STARTED" = 0 ]; then
-        log WARN "release upgrade stopped before the upgrade, restoring the package sources"
-
-        for _rl_path in $(be release_paths); do
-            rm -rf -- "${AU_ROOT:-}/${_rl_path:?}"
-        done
-
-        tar -xzf "$_rl_backup" -C "$AU_ROOT/" && be refresh
-    fi
+    release_restore_unless_started
 
     return "$_rl_rc"
 }

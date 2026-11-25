@@ -222,6 +222,13 @@ run_main() {
 
     report_line ""
     report_line "Pre-flight"
+
+    # A --release-upgrade that ended before its upgrade and could not put
+    # the old package sources back: a normal run must not finish it
+    if [ -z "${AU_RELEASE_TARGET:-}" ] && _rm_switched=$(state_get release_switched 2>/dev/null); then
+        check_item fail "an interrupted release upgrade left the package sources switched; restore them from $_rm_switched (tar -xzf it -C /) or finish with autoupgrade --release-upgrade"
+    fi
+
     check_boot_mounts
     check_pm_health
     check_xen
@@ -337,6 +344,7 @@ run_main() {
 
     log INFO "upgrading $AU_PLAN_COUNT package(s)${_rm_held:+, holding $_rm_held}"
     AU_UPGRADE_STARTED=1
+    state_clear release_switched
     _rm_since=$(cut -d ' ' -f 1 "$AU_ROOT/proc/uptime" 2>/dev/null)
 
     if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
