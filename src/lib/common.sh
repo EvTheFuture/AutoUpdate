@@ -161,8 +161,19 @@ file_has_perm_bit() {
 }
 
 # True if FILE can be trusted as root-run shell input:
-# not group/world writable and, when we are root, owned by root.
+# not group/world writable and, when we are root, owned by root. A symlink
+# is judged by what it points to (its own mode is always 777)
 file_is_trusted() {
+    set -- "$1"
+
+    if [ -L "$1" ]; then
+        set -- "$(readlink -f -- "$1" 2>/dev/null)"
+
+        if [ -z "$1" ] || [ ! -e "$1" ]; then
+            return 1
+        fi
+    fi
+
     if file_has_perm_bit "$1" 020 002; then
         return 1
     fi

@@ -1827,6 +1827,18 @@ assert_eq "srv target elsewhere" no "$(mail_srv_target_ok example.org "465 smtp.
 assert_eq "srv target suffix trick" no "$(mail_srv_target_ok example.org "465 evilexample.org" && echo yes || echo no)"
 assert_eq "srv target bare tld" no "$(mail_srv_target_ok example.org "465 org" && echo yes || echo no)"
 
+# A symlink is trusted as its target; a writable target is not
+mkdir -p "$work/trust"
+: >"$work/trust/target"
+chmod 644 "$work/trust/target"
+ln -sf "$work/trust/target" "$work/trust/link"
+assert_eq "trusted symlink" yes "$(file_is_trusted "$work/trust/link" && echo yes || echo no)"
+chmod 666 "$work/trust/target"
+assert_eq "symlink to writable" no "$(file_is_trusted "$work/trust/link" && echo yes || echo no)"
+ln -sf "$work/trust/nowhere" "$work/trust/dangling"
+assert_eq "dangling symlink" no "$(file_is_trusted "$work/trust/dangling" && echo yes || echo no)"
+rm -rf "$work/trust"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \
@@ -4055,6 +4067,16 @@ case "$cmds" in
 *reboot-stub*) assert_eq "hook prevented reboot" no yes ;;
 *) assert_eq "hook prevented reboot" no no ;;
 esac
+
+# A hook directory others can write is not run from
+chmod o+w "$work/hooks/pre-reboot.d"
+AU_HOOKS_DIR="$work/hooks"
+export AU_HOOKS_DIR
+RUN_NOW=0330 run_e2e debian debian "$work/run-auto.conf"
+unset AU_HOOKS_DIR
+chmod o-w "$work/hooks/pre-reboot.d"
+assert_contains "hook dir writable refused" "$out" "hooks in pre-reboot.d not run: $work/hooks/pre-reboot.d must be owned by root and not group/world writable"
+assert_not_contains "hook in writable dir not run" "$out" "VMs still running"
 unset AU_REBOOT_CMD
 
 # post_boot STATE_EXPECTED - run --post-boot with a prepared state

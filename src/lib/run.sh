@@ -407,7 +407,7 @@ run_main() {
         report_line ""
         report_line "Kernel set on the boot media"
 
-        if ! alpine_diskless_kernel_update; then
+        if ! alpine_diskless_kernel_update 9>&-; then
             cleanup_run
             run_finish "ACTION NEEDED" "$(run_summary "$AU_PLAN_COUNT" "$_rm_held"), new kernel set not installed" "$AU_EXIT_ACTION"
             return

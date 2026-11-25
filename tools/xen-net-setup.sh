@@ -334,13 +334,10 @@ setup_guest() {
     fi
 
     if [ -n "$_sg_off" ]; then
-        printf '%s\n' "$_sg_off" >"${TMPDIR:-/tmp}/xen-net-nm.$$"
-
-        while IFS= read -r _sg_con; do
+        printf '%s\n' "$_sg_off" | while IFS= read -r _sg_con; do
             item warn "guest: NetworkManager profile \"$_sg_con\" has autoconnect off, it will not come back by itself"
-        done <"${TMPDIR:-/tmp}/xen-net-nm.$$"
+        done
 
-        rm -f "${TMPDIR:-/tmp}/xen-net-nm.$$"
         _sg_warned=1
     fi
 

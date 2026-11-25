@@ -112,10 +112,13 @@ be_has() {
     be_fn "$1" >/dev/null
 }
 
-# be NAME [args...] - call the backend function NAME
+# be NAME [args...] - call the backend function NAME. The run lock (fd 9)
+# is closed for it: what it starts (package managers, their scripts, the
+# daemons those restart) must not inherit the lock and keep it after the
+# run. The shell keeps its own saved copy, so the lock stays held
 be() {
     _be_name=$1
     shift
     _be_fn=$(be_fn "$_be_name") || die "backend $AU_BACKEND does not implement '$_be_name'"
-    "$_be_fn" "$@"
+    "$_be_fn" "$@" 9>&-
 }

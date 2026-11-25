@@ -16,6 +16,15 @@ hooks_run() {
         return 0
     fi
 
+    # Who can write the directory can swap the hooks in it
+    for _hr_d in "$AU_HOOKS_DIR" "$_hr_dir"; do
+
+        if ! file_is_trusted "$_hr_d"; then
+            check_item fail "hooks in $1.d not run: ${_hr_d} must be owned by root and not group/world writable"
+            return 1
+        fi
+    done
+
     for _hr_hook in "$_hr_dir"/*; do
 
         if [ ! -f "$_hr_hook" ] || [ ! -x "$_hr_hook" ]; then
