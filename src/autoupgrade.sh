@@ -237,6 +237,11 @@ main() {
     backend_detect
     log INFO "platform: $AU_BACKEND"
 
+    # State that had to live through a reboot outside /var/lib (diskless)
+    if be_has state_restore; then
+        be state_restore
+    fi
+
     case "$AU_MODE" in
     check)
         secrets_load

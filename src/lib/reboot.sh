@@ -208,6 +208,11 @@ reboot_phase() {
         # The guests are down, do not wait any longer
         REBOOT_DELAY_MIN=0
     fi
+    # Diskless: the state for the post-boot report to the boot media
+    if be_has state_save; then
+        be state_save
+    fi
+
     log INFO "scheduling reboot in $REBOOT_DELAY_MIN minute(s)"
     reboot_schedule
     return "$_rb_rc"

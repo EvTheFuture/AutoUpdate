@@ -1735,6 +1735,45 @@ assert_eq "glob back on after" yes "$(cd "$work/globdir" && set -- *.yml && [ "$
 assert_eq "noglob kept" f "$(set -f; pkg_in_list x "x*" >/dev/null; case $- in *f*) echo f ;; *) echo none ;; esac)"
 rm -rf "$work/globdir"
 
+# Diskless: the state in RAM goes to the boot media before the reboot and
+# comes back at the next start; a file from the same boot is stale
+sroot="$work/stroot"
+rm -rf "$sroot"
+mkdir -p "$sroot/proc/sys/kernel/random" "$sroot/media/usb" "$sroot/var/lib/au/state" "$sroot/var/lib/au/spool" "$work/st-tmp"
+printf 'tmpfs / tmpfs rw 0 0\n/dev/sda1 /media/usb vfat rw 0 0\n' >"$sroot/proc/mounts"
+echo boot-1 >"$sroot/proc/sys/kernel/random/boot_id"
+echo 6.18.65-0-lts >"$sroot/var/lib/au/state/reboot_expected"
+echo mail >"$sroot/var/lib/au/spool/0001.msg"
+st_env() {
+    (
+        AU_ROOT=$sroot
+        AU_ALPINE_MEDIA=usb
+        AU_STATE_DIR="$sroot/var/lib/au"
+        AU_TMP="$work/st-tmp"
+        AU_LOG_FILE="$work/st.log"
+        "$@"
+    )
+}
+st_env alpine_diskless_state_save
+assert_eq "diskless state saved" yes "$([ -f "$sroot/media/usb/autoupgrade-state.tar" ] && echo yes || echo no)"
+st_env alpine_diskless_state_restore
+assert_eq "diskless state same boot is stale" no "$([ -f "$sroot/media/usb/autoupgrade-state.tar" ] && echo yes || echo no)"
+st_env alpine_diskless_state_save
+rm -rf "$sroot/var/lib/au/state" "$sroot/var/lib/au/spool"
+mkdir -p "$sroot/var/lib/au/state" "$sroot/var/lib/au/spool"
+echo boot-2 >"$sroot/proc/sys/kernel/random/boot_id"
+echo newer >"$sroot/var/lib/au/state/reboot_at"
+st_env alpine_diskless_state_restore
+assert_eq "diskless state restored" 6.18.65-0-lts "$(cat "$sroot/var/lib/au/state/reboot_expected")"
+assert_eq "diskless spool restored" mail "$(cat "$sroot/var/lib/au/spool/0001.msg")"
+assert_eq "diskless restore keeps newer" newer "$(cat "$sroot/var/lib/au/state/reboot_at")"
+assert_eq "diskless restore no boot id left" no "$([ -f "$sroot/var/lib/au/state/saved_boot_id" ] && echo yes || echo no)"
+assert_eq "diskless state file removed" no "$([ -f "$sroot/media/usb/autoupgrade-state.tar" ] && echo yes || echo no)"
+printf 'tmpfs / tmpfs rw 0 0\n/dev/sdb1 /var/lib/au ext4 rw 0 0\n/dev/sda1 /media/usb vfat rw 0 0\n' >"$sroot/proc/mounts"
+st_env alpine_diskless_state_save
+assert_eq "diskless state on disk not saved" no "$([ -f "$sroot/media/usb/autoupgrade-state.tar" ] && echo yes || echo no)"
+rm -rf "$sroot" "$work/st-tmp" "$work/st.log"
+
 # ---- packages no longer needed (Debian autoremove) ----
 mkdir -p "$work/arroot/.fixture"
 printf 'NOTE: simulation\nRemv linux-image-6.1.0-25-amd64 [6.1.106-3]\nRemv libslirp0 [4.7.0-1]\nRemv slirp4netns [1.2.0-1]\n' \
@@ -3796,7 +3835,7 @@ pk_up() {
         AU_RW_CMD=true
         AU_RO_CMD=true
         AU_PIKVM_RETRY_SLEEP=0
-        pikvm_upgrade "kvmd kvmd-platform"
+        pikvm_upgrade "kvmd kvmd-platform" 2>/dev/null
         echo "rc=$?"
         cat "$AU_TMP/upgrade-why"
     )

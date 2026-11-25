@@ -949,3 +949,83 @@ alpine_diskless_kernel_update() {
     alpine_diskless_media_rw || return 1
     alpine_diskless_install_set "$_du_staging" "$AU_DISKLESS_NEW_KVER"
 }
+
+# State across the reboot. /var/lib/autoupgrade is in RAM on a diskless
+# system, so the reboot that --post-boot reports on would take with it what
+# it needs (reboot_expected, reboot_tried, undelivered notifications). Right
+# before such a reboot state and spool go into one file on the boot media;
+# the first run after the boot takes them back. A /var/lib on disk is left
+# alone
+
+# The file on the boot media
+alpine_diskless_state_file() {
+    printf '%s/autoupgrade-state.tar\n' "$(alpine_diskless_media)"
+}
+
+# True when the state directory is on a tmpfs (the longest mount point in
+# /proc/mounts that contains it)
+alpine_diskless_state_volatile() {
+    awk -v d="${AU_STATE_DIR#"$AU_ROOT"}/" '
+        index(d, ($2 == "/" ? "/" : $2 "/")) == 1 && length($2) >= best {
+            best = length($2)
+            fs = $3
+        }
+        END { exit !(fs == "tmpfs") }
+    ' "$AU_ROOT/proc/mounts" 2>/dev/null
+}
+
+# Before the reboot: state and spool, with this boot's id, to the media
+alpine_diskless_state_save() {
+    if ! alpine_diskless_state_volatile; then
+        return 0
+    fi
+
+    _ds_file=$(alpine_diskless_state_file)
+    boot_id >"$AU_STATE_DIR/state/saved_boot_id"
+
+    if ! alpine_diskless_media_rw || ! tar -C "$AU_STATE_DIR" -cf "$_ds_file.tmp" state spool 2>>"$AU_LOG_FILE" ||
+        ! sync || ! mv -f -- "$_ds_file.tmp" "$_ds_file"; then
+        rm -f -- "$_ds_file.tmp"
+        log WARN "could not keep the state on the boot media; the post-boot report will not know of this reboot"
+        return 1
+    fi
+
+    sync
+    log INFO "state kept on the boot media for the post-boot report"
+}
+
+# At the start of a run: the state saved before the reboot back into RAM,
+# without replacing what this boot wrote already. A file saved in this
+# same boot (the reboot did not happen) is stale and only removed
+alpine_diskless_state_restore() {
+    _dr_file=$(alpine_diskless_state_file)
+
+    if [ ! -f "$_dr_file" ]; then
+        return 0
+    fi
+
+    _dr_tmp="$AU_TMP/saved-state"
+    rm -rf "$_dr_tmp"
+    mkdir -p "$_dr_tmp"
+
+    if tar -C "$_dr_tmp" -xf "$_dr_file" 2>>"$AU_LOG_FILE" &&
+        [ "$(cat "$_dr_tmp/state/saved_boot_id" 2>/dev/null)" != "$(boot_id)" ]; then
+
+        for _dr_dir in state spool; do
+
+            for _dr_f in "$_dr_tmp/$_dr_dir"/*; do
+
+                if [ -f "$_dr_f" ] && [ ! -e "$AU_STATE_DIR/$_dr_dir/${_dr_f##*/}" ]; then
+                    cp -p -- "$_dr_f" "$AU_STATE_DIR/$_dr_dir/"
+                fi
+            done
+        done
+
+        rm -f -- "$AU_STATE_DIR/state/saved_boot_id"
+        log INFO "state from before the reboot taken back from the boot media"
+    fi
+
+    if alpine_diskless_media_rw; then
+        rm -f -- "$_dr_file"
+    fi
+}
