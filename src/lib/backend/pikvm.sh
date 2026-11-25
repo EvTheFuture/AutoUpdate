@@ -80,15 +80,50 @@ pikvm_upgrade() {
     fi
 
     cleanup_add "sync; ${AU_RO_CMD:-ro} >>'$AU_LOG_FILE' 2>&1"
-    set -- "$1" -Syu --noconfirm
+    _pu_ignore=""
 
     if [ -n "$1" ]; then
-        set -- "$@" --ignore "$(printf '%s\n' "$1" | awk '{ $1 = $1; gsub(/ /, ","); print }')"
+        _pu_ignore=$(printf '%s\n' "$1" | awk '{ $1 = $1; gsub(/ /, ","); print }')
     fi
 
-    shift
-    LC_ALL=C pacman "$@" >>"$AU_LOG_FILE" 2>&1
-    _pu_rc=$?
+    # The databases the plan was made from: the upgrade installs exactly
+    # that. Syncing again could reach a mirror at another state (the
+    # archlinuxarm.org redirector sends each request to some mirror)
+    _pu_sync=-Syu
+
+    if ls "$(pikvm_dbpath)"/sync/*.db >/dev/null 2>&1 &&
+        cp -f "$(pikvm_dbpath)"/sync/*.db "$AU_ROOT/var/lib/pacman/sync/" 2>>"$AU_LOG_FILE"; then
+        _pu_sync=-Su
+    fi
+
+    # A package the database lists can still be missing on the mirror a
+    # download is sent to (404): another try later may reach one that has
+    # it, with freshly synced databases
+    _pu_try=1
+    : >"$AU_TMP/upgrade-why"
+
+    while :; do
+        LC_ALL=C pacman "$_pu_sync" --noconfirm ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
+        _pu_rc=$?
+        cat "$AU_TMP/pacman.out" >>"$AU_LOG_FILE"
+
+        if [ "$_pu_rc" = 0 ] || ! grep -q 'failed to retrieve some files' "$AU_TMP/pacman.out" ||
+            [ "$_pu_try" -ge "${AU_PIKVM_TRIES:-3}" ]; then
+            break
+        fi
+
+        log WARN "download failed (try $_pu_try), the mirrors may be out of step; trying again"
+        sleep "${AU_PIKVM_RETRY_SLEEP:-60}"
+        _pu_try=$((_pu_try + 1))
+        _pu_sync=-Syyu
+    done
+
+    if [ "$_pu_rc" != 0 ] && grep -q 'failed retrieving file' "$AU_TMP/pacman.out"; then
+        sed -n "s/^error: failed retrieving file '\([^']*\)' from \([^ ]*\) : \(.*\)/download failed: \1 from \2 (\3)/p" \
+            "$AU_TMP/pacman.out" | head -n 3 >"$AU_TMP/upgrade-why"
+        echo "the mirror lags the package database; tried $_pu_try time(s), the next run tries again" >>"$AU_TMP/upgrade-why"
+    fi
+
     cleanup_run
     return "$_pu_rc"
 }

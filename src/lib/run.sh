@@ -346,6 +346,14 @@ run_main() {
     if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
         cleanup_run
         check_item fail "the upgrade command failed, see $AU_LOG_FILE"
+
+        # What the backend found out about the failure
+        if [ -s "$AU_TMP/upgrade-why" ]; then
+            while IFS= read -r _rm_why; do
+                report_line "         $_rm_why"
+            done <"$AU_TMP/upgrade-why"
+        fi
+
         run_oom_note "${_rm_since:-0}"
 
         # The running kernel keeps its modules, also when the upgrade

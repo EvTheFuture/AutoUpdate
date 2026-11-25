@@ -3741,6 +3741,53 @@ assert_contains "pikvm rw before" "$cmds" "rw-stub"
 assert_contains "pikvm pacman ignores held" "$cmds" "pacman -Syu --noconfirm --ignore kvmd"
 assert_contains "pikvm ro after" "$cmds" "ro-stub"
 
+# The upgrade installs from the plan's databases; a 404 from a mirror that
+# lags them is tried again with fresh databases, then explained
+pk_up() {
+    (
+        # shellcheck disable=SC2317,SC2329
+        pacman() {
+            echo "pacman $*" >>"$work/pk.log"
+            pk_n=$(($(wc -l <"$work/pk.log")))
+
+            if [ "$pk_n" -le "${PK_FAILS:-0}" ]; then
+                echo "error: failed retrieving file 'cryptsetup-2.8.9-1-aarch64.pkg.tar.xz' from mirror.archlinuxarm.org : The requested URL returned error: 404"
+                echo "warning: failed to retrieve some files"
+                echo "error: failed to commit transaction (failed to retrieve some files)"
+                return 1
+            fi
+        }
+        AU_ROOT="$work/pkroot"
+        AU_RUN_DIR="$work/pkrun"
+        AU_TMP="$work/pktmp"
+        AU_LOG_FILE="$work/pk.out"
+        AU_RW_CMD=true
+        AU_RO_CMD=true
+        AU_PIKVM_RETRY_SLEEP=0
+        pikvm_upgrade "kvmd kvmd-platform"
+        echo "rc=$?"
+        cat "$AU_TMP/upgrade-why"
+    )
+}
+rm -rf "$work/pkroot" "$work/pkrun" "$work/pktmp" "$work/pk.log"
+mkdir -p "$work/pkroot/var/lib/pacman/sync" "$work/pkrun/pacdb/sync" "$work/pktmp"
+echo plan-db >"$work/pkrun/pacdb/sync/core.db"
+assert_contains "pikvm upgrade ok" "$(PK_FAILS=0 pk_up)" "rc=0"
+assert_eq "pikvm upgrade from plan dbs" "pacman -Su --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
+assert_eq "pikvm plan dbs copied" plan-db "$(cat "$work/pkroot/var/lib/pacman/sync/core.db")"
+rm -f "$work/pk.log"
+pout=$(PK_FAILS=1 pk_up)
+assert_contains "pikvm 404 retried ok" "$pout" "rc=0"
+assert_eq "pikvm 404 retry syncs" "pacman -Su --noconfirm --ignore kvmd,kvmd-platform
+pacman -Syyu --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
+rm -f "$work/pk.log"
+pout=$(PK_FAILS=5 pk_up)
+assert_contains "pikvm 404 gives up" "$pout" "rc=1"
+assert_eq "pikvm 404 tries" 3 "$(wc -l <"$work/pk.log" | tr -d ' ')"
+assert_contains "pikvm 404 why" "$pout" "download failed: cryptsetup-2.8.9-1-aarch64.pkg.tar.xz from mirror.archlinuxarm.org (The requested URL returned error: 404)
+the mirror lags the package database; tried 3 time(s), the next run tries again"
+rm -rf "$work/pkroot" "$work/pkrun" "$work/pktmp" "$work/pk.log" "$work/pk.out"
+
 
 # ---- reboot policy and post-boot ----
 cat >"$work/reboot-stub" <<'STUB'
