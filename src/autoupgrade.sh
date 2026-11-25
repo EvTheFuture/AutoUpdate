@@ -231,6 +231,15 @@ main() {
 
     trap cleanup EXIT
     trap 'exit 1' INT TERM
+
+    # A dropped ssh session must not end a run halfway (the default action
+    # of HUP also skips the EXIT trap, leaving the boot media or a PiKVM
+    # writable). A write to the gone output (a pipe, without a terminal)
+    # ends it cleanly instead; the package managers write to the log.
+    # Handled, not ignored: services restarted by the run must not inherit
+    # an ignored HUP (their reload signal)
+    trap 'log WARN "the terminal hung up, the run goes on"' HUP
+    trap 'exit 1' PIPE
     AU_TMP=$(mktemp -d) || die "cannot create a temporary directory"
 
     log INFO "autoupgrade $AU_VERSION ($AU_GITREV) run $AU_RUN_ID mode $AU_MODE"

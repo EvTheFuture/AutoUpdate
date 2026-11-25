@@ -185,8 +185,10 @@ reboot_phase() {
     # From here on the run must finish when the terminal goes away: a Xen
     # driver domain may carry dom0's network, and an ssh session (with the
     # hang-up signal to this run) ends when it stops. Writes to the gone
-    # terminal fail quietly, the log has everything
+    # terminal or pipe fail quietly, the log has everything. HUP is ignored
+    # so that what runs from here (xl shutdown) does not die with it
     trap '' HUP
+    trap ':' PIPE
 
     run_finish REBOOTING "$_rb_summary" "$AU_EXIT_REBOOT"
     _rb_rc=$?

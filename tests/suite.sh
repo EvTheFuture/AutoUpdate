@@ -3741,7 +3741,7 @@ if have cpio; then
   INITRD /boot/backup/initramfs-lts
   APPEND modules=loop,squashfs modloop=/boot/backup/modloop-lts quiet"
     assert_contains "diskless default entry kept" "$(cat "$dl/media/usb/boot/syslinux/syslinux.cfg")" "DEFAULT lts"
-    assert_eq "diskless no temporary files left" "" "$(ls "$dl/media/usb/boot" | grep 'autoupgrade-new' || true)"
+    assert_eq "diskless no temporary files left" no "$(set -- "$dl/media/usb/boot"/*.autoupgrade-new && [ -e "$1" ] && echo yes || echo no)"
     assert_eq "diskless boot config backup kept" yes "$([ -f "$dl/media/usb/boot/syslinux/syslinux.cfg.autoupgrade-bak" ] && echo yes || echo no)"
     assert_contains "diskless boot target verified" "$out" "6.12.52-0-lts: kernel set on the boot media was verified when it was built"
     assert_contains "diskless reboot pending" "$out" "Result: REBOOT PENDING"
