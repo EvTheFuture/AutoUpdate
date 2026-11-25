@@ -154,6 +154,13 @@ debian_release_blockers() {
 
 # --check: is a newer release available
 release_check() {
+    case "$AU_BACKEND" in
+    pikvm)
+        check_item info "rolling release: no release upgrades, the daily upgrade keeps it current"
+        return 0
+        ;;
+    esac
+
     # Needs the network; test roots stay offline
     if ! be_has release_next || [ -n "$AU_ROOT" ]; then
         return 0
@@ -161,7 +168,9 @@ release_check() {
 
     _rc_next=$(be release_next 2>/dev/null)
 
-    if [ -n "$_rc_next" ]; then
+    if [ -n "$_rc_next" ] && [ "$AU_BACKEND" = proxmox ]; then
+        check_item info "newer release available: $_rc_next (Proxmox VE: by hand with the pveXtoY checklist)"
+    elif [ -n "$_rc_next" ]; then
         check_item info "newer release available: $_rc_next (autoupgrade --release-upgrade, by hand)"
     else
         check_item ok "on the newest release this tool upgrades to"

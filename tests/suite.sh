@@ -1729,6 +1729,10 @@ hout=$(
 assert_eq "apt healthy" "  [ok]   package manager healthy" "$hout"
 rm -rf "$work/arroot/proc"
 
+# PiKVM is rolling: the Release section says so instead of staying empty
+assert_eq "release pikvm" "  [info] rolling release: no release upgrades, the daily upgrade keeps it current" \
+    "$(AU_BACKEND=pikvm AU_CHECK_FAILS=0 AU_CHECK_WARNS=0 release_check)"
+
 # ---- release upgrades ----
 rroot="$work/rroot"
 mkdir -p "$rroot/etc/apk" "$rroot/etc/apt/sources.list.d"
