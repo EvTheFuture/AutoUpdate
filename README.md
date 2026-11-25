@@ -68,7 +68,7 @@ diskless kernel set flow, fallback entries and reboots still need testing on
 real hardware; keep `REBOOT="notify"` until they are.
 
 Not implemented yet: trial boot for grub, syslinux and the Pi, the PiKVM
-reset watchdog, `--boot-previous`.
+reset watchdog, booting the previous kernel set on request.
 
 ## Development
 

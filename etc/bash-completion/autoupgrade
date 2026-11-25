@@ -20,8 +20,8 @@ _autoupgrade() {
     esac
 
     opts="--check --dry-run --release-upgrade --no-reboot --reboot-if-needed
-        --no-notify --config --verbose --status --post-boot --boot-previous
-        --test-notify --decompress-kernel --version --help"
+        --no-notify --config --verbose --status --post-boot --test-notify
+        --install-deps --fallback-entry --decompress-kernel --version --help"
     mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
 }
 

@@ -381,7 +381,9 @@ The script, example files, init files and the tools go as a tar stream
 through one ssh connection into a private temporary directory on the host,
 where `tools/install.sh` and `tools/configure.sh` run; the directory is
 removed afterwards. The host only needs `sh` and `tar` (busybox is enough).
-The remote user is root or a user allowed to use sudo.
+The remote user is root or a user allowed to use sudo. The deploy runs
+without a terminal, so that user needs NOPASSWD sudo: that is as good as
+root on the host, so give it only to a key-only account kept for this.
 
 ## Build by hand
 

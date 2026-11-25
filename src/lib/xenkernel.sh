@@ -232,7 +232,7 @@ kimg_from_package() {
     # A v2 package is a gzipped tar; apk-tools 3 also has "apk extract"
     for _kf_apk in "$_kf_dir"/*.apk; do
         tar -xzf "$_kf_apk" -C "$_kf_dir" "boot/vmlinuz-$_kf_flavor" 2>/dev/null ||
-            apk extract --allow-untrusted --destination "$_kf_dir" "$_kf_apk" >/dev/null 2>&1
+            apk extract --destination "$_kf_dir" "$_kf_apk" >/dev/null 2>&1
     done
 
     _kf_img="$_kf_dir/boot/vmlinuz-$_kf_flavor"

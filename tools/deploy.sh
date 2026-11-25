@@ -4228,6 +4228,12 @@ run_wait_host() {
     _rw_dir=$1
     _rw_old=$(cat "$_rw_dir/bootid" 2>/dev/null)
     _rw_log=$(cat "$_rw_dir/run.log" 2>/dev/null)
+
+    # The path came from the host's output and goes into a command for it
+    case "$_rw_log" in
+    *[!A-Za-z0-9/._-]*) _rw_log="" ;;
+    esac
+
     _rw_start=$(date +%s)
     _rw_back=""
     _rw_step=${DEPLOY_WAIT_STEP:-15}

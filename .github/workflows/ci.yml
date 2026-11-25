@@ -4,30 +4,41 @@ on:
   push:
   pull_request:
 
+# Reading the repository is all the jobs do
+permissions:
+  contents: read
+
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Install shellcheck 0.10.0
+        run: |
+          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz | tar -xJ
+          echo "$PWD/shellcheck-v0.10.0" >>"$GITHUB_PATH"
       - name: Build
         run: make dist
       - name: shellcheck
         run: make lint
 
   test-debian-shells:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Install dash
         run: sudo apt-get update -q && sudo apt-get install -y -q dash cpio
       - name: Test under dash and bash --posix
         run: make test
 
   test-busybox-ash:
-    runs-on: ubuntu-latest
-    container: alpine:latest
+    runs-on: ubuntu-24.04
+    container: alpine:3.24
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Install build tools
         run: apk add --no-cache make
       - name: Test under busybox ash

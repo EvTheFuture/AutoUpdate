@@ -328,7 +328,7 @@ mail_srv_target_ok() {
 # Find the submission server for the MAIL_FROM domain, print its URL
 mail_submission_route() {
     if [ -n "$SMTP_URL" ]; then
-        notify_step "submission server from SMTP_URL: $SMTP_URL"
+        notify_step "submission server from SMTP_URL: $(url_redact "$SMTP_URL")"
         printf '%s\n' "$SMTP_URL"
         return 0
     fi

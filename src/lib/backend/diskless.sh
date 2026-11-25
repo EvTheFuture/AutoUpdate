@@ -940,9 +940,9 @@ alpine_diskless_kernel_update() {
 
     if ! alpine_diskless_verify_set "$_du_staging"; then
 
-        if [ "$INITRAMFS_FIX" = yes ] && [ -n "${_kv_absent:-}" ]; then
+        if [ "$INITRAMFS_FIX" = yes ] && [ -n "${AU_VERIFY_ABSENT:-}" ]; then
             check_item warn "rebuilding with the missing modules added to the mkinitfs features"
-            alpine_initramfs_features_add "$_kv_absent" "$AU_TMP/kv-resolved"
+            alpine_initramfs_features_add "$AU_VERIFY_ABSENT" "$AU_TMP/kv-resolved"
             rm -rf -- "${_du_staging:?}"
 
             if ! alpine_diskless_build "$_du_staging" || ! alpine_diskless_verify_set "$_du_staging"; then
@@ -951,8 +951,8 @@ alpine_diskless_kernel_update() {
             fi
         else
 
-            if [ -n "${_kv_lost_crit:-}" ]; then
-                check_item info "the package with$_kv_lost_crit for the $(alpine_flavor) kernel goes into DISKLESS_MODULE_PKGS"
+            if [ -n "${AU_VERIFY_LOST_CRIT:-}" ]; then
+                check_item info "the package with$AU_VERIFY_LOST_CRIT for the $(alpine_flavor) kernel goes into DISKLESS_MODULE_PKGS"
             fi
 
             check_item fail "the new kernel set failed verification, the boot media is unchanged"

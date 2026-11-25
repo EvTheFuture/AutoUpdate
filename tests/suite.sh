@@ -3591,7 +3591,7 @@ e2e proxmox debian --release-upgrade
 assert_rc "proxmox release upgrade refused" 1
 assert_contains "proxmox release upgrade message" "$out" "pveXtoY checklist"
 
-e2e debian debian --boot-previous
+e2e debian debian --test-watchdog
 assert_rc "unimplemented mode exit" 1
 assert_contains "unimplemented mode message" "$out" "is not implemented in this build"
 

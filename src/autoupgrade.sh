@@ -70,16 +70,11 @@ Usage:
               [--config FILE] [--verbose]
   autoupgrade --status
   autoupgrade --post-boot
-  autoupgrade --boot-previous [--once]
   autoupgrade --test-notify
   autoupgrade --install-deps
   autoupgrade --fallback-entry
   autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
-
-Implemented in this build: runs (in-release upgrades, reboot policy),
---dry-run, --no-reboot, --reboot-if-needed, --release-upgrade (Alpine, Debian),
---check, --status, --post-boot, --test-notify
 
 Options:
   --dry-run       all checks, no changes

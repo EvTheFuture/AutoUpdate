@@ -347,11 +347,17 @@ kmod_builtin_now() {
 }
 
 # kernel_verify KVER FIX(0|1) - check items for a boot target, returns 1
-# when the kernel must not be booted
+# when the kernel must not be booted. For a caller that rebuilds: the
+# modules its initramfs lacks in AU_VERIFY_ABSENT, the critical modules
+# missing for it in AU_VERIFY_LOST_CRIT
 kernel_verify() {
     _kv_ver=$1
     _kv_fix=$2
     _kv_rc=0
+    _kv_absent=""
+    _kv_lost_crit=""
+    AU_VERIFY_ABSENT=""
+    AU_VERIFY_LOST_CRIT=""
 
     if ! _kv_dir=$(kmod_dir "$_kv_ver"); then
         check_item fail "$_kv_ver: no modules.dep for this kernel"
@@ -469,6 +475,8 @@ kernel_verify() {
     *" zfs "*) kernel_verify_zfs "$_kv_ver" || _kv_rc=1 ;;
     esac
 
+    AU_VERIFY_ABSENT=$_kv_absent
+    AU_VERIFY_LOST_CRIT=$_kv_lost_crit
     return "$_kv_rc"
 }
 
