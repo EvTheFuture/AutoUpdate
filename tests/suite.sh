@@ -3192,6 +3192,15 @@ assert_not_contains "parallel check problem no whole output" "$dout" "on the hos
 
 assert_contains "parallel check log hint" "$dout" "A host's latest log: tools/deploy.sh --log NAME"
 
+# A name not in the hosts file: a note, with the names one typo away
+dout=$(deploy_par --status st001.valitron.net pa 2>&1)
+assert_contains "unknown host note" "$dout" "note: st001.valitron.net is not in"
+assert_not_contains "known host no note" "$dout" "note: pa "
+printf 'st101.valitron.net root@10.0.0.9\n' >>"$work/p-hosts.conf"
+assert_contains "unknown host like" "$(deploy_par --status st001.valitron.net 2>&1)" "used as the ssh address as it is (in the file: st101.valitron.net)"
+sed -i '/^st101/d' "$work/p-hosts.conf"
+assert_not_contains "address no note" "$(deploy_par --status root@10.0.0.9 2>&1)" "note:"
+
 # --log: the latest run log, the Nth, by name, a full path, the list
 rm -rf "$hroot/var/log/autoupgrade"
 mkdir -p "$hroot/var/log/autoupgrade" "$hroot/etc/xen"

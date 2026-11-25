@@ -3981,6 +3981,52 @@ refresh_host() {
     tunnel_close "$h_name"
 }
 
+# hosts_unknown_note NAME... - a name that is not in the hosts file is used
+# as the ssh address as it is; say so, with the names in the file that
+# differ in at most two letters (a typo: st001 for st101)
+hosts_unknown_note() {
+    for _hu_name in "$@"; do
+
+        case "$_hu_name" in
+        *@* | *[!A-Za-z0-9._-]*) continue ;;
+        esac
+
+        if hosts_lines | awk -v n="$_hu_name" '$1 == n { f = 1 } END { exit !f }'; then
+            continue
+        fi
+
+        _hu_like=$(hosts_lines | awk -v n="$_hu_name" '
+            # Edit distance of a and b
+            function dist(a, b,    i, j, la, lb, d, c) {
+                la = length(a)
+                lb = length(b)
+
+                for (i = 0; i <= la; i++)
+                    d[i, 0] = i
+
+                for (j = 0; j <= lb; j++)
+                    d[0, j] = j
+
+                for (i = 1; i <= la; i++)
+                    for (j = 1; j <= lb; j++) {
+                        c = (substr(a, i, 1) == substr(b, j, 1)) ? 0 : 1
+                        d[i, j] = d[i - 1, j] + 1
+
+                        if (d[i, j - 1] + 1 < d[i, j])
+                            d[i, j] = d[i, j - 1] + 1
+
+                        if (d[i - 1, j - 1] + c < d[i, j])
+                            d[i, j] = d[i - 1, j - 1] + c
+                    }
+
+                return d[la, lb]
+            }
+            dist($1, n) <= 2 { printf "%s%s", (k++ ? ", " : ""), $1 }')
+
+        echo "note: $_hu_name is not in $(hosts_file), used as the ssh address as it is${_hu_like:+ (in the file: $_hu_like)}" >&2
+    done
+}
+
 # log_script - run on the host as "sh -s -- WHICH ROOT": "#log PATH" and
 # the file, "#list DIR" and the newest run logs, or "#nolog WHY". The run
 # logs are in /var/log/autoupgrade, or /run/autoupgrade/log where /var/log
@@ -4564,6 +4610,9 @@ fi
 if [ $((all_hosts + outdated)) = 1 ] && [ -n "$hosts" ]; then
     fail "--all and --outdated cannot be combined with host names"
 fi
+
+# shellcheck disable=SC2086
+hosts_unknown_note $hosts
 
 # --log: the hosts named, one after the other
 if [ "$log_mode" = 1 ]; then
