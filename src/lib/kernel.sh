@@ -277,10 +277,51 @@ initramfs_magic() {
     esac
 }
 
+# initramfs_unpacker FORMAT - the program that unpacks it
+initramfs_unpacker() {
+    case "$1" in
+    cpio) echo cat ;;
+    unknown) ;;
+    *) echo "$1" ;;
+    esac
+}
+
+# initramfs_why FILE - why initramfs_list could not list FILE
+initramfs_why() {
+    _iw_fmt=$(initramfs_magic "$1")
+    _iw_tool=$(initramfs_unpacker "$_iw_fmt")
+
+    if [ ! -e "$1" ]; then
+        echo "missing"
+    elif [ ! -r "$1" ]; then
+        echo "not readable"
+    elif [ -z "$_iw_tool" ]; then
+        echo "unknown format"
+    elif ! have "$_iw_tool"; then
+        echo "$_iw_fmt image, $_iw_tool is not installed"
+    elif ! have cpio && ! have bsdtar; then
+        echo "listing it needs cpio, bsdtar or lsinitcpio"
+    else
+        echo "$_iw_fmt image, its contents cannot be listed"
+    fi
+}
+
 # initramfs_list FILE - file names inside an initramfs image
 initramfs_list() {
     if have lsinitramfs && [ "${AU_TEST_NO_LSINITRAMFS:-0}" != 1 ]; then
         lsinitramfs "$1" 2>/dev/null
+        return
+    fi
+
+    # Arch and PiKVM: mkinitcpio's own lister
+    if have lsinitcpio && [ "${AU_TEST_NO_LSINITRAMFS:-0}" != 1 ]; then
+        lsinitcpio "$1" 2>/dev/null
+        return
+    fi
+
+    # Arch has no cpio in its base, but bsdtar reads compressed archives
+    if ! have cpio && have bsdtar; then
+        bsdtar -tf "$1" 2>/dev/null
         return
     fi
 
@@ -372,7 +413,7 @@ kernel_verify() {
         _kv_list_rc=$?
 
         if [ "$_kv_list_rc" = 2 ]; then
-            check_item fail "$_kv_ver: cannot read ${_kv_initrd#"$AU_ROOT"}"
+            check_item fail "$_kv_ver: cannot read ${_kv_initrd#"$AU_ROOT"} ($(initramfs_why "$_kv_initrd"))"
             _kv_rc=1
         elif [ -n "$_kv_absent" ] && [ "$_kv_fix" = 1 ] && [ "$INITRAMFS_FIX" = yes ] && be_has initramfs_fix; then
             check_item warn "$_kv_ver: initramfs lacks $_kv_absent, rebuilding"

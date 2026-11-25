@@ -533,6 +533,47 @@ kverify() {
     )
 }
 
+# Why an initramfs could not be listed
+printf 'not an image' >"$work/initrd-bad"
+printf '\050\265\057\375rest' >"$work/initrd-zst"
+assert_eq "initramfs why missing" missing "$(initramfs_why "$work/no-such-initrd")"
+assert_eq "initramfs why unknown" "unknown format" "$(initramfs_why "$work/initrd-bad")"
+assert_eq "initramfs why no zstd" "zstd image, zstd is not installed" "$(
+    # shellcheck disable=SC2317,SC2329
+    have() {
+        [ "$1" != zstd ] && command -v "$1" >/dev/null 2>&1
+    }
+    initramfs_why "$work/initrd-zst"
+)"
+echo x | gzip >"$work/initrd-gz"
+assert_eq "initramfs why no lister" "listing it needs cpio, bsdtar or lsinitcpio" "$(
+    # shellcheck disable=SC2317,SC2329
+    have() {
+        case "$1" in
+        cpio | bsdtar) return 1 ;;
+        esac
+        command -v "$1" >/dev/null 2>&1
+    }
+    initramfs_why "$work/initrd-gz"
+)"
+
+# Arch has no cpio in its base: bsdtar lists the image
+assert_eq "initramfs list bsdtar" "usr/lib/modules/6.12/kernel/fs/ext4/ext4.ko.zst" "$(
+    # shellcheck disable=SC2317,SC2329
+    have() {
+        case "$1" in
+        cpio | lsinitramfs | lsinitcpio) return 1 ;;
+        esac
+        return 0
+    }
+    # shellcheck disable=SC2317,SC2329
+    bsdtar() {
+        echo "usr/lib/modules/6.12/kernel/fs/ext4/ext4.ko.zst"
+    }
+    initramfs_list "$work/initrd-zst"
+)"
+rm -f "$work/initrd-bad" "$work/initrd-zst" "$work/initrd-gz"
+
 # kverify_req - kverify with AU_TEST_REQUIRED_MODULES from the caller
 kverify_req() {
     (
