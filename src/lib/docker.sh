@@ -73,6 +73,15 @@ docker_labelled() {
     done
 }
 
+# docker_image_brings IMAGE - true when the image itself carries the
+# compose working_dir label or the opt-in label. Compose puts those on the
+# containers it creates; an image that brings them along chooses where root
+# runs compose and opts itself in
+docker_image_brings() {
+    _ib_labels=$(docker image inspect -f "{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}|{{index .Config.Labels \"$DOCKER_LABEL\"}}" "$1" 2>/dev/null 9>&-)
+    [ -n "$(printf '%s' "$_ib_labels" | tr -d '|')" ]
+}
+
 # docker_dir_trusted DIR - a compose project directory root may run: the
 # directory and the files compose reads there (compose files, .env) owned
 # by root and writable by nobody else
@@ -92,15 +101,19 @@ docker_dir_trusted() {
 }
 
 # Compose project directories to update: configured plus labelled. The
-# directory of a labelled container comes from its labels, which an image
-# can bring along: it is used only when root could have written it
+# directory of a labelled container comes from its labels: not when its
+# image brings those labels, and only when root could have written it (a
+# container running as root writes root-owned files into its bind mounts,
+# hence the image check)
 docker_project_dirs() {
     {
         # shellcheck disable=SC2086
         printf '%s\n' $DOCKER_COMPOSE_DIRS
-        docker_labelled | awk -F '|' '$9 == "" && $7 != "" { print $7 }' | while IFS= read -r _dp_dir; do
+        docker_labelled | awk -F '|' '$9 == "" && $7 != "" { print $4 "|" $7 }' | while IFS='|' read -r _dp_image _dp_dir; do
 
-            if docker_dir_trusted "$_dp_dir"; then
+            if docker_image_brings "$_dp_image"; then
+                log WARN "docker: the image of the container in $_dp_dir brings the compose or opt-in label itself, not updated"
+            elif docker_dir_trusted "$_dp_dir"; then
                 printf '%s\n' "$_dp_dir"
             else
                 log WARN "docker: $_dp_dir (from a container label) is not root-owned or is writable by others, not updated"

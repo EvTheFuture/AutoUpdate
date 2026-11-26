@@ -109,7 +109,14 @@ inspect)
 image)
 
     case "$2" in
-    inspect) cat "$d/images/$(key "$5")" 2>/dev/null || exit 1 ;;
+    inspect)
+
+        # Labels the image itself carries, from image-labels/ (none if absent)
+        case "$4" in
+        *Labels*) cat "$d/image-labels/$(key "$5")" 2>/dev/null || echo "|" ;;
+        *) cat "$d/images/$(key "$5")" 2>/dev/null || exit 1 ;;
+        esac
+        ;;
     prune) ;;
     esac
     ;;

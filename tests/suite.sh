@@ -1822,7 +1822,9 @@ rm -rf "$work/priv-a" "$work/priv-b"
 
 # A submission server from SRV is taken only inside the sender's domain
 assert_eq "srv target in domain" yes "$(mail_srv_target_ok example.org "465 smtp.example.org." && echo yes || echo no)"
-assert_eq "srv target in parent" yes "$(mail_srv_target_ok st001.example.org "587 mail.example.org" && echo yes || echo no)"
+assert_eq "srv target in parent refused" no "$(mail_srv_target_ok st001.example.org "587 mail.example.org" && echo yes || echo no)"
+assert_eq "srv target public suffix sibling" no "$(mail_srv_target_ok example.co.th "465 smtp.evil.co.th" && echo yes || echo no)"
+assert_eq "srv target subdomain" yes "$(mail_srv_target_ok example.org "465 mail.eu.example.org" && echo yes || echo no)"
 assert_eq "srv target elsewhere" no "$(mail_srv_target_ok example.org "465 smtp.attacker.example" && echo yes || echo no)"
 assert_eq "srv target suffix trick" no "$(mail_srv_target_ok example.org "465 evilexample.org" && echo yes || echo no)"
 assert_eq "srv target bare tld" no "$(mail_srv_target_ok example.org "465 org" && echo yes || echo no)"
@@ -2013,6 +2015,17 @@ chmod o+w "$work/stacks/mon/.env"
 assert_eq "docker labelled dir with a writable .env skipped" "$work/stacks/web" \
     "$(docker_env docker_project_dirs | grep -v updated= | words_line)"
 rm -f "$work/stacks/mon/.env"
+
+# Nor when the image itself brings the compose label: a container running
+# as root writes root-owned files into its bind mounts
+mkdir -p "$work/dk/image-labels"
+echo "$work/stacks/mon|" >"$work/dk/image-labels/sha256_ccc1"
+assert_eq "docker label from the image refused" "$work/stacks/web" \
+    "$(docker_env docker_project_dirs 2>/dev/null | grep -v updated= | words_line)"
+echo "|true" >"$work/dk/image-labels/sha256_ccc1"
+assert_eq "docker opt-in from the image refused" "$work/stacks/web" \
+    "$(docker_env docker_project_dirs 2>/dev/null | grep -v updated= | words_line)"
+rm -rf "$work/dk/image-labels"
 dout=$(docker_env docker_phase)
 assert_contains "docker app updated" "$dout" "[ok]   web/app: nginx:1 updated (aaa1 -> aaa2)"
 assert_contains "docker db updated" "$dout" "[ok]   web/db: postgres:16 updated (bbb1 -> bbb2)"

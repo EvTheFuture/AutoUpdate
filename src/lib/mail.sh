@@ -302,27 +302,19 @@ mail_parse_autoconfig() {
 }
 
 # mail_srv_target_ok DOMAIN SRV - true when the target of an SRV answer
-# ("port host") lies in DOMAIN or one of its parents with two labels or
-# more (st001.example.net: anything under example.net). DNS answers are
-# not authenticated, and the server named receives SMTP_PASSWORD: a target
-# elsewhere (as RFC 6186 says) is not taken; SMTP_URL can name it
+# ("port host") is DOMAIN or lies under it. DNS answers are not
+# authenticated, and the server named receives SMTP_PASSWORD: a target
+# elsewhere (as RFC 6186 says), parent domains included (example.co.th
+# would let in anything under co.th), is not taken; SMTP_URL can name it
 mail_srv_target_ok() {
     _so_host=$(printf '%s\n' "${2#* }" | sed 's/\.$//' | tr '[:upper:]' '[:lower:]')
-    _so_dom=$(printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]')
+    _so_dom=$(printf '%s\n' "$1" | sed 's/\.$//' | tr '[:upper:]' '[:lower:]')
 
-    while :; do
+    case "$_so_host" in
+    "$_so_dom" | *".$_so_dom") return 0 ;;
+    esac
 
-        case "$_so_dom" in
-        *.*) ;;
-        *) return 1 ;;
-        esac
-
-        case "$_so_host" in
-        "$_so_dom" | *".$_so_dom") return 0 ;;
-        esac
-
-        _so_dom=${_so_dom#*.}
-    done
+    return 1
 }
 
 # Find the submission server for the MAIL_FROM domain, print its URL
