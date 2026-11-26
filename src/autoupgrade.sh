@@ -72,6 +72,7 @@ Usage:
   autoupgrade --post-boot
   autoupgrade --test-notify
   autoupgrade --install-deps
+  autoupgrade --cancel-reboot
   autoupgrade --fallback-entry
   autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
@@ -87,6 +88,7 @@ Options:
   --no-notify     do not send this run's notification
   --install-deps  install what the configured notifications need and is
                   missing (curl; a DNS tool for email straight to MX)
+  --cancel-reboot stop a reboot scheduled with a delay (REBOOT_DELAY_MIN)
   --save-state    diskless: keep the state and unsent notifications on the
                   boot media for the next boot (run at shutdown by the
                   post-boot service)
@@ -119,6 +121,7 @@ parse_args() {
         --install-deps) AU_MODE="install-deps" ;;
         --fallback-entry) AU_MODE="fallback-entry" ;;
         --save-state) AU_MODE="save-state" ;;
+        --cancel-reboot) AU_MODE="cancel-reboot" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --decompress-kernel)
 
@@ -210,7 +213,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | fallback-entry | save-state | post-boot | release-upgrade | decompress-kernel) ;;
+    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | post-boot | release-upgrade | decompress-kernel) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -284,6 +287,10 @@ main() {
     fallback-entry)
         lkg_grub_entry_missing && lkg_grub_entry "$(lkg_release)"
         exit 0
+        ;;
+    cancel-reboot)
+        reboot_cancel_main
+        exit $?
         ;;
     save-state)
         # At shutdown (the post-boot service's stop): what is in RAM for

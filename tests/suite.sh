@@ -4032,6 +4032,35 @@ assert_rc "auto reboot exit" 20
 assert_contains "auto reboot result" "$out" "Result: REBOOTING"
 assert_contains "auto reboot scheduled" "$cmds" "reboot-stub 2"
 assert_eq "auto reboot expected kernel recorded" yes "$([ -f "$work/rs/state/reboot_expected" ] && echo yes || echo no)"
+assert_contains "auto reboot cancel hint" "$out" "To cancel the reboot: autoupgrade --cancel-reboot"
+
+# --cancel-reboot stops it and forgets that the reboot was expected
+cancel_run() {
+    out=$(
+        AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run-auto.conf" --cancel-reboot 2>&1
+    )
+    rc=$?
+}
+AU_REBOOT_CANCEL_CMD=true cancel_run
+assert_rc "cancel reboot exit" 0
+assert_contains "cancel reboot message" "$out" "reboot cancelled; the upgrade stays installed"
+assert_eq "cancel reboot forgets expected" no "$([ -f "$work/rs/state/reboot_expected" ] && echo yes || echo no)"
+assert_eq "cancel reboot forgets tried" no "$([ -f "$work/rs/state/reboot_tried" ] && echo yes || echo no)"
+AU_REBOOT_CANCEL_CMD=false cancel_run
+assert_rc "cancel nothing exit" 1
+assert_contains "cancel nothing message" "$out" "no scheduled reboot found to cancel"
+
+# Without systemd the waiting shell is found by its pid file
+sh -c 'sleep 60' &
+cancel_pid=$!
+echo "$cancel_pid" >"$AU_RUN_DIR/reboot.pid"
+cancel_run
+assert_rc "cancel by pid exit" 0
+assert_eq "cancel by pid stops it" gone "$(kill -0 "$cancel_pid" 2>/dev/null && echo running || echo gone)"
+wait "$cancel_pid" 2>/dev/null
 
 run_e2e debian debian "$work/run-auto.conf"
 assert_rc "auto reboot outside window exit" 20

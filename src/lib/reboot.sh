@@ -74,6 +74,58 @@ reboot_schedule() {
     fi
 
     nohup sh -c "sleep $((REBOOT_DELAY_MIN * 60)); sync; reboot" >/dev/null 2>&1 9>&- &
+    echo "$!" >"$(reboot_pid_file)"
+}
+
+# The process that reboots after the delay (no systemd), for --cancel-reboot
+reboot_pid_file() {
+    printf '%s/reboot.pid\n' "$AU_RUN_DIR"
+}
+
+# reboot_cancel_main - --cancel-reboot: stop a reboot that is scheduled
+# with a delay, and forget it was expected
+reboot_cancel_main() {
+    _rc_pidf=$(reboot_pid_file)
+    _rc_done=""
+
+    if [ -n "${AU_REBOOT_CANCEL_CMD:-}" ]; then
+        $AU_REBOOT_CANCEL_CMD && _rc_done=1
+    elif [ -s "$_rc_pidf" ] && _rc_pid=$(cat "$_rc_pidf") && kill -0 "$_rc_pid" 2>/dev/null; then
+
+        # The waiting shell, then its sleep
+        if kill "$_rc_pid" 2>/dev/null; then
+            pkill -P "$_rc_pid" sleep 2>/dev/null || true
+            _rc_done=1
+        fi
+    elif [ -d "$AU_ROOT/run/systemd/system" ] && have shutdown && shutdown -c >>"$AU_LOG_FILE" 2>&1; then
+        _rc_done=1
+    fi
+
+    rm -f "$_rc_pidf"
+
+    if [ -z "$_rc_done" ]; then
+        report_line "no scheduled reboot found to cancel (shutdown -c, or kill the waiting reboot by hand)"
+        return "$AU_EXIT_FAIL"
+    fi
+
+    state_clear reboot_expected
+    state_clear reboot_tried
+    state_clear reboot_trial
+    state_clear reboot_run_id
+
+    # Diskless: the state on the boot media must not announce this reboot
+    if be_has state_save; then
+        be state_save
+    fi
+
+    log INFO "scheduled reboot cancelled"
+    report_line "reboot cancelled; the upgrade stays installed, a later run (or autoupgrade --reboot-if-needed) reboots"
+
+    if [ "$(xen_role)" = dom0 ] && [ "$XEN_SHUTDOWN" = yes ]; then
+        report_line "Xen domains that were shut down for it stay down: rc-service xendomains start"
+    fi
+
+    return "$AU_EXIT_OK"
 }
 
 # ZFS pools imported now, to compare after the reboot
@@ -226,6 +278,13 @@ reboot_phase() {
 
     log INFO "scheduling reboot in $REBOOT_DELAY_MIN minute(s)"
     reboot_schedule
+
+    # A delay leaves time to change one's mind
+    if [ "$REBOOT_DELAY_MIN" -gt 0 ]; then
+        report_line ""
+        report_line "To cancel the reboot: autoupgrade --cancel-reboot"
+    fi
+
     return "$_rb_rc"
 }
 

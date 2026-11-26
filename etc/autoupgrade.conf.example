@@ -122,7 +122,8 @@ REBOOT="notify"
 # "always" (or 00:00-24:00, or empty): any time.
 REBOOT_WINDOW="03:00-05:00"
 
-# Minutes between the REBOOTING notification and the reboot
+# Minutes between the REBOOTING notification and the reboot; meanwhile
+# "autoupgrade --cancel-reboot" stops it
 REBOOT_DELAY_MIN=2
 
 # Trial boot where the platform supports it (Proxmox VE with
