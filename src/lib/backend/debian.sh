@@ -182,7 +182,7 @@ debian_autoremove() {
 debian_kernel_target() {
     # linux-version only knows the real system, not a test root
     if [ -z "$AU_ROOT" ] && have linux-version; then
-        linux-version list 2>/dev/null | linux-version sort 2>/dev/null | tail -n 1
+        linux-version list 2>/dev/null | debian_kernel_installed | linux-version sort 2>/dev/null | tail -n 1
         return
     fi
 
@@ -191,7 +191,19 @@ debian_kernel_target() {
         if [ -f "$_dt_image" ]; then
             printf '%s\n' "${_dt_image##*/vmlinuz-}"
         fi
-    done | sort -V | tail -n 1
+    done | debian_kernel_installed | sort -V | tail -n 1
+}
+
+# The versions from stdin that are installed kernels: with a modules
+# directory. A copy next to them (vmlinuz-X.unpacked, vmlinuz-X.old) is
+# not a kernel of its own
+debian_kernel_installed() {
+    while IFS= read -r _dk_ver; do
+
+        if [ -d "$AU_ROOT/lib/modules/$_dk_ver" ] || [ -d "$AU_ROOT/usr/lib/modules/$_dk_ver" ]; then
+            printf '%s\n' "$_dk_ver"
+        fi
+    done
 }
 
 # debian_kernel_image KVER

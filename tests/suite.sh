@@ -596,6 +596,9 @@ kout=$(kverify)
 assert_contains "verify modules available" "$kout" "[ok]   6.12.57: root filesystem modules available: ext4 dm_mod ahci"
 assert_contains "verify critical ok" "$kout" "[ok]   6.12.57: critical modules available: dm_mod"
 assert_eq "debian kernel target from images" "6.12.57" "$(AU_ROOT="$kroot" debian_kernel_target)"
+: >"$kroot/boot/vmlinuz-6.12.57.unpacked"
+assert_eq "debian kernel target ignores image copies" "6.12.57" "$(AU_ROOT="$kroot" debian_kernel_target)"
+rm -f "$kroot/boot/vmlinuz-6.12.57.unpacked"
 
 if have cpio; then
     assert_contains "verify initramfs lacks ahci" "$kout" "initramfs /boot/initrd.img-6.12.57 lacks: ahci libahci libata"
