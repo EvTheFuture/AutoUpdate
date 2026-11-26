@@ -5,7 +5,9 @@
 # notifications that are still spooled. Does nothing on ordinary boots.
 #
 # The report runs in the background after POSTBOOT_DELAY seconds, so a
-# slow network or mail server never delays the boot.
+# slow network or mail server never delays the boot. At shutdown a
+# diskless system keeps the state and unsent notifications (in RAM) on the
+# boot media for the next boot.
 
 description="Post-boot report for autoupgrade"
 
@@ -23,5 +25,11 @@ start() {
         sleep "$POSTBOOT_DELAY"
         "$AUTOUPGRADE" --post-boot
     ) >/dev/null 2>&1 &
+    eend 0
+}
+
+stop() {
+    ebegin "Keeping the autoupgrade state for the next boot"
+    "$AUTOUPGRADE" --save-state >/dev/null 2>&1
     eend 0
 }

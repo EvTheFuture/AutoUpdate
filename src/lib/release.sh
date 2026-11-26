@@ -180,9 +180,10 @@ release_check() {
 # release_restore BACKUP - the package sources from before the switch.
 # Extracted aside first, so a failing tar leaves the current ones in place
 release_restore() {
-    _rr_new="$AU_TMP/release-restore"
+    # Next to the sources, so putting them in place is a rename
+    _rr_new="${AU_ROOT:-}/etc/.autoupgrade-restore"
     rm -rf "$_rr_new"
-    mkdir -p "$_rr_new"
+    mkdir -m 700 "$_rr_new" || return 1
 
     if ! tar -xzf "$1" -C "$_rr_new" 2>>"$AU_LOG_FILE"; then
         log ERROR "cannot read the backup $1, the package sources are left as they are"
@@ -204,6 +205,7 @@ release_restore() {
             rm -rf -- "${AU_ROOT:-}/${_rr_path:?}.autoupgrade-old"
     done
 
+    rm -rf -- "$_rr_new"
     state_clear release_switched
     log INFO "package sources restored from $1"
 }

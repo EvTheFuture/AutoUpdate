@@ -125,7 +125,9 @@ completion_old="$DESTDIR$PREFIX/share/bash-completion/completions/autoupgrade"
 conf_dir="$DESTDIR/etc/autoupgrade"
 unit_dir="$DESTDIR/etc/systemd/system"
 crontab="$DESTDIR/etc/crontabs/root"
-cron_line="$((1$sched_min - 100)) $((1$sched_hour - 100)) * * * $PREFIX/sbin/autoupgrade >/dev/null 2>&1"
+# What a run prints goes to syslog: a broken configuration or a stuck lock
+# is seen there (the run's own log and notifications have the rest)
+cron_line="$((1$sched_min - 100)) $((1$sched_hour - 100)) * * * $PREFIX/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron"
 
 if [ "$action" = uninstall ]; then
 

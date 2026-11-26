@@ -2145,6 +2145,19 @@ e2e() {
 
 e2e alpine-sys alpine --check
 assert_rc "check alpine-sys exit" 0
+
+# The output going away (a dropped ssh session without a terminal) does
+# not end the run: it finishes into the log
+rm -f "$AU_LOG_DIR"/*.log
+(
+    AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/alpine-sys" \
+        PATH="$AU_FIXTURES/bin/alpine:$PATH" \
+        AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+        AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
+        $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" --check 2>&1
+) | head -n 1 >/dev/null
+assert_contains "check finishes without its output" "$(cat "$AU_LOG_DIR"/*.log)" "Result: 0 failure(s)"
+assert_contains "check notes the gone output" "$(cat "$AU_LOG_DIR"/*.log)" "the output is gone, the run goes on"
 assert_contains "check alpine-sys platform" "$out" "alpine-sys - Alpine 3.22.2, repositories: v3.22, tagged: @testing=edge"
 assert_contains "check alpine-sys tagged edge is healthy" "$out" "[ok]   package manager healthy"
 assert_contains "check alpine-sys boot" "$out" "[ok]   /boot mounted (ext4)"
@@ -2327,7 +2340,7 @@ assert_eq "install keeps conf.d" "POSTBOOT_DELAY=5" "$(cat "$stage/etc/conf.d/au
 assert_contains "install refreshes example" "$(cat "$stage/etc/autoupgrade/autoupgrade.conf.example")" "DOCKER_COMPOSE_DIRS"
 assert_eq "install one cron line" 1 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
 DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" --schedule-time 04:05 >/dev/null 2>&1
-assert_eq "install schedule time replaces the line" "5 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+assert_eq "install schedule time replaces the line" "5 4 * * * /usr/local/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron" \
     "$(grep autoupgrade "$stage/etc/crontabs/root")"
 DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" --no-schedule >/dev/null 2>&1
 assert_eq "install no-schedule removes the line" 0 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
@@ -2772,7 +2785,7 @@ assert_eq "deploy configure setting by name" 'IP_VERSION="4"' "$(grep '^IP_VERSI
 assert_eq "deploy configure kept other value" 'MAIL_TO="old@example.org"' "$(grep '^MAIL_TO=' "$droot/etc/autoupgrade/autoupgrade.conf")"
 # shellcheck source=/dev/null
 assert_eq "deploy configure kept secret" old "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
-assert_eq "deploy configure new schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+assert_eq "deploy configure new schedule" "30 5 * * * /usr/local/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
 # Reporting > Mail server > SMTP_PASSWORD, spaces removed
@@ -2823,7 +2836,7 @@ assert_contains "configure status no password" "$dout" "Email:     incomplete, t
 # A plain redeploy keeps the daily run time
 SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$droot" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" root@test >/dev/null 2>&1
-assert_eq "redeploy keeps schedule" "30 5 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+assert_eq "redeploy keeps schedule" "30 5 * * * /usr/local/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
 # Diskless Alpine: the deploy ends with lbu commit, unless told not to
@@ -3532,7 +3545,7 @@ printf '2\n2\n0:00-9:00\ns\n4:05\nb\na\n' >"$work/answers"
 dout=$(deploy_configure)
 assert_eq "configure window H:MM" 'REBOOT_WINDOW="00:00-09:00"' \
     "$(grep '^REBOOT_WINDOW=' "$droot/etc/autoupgrade/autoupgrade.conf")"
-assert_eq "configure schedule H:MM" "5 4 * * * /usr/local/sbin/autoupgrade >/dev/null 2>&1" \
+assert_eq "configure schedule H:MM" "5 4 * * * /usr/local/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
 
 # The SMTP login and the sender can be picked from the addresses already

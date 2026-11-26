@@ -33,8 +33,11 @@ webhook_send() {
         return 1
     fi
 
+    # The umask inside: the redirection of a subshell opens the file before
+    # its first command runs
     (
         umask 077
+        exec >"$AU_TMP/webhook.curl"
         printf 'url = %s\n' "$(curl_cfg_quote "$WEBHOOK_URL")"
 
         if [ -n "$WEBHOOK_HEADERS" ]; then
@@ -45,7 +48,7 @@ webhook_send() {
                 fi
             done
         fi
-    ) >"$AU_TMP/webhook.curl"
+    )
 
     if au_curl -fsS -m 20 --retry 2 -X POST -H 'Content-Type: application/json' --data-binary "@$1" \
         -K "$AU_TMP/webhook.curl" >/dev/null 2>"$AU_TMP/curl.err"; then

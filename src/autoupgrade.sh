@@ -87,6 +87,9 @@ Options:
   --no-notify     do not send this run's notification
   --install-deps  install what the configured notifications need and is
                   missing (curl; a DNS tool for email straight to MX)
+  --save-state    diskless: keep the state and unsent notifications on the
+                  boot media for the next boot (run at shutdown by the
+                  post-boot service)
   --fallback-entry
                   add the boot entry of the saved fallback kernel to a hand
                   written /boot/grub/grub.cfg now (every run does it too);
@@ -115,6 +118,7 @@ parse_args() {
         --test-notify) AU_MODE="test-notify" ;;
         --install-deps) AU_MODE="install-deps" ;;
         --fallback-entry) AU_MODE="fallback-entry" ;;
+        --save-state) AU_MODE="save-state" ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --decompress-kernel)
 
@@ -196,16 +200,26 @@ main() {
     *) AU_SECRETS="$(pwd)/$AU_SECRETS" ;;
     esac
 
+    case "${AU_KERNEL_IMAGE:-/}" in
+    /*) ;;
+    *) AU_KERNEL_IMAGE="$(pwd)/$AU_KERNEL_IMAGE" ;;
+    esac
+
     cd / || exit "$AU_EXIT_FAIL"
     color_init
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | fallback-entry | post-boot | release-upgrade | decompress-kernel) ;;
+    run | check | status | test-notify | install-deps | fallback-entry | save-state | post-boot | release-upgrade | decompress-kernel) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
     esac
+
+    # The configuration, state and logs are readable by root only
+    if [ "$AU_MODE" = status ]; then
+        require_root
+    fi
 
     config_load
 
@@ -234,12 +248,12 @@ main() {
 
     # A dropped ssh session must not end a run halfway (the default action
     # of HUP also skips the EXIT trap, leaving the boot media or a PiKVM
-    # writable). A write to the gone output (a pipe, without a terminal)
-    # ends it cleanly instead; the package managers write to the log.
-    # Handled, not ignored: services restarted by the run must not inherit
-    # an ignored HUP (their reload signal)
+    # writable), nor the first write to its gone output (a pipe without a
+    # terminal, deploy --run): the output goes to /dev/null from there, the
+    # log has everything. Handled, not ignored: what the run starts must
+    # not inherit ignored signals (HUP is a common reload signal)
     trap 'log WARN "the terminal hung up, the run goes on"' HUP
-    trap 'exit 1' PIPE
+    trap 'exec >/dev/null 2>&1; log WARN "the output is gone, the run goes on (the log has it)"' PIPE
     AU_TMP=$(mktemp -d) || die "cannot create a temporary directory"
 
     log INFO "autoupgrade $AU_VERSION ($AU_GITREV) run $AU_RUN_ID mode $AU_MODE"
@@ -269,6 +283,15 @@ main() {
         ;;
     fallback-entry)
         lkg_grub_entry_missing && lkg_grub_entry "$(lkg_release)"
+        exit 0
+        ;;
+    save-state)
+        # At shutdown (the post-boot service's stop): what is in RAM for
+        # the next boot on diskless systems; nothing elsewhere
+        if be_has state_save; then
+            be state_save
+        fi
+
         exit 0
         ;;
     run)

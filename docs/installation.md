@@ -52,8 +52,8 @@ line; a run over several hosts lists the hosts with problems again at the
 end. `--check` shows the whole report instead.
 A key that already exists is replaced in place (its comment stays), a
 missing one is appended; unknown keys are refused before anything is sent.
-Afterwards both files are owned by root, `autoupgrade.conf` gets mode 644
-and `secrets` 600, the syntax is checked and autoupgrade loads the
+Afterwards both files are owned by root, `autoupgrade.conf` gets mode 600
+(it can hold `WEBHOOK_URL`) and `secrets` 600, the syntax is checked and autoupgrade loads the
 configuration once; on any error the previous files are put back. Without
 configuration options an existing configuration is not touched.
 
