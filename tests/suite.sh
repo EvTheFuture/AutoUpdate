@@ -3523,6 +3523,42 @@ assert_contains "outdated none" "$dout" "Every host has $pbuild."
 dout=$(deploy_par --status --exclude nosuch)
 assert_contains "exclude unknown" "$dout" "--exclude: nosuch is not one of the hosts"
 
+# The overview's tree: group= at the top, on= and the guests a dom0
+# reported under it (by name, any case, or by the address), on=- not
+cat >"$work/t-hosts.conf" <<'HOSTS'
+dabomb  root@10.0.0.1      group=lab
+web     root@web.lan
+db      root@10.0.0.7      on=dabomb
+fw      root@10.0.0.8
+nas     root@storage.lan
+solo    root@10.0.0.9      on=-
+other   root@10.0.0.10     group=lab
+loopa   root@10.0.0.11     on=loopb
+loopb   root@10.0.0.12     on=loopa
+HOSTS
+printf 'dabomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tdaily 03:15 +07\tnext=- domus=web,FW,storage,solo,stray\n' >"$work/t-status.cache"
+tree_of() {
+    DEPLOY_HOSTS="$work/t-hosts.conf" DEPLOY_STATUS="$work/t-status.cache" DEPLOY_LOG="$work/t.log" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1
+}
+tout=$(tree_of)
+assert_contains "tree group" "$tout" "[lab]"
+assert_eq "tree order" "[lab] dabomb web db fw nas stray other solo loopa loopb" \
+    "$(printf '%s\n' "$tout" | sed -n '2,/^$/p' | awk 'NF { printf "%s%s", s, $1; s = " " }')"
+assert_contains "tree dom0 in group" "$tout" "
+  dabomb "
+assert_contains "tree guest by name" "$tout" "
+    web "
+assert_contains "tree guest by address" "$tout" "
+    nas "
+assert_contains "tree guest not a host" "$tout" "    stray            -"
+assert_contains "tree on=- at the top" "$tout" "
+solo "
+assert_contains "tree loop broken" "$tout" "
+  loopb "
+printf 'x root@h on=bad/name\n' >"$work/t-bad.conf"
+assert_contains "tree bad on=" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'on=bad/name' for x takes a name"
+
 # Two routes: the usual one, or alt= (directly, or through alt-via=) when
 # it does not answer; the one that worked is tried first next time
 cat >"$work/r-hosts.conf" <<'HOSTS'

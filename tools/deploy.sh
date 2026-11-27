@@ -2952,6 +2952,12 @@ host_resolve() {
         via=*) h_via=${_hr_opt#via=} ;;
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
         alt-via=*) _hr_altvia=${_hr_opt#alt-via=} ;;
+        on=* | group=*)
+            # Where the overview shows the host; nothing to do with ssh
+            case "${_hr_opt#*=}" in
+            '' | *[!A-Za-z0-9._-]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a name (letters, digits, . _ -)" ;;
+            esac
+            ;;
         *) fail "$(hosts_file): unknown option '$_hr_opt' for $h_name" ;;
         esac
     done
@@ -2977,6 +2983,139 @@ host_resolve() {
     esac
 
     h_via2=$_hr_altvia
+}
+
+# hosts_tree NAME... - the hosts as a tree for the overview, one row each:
+# kind (group, host or guest), depth, key, name, the keys of the rows above
+# it (space separated) and the number of rows right under it. A host goes
+# under the host on= names, or else under the dom0 that last reported a
+# guest of its name (or of its address's first label); on=- keeps it at the
+# top. Hosts at the top with group= are shown in that group. A dom0's
+# guests that are not hosts here are "guest" rows under it
+hosts_tree() {
+    printf '%s\n' "$@" >"$stage/tree.names"
+    hosts_lines >"$stage/tree.hosts"
+    : >"$stage/tree.cache"
+
+    if status_used && [ -f "$(status_file)" ]; then
+        cp "$(status_file)" "$stage/tree.cache"
+    fi
+
+    awk -F '\t' -v OFS='\t' -v nf="$stage/tree.names" -v hf="$stage/tree.hosts" -v cf="$stage/tree.cache" '
+        function short(a) {
+            sub(/^.*@/, "", a)
+            if (a ~ /^[0-9.]+$/ || a ~ /:/)
+                return tolower(a)
+            sub(/\..*/, "", a)
+            return tolower(a)
+        }
+        function emit(h, depth, path,   j, p) {
+            print "host", depth, h, h, path, nk[h] + ng[h]
+            p = (path == "" ? h : path " " h)
+            for (j = 1; j <= nk[h]; j++)
+                emit(kid[h, j], depth + 1, p)
+            for (j = 1; j <= ng[h]; j++)
+                print "guest", depth + 1, "guest:" h ":" gname[h, j], gname[h, j], p, 0
+        }
+        FILENAME == nf {
+            if ($1 != "" && !($1 in idx)) {
+                name[++n] = $1
+                idx[$1] = n
+            }
+            next
+        }
+        FILENAME == hf {
+            nw = split($0, w, " ")
+            addr[w[1]] = w[2]
+            for (i = 3; i <= nw; i++) {
+                if (w[i] ~ /^on=/)
+                    on[w[1]] = substr(w[i], 4)
+                else if (w[i] ~ /^group=/)
+                    grp[w[1]] = substr(w[i], 7)
+            }
+            next
+        }
+        FILENAME == cf {
+            if (match($7, /domus=[^ ]*/)) {
+                d = substr($7, RSTART + 6, RLENGTH - 6)
+                if (d != "-" && d != "")
+                    domus[$1] = d
+            }
+            next
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+                byname[tolower(h)] = h
+                if ((h in addr) && !(short(addr[h]) in byname))
+                    byaddr[short(addr[h])] = h
+            }
+
+            # The guests each dom0 reported: a host of that name, or a row
+            for (i = 1; i <= n; i++) {
+                d = name[i]
+                if (!(d in domus))
+                    continue
+                ngu = split(domus[d], gu, ",")
+                for (j = 1; j <= ngu; j++) {
+                    g = tolower(gu[j])
+                    h = (g in byname ? byname[g] : (g in byaddr ? byaddr[g] : ""))
+                    if (h != "" && h != d && !(h in on) && !(h in parent)) {
+                        parent[h] = d
+                        continue
+                    }
+                    if (h == "")
+                        gname[d, ++ng[d]] = gu[j]
+                }
+            }
+
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+                if ((h in on) && on[h] != "-" && (on[h] in idx) && on[h] != h)
+                    parent[h] = on[h]
+            }
+
+            # A loop of on= options: the host that closes it goes to the top
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+                p = h
+                for (k = 0; k <= n && (p in parent); k++) {
+                    p = parent[p]
+                    if (p == h) {
+                        delete parent[h]
+                        break
+                    }
+                }
+            }
+
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+                if (h in parent)
+                    kid[parent[h], ++nk[parent[h]]] = h
+            }
+
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+                if (h in parent)
+                    continue
+                if (!(h in grp)) {
+                    emit(h, 0, "")
+                    continue
+                }
+                g = grp[h]
+                if (g in shown)
+                    continue
+                shown[g] = 1
+                c = 0
+                for (j = i; j <= n; j++)
+                    if (!(name[j] in parent) && (name[j] in grp) && grp[name[j]] == g)
+                        c++
+                print "group", 0, "group:" g, g, "", c
+                for (j = i; j <= n; j++)
+                    if (!(name[j] in parent) && (name[j] in grp) && grp[name[j]] == g)
+                        emit(name[j], 1, "group:" g)
+            }
+        }' "$stage/tree.names" "$stage/tree.hosts" "$stage/tree.cache"
 }
 
 # route_use primary|alt - take that route for h_dest and h_via
@@ -3719,9 +3858,29 @@ status_table() {
 status_show() {
     _ss_build=$(checkout_build)
     printf '%-20s %-18s %-24s %-21s %s\n' HOST VERSION "DAILY RUN (HOST TIME)" "AS OF" SYSTEM
-    status_table "$@" | awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
-        -v off="$o_off" '
+    status_table "$@" >"$stage/ss.rows"
+    hosts_tree "$@" >"$stage/ss.tree"
+
+    # In the order of the tree, a host under its dom0 indented
+    awk -F '\t' -v OFS='\t' -v rf="$stage/ss.rows" '
+        FILENAME == rf { row[$1] = $0; next }
         {
+            ind = ""
+            for (i = 0; i < $2; i++)
+                ind = ind "  "
+            if ($1 == "group")
+                print "#group", ind "[" $4 "]"
+            else if ($1 == "guest")
+                print "#guest", ind $4
+            else if ($4 in row)
+                print ind, row[$4]
+        }' "$stage/ss.rows" "$stage/ss.tree" | awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
+        -v off="$o_off" '
+        $1 == "#group" { print $2; next }
+        $1 == "#guest" { printf "%-20s %-18s %-24s %-21s %s\n", $2, "-", "-", "-", "Xen guest, not in the hosts file"; next }
+        {
+            ind = $1
+            $0 = substr($0, length(ind) + 2)
             ver = $4
             col = (ver == build ? g : y)
             sys = $5
@@ -3739,7 +3898,7 @@ status_show() {
                 scol = y
             if ($3 == "none" || $3 == "unknown")
                 sched = "-"
-            printf "%-20s %s%-18s%s %s%-24s%s %-21s %s\n", $1, col, ver, off, scol, sched, (scol != "" ? off : ""), when, sys
+            printf "%-20s %s%-18s%s %s%-24s%s %-21s %s\n", ind $1, col, ver, off, scol, sched, (scol != "" ? off : ""), when, sys
         }'
     echo
     echo "Cached state, not asked now ($(status_file)); * from the deployment log."
