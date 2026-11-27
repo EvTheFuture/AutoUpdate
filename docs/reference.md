@@ -64,6 +64,8 @@ for `--check`; `--status` finds them there.
 | `reboot_zpools` | ZFS pools imported before the reboot |
 | `boot_blocked` | the boot target failed verification |
 | `smtp_route_<domain>` | discovered submission server |
+| `last_run` | when the last run ended (seconds since 1970) and its status; shown by `deploy.sh --center` |
+| `last_upgrade` | when the last upgrade succeeded and how many packages it changed |
 
 ## Hooks
 

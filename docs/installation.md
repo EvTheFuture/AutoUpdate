@@ -74,19 +74,53 @@ process list; prefer `--ask-secret` or a file. Spaces are removed from
 pasted as shown (`abcd efgh ijkl mnop`); autoupgrade drops them too when
 it reads the secrets file.
 
+### Installing deploy.sh on your workstation
+
+```sh
+tools/install-client.sh        # or: make install-client [PREFIX=...]
+```
+
+run as yourself from the checkout, builds autoupgrade and installs
+`deploy.sh` with all it sends to the hosts in `/usr/local/share/autoupgrade`
+and the command `autoupgrade-deploy` in `/usr/local/bin` (with its bash
+completion), using `sudo` for `/usr/local` when needed. `autoupgrade-deploy`
+takes the same options as `tools/deploy.sh`; it does not build, it deploys
+the version it was installed with, so install again after `git pull`. It
+offers to copy the checkout's `hosts/` to `~/.config/autoupgrade` and
+`~/.local/state/autoupgrade` (`--migrate` without asking, `--from DIR` from
+another directory); files already there are kept, and from then on the
+checkout uses them too. `--prefix DIR` installs elsewhere, `--uninstall`
+removes it again and leaves your files.
+
 ### Hosts file, jump hosts and updating all of them
 
-`hosts/hosts.conf` (git ignores `hosts/`; `DEPLOY_HOSTS` moves it) names
-the hosts, one per line:
+`~/.config/autoupgrade/hosts.conf` (`XDG_CONFIG_HOME` and `DEPLOY_HOSTS`
+move it) names the hosts, one per line:
 
 ```
 # NAME     [USER@]ADDRESS     [port=N] [via=[USER@]JUMP[:PORT]]
 #                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
+#                             [group=GROUP] [on=NAME|-]
 gurkhost   root@gurkhost
+dabomb     root@192.168.139.20 group=home
 minibomb   root@192.168.139.21 port=2222
 vpn-home   root@10.99.0.1     via=root@192.168.132.253  alt=10.8.0.5
-vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222  alt-via=root@relay.example.org
+vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222  alt-via=root@relay.example.org group=cabin
 ```
+
+The caches (`status.cache`, `routes.cache`, `center.open`) and the
+deployment log are in `~/.local/state/autoupgrade` (`XDG_STATE_HOME`). A
+checkout that has a `hosts/` directory (git ignores it) keeps all of them
+there instead, as long as there is no `~/.config/autoupgrade/hosts.conf`;
+the client install above copies `hosts/` over.
+
+`group=` and `on=` only change where `--center` and `--status` show a
+host: `group=` puts a host into a group at the top, `on=NAME` under
+another host. A Xen guest goes under its dom0 by itself: the dom0 reports
+its running guests (`xl list`), and a host whose name, or the first label
+of its address, is one of them is shown under it (any case); `on=-` keeps
+it at the top. Guests that are no host of the file are listed under the
+dom0 as such.
 
 A name works wherever a host does (`tools/deploy.sh vpn-home`,
 `--configure vpn-home`), and
@@ -120,14 +154,45 @@ minute.
 ### Overview of the hosts
 
 ```sh
+tools/deploy.sh             # on a terminal, the same as --center
+```
+
+shows the hosts as a tree on a full screen: groups, dom0s that open to
+their guests, and for each host the version (yellow when older than this
+checkout), NEXT, the time left until its next daily run (`~` with the
+timer's random delay), LAST RUN, how long ago autoupgrade last ran and how
+it ended (`ok`, `reboot`, `action`, `failed`), UP, the time since the host
+booted, PKGS, the time since its installed packages last changed (by
+autoupgrade or anyone else), and notes: reboot pending or scheduled,
+running now, no daily run, unreachable. Rows in red need you, yellow ones
+want a look. The times come from the cache, so they are as old as the last
+deploy or refresh; `r` asks again.
+
+| Key | |
+|---|---|
+| Up, Down, PgUp, PgDn, Home, End | move |
+| Right or `+`, Left or `-`, Space | open or close a group or a dom0; Left on a host goes to the row above it |
+| Enter, `i` | open or close; on a host all that is known: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
+| `*` | open every row |
+| `r`, `R` | ask the selected host (or every host under the row) again, or all hosts |
+| `l` | the host's latest run log |
+| `s` | a shell on the host over its route |
+| `d`, `u` | deploy to the host or every host under the row; `u` also runs autoupgrade (`--run`); both ask first |
+| `e` | `--configure` the host |
+| `?`, `q` | the keys; quit |
+
+The rows that were open are opened again next time. Not on a terminal
+`deploy.sh` without arguments prints the usage.
+
+```sh
 tools/deploy.sh --status
 ```
 
 lists every host of `--all` with the version last known: green this
 checkout's, yellow an older one, red not installed, unreachable or not
-known yet. Nothing is asked; the data comes from `hosts/status.cache`
-(`DEPLOY_STATUS` moves it), which every deploy updates, and the output
-says so. A host the cache does not know yet is taken from the deployment
+known yet, in the order of the tree, guests indented under their dom0.
+Nothing is asked; the data comes from `status.cache` (`DEPLOY_STATUS`
+moves it), which every deploy updates, and the output says so. A host the cache does not know yet is taken from the deployment
 log, marked `*`.
 
 The DAILY RUN column is when the host's daily run starts, in the host's
@@ -140,9 +205,10 @@ tools/deploy.sh --refresh
 ```
 
 asks every host in parallel (30 seconds at most each, `--timeout` changes
-it) which version it has, what kind of system it is and when its daily run
-starts, keeps the answers
-and shows the overview. An unreachable host keeps the version it was last
+it) which version it has, what kind of system it is, when its daily run
+starts and the times `--center` shows (a user that is not root needs
+`sudo` without a password for autoupgrade's state), keeps the answers and
+shows the overview. An unreachable host keeps the version it was last
 seen with. Both take host names to look at only those, and `--exclude`.
 
 ```sh
@@ -181,7 +247,7 @@ when you are not in the office: the `alt` address (or the usual one when
 only `alt-via` is given), through the `alt-via` jump host or directly. The
 usual route is tried first; when ssh gets no answer there within a few
 seconds the alternative is taken, and the output says so (`route: the
-alternative, ...`). The route that worked is kept in `hosts/routes.cache`
+alternative, ...`). The route that worked is kept in `routes.cache`
 (`DEPLOY_ROUTES` moves it) and tried first next time, so away from the
 office no time is lost on the office address. `--route primary` or
 `--route alt` (or `DEPLOY_ROUTE`) takes one route without trying.
@@ -266,8 +332,8 @@ says nothing when nothing is missing. `--no-deps` leaves it out; on a host
 ### Where it is installed
 
 Every install and uninstall from `tools/deploy.sh` is noted in
-`hosts/deployments.log` in the checkout (git ignores `hosts/`; set
-`DEPLOY_LOG` to keep it elsewhere): the time in UTC, the host, the action
+`deployments.log` next to the caches (above; set `DEPLOY_LOG` to keep it
+elsewhere): the time in UTC, the host, the action
 (install, install+configure, uninstall), ok or FAILED, the version, and the
 kind of system ("Alpine Linux v3.24, root on disk, Xen guest (PVH)").
 
@@ -478,7 +544,8 @@ is added to lbu), so a deploy brings it too. It needs the
 file after `--config` and `--decompress-kernel`.
 
 For `tools/deploy.sh` on your own machine there is
-`tools/deploy-completion.bash`. Load it from `~/.bashrc`:
+`tools/deploy-completion.bash` (the client install puts it in place for
+`autoupgrade-deploy`). Load it from `~/.bashrc`:
 
 ```sh
 . ~/git/EvTheFuture/AutoUpdate/tools/deploy-completion.bash
@@ -491,7 +558,7 @@ ln -s "$PWD/tools/deploy-completion.bash" ~/.local/share/bash-completion/complet
 ```
 
 It completes the options (read from `deploy.sh --help`, so new ones come
-along), the host names of `hosts/hosts.conf` and the deployment log, the
+along), the host names of the hosts file and the deployment log, the
 `--run=` options as a comma list, `--route`, `--exclude`, the setting names
 after `--set`, the secrets after `--secret` and `--ask-secret`, and files
 after `--config` and `--secrets`.
