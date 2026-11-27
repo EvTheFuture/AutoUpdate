@@ -3660,6 +3660,8 @@ assert_contains "debian run reports hold" "$out" "held until the 03:00-05:00 win
 assert_contains "debian run reboot pending" "$out" "Result: REBOOT PENDING - 6 pkgs, kernel change, 1 held"
 assert_contains "debian run notified" "$(cat "$work/curl.log.upload.1" 2>/dev/null)" '"status":"REBOOT PENDING"'
 assert_eq "debian run pending state" yes "$([ -f "$work/rs/state/pending_reboot" ] && echo yes || echo no)"
+assert_contains "debian run last run noted" "$(cat "$work/rs/state/last_run" 2>/dev/null)" " REBOOT PENDING"
+assert_eq "debian run last upgrade noted" 6 "$(cut -d ' ' -f 2 "$work/rs/state/last_upgrade" 2>/dev/null)"
 
 # Colours only on a terminal: off when the output is not one, and with
 # AU_COLOR=always the log and the notification still get plain lines
@@ -3714,11 +3716,14 @@ run_e2e debian debian "$work/run.conf"
 unset AU_APT_FAIL
 assert_rc "debian failed upgrade exit" 1
 assert_contains "debian failed upgrade result" "$out" "Result: FAILED - upgrade failed"
+assert_contains "failed run noted" "$(cat "$work/rs/state/last_run" 2>/dev/null)" " FAILED"
+assert_eq "failed run is no upgrade" no "$([ -f "$work/rs/state/last_upgrade" ] && echo yes || echo no)"
 
 run_e2e debian debian "$work/run.conf" --dry-run
 assert_rc "dry run exit" 0
 assert_contains "dry run message" "$out" "dry run: would upgrade now, holding docker-ce"
 assert_eq "dry run changes nothing" "" "$cmds"
+assert_eq "dry run notes no run" no "$([ -f "$work/rs/state/last_run" ] && echo yes || echo no)"
 
 cp "$work/run.conf" "$work/run-protected.conf"
 printf 'PROTECTED_PKGS="oldthing"\n' >>"$work/run-protected.conf"

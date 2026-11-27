@@ -68,6 +68,12 @@ run_finish() {
         notify "$1" "$2" "$AU_REPORT"
     fi
 
+    # When it last ran and how it ended, for tools/deploy.sh; a read-only
+    # state directory (PiKVM outside rw) only loses the note
+    if [ "$AU_DRY_RUN" != 1 ]; then
+        state_set last_run "$(date +%s) $1" 2>/dev/null || true
+    fi
+
     log INFO "run finished: $1 - $2 (exit $3)"
     return "$3"
 }
@@ -371,6 +377,7 @@ run_main() {
     fi
 
     cleanup_run
+    state_set last_upgrade "$(date +%s) $AU_PLAN_COUNT" 2>/dev/null || true
     check_item ok "upgraded${_rm_held:+, held until the $REBOOT_WINDOW window: $_rm_held}"
     autoremove_phase
 
