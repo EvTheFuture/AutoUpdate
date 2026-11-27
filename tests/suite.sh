@@ -3568,8 +3568,9 @@ solo    root@10.0.0.9      on=-
 other   root@10.0.0.10     group=lab
 loopa   root@10.0.0.11     on=loopb
 loopb   root@10.0.0.12     on=loopa
+ha-dabomb root@10.0.0.13
 HOSTS
-printf 'dabomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tdaily 03:15 +07\tnext=- domus=web,FW,storage,solo,stray\n' >"$work/t-status.cache"
+printf 'dabomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tdaily 03:15 +07\tnext=- domus=web,FW,storage,solo,stray,ha\n' >"$work/t-status.cache"
 tree_of() {
     DEPLOY_HOSTS="$work/t-hosts.conf" DEPLOY_STATUS="$work/t-status.cache" DEPLOY_LOG="$work/t.log" \
         $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1
@@ -3580,7 +3581,7 @@ tree_of_center() {
 }
 tout=$(tree_of)
 assert_contains "tree group" "$tout" "[lab]"
-assert_eq "tree order" "[lab] dabomb web db fw nas stray other solo loopa loopb" \
+assert_eq "tree order" "[lab] dabomb web db fw nas ha-dabomb stray other solo loopa loopb" \
     "$(printf '%s\n' "$tout" | sed -n '2,/^$/p' | awk 'NF { printf "%s%s", s, $1; s = " " }')"
 assert_contains "tree dom0 in group" "$tout" "
   dabomb "

@@ -117,9 +117,10 @@ the client install above copies `hosts/` over.
 `group=` and `on=` only change where `--center` and `--status` show a
 host: `group=` puts a host into a group at the top, `on=NAME` under
 another host. A Xen guest goes under its dom0 by itself: the dom0 reports
-its running guests (`xl list`), and a host whose name, or the first label
-of its address, is one of them is shown under it (any case); `on=-` keeps
-it at the top. Guests that are no host of the file are listed under the
+its running guests (`xl list`), and a host whose name, the first label of
+its address, or its name without `-DOM0` at the end (`ha-minibomb` for the
+guest `ha` of `minibomb`) is one of them is shown under it (any case);
+`on=-` keeps it at the top. Guests that are no host of the file are listed under the
 dom0 as such.
 
 A name works wherever a host does (`tools/deploy.sh vpn-home`,
@@ -165,7 +166,8 @@ it ended (`ok`, `reboot`, `action`, `failed`), UP, the time since the host
 booted, PKGS, the time since its installed packages last changed (by
 autoupgrade or anyone else), and notes: reboot pending or scheduled,
 running now, no daily run, unreachable. The cell with the problem is red
-(needs you) or yellow (wants a look), and so is the host's name; a closed
+(needs you) or yellow (wants a look), and so is the host's name; a host
+that is fine is green, a group green when all inside are; a closed
 group or dom0 counts the problems inside (`1 problem inside, 3 warnings
 inside`). The line under the rows says in words why the selected row is
 coloured; for a closed row it names each host inside and its problem. The
