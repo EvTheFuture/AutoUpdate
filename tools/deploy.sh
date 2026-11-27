@@ -77,7 +77,8 @@
 #                          packages changed, reboot pending; a dom0 opens
 #                          to its guests. Keys act on a host or on every
 #                          host under a row: r refresh, l log, s ssh,
-#                          d deploy, u deploy and run, e configure, ? help
+#                          d deploy, D deploy to all older ones, u deploy
+#                          and run, e configure, ? help
 #   --status               every host of --all (or the ones named) with the
 #                          version last known, from status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
@@ -963,6 +964,10 @@ ui_marks() {
     # A value inside a row is shown in bold between these two
     V_ON=$(printf '\006')
     V_OFF=$(printf '\025')
+    # A part of a row in yellow or red, up to C_END
+    C_WARN=$(printf '\016')
+    C_BAD=$(printf '\017')
+    C_END=$(printf '\020')
     E=$(printf '\033')
 }
 
@@ -1166,17 +1171,29 @@ ui_row_set() {
     _rs_in=$((TERM_COLS - 2))
     _rs_pad=""
 
-    # Bold values: the markers take no room on the screen; a cut row loses
-    # the bold
+    # Bold and coloured parts: the markers take no room on the screen; a
+    # row too long to show loses them
     case "$_rs_text" in
-    *"$V_ON"*)
-        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF")
+    *"$V_ON"* | *"$C_WARN"* | *"$C_BAD"*)
+        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF$C_WARN$C_BAD$C_END")
 
         if [ "${#_rs_vis}" -gt $((_rs_in - 2)) ]; then
             _rs_text=$_rs_vis
         else
             _rs_pad=$(printf '%*s' $((_rs_in - 1 - ${#_rs_vis})) "")
-            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g")
+            _rs_cw=$S_WARN
+            _rs_cb=$S_ERR
+            _rs_ce=""
+
+            if [ -n "$S_WARN" ]; then
+                _rs_ce="${E}[39m"
+            fi
+
+            if [ -n "$_rs_col" ]; then
+                _rs_ce=$_rs_col
+            fi
+
+            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g; s/$C_WARN/$_rs_cw/g; s/$C_BAD/$_rs_cb/g; s/$C_END/$_rs_ce/g")
         fi
         ;;
     esac
@@ -4796,13 +4813,19 @@ center_view() {
         _cv_nw=12
     fi
 
+    # A cell with a problem is red (needs you) or yellow (wants a look), and
+    # so is the name; a closed row counts the problems under it. The last
+    # field is the reasons in words, for the line under the rows
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v now="$(date +%s)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v w="$_cv_w" -v mbad="$M_BAD" -v mwarn="$M_WARN" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 48))" -v cw="$C_WARN" -v cb="$C_BAD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
                 s = substr(s, 1, n - 2) ".."
             return sprintf("%-" n "s", s)
+        }
+        function paint(s, sev) {
+            return (sev == 2 ? cb s ce : (sev == 1 ? cw s ce : s))
         }
         function age(t) {
             if (t !~ /^[0-9]+$/)
@@ -4816,64 +4839,84 @@ center_view() {
                 return int(t / 3600) "h"
             return int(t / 86400) "d"
         }
-        function line(name, ver, next_, run, up, pkgs, notes) {
-            return cell(name, nw) " " cell(ver, 13) " " cell(next_, 7) " " cell(run, 11) " " \
-                cell(up, 5) " " cell(pkgs, 5) " " substr(notes, 1, w - nw - 48)
+        # fit NOTES VISIBLE TEXT SEV - TEXT added to NOTES, cut to the room
+        # left; nvis is then the visible length
+        function fit(t, vis, s, sev,   sep, room) {
+            sep = (vis == 0 ? "" : ", ")
+            room = nb - vis - length(sep)
+            if (room < 3 || vis < 0) {
+                nvis = (vis < 0 ? vis : -1)
+                return t
+            }
+            if (length(s) > room)
+                s = substr(s, 1, room - 2) ".."
+            nvis = vis + length(sep) + length(s)
+            return t sep paint(s, sev)
+        }
+        # note TEXT SEV - a reason of the host in hand
+        function note(s, sev) {
+            notes = fit(notes, nvis, s, sev)
+            why = why (why == "" ? "" : ", ") s
+            if (sev > worst)
+                worst = sev
         }
         BEGIN {
-            print "-", "head", 0, "", "", line("HOST", "VERSION", "NEXT", "LAST RUN", "UP", "PKGS", "NOTES")
+            print "-", "head", 0, "", "", cell("HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
+                cell("LAST RUN", 11) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
         {
-            # Shown when every row above it is open
-            np = split($5, p, " ")
-            for (i = 1; i <= np; i++)
-                if (index(open, " " p[i] " ") == 0)
-                    next
+            n++
+            kind[n] = $1
+            key[n] = $3
+            sub_[n] = $6
+            path[n] = $5
             ind = ""
             for (i = 0; i < $2; i++)
                 ind = ind "  "
             sign = "  "
             if ($6 > 0)
                 sign = (index(open, " " $3 " ") ? "- " : "+ ")
-            if ($1 == "group") {
-                print $3, $1, $6, $5, "", line(ind sign "[" $4 "]", $6 " host" ($6 == 1 ? "" : "s"), "", "", "", "", "")
+            label[n] = ind sign ($1 == "group" ? "[" $4 "]" : $4)
+            sev[n] = 0
+            if ($1 != "host")
                 next
-            }
-            if ($1 == "guest") {
-                print $3, $1, 0, $5, "", line(ind sign $4, "-", "", "", "", "", "Xen guest, not in " hosts)
-                next
-            }
+
             split(row[$4], f, "\t")
             delete inf
             ni = split(f[8], kv, " ")
             for (i = 1; i <= ni; i++)
                 if ((e = index(kv[i], "=")) > 0)
                     inf[substr(kv[i], 1, e - 1)] = substr(kv[i], e + 1)
-            mark = ""
             notes = ""
+            nvis = 0
+            why = ""
+            worst = 0
             ver = f[4]
             gsub(/[()]/, "", ver)
+            vsev = 0
             if (f[3] == "unreachable") {
-                mark = mbad
-                notes = "unreachable"
+                note("unreachable", 2)
                 ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
             } else if (f[3] == "none") {
-                mark = mbad
-                notes = "not installed"
+                note("not installed", 2)
                 ver = "-"
+                vsev = 2
             } else if (f[3] == "unknown") {
-                mark = mwarn
-                notes = "never asked"
+                note("never asked", 1)
                 ver = "?"
+                vsev = 1
             } else if (f[4] != build) {
-                mark = mwarn
-                notes = "older version"
+                note("older version", 1)
+                vsev = 1
+                old[n] = 1
             }
 
             # The next run: a cached time that has passed comes round again
             nx = inf["next"]
             sched = f[7]
+            nsev = 0
+            nxt = "-"
             if (nx ~ /^[0-9]+$/) {
                 step = (sched ~ /^daily/ ? 86400 : (sched ~ /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) / ? 604800 : 0))
                 while (step > 0 && nx <= now)
@@ -4882,18 +4925,17 @@ center_view() {
                     left = nx - now
                     nxt = (left < 3600 ? int(left / 60) "m" : (left < 172800 ? int(left / 3600) "h" : int(left / 86400) "d"))
                     nxt = (sched ~ /~/ ? "~" : "") nxt
-                } else
-                    nxt = "-"
+                }
             } else if (sched == "none") {
                 nxt = "none"
                 if (f[3] == "ok") {
-                    mark = (mark == "" ? mwarn : mark)
-                    notes = notes (notes == "" ? "" : ", ") "no daily run"
+                    nsev = 1
+                    note("no daily run", 1)
                 }
-            } else
-                nxt = "-"
+            }
 
             run = "-"
+            rsev = 0
             if (inf["run"] == "?")
                 run = "?"
             else if (inf["run"] ~ /^[0-9]+:/) {
@@ -4904,25 +4946,93 @@ center_view() {
                 else if (res == "action_needed")
                     res = "action"
                 run = age(substr(inf["run"], 1, e - 1)) " " res
-                if (res == "failed")
-                    mark = mbad
-                else if (res == "action" && mark != mbad)
-                    mark = mwarn
+                if (res == "failed") {
+                    rsev = 2
+                    note("last run failed", 2)
+                } else if (res == "action") {
+                    rsev = 1
+                    note("last run wants action", 1)
+                }
             } else if (f[3] == "ok" && f[8] != "-")
                 run = "never"
 
             if (inf["running"] == 1)
-                notes = notes (notes == "" ? "" : ", ") "running now"
+                note("running now", 0)
             if (inf["rsched"] == 1)
-                notes = notes (notes == "" ? "" : ", ") "reboot scheduled"
-            else if (inf["pending"] == 1) {
-                notes = notes (notes == "" ? "" : ", ") "reboot pending"
-                mark = (mark == "" ? mwarn : mark)
-            }
+                note("reboot scheduled", 0)
+            else if (inf["pending"] == 1)
+                note("reboot pending", 1)
             if (f[8] == "-" && f[3] == "ok")
-                notes = notes (notes == "" ? "" : ", ") "r asks for the times"
+                note("r asks for the times", 0)
 
-            print $3, $1, $6, $5, mark, line(ind sign $4, ver, nxt, run, age(inf["boot"]), age(inf["pkgs"]), notes)
+            sev[n] = worst
+            reason[n] = why
+            name[n] = $4
+            vis[n] = nvis
+            text[n] = paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev) " " \
+                paint(cell(run, 11), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " notes
+        }
+        END {
+            # What a closed row hides: the problems under it, counted, and
+            # which host has which
+            for (i = 1; i <= n; i++) {
+                if (sev[i] == 0)
+                    continue
+                np = split(path[i], p, " ")
+                for (j = 1; j <= np; j++) {
+                    if (sev[i] == 2)
+                        bad[p[j]]++
+                    else
+                        warn[p[j]]++
+                    lst[p[j]] = lst[p[j]] (lst[p[j]] == "" ? "" : "; ") name[i] ": " reason[i]
+                }
+            }
+
+            for (i = 1; i <= n; i++) {
+                np = split(path[i], p, " ")
+                hide = 0
+                for (j = 1; j <= np; j++)
+                    if (index(open, " " p[j] " ") == 0)
+                        hide = 1
+                if (hide)
+                    continue
+                k = key[i]
+                closed = (sub_[i] > 0 && index(open, " " k " ") == 0)
+                hidden = (closed && (bad[k] + warn[k]) > 0)
+                if (kind[i] == "group") {
+                    s = (hidden ? (bad[k] > 0 ? 2 : 1) : 0)
+                    t = ""
+                    nvis = 0
+                    if (hidden && bad[k] > 0)
+                        t = fit(t, nvis, bad[k] " problem" (bad[k] == 1 ? "" : "s") " inside", 2)
+                    if (hidden && warn[k] > 0)
+                        t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
+                    print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " \
+                        cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 11) " " \
+                        cell("", 5) " " cell("", 5) " " t, (hidden ? lst[k] : "")
+                } else if (kind[i] == "guest")
+                    print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("-", 13) " " cell("", 7) " " \
+                        cell("", 11) " " cell("", 5) " " cell("", 5) " Xen guest, not in " hosts, \
+                        "a Xen guest that is not in " hosts
+                else {
+                    t = text[i]
+                    r = reason[i]
+                    s = sev[i]
+                    if (hidden) {
+                        nvis = vis[i]
+                        if (bad[k] > 0)
+                            t = fit(t, nvis, bad[k] " problem" (bad[k] == 1 ? "" : "s") " inside", 2)
+                        if (warn[k] > 0)
+                            t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
+                        r = (r == "" ? "" : r "; ") lst[k]
+                        if (bad[k] > 0)
+                            s = 2
+                        else if (s == 0)
+                            s = 1
+                    }
+                    print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " t, r
+                }
+            }
         }' "$stage/c.rows" "$stage/c.tree" >"$stage/c.view"
 
     c_lines=$(($(wc -l <"$stage/c.view") - 1))
@@ -5208,9 +5318,17 @@ center_main() {
 $(awk -F '\t' -v a="$((c_top + 1))" -v b="$((c_top + _cm_page))" 'NR >= a && NR <= b { print $5 $6 }' "$stage/c.view")
 EOF
 
-        ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since the packages changed}"
+        # Under the rows: why the selected row is coloured, else the legend
+        _cm_why=$(center_field 7)
+
+        if [ -n "$_cm_why" ]; then
+            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$(center_field 1 | sed 's/^group://'): $_cm_why}"
+        else
+            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since the packages changed}"
+        fi
+
         c_msg=""
-        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d deploy, u upgrade, e configure, ? help, q quit"
+        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u upgrade, e configure, ? help, q quit"
 
         _cm_key=$(tui_key)
 
@@ -5285,11 +5403,23 @@ EOF
                 "l            the host's latest run log" \
                 "s            a shell on the host (ssh)" \
                 "d            deploy to the host (all under a row)" \
+                "D            deploy to every host with an older version" \
                 "u            deploy and run autoupgrade now" \
                 "e            configure the host (--configure)" \
                 "q            quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
+            ;;
+        D)
+            # Every host with an older version, as --outdated takes them
+            # shellcheck disable=SC2046
+            set -- $(awk -F '\t' -v b="$c_build" '$3 == "ok" && $4 != b { print $1 }' "$stage/c.rows")
+
+            if [ $# = 0 ]; then
+                c_msg="Every host the cache knows has $c_build; R asks them again"
+            elif ui_modal_confirm "Deploy $(cat "$top/VERSION") to $# older host(s)?" "$*"; then
+                center_shell wait "$top/tools/deploy.sh" "$@"
+            fi
             ;;
         q | Q | esc | eof) break ;;
         esac
