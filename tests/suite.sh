@@ -3636,6 +3636,28 @@ assert_contains "tree loop broken" "$tout" "
   loopb "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
 assert_contains "no options off a terminal is the usage" "$($AU_TEST_SHELL "$top/tools/deploy.sh" </dev/null 2>&1)" "Usage: tools/deploy.sh"
+# --rename: the line, on= of the hosts under it, the caches, the log and a
+# host key kept under the name
+cp "$work/t-hosts.conf" "$work/r-hosts.conf"
+cp "$work/t-status.cache" "$work/r-status.cache"
+printf '2026-11-27 01:00\tdabomb\tinstall\tok\t0.6.0\tx\n' >"$work/r.log"
+mkdir -p "$work/rhome/.ssh"
+printf 'dabomb ssh-ed25519 AAAAkey\n|1|hashed ssh-ed25519 AAAA\n' >"$work/rhome/.ssh/known_hosts"
+rename_run() {
+    HOME="$work/rhome" DEPLOY_HOSTS="$work/r-hosts.conf" DEPLOY_STATUS="$work/r-status.cache" DEPLOY_LOG="$work/r.log" \
+        DEPLOY_ROUTES="$work/r-routes" $AU_TEST_SHELL "$top/tools/deploy.sh" --rename "$@" 2>&1
+}
+rout=$(rename_run dabomb minibomb)
+assert_contains "rename done" "$rout" "hosts file: dabomb is minibomb now"
+assert_eq "rename line" "minibomb  root@10.0.0.1      group=lab" "$(grep '^minibomb' "$work/r-hosts.conf")"
+assert_eq "rename on=" "db      root@10.0.0.7      on=minibomb" "$(grep '^db ' "$work/r-hosts.conf")"
+assert_eq "rename status" minibomb "$(cut -f 1 "$work/r-status.cache")"
+assert_eq "rename log" minibomb "$(cut -f 2 "$work/r.log")"
+assert_eq "rename host key" "minibomb ssh-ed25519 AAAAkey" "$(tail -n 1 "$work/rhome/.ssh/known_hosts")"
+assert_contains "rename to a name in use" "$(rename_run db solo)" "solo is in $work/r-hosts.conf already"
+assert_contains "rename unknown" "$(rename_run nosuch x)" "nosuch is not in"
+assert_contains "rename bad name" "$(rename_run db 'a/b')" "is not a valid name"
+
 printf 'x root@h port=22x\n' >"$work/t-bad.conf"
 assert_contains "port= takes a number" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'port=22x' for x takes a number"
 printf 'x root@h on=bad/name\n' >"$work/t-bad.conf"

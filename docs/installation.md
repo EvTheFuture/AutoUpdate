@@ -147,6 +147,12 @@ guest `ha` of `minibomb`) is one of them is shown under it (any case);
 `on=-` keeps it at the top. Guests that are no host of the file are listed under the
 dom0 as such.
 
+`--rename OLD NEW` gives a host another name here (the host itself is not
+touched): its line in the hosts file and `on=OLD` of the hosts under it,
+the caches and the deployment log follow, and a host key that ssh keeps
+under the name (with `via=` or `alt=`) is added under the new name too,
+unless `known_hosts` is hashed; then ssh asks once.
+
 A name works wherever a host does (`tools/deploy.sh vpn-home`,
 `--configure vpn-home`), and
 
@@ -211,7 +217,8 @@ refresh; `r` asks again.
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
 | `D` | deploy to every host with an older version (as `--outdated`), after asking |
 | `e` | `--configure` the host |
-| `a` | on a Xen guest that is not in the hosts file: add it, at the address you type (`root@NAME` to start with, options like `port=` after it) and with `on=` its dom0; then `d` deploys to it |
+| `a` | on a Xen guest that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
+| `n` | rename the host here, as `--rename` |
 | `?`, `q` | the keys; quit |
 
 The rows that were open are opened again next time. Not on a terminal

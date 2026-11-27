@@ -79,7 +79,12 @@
 #                          host under a row: r refresh, l log, s ssh,
 #                          d deploy, D deploy to all older ones, u deploy
 #                          and run, b the same with reboot-if-needed,
-#                          e configure, a add a Xen guest, ? help
+#                          e configure, a add a Xen guest, n rename,
+#                          ? help
+#   --rename OLD NEW       call a host of the hosts file NEW from now on:
+#                          its line, on= under it, the caches, the log and
+#                          a host key kept under the name follow; the
+#                          host itself is not changed
 #   --status               every host of --all (or the ones named) with the
 #                          version last known, from status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
@@ -197,6 +202,7 @@ hosts=""
 configure=0
 interactive=0
 no_defaults=0
+rename=0
 V_ON=""
 V_OFF=""
 
@@ -5412,13 +5418,36 @@ center_add() {
     esac
 
     _ca_ok=0
+    _ca_guest=$_ca_name
 
-    if ui_prompt "Address of $_ca_name ([USER@]ADDRESS, then port= via= and the like)" "root@$_ca_name"; then
-        _ca_ok=1
+    # The name here: GUEST-DOM0 to start with, which still finds the guest
+    if ui_prompt "Name of $_ca_guest here (letters, digits, . _ -)" "$_ca_guest-$_ca_dom0"; then
+        _ca_name=$answer
+
+        case "$_ca_name" in
+        '' | *[!A-Za-z0-9._-]*) ;;
+        *)
+            if ui_prompt "Address of $_ca_name ([USER@]ADDRESS, then port= via= and the like)" "root@$_ca_guest"; then
+                _ca_ok=1
+            fi
+            ;;
+        esac
     fi
 
     ui_term_raw
     ui_invalidate
+
+    case "$_ca_name" in
+    '' | *[!A-Za-z0-9._-]*)
+        c_msg="'$_ca_name': a name takes letters, digits, . _ - only"
+        return 0
+        ;;
+    esac
+
+    if hosts_lines | awk -v n="$_ca_name" '$1 == n { f = 1 } END { exit !f }'; then
+        c_msg="$_ca_name is in $(hosts_file) already"
+        return 0
+    fi
 
     case "$_ca_ok:$answer" in
     0:* | 1:) return 0 ;;
@@ -5458,6 +5487,129 @@ center_add() {
 
     center_load
     c_msg="$_ca_name added to $_ca_file; d deploys to it"
+}
+
+# host_rename OLD NEW - a host of the hosts file under another name: its
+# line, the on= of the hosts under it, the caches, the deployment log and,
+# where ssh keeps the host key under the name (unhashed), known_hosts.
+# Says what it did on stdout; fails with the reason
+host_rename() {
+    _hn_file=$(hosts_file)
+
+    case "$2" in
+    '' | *[!A-Za-z0-9._-]*) fail "'$2' is not a valid name (letters, digits, . _ -)" ;;
+    esac
+
+    if [ "$1" = "$2" ]; then
+        fail "$1 has that name already"
+    fi
+
+    if ! hosts_lines | awk -v n="$1" '$1 == n { f = 1 } END { exit !f }'; then
+        fail "$1 is not in $_hn_file"
+    fi
+
+    if hosts_lines | awk -v n="$2" '$1 == n { f = 1 } END { exit !f }'; then
+        fail "$2 is in $_hn_file already"
+    fi
+
+    # The name at the start of its line, on=OLD anywhere; the rest of each
+    # line (comments, spacing) as it is
+    awk -v o="$1" -v n="$2" '
+        {
+            line = $0
+            if (match(line, /^[ \t]*[^ \t#]+/)) {
+                lead = substr(line, 1, RLENGTH)
+                name = lead
+                sub(/^[ \t]*/, "", name)
+                if (name == o)
+                    line = substr(lead, 1, length(lead) - length(name)) n substr(line, RLENGTH + 1)
+            }
+            while (match(line, "(^|[ \t])on=" o "([ \t#]|$)")) {
+                pre = substr(line, 1, RSTART - 1)
+                mid = substr(line, RSTART, RLENGTH)
+                post = substr(line, RSTART + RLENGTH)
+                sub("on=" o, "on=" n, mid)
+                line = pre mid post
+            }
+            print line
+        }' "$_hn_file" >"$stage/hosts.renamed"
+    cat "$stage/hosts.renamed" >"$_hn_file"
+    echo "hosts file: $1 is $2 now"
+
+    # The caches and the log: the first field, the second in the log
+    for _hn_f in "$(status_file)" "$(routes_file)" "$(deploy_log_file)"; do
+
+        if [ ! -f "$_hn_f" ]; then
+            continue
+        fi
+
+        _hn_col=1
+
+        if [ "$_hn_f" = "$(deploy_log_file)" ]; then
+            _hn_col=2
+        fi
+
+        awk -F '\t' -v OFS='\t' -v o="$1" -v n="$2" -v c="$_hn_col" '
+            c == 1 && $1 == n { next }
+            $c == o { $c = n }
+            { print }' "$_hn_f" >"$stage/renamed" && cat "$stage/renamed" >"$_hn_f"
+    done
+
+    if [ -f "$(center_open_file)" ]; then
+        awk -v o="$1" -v n="$2" '$0 == o { $0 = n } { print }' "$(center_open_file)" >"$stage/renamed" &&
+            cat "$stage/renamed" >"$(center_open_file)"
+    fi
+
+    echo "status, routes and the deployment log follow"
+
+    # A host key kept under the name (HostKeyAlias): the same key under the
+    # new name too. Hashed entries cannot be read; ssh asks once then
+    _hn_kh=${HOME:-.}/.ssh/known_hosts
+
+    if [ -f "$_hn_kh" ]; then
+        awk -v o="$1" -v n="$2" '
+            /^[|#@]/ || NF < 3 { next }
+            {
+                k = split($1, a, ",")
+                for (i = 1; i <= k; i++)
+                    if (a[i] == o) {
+                        $1 = n
+                        print
+                        break
+                    }
+            }' "$_hn_kh" >"$stage/renamed.keys"
+
+        if [ -s "$stage/renamed.keys" ]; then
+            cat "$stage/renamed.keys" >>"$_hn_kh"
+            echo "known_hosts: the host key of $1 also under $2"
+        fi
+    fi
+}
+
+# center_rename - the selected host under a new name, typed
+center_rename() {
+    _cr_old=$(center_field 1)
+    _cr_ok=0
+
+    if ui_prompt "New name of $_cr_old (letters, digits, . _ -)" "$_cr_old"; then
+        _cr_ok=1
+    fi
+
+    ui_term_raw
+    ui_invalidate
+
+    if [ "$_cr_ok" = 0 ] || [ -z "$answer" ] || [ "$answer" = "$_cr_old" ]; then
+        return 0
+    fi
+
+    if _cr_err=$( (host_rename "$_cr_old" "$answer") 2>&1); then
+        # shellcheck disable=SC2086
+        c_open=$(printf '%s\n' $c_open | awk -v o="$_cr_old" -v n="$answer" '$0 == o { $0 = n } { print }' | tr '\n' ' ')
+        center_load
+        c_msg="$_cr_old is $answer now"
+    else
+        c_msg="not renamed: $(printf '%s' "$_cr_err" | tail -n 1 | sed 's/^deploy.sh: //')"
+    fi
 }
 
 # center_log NAME - the host's latest run log in the pager; ssh may not
@@ -5566,7 +5718,7 @@ EOF
         fi
 
         c_msg=""
-        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, e configure, a add, ? help, q quit"
+        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, e configure, a add, n rename, ? help"
 
         _cm_key=$(tui_key)
 
@@ -5655,9 +5807,15 @@ EOF
                 "b            the same, rebooting when needed" \
                 "e            configure the host (--configure)" \
                 "a            add a Xen guest to the hosts file" \
+                "n            rename the host (here, not on the host)" \
                 "q            quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
+            ;;
+        n)
+            if [ "$(center_field 2)" = host ]; then
+                center_rename
+            fi
             ;;
         a)
             if [ "$(center_field 2)" = guest ]; then
@@ -5754,6 +5912,7 @@ while [ $# -gt 0 ]; do
     --no-lbu-commit) lbu_commit=0 ;;
     --configure) interactive=1 ;;
     --no-defaults) no_defaults=1 ;;
+    --rename) rename=1 ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -5849,6 +6008,19 @@ case "$route_mode" in
 auto | primary | alt) ;;
 *) fail "--route takes auto, primary or alt" ;;
 esac
+
+# --rename OLD NEW: a host of the hosts file under another name
+if [ "$rename" = 1 ]; then
+    # shellcheck disable=SC2086
+    set -- $hosts
+
+    if [ $# -ne 2 ]; then
+        fail "--rename takes the old and the new name"
+    fi
+
+    host_rename "$1" "$2"
+    exit 0
+fi
 
 # --center, or nothing at all on a terminal: the overview
 if [ "$center" = 1 ] || { [ "$argc" = 0 ] && [ -t 0 ] && [ -t 2 ] && [ -z "${DEPLOY_PLAIN:-}" ]; }; then
