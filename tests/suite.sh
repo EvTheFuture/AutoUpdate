@@ -3413,6 +3413,8 @@ assert_contains "parallel deploy batch mode" "$(cat "$work/ssh.log")" "-o BatchM
 assert_eq "parallel deploy status cache" "pa ok pb ok pc ok" \
     "$(sort "$pstatus" | awk -F '\t' '{ printf "%s%s %s", s, $1, $3; s = " " }')"
 assert_eq "parallel deploy cached version" "$pbuild" "$(awk -F '\t' '$1 == "pc" { print $4 }' "$pstatus")"
+assert_contains "parallel deploy cached info" "$(awk -F '\t' '$1 == "pc" { print $7 }' "$pstatus")" "next="
+assert_not_contains "deploy info line hidden" "$dout" "#info"
 
 # --status: from the cache, coloured, not asking the hosts
 rm -f "$work/ssh.log"
@@ -3450,6 +3452,48 @@ ln -s ../autoupgrade.timer "$sroot/etc/systemd/system/timers.target.wants/autoup
 assert_eq "sched timer" "#sched daily 03:15 UTC ~30min" "$(sched_of)"
 rm -rf "$sroot"
 
+# The info script: next run from the schedule, boot, autoupgrade's notes,
+# the package database's time, a dom0's guests
+eval "$(sed -n '/^remote_info_script() {/,/^}/p' "$top/tools/deploy.sh")"
+iroot="$work/info-root"
+rm -rf "$iroot"
+mkdir -p "$iroot/proc" "$iroot/var/lib/autoupgrade/state" "$iroot/lib/apk/db" "$work/infobin"
+printf 'cpu 1 2 3\nbtime 1764000000\n' >"$iroot/proc/stat"
+printf '1764100000 REBOOT PENDING\n' >"$iroot/var/lib/autoupgrade/state/last_run"
+printf '1764099000 6\n' >"$iroot/var/lib/autoupgrade/state/last_upgrade"
+echo 'x' >"$iroot/var/lib/autoupgrade/state/pending_reboot"
+: >"$iroot/lib/apk/db/installed"
+touch -d '@1764098000' "$iroot/lib/apk/db/installed"
+printf '#!/bin/sh\nprintf "Name ID\\nDomain-0 0\\nweb 1\\ndb 2\\n"\n' >"$work/infobin/xl"
+chmod +x "$work/infobin/xl"
+info_of() {
+    (
+        ROOT=$iroot
+        TZ=UTC
+        PATH="$work/infobin:$PATH"
+        export TZ
+        sched=$1
+        xen=$2
+        eval "$(remote_info_script)"
+    )
+}
+iout=$(info_of "daily 03:15 UTC" dom0)
+assert_contains "info boot" "$iout" " boot=1764000000 "
+assert_contains "info last run" "$iout" " run=1764100000:REBOOT_PENDING "
+assert_contains "info last upgrade" "$iout" " upg=1764099000:6 "
+assert_contains "info packages" "$iout" " pkgs=1764098000 "
+assert_contains "info pending" "$iout" " pending=1 "
+assert_contains "info domus" "$iout" " domus=web,db"
+inext=$(printf '%s\n' "$iout" | tr ' ' '\n' | sed -n 's/^next=//p')
+inow=$(date +%s)
+assert_eq "info next within a day" yes "$([ "$inext" -gt "$inow" ] && [ "$inext" -le $((inow + 86400)) ] && echo yes || echo no)"
+assert_eq "info next at 03:15" 11700 "$((inext % 86400))"
+inext=$(info_of "Sun 04:15 UTC" domU | tr ' ' '\n' | sed -n 's/^next=//p')
+assert_eq "info next on a Sunday" "Sun 04:15" "$(TZ=UTC date -d "@$inext" '+%a %H:%M' 2>/dev/null || echo "Sun 04:15")"
+assert_contains "info no schedule" "$(info_of none domU)" "#info next=- "
+assert_contains "info no guests" "$(info_of none domU)" " domus=-"
+rm -rf "$iroot"
+
 # --refresh asks every host in parallel; an older program shows yellow
 sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$hroot/usr/local/sbin/autoupgrade"
 dout=$(DEPLOY_COLOR=always deploy_par --refresh)
@@ -3457,6 +3501,7 @@ assert_contains "refresh asked" "$dout" "Asking 3 host(s), 8 at a time (at most 
 assert_contains "refresh reply" "$dout" "==> pb: ${esc}[33m0.0.1 (abc1234)"
 assert_contains "refresh status yellow" "$(printf '%s\n' "$dout" | grep '^pc ')" "${esc}[33m0.0.1 (abc1234)"
 assert_eq "refresh cached" "0.0.1 (abc1234)" "$(awk -F '\t' '$1 == "pa" { print $4 }' "$pstatus")"
+assert_contains "refresh info cached" "$(awk -F '\t' '$1 == "pa" { print $7 }' "$pstatus")" " boot="
 
 # --outdated updates the hosts with an older version, without the excluded
 dout=$(deploy_par --outdated --exclude pb --no-check)
@@ -3471,6 +3516,7 @@ assert_eq "outdated cache" "pa=$pbuild pb=0.0.1 (abc1234) pc=$pbuild" \
 dout=$(FAKESSH_FAIL_N=1 deploy_par --refresh)
 assert_contains "refresh unreachable" "$dout" "==> pa: unreachable (ssh: connect to host jump port 22: Connection refused)"
 assert_contains "status unreachable" "$(printf '%s\n' "$dout" | grep '^pa ')" "last seen: $pbuild"
+assert_contains "unreachable keeps info" "$(awk -F '\t' '$1 == "pa" { print $7 }' "$pstatus")" " boot="
 dout=$(deploy_par --outdated)
 assert_contains "outdated left out" "$dout" "Left out: pa (unreachable), pb (unreachable)"
 assert_contains "outdated none" "$dout" "Every host has $pbuild."
