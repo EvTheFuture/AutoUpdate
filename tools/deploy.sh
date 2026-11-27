@@ -81,7 +81,7 @@
 #                          d deploy, D deploy to all older ones, u deploy
 #                          and run, b the same with reboot-if-needed,
 #                          e configure, a add a Xen guest, n rename,
-#                          ? help
+#                          t test notification, ? help
 #   --rename OLD NEW       call a host of the hosts file NEW from now on:
 #                          its line, on= under it, the caches, the log and
 #                          a host key kept under the name follow; the
@@ -5570,6 +5570,42 @@ center_ssh() {
     tunnel_close "$1"
 }
 
+# center_notify NAME... - autoupgrade --test-notify on each host, nothing
+# deployed; the answers in the pager
+center_notify() {
+    ui_box_draw "Test notification" "Please wait" "Sending a test notification from $# host(s) ..."
+    : >"$stage/c.notify"
+
+    for _cn_h in "$@"; do
+        (
+            # ssh may not ask for anything under the full screen
+            ssh_extra="$ssh_extra -o BatchMode=yes -o ConnectTimeout=15"
+            host_resolve "$_cn_h"
+            printf '==> %s\n' "$_cn_h"
+
+            # shellcheck disable=SC2086,SC2016
+            if host_connect; then
+                $ssh_cmd $h_opts "$h_target" 'p=/usr/local/sbin/autoupgrade
+                    if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
+                    if [ "$(id -u)" = 0 ]; then "$p" --test-notify; else sudo -n "$p" --test-notify; fi' </dev/null && _cn_rc=0 || _cn_rc=$?
+
+                if [ "$_cn_rc" = 0 ]; then
+                    echo "--> sent"
+                else
+                    echo "--> FAILED (exit $_cn_rc)"
+                fi
+            else
+                echo "--> not reached"
+            fi
+
+            tunnel_close "$_cn_h"
+            echo
+        ) >>"$stage/c.notify" 2>&1 </dev/null || true
+    done
+
+    ui_pager "Test notification" "$stage/c.notify"
+}
+
 # center_add - the selected Xen guest into the hosts file, at the address
 # typed (root@NAME to start with) and on= its dom0, so it stays under it
 # while it is not running
@@ -5887,7 +5923,7 @@ EOF
         fi
 
         c_msg=""
-        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, e configure, a add, n rename, ? help"
+        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, t notify, e configure, a add, n rename, ? help"
 
         _cm_key=$(tui_key)
 
@@ -5977,6 +6013,7 @@ EOF
                 "e            configure the host (--configure)" \
                 "a            add a Xen guest to the hosts file" \
                 "n            rename the host (here, not on the host)" \
+                "t            a test notification from the host (all under a row)" \
                 "q            quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
@@ -5984,6 +6021,14 @@ EOF
         n)
             if [ "$(center_field 2)" = host ]; then
                 center_rename
+            fi
+            ;;
+        t)
+            # shellcheck disable=SC2046
+            set -- $(center_hosts)
+
+            if [ $# -gt 0 ] && ui_modal_confirm "Test notification" "Send a test notification from $# host(s)?" "$*"; then
+                center_notify "$@"
             fi
             ;;
         a)

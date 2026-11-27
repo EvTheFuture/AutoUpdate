@@ -225,6 +225,7 @@ refresh; `r` asks again.
 | `e` | `--configure` the host |
 | `a` | on a Xen guest that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
 | `n` | rename the host here, as `--rename` |
+| `t` | a test notification from the host, or from every host under the row (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `?`, `q` | the keys; quit |
 
 The rows that were open are opened again next time. Not on a terminal
