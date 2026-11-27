@@ -8,6 +8,10 @@
 #   secrets            replaces /etc/autoupgrade/secrets
 #   settings/KEY       one KEY="value" assignment for autoupgrade.conf
 #   secret/KEY         one KEY="value" assignment for the secrets file
+#   defaults/KEY       the user's common settings: applied only to a new
+#                      install (AU_FRESH=1) and where settings/ and secret/
+#                      do not set the key; <host>, <address> (AU_TAG_HOST,
+#                      AU_TAG_ADDRESS) and <hostname> are filled in
 #
 # Whole files are installed first, then single keys: an existing KEY= line
 # is replaced in place (its comment stays), a missing one is appended.
@@ -88,6 +92,46 @@ set_key() {
 if [ -f "$src/autoupgrade.conf" ]; then
     cp "$src/autoupgrade.conf" "$conf"
     echo "configure: installed autoupgrade.conf"
+fi
+
+# The common settings first, so that settings/ and secret/ come after
+if [ "${AU_FRESH:-0}" = 1 ] && [ -d "$src/defaults" ]; then
+    AU_TAG_HOSTNAME=$(cat "$DESTDIR/etc/hostname" 2>/dev/null || hostname)
+    AU_TAG_HOST=${AU_TAG_HOST:-$AU_TAG_HOSTNAME}
+    AU_TAG_ADDRESS=${AU_TAG_ADDRESS:-$AU_TAG_HOSTNAME}
+    export AU_TAG_HOST AU_TAG_ADDRESS AU_TAG_HOSTNAME
+    mkdir -p "$src/defaults.filled"
+
+    for assignment in "$src"/defaults/*; do
+        key=${assignment##*/}
+
+        if [ ! -f "$assignment" ] || [ -f "$src/settings/$key" ] || [ -f "$src/secret/$key" ]; then
+            continue
+        fi
+
+        awk '
+            function rep(s, a, b,   i, out) {
+                out = ""
+                while ((i = index(s, a)) > 0) {
+                    out = out substr(s, 1, i - 1) b
+                    s = substr(s, i + length(a))
+                }
+                return out s
+            }
+            {
+                $0 = rep($0, "<host>", ENVIRON["AU_TAG_HOST"])
+                $0 = rep($0, "<address>", ENVIRON["AU_TAG_ADDRESS"])
+                print rep($0, "<hostname>", ENVIRON["AU_TAG_HOSTNAME"])
+            }' "$assignment" >"$src/defaults.filled/$key"
+
+        if [ "$key" = SMTP_PASSWORD ]; then
+            set_key "$secrets" "$src/defaults.filled/$key"
+        else
+            set_key "$conf" "$src/defaults.filled/$key"
+        fi
+
+        echo "configure: set $key from the common settings"
+    done
 fi
 
 if [ -d "$src/settings" ]; then

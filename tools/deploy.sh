@@ -101,6 +101,13 @@
 # is no ~/.config/autoupgrade/hosts.conf. tools/install-client.sh installs
 # this as autoupgrade-deploy and copies hosts/ over.
 #
+# Common settings (~/.config/autoupgrade/defaults.conf, DEPLOY_DEFAULTS):
+# lines of autoupgrade.conf (and SMTP_PASSWORD) for every host. A new
+# install gets them; --configure shows them as changes where the host has
+# no value of its own. <host> is the name here, <address> the address
+# without the user, <hostname> the host's own name, so
+# MAIL_FROM="<host>@example.org" gives each host its sender.
+#
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
 #        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
@@ -128,6 +135,7 @@
 #   --secrets FILE         install FILE as /etc/autoupgrade/secrets
 #   --secret KEY=VALUE     set one key in the secrets file (repeatable)
 #   --ask-secret KEY       prompt for a secret without echo (repeatable)
+#   --no-defaults          leave out the common settings (defaults.conf)
 #                          Spaces are removed from SMTP_PASSWORD.
 #
 # Without configuration options an existing configuration is left alone.
@@ -188,6 +196,7 @@ ssh_extra=$ssh_interactive
 hosts=""
 configure=0
 interactive=0
+no_defaults=0
 V_ON=""
 V_OFF=""
 
@@ -574,6 +583,7 @@ remote_read_script() {
     cat <<'SCRIPT'
 conf=$ROOT/etc/autoupgrade/autoupgrade.conf
 secrets=$ROOT/etc/autoupgrade/secrets
+echo "#hostname $(cat "$ROOT/etc/hostname" 2>/dev/null || hostname)"
 if [ -f "$conf" ]; then
     echo "#config"
     . "$conf"
@@ -2742,6 +2752,113 @@ confirm_apply() {
         "${S_BOLD}Install and apply them now?$S_OFF"
 }
 
+# tag_safe TEXT - TEXT for a single quoted shell word on the host: only
+# the characters of names and addresses
+tag_safe() {
+    printf '%s' "$1" | tr -cd 'A-Za-z0-9._:@[]-'
+}
+
+# defaults_file - the user's common settings for every host
+defaults_file() {
+    printf '%s' "${DEPLOY_DEFAULTS:-$conf_dir/defaults.conf}"
+}
+
+# defaults_list - the common settings, KEY<tab>VALUE a line, the quotes of
+# KEY="value" or KEY='value' taken off (none with --no-defaults)
+defaults_list() {
+    if [ "${no_defaults:-0}" = 1 ] || [ ! -f "$(defaults_file)" ]; then
+        return 0
+    fi
+
+    awk '
+        /^[ \t]*(#|$)/ || index($0, "=") == 0 { next }
+        {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            key = substr(line, 1, index(line, "=") - 1)
+            if (key !~ /^[A-Z][A-Z0-9_]*$/)
+                next
+            v = substr(line, index(line, "=") + 1)
+            sub(/[ \t]+$/, "", v)
+            if (v ~ /^".*"$/) {
+                v = substr(v, 2, length(v) - 2)
+                gsub(/\\\\/, "\001", v)
+                gsub(/\\/, "", v)
+                gsub(/\001/, "\\", v)
+            } else if (v ~ /^\047.*\047$/)
+                v = substr(v, 2, length(v) - 2)
+            print key "\t" v
+        }' "$(defaults_file)"
+}
+
+# defaults_check - every key of the common settings is one autoupgrade
+# knows, or the deploy stops
+defaults_check() {
+    _dc_bad=$(defaults_list | while IFS='	' read -r _dc_k _dc_v; do
+
+        if [ "$_dc_k" != SMTP_PASSWORD ] && ! known_keys | grep -qx "$_dc_k"; then
+            printf '%s ' "$_dc_k"
+        fi
+    done)
+
+    if [ -n "$_dc_bad" ]; then
+        fail "$(defaults_file): unknown key(s) $_dc_bad(see etc/autoupgrade.conf.example)"
+    fi
+}
+
+# tags_expand VALUE [HOSTNAME] - <host> (the name here), <address> (the
+# address without the user) and <hostname> (the host's own, when known)
+tags_expand() {
+    AU_TV=$1 AU_TH=${h_name#*@} AU_TA=${h_dest#*@} AU_TN=${2:-} awk '
+        function rep(s, a, b,   i, out) {
+            out = ""
+            while ((i = index(s, a)) > 0) {
+                out = out substr(s, 1, i - 1) b
+                s = substr(s, i + length(a))
+            }
+            return out s
+        }
+        BEGIN {
+            v = rep(ENVIRON["AU_TV"], "<host>", ENVIRON["AU_TH"])
+            v = rep(v, "<address>", ENVIRON["AU_TA"])
+            if (ENVIRON["AU_TN"] != "")
+                v = rep(v, "<hostname>", ENVIRON["AU_TN"])
+            printf "%s", v
+        }'
+}
+
+# defaults_prefill - the common settings as changes where the host has
+# none of its own: all of them on a host without a configuration, else
+# those the host leaves empty. How many in $prefilled
+defaults_prefill() {
+    prefilled=0
+    _dp_hostname=$(sed -n 's/^#hostname //p' "$stage/current" | head -n 1)
+    defaults_list >"$stage/defaults"
+
+    while IFS='	' read -r _dp_k _dp_v; do
+
+        if [ "$_dp_k" != SMTP_PASSWORD ] && ! known_keys | grep -qx "$_dp_k"; then
+            continue
+        fi
+
+        _dp_v=$(tags_expand "$_dp_v" "$_dp_hostname")
+
+        if [ "$_dp_k" = SMTP_PASSWORD ]; then
+
+            if grep -qx SMTP_PASSWORD "$stage/current-secrets"; then
+                continue
+            fi
+        elif grep -qx '#config' "$stage/current" && [ -n "$(host_value "$_dp_k")" ]; then
+            continue
+        elif [ "$(value_of "$_dp_k")" = "$_dp_v" ]; then
+            continue
+        fi
+
+        printf '%s' "$_dp_v" >"$stage/pending/$_dp_k"
+        prefilled=$((prefilled + 1))
+    done <"$stage/defaults"
+}
+
 # interactive_configure HOST - menus over the host's current settings; the
 # changes are staged like --set and --secret when they are applied
 interactive_configure() {
@@ -2825,6 +2942,12 @@ interactive_configure() {
 
     if ! grep -qx '#config' "$stage/current"; then
         _ic_note="No configuration on $1 yet: the values shown are the defaults."
+    fi
+
+    defaults_prefill
+
+    if [ "$prefilled" -gt 0 ]; then
+        _ic_note="${_ic_note:+$_ic_note }$prefilled setting(s) filled in from $(defaults_file), marked as changes."
     fi
 
     while :; do
@@ -3607,7 +3730,9 @@ deploy_host() {
     # aside; the exit status of ssh is kept in a file, a pipe would lose it
     {
         # shellcheck disable=SC2086
-        if (cd "$stage" && tar -cf - dist etc tools deploy extras) | limited $ssh_cmd $h_opts "$h_target" "$remote_script"; then
+        if (cd "$stage" && tar -cf - dist etc tools deploy extras) |
+            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'
+$remote_script"; then
             echo 0 >"$_dh_dir/ssh.rc"
         else
             echo "$?" >"$_dh_dir/ssh.rc"
@@ -5628,6 +5753,7 @@ while [ $# -gt 0 ]; do
         ;;
     --no-lbu-commit) lbu_commit=0 ;;
     --configure) interactive=1 ;;
+    --no-defaults) no_defaults=1 ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -5856,6 +5982,22 @@ cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh
 mkdir -p "$stage/extras"
 cp -R "$top/extras/xen-net" "$stage/extras/"
 
+# The common settings go along for a host without a configuration yet (the
+# full screen configure shows them as changes instead); the host fills in
+# <host>, <address> and <hostname>
+defaults=0
+
+if [ "$interactive" = 0 ] && [ "$uninstall" = 0 ] && [ -n "$(defaults_list)" ]; then
+    defaults_check
+    mkdir -p "$stage/deploy/defaults"
+    defaults_list >"$stage/defaults.list"
+
+    while IFS='	' read -r _dd_k _dd_v; do
+        printf '%s="%s"\n' "$_dd_k" "$(printf '%s' "$_dd_v" | sed 's/[\\"$`]/\\&/g')" >"$stage/deploy/defaults/$_dd_k"
+        defaults=1
+    done <"$stage/defaults.list"
+fi
+
 # Environment for a staged install, only when set by the caller
 remote_env=""
 
@@ -5917,11 +6059,15 @@ if [ -f \"\$prog\" ]; then
 else
     echo '#installed -'
 fi
+fresh=0
+if [ ! -f '${DESTDIR:-}/etc/autoupgrade/autoupgrade.conf' ]; then
+    fresh=1
+fi
 echo '#phase $install_phase'
 \$as_root env $remote_env AU_PIKVM_RW=\${AU_PIKVM_RW:-} sh tools/install.sh $install_args
-if [ $configure = 1 ]; then
+if [ $configure = 1 ] || { [ $defaults = 1 ] && [ \$fresh = 1 ]; }; then
     echo '#phase configuring'
-    \$as_root env $remote_env sh tools/configure.sh \"\$tmp/deploy\"
+    \$as_root env $remote_env AU_FRESH=\$fresh AU_TAG_HOST=\"\${AU_TAG_HOST:-}\" AU_TAG_ADDRESS=\"\${AU_TAG_ADDRESS:-}\" sh tools/configure.sh \"\$tmp/deploy\"
 fi
 if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_DEPS_CMD:-}' ]; }; then
     echo '#phase installing what the notifications need'

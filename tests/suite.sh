@@ -15,6 +15,11 @@ export AU_FIXTURES
 # AU_TEST_WORK and AU_TEST_KEEP=1 keep the files of a run for debugging
 work=${AU_TEST_WORK:-$(mktemp -d)}
 trap 'rm -rf "$work"' EXIT
+# The user's own deploy files (hosts, caches, common settings) stay out
+XDG_CONFIG_HOME="$work/xdg-config"
+XDG_STATE_HOME="$work/xdg-state"
+export XDG_CONFIG_HOME XDG_STATE_HOME
+unset DEPLOY_DEFAULTS
 
 if [ -n "${AU_TEST_KEEP:-}" ]; then
     trap - EXIT
@@ -2442,6 +2447,25 @@ assert_eq "configure rejects broken syntax" 1 \
     "$(DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1; echo $?)"
 assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep '^MAIL_TO=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
 
+# The common settings on a new install: tags filled in, --set wins; on a
+# host with a configuration they are left out
+rm -rf "$cfg" "$work/dep"
+mkdir -p "$cfg/etc" "$work/dep/defaults" "$work/dep/settings"
+echo gw1 >"$cfg/etc/hostname"
+printf 'MAIL_FROM="<host>@valitron.net"\n' >"$work/dep/defaults/MAIL_FROM"
+printf 'MAIL_HELO="<hostname>.<address>"\n' >"$work/dep/defaults/MAIL_HELO"
+printf 'MAIL_TO="all@example.org"\n' >"$work/dep/defaults/MAIL_TO"
+printf 'MAIL_TO="me@example.org"\n' >"$work/dep/settings/MAIL_TO"
+AU_FRESH=1 AU_TAG_HOST=web AU_TAG_ADDRESS=10.0.0.2 DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
+assert_eq "defaults with tags" 'MAIL_FROM="web@valitron.net"|MAIL_HELO="gw1.10.0.0.2"|MAIL_TO="me@example.org"' \
+    "$(grep '^MAIL_' "$cfg/etc/autoupgrade/autoupgrade.conf" | sort | paste -s -d '|')"
+printf 'MAIL_FROM="other@valitron.net"\n' >"$work/dep/defaults/MAIL_FROM"
+AU_FRESH=0 DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
+assert_eq "defaults only on a new install" 'MAIL_FROM="web@valitron.net"' "$(grep '^MAIL_FROM=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+printf 'FOO=1\n' >"$work/bad-defaults.conf"
+assert_contains "defaults unknown key" "$(DEPLOY_DEFAULTS="$work/bad-defaults.conf" DEPLOY_HOSTS="$work/no-hosts" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@x 2>&1)" "unknown key(s) FOO"
+
 # --- Xen guest kernels ---------------------------------------------------
 
 # u32le N - four bytes, little endian
@@ -2792,6 +2816,22 @@ assert_eq "deploy configure kept other value" 'MAIL_TO="old@example.org"' "$(gre
 assert_eq "deploy configure kept secret" old "$(. "$droot/etc/autoupgrade/secrets"; printf '%s' "$SMTP_PASSWORD")"
 assert_eq "deploy configure new schedule" "30 5 * * * /usr/local/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron" \
     "$(grep autoupgrade "$droot/etc/crontabs/root")"
+
+# The common settings: filled in where the host has none (MAIL_FROM is
+# empty there), not where it has its own (MAIL_TO), tags filled in
+printf '# mine\nMAIL_FROM="<host>@valitron.net"\nMAIL_TO="all@example.org"\n' >"$work/defaults.conf"
+printf 'a\n' >"$work/answers"
+dout=$(DEPLOY_DEFAULTS="$work/defaults.conf" deploy_configure)
+rc=$?
+assert_rc "configure common settings exit" 0
+assert_contains "configure common settings note" "$dout" "1 setting(s) filled in from $work/defaults.conf"
+assert_eq "configure common setting with tag" 'MAIL_FROM="test@valitron.net"' "$(grep '^MAIL_FROM=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+assert_eq "configure host's own setting kept" 'MAIL_TO="old@example.org"' "$(grep '^MAIL_TO=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+printf 'q\n' >"$work/answers"
+dout=$(SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_TTY="$work/answers" DEPLOY_REMOTE_ROOT="$droot" DESTDIR="$droot" \
+    INIT=openrc DEPLOY_DEFAULTS="$work/defaults.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-defaults --configure root@test 2>&1)
+assert_not_contains "configure no defaults" "$dout" "filled in from"
+sed -i 's/^MAIL_FROM=.*/MAIL_FROM=""/' "$droot/etc/autoupgrade/autoupgrade.conf"
 
 # Reporting > Mail server > SMTP_PASSWORD, spaces removed
 printf '1\n2\n3\nab cd\nb\nb\na\n' >"$work/answers"

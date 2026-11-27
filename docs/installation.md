@@ -92,6 +92,30 @@ another directory); files already there are kept, and from then on the
 checkout uses them too. `--prefix DIR` installs elsewhere, `--uninstall`
 removes it again and leaves your files.
 
+### Common settings for every host
+
+`~/.config/autoupgrade/defaults.conf` (`DEPLOY_DEFAULTS` moves it) holds
+settings you want on every host, as lines of `autoupgrade.conf`;
+`SMTP_PASSWORD` goes there too and into each host's secrets file (keep the
+file `chmod 600`):
+
+```sh
+MAIL_TO="ops@example.org"
+MAIL_FROM="<host>@valitron.net"
+SMTP_USER="autoupgrade@valitron.net"
+REBOOT_WINDOW="03:00-05:00"
+```
+
+Tags are filled in per host: `<host>` the name in the hosts file (or the
+address without the user for a host given on the command line),
+`<address>` the address without the user, `<hostname>` the host's own
+host name. A new install (a host without `autoupgrade.conf`) gets them all;
+`--set` and `--secret` still win. On a host that has a configuration they
+are not sent by a plain deploy: `--configure` shows them as changes for
+every setting the host leaves empty (or all of them on a host without a
+configuration), to look at before applying. `--no-defaults` leaves them
+out; an unknown key stops the deploy.
+
 ### Hosts file, jump hosts and updating all of them
 
 `~/.config/autoupgrade/hosts.conf` (`XDG_CONFIG_HOME` and `DEPLOY_HOSTS`
