@@ -72,6 +72,11 @@ case "$prefix" in
 *) fail "--prefix needs an absolute path" ;;
 esac
 
+# Under sudo the hosts would be copied to root's directories
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$uninstall" = 0 ]; then
+    fail "run it as yourself ($SUDO_USER), it uses sudo for $prefix by itself"
+fi
+
 root=$dest$prefix
 share=$root/share/autoupgrade
 bin=$root/bin/autoupgrade-deploy
