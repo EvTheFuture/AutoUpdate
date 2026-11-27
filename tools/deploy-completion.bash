@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash completion for tools/deploy.sh
+# bash completion for tools/deploy.sh and autoupgrade-deploy
 #
 # Load it from ~/.bashrc:
 #     . ~/git/EvTheFuture/AutoUpdate/tools/deploy-completion.bash
@@ -21,8 +21,33 @@ _deploy_top() {
         cmd=$(type -P "$cmd")
     fi
 
-    if [[ -n $cmd ]]; then
-        (cd "$(dirname "$cmd")/.." 2>/dev/null && pwd)
+    if [[ -z $cmd ]]; then
+        return 0
+    fi
+
+    cmd=$(cd "$(dirname "$cmd")/.." 2>/dev/null && pwd)
+
+    # autoupgrade-deploy: the copy tools/install-client.sh installed
+    if [[ -f $cmd/share/autoupgrade/tools/deploy.sh ]]; then
+        cmd=$cmd/share/autoupgrade
+    fi
+
+    printf '%s\n' "$cmd"
+}
+
+# _deploy_dir TOP conf|state - where deploy.sh keeps the hosts file or the
+# caches: the user's own directory, or hosts/ of a checkout that has it
+# while the user has no hosts file
+_deploy_dir() {
+    local conf=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
+    local state=${XDG_STATE_HOME:-$HOME/.local/state}/autoupgrade
+
+    if [[ -f $1/src/autoupgrade.sh && -d $1/hosts && ! -f $conf/hosts.conf ]]; then
+        printf '%s\n' "$1/hosts"
+    elif [[ $2 == conf ]]; then
+        printf '%s\n' "$conf"
+    else
+        printf '%s\n' "$state"
     fi
 }
 
@@ -30,13 +55,13 @@ _deploy_top() {
 _deploy_hosts() {
     local file
 
-    file=${DEPLOY_HOSTS:-$1/hosts/hosts.conf}
+    file=${DEPLOY_HOSTS:-$(_deploy_dir "$1" conf)/hosts.conf}
 
     if [[ -f $file ]]; then
         sed 's/#.*//' "$file" | awk 'NF { print $1 }'
     fi
 
-    file=${DEPLOY_LOG:-$1/hosts/deployments.log}
+    file=${DEPLOY_LOG:-$(_deploy_dir "$1" state)/deployments.log}
 
     if [[ -f $file ]]; then
         cut -f 2 "$file"
@@ -156,4 +181,4 @@ _deploy() {
     mapfile -t COMPREPLY < <(compgen -W "$(_deploy_hosts "$top" | sort -u)" -- "$cur")
 }
 
-complete -F _deploy deploy.sh
+complete -F _deploy deploy.sh autoupgrade-deploy

@@ -41,7 +41,7 @@
 #   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
 #                          (by default "lbu commit" runs at the end)
 #   --list                 the machines it was installed on: the latest run
-#                          of each host from hosts/deployments.log (every
+#                          of each host from deployments.log (every
 #                          install and uninstall is noted there, with the
 #                          version and the kind of system; DEPLOY_LOG
 #                          moves the file)
@@ -79,7 +79,7 @@
 #                          host under a row: r refresh, l log, s ssh,
 #                          d deploy, u deploy and run, e configure, ? help
 #   --status               every host of --all (or the ones named) with the
-#                          version last known, from hosts/status.cache
+#                          version last known, from status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
 #                          yellow older, red not installed or unreachable.
 #                          Nothing is asked
@@ -92,14 +92,21 @@
 #                          with time and size). One host goes through PAGER
 #                          (less) on a terminal
 #
-# Hosts file (hosts/hosts.conf, DEPLOY_HOSTS moves it): one host per line,
+# Files: the hosts file is ~/.config/autoupgrade/hosts.conf, the caches
+# (status.cache, routes.cache, center.open) and deployments.log are in
+# ~/.local/state/autoupgrade (XDG_CONFIG_HOME, XDG_STATE_HOME move them).
+# A checkout with a hosts/ directory keeps them all there as long as there
+# is no ~/.config/autoupgrade/hosts.conf. tools/install-client.sh installs
+# this as autoupgrade-deploy and copies hosts/ over.
+#
+# Hosts file (DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
 #        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
 #        [group=GROUP] [on=NAME|-]
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
-# is tried first next time (hosts/routes.cache). group= and on= only place
+# is tried first next time (routes.cache). group= and on= only place
 # the host in --center and --status: in a group, under another host (a
 # Xen guest goes under the dom0 that runs it by itself, on=- keeps it at
 # the top). Hosts with the same address behind different jump hosts get
@@ -134,6 +141,18 @@
 set -eu
 
 top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+# The command in messages: autoupgrade-deploy when installed
+me=${DEPLOY_NAME:-tools/deploy.sh}
+# The hosts file and the caches: the user's own directories, or hosts/ of
+# a checkout that has it while the user has no hosts file of their own. An
+# installed copy (tools/install-client.sh) has no sources and comes built
+conf_dir=${XDG_CONFIG_HOME:-${HOME:-.}/.config}/autoupgrade
+state_dir=${XDG_STATE_HOME:-${HOME:-.}/.local/state}/autoupgrade
+
+if [ -f "$top/src/autoupgrade.sh" ] && [ -d "$top/hosts" ] && [ ! -f "$conf_dir/hosts.conf" ]; then
+    conf_dir=$top/hosts
+    state_dir=$top/hosts
+fi
 ssh_cmd=${SSH:-ssh}
 install_args=""
 run_check=1
@@ -181,7 +200,7 @@ mkdir -p "$stage/deploy/settings" "$stage/deploy/secret"
 
 # Print the usage and exit
 usage() {
-    awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//' | sed "s|tools/deploy\.sh|$me|g"
     exit "${1:-0}"
 }
 
@@ -2902,7 +2921,7 @@ clock_time() {
 # [via=[USER@]JUMP[:PORT]] [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]";
 # # starts a comment
 hosts_file() {
-    printf '%s' "${DEPLOY_HOSTS:-$top/hosts/hosts.conf}"
+    printf '%s' "${DEPLOY_HOSTS:-$conf_dir/hosts.conf}"
 }
 
 # hosts_lines - the entries of the hosts file, without comments
@@ -3146,9 +3165,10 @@ route_text() {
 }
 
 # The routes cache: the route that worked last for each host with two,
-# tried first next time. hosts/routes.cache, DEPLOY_ROUTES moves it
+# tried first next time. routes.cache in the state directory, DEPLOY_ROUTES
+# moves it
 routes_file() {
-    printf '%s' "${DEPLOY_ROUTES:-$top/hosts/routes.cache}"
+    printf '%s' "${DEPLOY_ROUTES:-$state_dir/routes.cache}"
 }
 
 # route_last - the route that worked last for h_name (primary when unknown)
@@ -3471,11 +3491,11 @@ all_targets() {
     fi
 }
 
-# Where every install and uninstall is noted: hosts/deployments.log in the
-# checkout (git ignores hosts/), or DEPLOY_LOG. A staged test install
-# (DESTDIR) is only noted when DEPLOY_LOG is set
+# Where every install and uninstall is noted: deployments.log in the state
+# directory (git ignores hosts/ in a checkout), or DEPLOY_LOG. A staged
+# test install (DESTDIR) is only noted when DEPLOY_LOG is set
 deploy_log_file() {
-    printf '%s' "${DEPLOY_LOG:-$top/hosts/deployments.log}"
+    printf '%s' "${DEPLOY_LOG:-$state_dir/deployments.log}"
 }
 
 # deploy_log HOST ACTION RESULT DIR - one line per host and run: when
@@ -3720,7 +3740,7 @@ deploy_list() {
     _ls_file=$(deploy_log_file)
     _ls_build="$(cat "$top/VERSION" 2>/dev/null)"
     # The revision as build.sh records it (no git: nogit)
-    _ls_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit)
+    _ls_rev=$(top_rev)
     _ls_build="$_ls_build${_ls_rev:+ ($_ls_rev)}"
 
     hosts_names >"$stage/names"
@@ -3763,10 +3783,11 @@ deploy_list() {
 
 # The status cache: the latest known state of every host, from --refresh
 # and from each deploy. One line per host: name, time (UTC), state (ok,
-# none, unreachable), version, system. hosts/status.cache, DEPLOY_STATUS
+# none, unreachable), version, system, schedule, the "#info" line.
+# status.cache in the state directory, DEPLOY_STATUS
 # moves it; a staged test install (DESTDIR) only uses it with DEPLOY_STATUS
 status_file() {
-    printf '%s' "${DEPLOY_STATUS:-$top/hosts/status.cache}"
+    printf '%s' "${DEPLOY_STATUS:-$state_dir/status.cache}"
 }
 
 # status_used - true when the status cache is read and written
@@ -3774,10 +3795,19 @@ status_used() {
     [ -z "${DESTDIR:-}" ] || [ -n "${DEPLOY_STATUS:-}" ]
 }
 
+# top_rev - the revision builds here record: the git commit, or the one an
+# installed copy was built from
+top_rev() {
+    if [ -f "$top/REVISION" ]; then
+        cat "$top/REVISION"
+    else
+        git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit
+    fi
+}
+
 # checkout_build - this checkout's version as a build records it
 checkout_build() {
-    _cb_rev=$(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit)
-    printf '%s (%s)' "$(cat "$top/VERSION" 2>/dev/null)" "$_cb_rev"
+    printf '%s (%s)' "$(cat "$top/VERSION" 2>/dev/null)" "$(top_rev)"
 }
 
 # utc_now - the time as the log and the cache keep it
@@ -4235,7 +4265,7 @@ refresh_host() {
         # A key not accepted yet: nobody can say yes in a parallel run
         case "$_rh_why" in
         *"Host key verification failed"*)
-            _rh_why="${_rh_why%.}: accept the key once with tools/deploy.sh --configure $h_name (q quits)"
+            _rh_why="${_rh_why%.}: accept the key once with $me --configure $h_name (q quits)"
             ;;
         esac
 
@@ -5546,12 +5576,18 @@ if [ "$interactive" = 1 ]; then
         fail "--configure works on one host at a time"
     fi
 
-    "$top/tools/build.sh" >/dev/null
+    if [ -f "$top/src/autoupgrade.sh" ]; then
+        "$top/tools/build.sh" >/dev/null
+    fi
+
     interactive_configure "$1"
 fi
 
-# Build once for all hosts
-"$top/tools/build.sh"
+# Build once for all hosts; an installed copy comes built
+if [ -f "$top/src/autoupgrade.sh" ]; then
+    "$top/tools/build.sh"
+fi
+
 mkdir -p "$stage/dist" "$stage/tools"
 cp "$top/dist/autoupgrade" "$stage/dist/"
 cp -R "$top/etc" "$stage/"
@@ -5794,7 +5830,7 @@ while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
 done
 
 if [ -n "$check_problems" ]; then
-    echo "A host's latest log: tools/deploy.sh --log NAME (--log=list for the others)"
+    echo "A host's latest log: $me --log NAME (--log=list for the others)"
 fi
 
 exit "$rc"
