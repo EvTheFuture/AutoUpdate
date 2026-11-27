@@ -182,6 +182,7 @@ refresh; `r` asks again.
 | `l` | the host's latest run log |
 | `s` | a shell on the host over its route |
 | `d`, `u` | deploy to the host or every host under the row; `u` also runs autoupgrade (`--run`); both ask first |
+| `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
 | `D` | deploy to every host with an older version (as `--outdated`), after asking |
 | `e` | `--configure` the host |
 | `?`, `q` | the keys; quit |

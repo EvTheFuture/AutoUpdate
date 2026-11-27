@@ -78,7 +78,8 @@
 #                          to its guests. Keys act on a host or on every
 #                          host under a row: r refresh, l log, s ssh,
 #                          d deploy, D deploy to all older ones, u deploy
-#                          and run, e configure, ? help
+#                          and run, b the same with reboot-if-needed,
+#                          e configure, ? help
 #   --status               every host of --all (or the ones named) with the
 #                          version last known, from status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
@@ -5328,7 +5329,7 @@ EOF
         fi
 
         c_msg=""
-        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u upgrade, e configure, ? help, q quit"
+        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, e configure, ? help, q quit"
 
         _cm_key=$(tui_key)
 
@@ -5376,18 +5377,27 @@ EOF
                 center_shell wait "$top/tools/deploy.sh" --configure "$(center_field 1)"
             fi
             ;;
-        d | u)
+        d | u | b)
             # shellcheck disable=SC2046
             set -- $(center_hosts)
+            _cm_title=Deploy
             _cm_what="Deploy $(cat "$top/VERSION" 2>/dev/null) to"
             _cm_opt=""
 
-            if [ "$_cm_key" = u ]; then
+            case "$_cm_key" in
+            u)
+                _cm_title="Deploy and run"
                 _cm_what="Deploy and run autoupgrade now on"
                 _cm_opt=--run
-            fi
+                ;;
+            b)
+                _cm_title="Deploy, run, reboot"
+                _cm_what="Deploy, run autoupgrade now and reboot when needed on"
+                _cm_opt=--run=reboot-if-needed
+                ;;
+            esac
 
-            if [ $# -gt 0 ] && ui_modal_confirm "$_cm_what $# host(s)?" "$*"; then
+            if [ $# -gt 0 ] && ui_modal_confirm "$_cm_title" "$_cm_what $# host(s)?" "$*"; then
                 # shellcheck disable=SC2086
                 center_shell wait "$top/tools/deploy.sh" $_cm_opt "$@"
             fi
@@ -5405,6 +5415,7 @@ EOF
                 "d            deploy to the host (all under a row)" \
                 "D            deploy to every host with an older version" \
                 "u            deploy and run autoupgrade now" \
+                "b            the same, rebooting when needed" \
                 "e            configure the host (--configure)" \
                 "q            quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
@@ -5417,7 +5428,7 @@ EOF
 
             if [ $# = 0 ]; then
                 c_msg="Every host the cache knows has $c_build; R asks them again"
-            elif ui_modal_confirm "Deploy $(cat "$top/VERSION") to $# older host(s)?" "$*"; then
+            elif ui_modal_confirm Deploy "Deploy $(cat "$top/VERSION") to $# older host(s)?" "$*"; then
                 center_shell wait "$top/tools/deploy.sh" "$@"
             fi
             ;;
