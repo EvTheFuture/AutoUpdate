@@ -529,8 +529,14 @@ if [ -d "$ROOT/var/lib/autoupgrade" ] && ! $i_sudo ls "$i_state" >/dev/null 2>&1
 else
     i_run=$($i_sudo cat "$i_state/last_run" 2>/dev/null | awk 'NR == 1 { e = $1; $1 = ""; sub(/^ /, ""); gsub(/ /, "_"); print e ":" $0 }')
     i_upg=$($i_sudo cat "$i_state/last_upgrade" 2>/dev/null | awk 'NR == 1 { print $1 ":" $2 }')
+    # Pending only in the boot it was noted in: a reboot since has done it,
+    # even before autoupgrade clears the note (its next run or post-boot)
     if $i_sudo test -f "$i_state/pending_reboot"; then
         i_pending=1
+        i_pboot=$($i_sudo cat "$i_state/pending_reboot_boot_id" 2>/dev/null)
+        if [ -n "$i_pboot" ] && [ "$i_pboot" != "$(cat "$ROOT/proc/sys/kernel/random/boot_id" 2>/dev/null || echo unknown)" ]; then
+            i_pending=0
+        fi
     fi
     if [ -e "$ROOT/run/autoupgrade.lock" ] && command -v flock >/dev/null 2>&1 && $i_sudo test -r "$ROOT/run/autoupgrade.lock"; then
         if ! $i_sudo flock -n "$ROOT/run/autoupgrade.lock" true 2>/dev/null; then

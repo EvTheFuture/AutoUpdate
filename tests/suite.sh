@@ -3573,6 +3573,12 @@ assert_contains "info last run" "$iout" " run=1764100000:REBOOT_PENDING "
 assert_contains "info last upgrade" "$iout" " upg=1764099000:6 "
 assert_contains "info packages" "$iout" " pkgs=1764098000 "
 assert_contains "info pending" "$iout" " pending=1 "
+mkdir -p "$iroot/proc/sys/kernel/random"
+echo boot-now >"$iroot/proc/sys/kernel/random/boot_id"
+echo boot-now >"$iroot/var/lib/autoupgrade/state/pending_reboot_boot_id"
+assert_contains "info pending in this boot" "$(info_of none domU)" " pending=1 "
+echo boot-before >"$iroot/var/lib/autoupgrade/state/pending_reboot_boot_id"
+assert_contains "info pending done by a reboot" "$(info_of none domU)" " pending=0 "
 assert_contains "info domus" "$iout" " domus=web,db"
 inext=$(printf '%s\n' "$iout" | tr ' ' '\n' | sed -n 's/^next=//p')
 inow=$(date +%s)
