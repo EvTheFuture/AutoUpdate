@@ -5304,29 +5304,6 @@ center_parent() {
     fi
 }
 
-# ep_text EPOCH - a time for people: local date and how long ago or ahead
-ep_text() {
-    case "$1" in
-    '' | - | *[!0-9]*)
-        if [ "$1" = "?" ]; then
-            printf 'not readable without root or sudo'
-        else
-            printf 'not known'
-        fi
-        return 0
-        ;;
-    esac
-
-    _et_d=$(date -d "@$1" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || printf '@%s' "$1")
-    _et_s=$(($(date +%s) - $1))
-
-    if [ "$_et_s" -ge 0 ]; then
-        printf '%s (%s ago)' "$_et_d" "$(sec_text "$_et_s")"
-    else
-        printf '%s (in %s)' "$_et_d" "$(sec_text $((-_et_s)))"
-    fi
-}
-
 # sec_text SECONDS - 3d 4h, 5h 12m, 7m
 sec_text() {
     if [ "$1" -ge 86400 ]; then
@@ -5346,6 +5323,11 @@ center_info_v() {
 # center_info - a box with all that is known of the selected row
 center_info() {
     _ci_key=$(center_field 1)
+    _ci_dim=""
+
+    if [ -n "$S_WARN" ]; then
+        _ci_dim="${E}[2m"
+    fi
 
     case "$(center_field 2)" in
     group)
@@ -5355,47 +5337,150 @@ center_info() {
     guest)
         _ci_g=${_ci_key#guest:}
         ui_modal "Guest ${_ci_g#*:}" "A Xen guest of ${_ci_g%%:*}, not in $(hosts_file)." \
-            "A line for it there makes it a host here."
+            "a adds it there, as a host to deploy to."
         return 0
         ;;
     esac
 
     _ci_row=$(awk -F '\t' -v n="$_ci_key" '$1 == n' "$stage/c.rows")
     _ci_info=$(printf '%s\n' "$_ci_row" | cut -f 8)
+    _ci_state=$(printf '%s\n' "$_ci_row" | cut -f 3)
+    _ci_ver=$(printf '%s\n' "$_ci_row" | cut -f 4)
+    _ci_sched=$(printf '%s\n' "$_ci_row" | cut -f 7)
+    _ci_now=$(date +%s)
     host_resolve "$_ci_key"
-    set -- "Address:   $h_dest${h_port:+ port $h_port}${h_via:+ via $h_via}"
+
+    # The host
+    set -- "${S_ID}${S_BOLD}Host$S_OFF" \
+        "$(center_line Address "$h_dest${h_port:+ port $h_port}${h_via:+ via $h_via}")"
 
     if [ -n "$h_dest2" ]; then
-        set -- "$@" "Also:      $h_dest2${h_via2:+ via $h_via2}"
+        set -- "$@" "$(center_line Also "$h_dest2${h_via2:+ via $h_via2}")"
     fi
 
-    set -- "$@" "System:    $(printf '%s\n' "$_ci_row" | cut -f 5)" \
-        "Version:   $(printf '%s\n' "$_ci_row" | cut -f 4) (here: $c_build)" \
-        "Schedule:  $(printf '%s\n' "$_ci_row" | cut -f 7)"
+    set -- "$@" "$(center_line System "$(printf '%s\n' "$_ci_row" | cut -f 5)")" \
+        "$(center_line Kernel "$(center_info_v kernel)")"
 
-    _ci_run=$(center_info_v run)
-    _ci_upg=$(center_info_v upg)
-    set -- "$@" "Next run:  $(ep_text "$(center_info_v next)")" \
-        "Last run:  $(ep_text "${_ci_run%%:*}")$(case "$_ci_run" in *:*) printf ', %s' "${_ci_run#*:}" | tr '_' ' ' ;; esac)" \
-        "Upgraded:  $(ep_text "${_ci_upg%%:*}")$(case "$_ci_upg" in *:*) printf ', %s package(s)' "${_ci_upg#*:}" ;; esac)" \
-        "Packages:  $(ep_text "$(center_info_v pkgs)") last changed" \
-        "Booted:    $(ep_text "$(center_info_v boot)"), kernel $(center_info_v kernel)"
+    _ci_boot=$(center_info_v boot)
 
-    case "$(center_info_v pending):$(center_info_v rsched)" in
-    *:1) set -- "$@" "Reboot:    scheduled (autoupgrade --cancel-reboot stops it)" ;;
-    1:*) set -- "$@" "Reboot:    pending" ;;
+    case "$_ci_boot" in
+    '' | *[!0-9]*) set -- "$@" "$(center_line Up "${_ci_dim}not known$S_OFF")" ;;
+    *) set -- "$@" "$(center_line Up "$(sec_text $((_ci_now - _ci_boot)))  ${_ci_dim}booted $(ep_date "$_ci_boot")$S_OFF")" ;;
     esac
 
-    if [ "$(center_info_v running)" = 1 ]; then
-        set -- "$@" "Running:   autoupgrade runs now"
+    case "$_ci_state" in
+    unreachable) set -- "$@" "$(center_line Reached "${S_ERR}no answer$S_OFF  ${_ci_dim}the rest is what it said before$S_OFF")" ;;
+    none) set -- "$@" "$(center_line autoupgrade "${S_ERR}not installed$S_OFF  ${_ci_dim}d deploys it$S_OFF")" ;;
+    esac
+
+    # autoupgrade on it
+    set -- "$@" "" "${S_ID}${S_BOLD}autoupgrade$S_OFF"
+
+    if [ "$_ci_ver" = "$c_build" ]; then
+        set -- "$@" "$(center_line Version "$S_GOOD$_ci_ver$S_OFF  ${_ci_dim}the same as here$S_OFF")"
+    elif [ "$_ci_state" = ok ]; then
+        set -- "$@" "$(center_line Version "$S_WARN$_ci_ver$S_OFF  ${_ci_dim}older, here: $c_build$S_OFF")"
+    else
+        set -- "$@" "$(center_line Version "$_ci_ver")"
     fi
 
-    if [ -n "$(center_info_v domus)" ] && [ "$(center_info_v domus)" != - ]; then
-        set -- "$@" "Guests:    $(center_info_v domus | tr ',' ' ')"
+    case "$_ci_sched" in
+    none) set -- "$@" "$(center_line "Daily run" "${S_WARN}none$S_OFF  ${_ci_dim}it upgrades only when told to$S_OFF")" ;;
+    '' | -) set -- "$@" "$(center_line "Daily run" "${_ci_dim}not known$S_OFF")" ;;
+    *) set -- "$@" "$(center_line "Daily run" "$_ci_sched")" ;;
+    esac
+
+    _ci_next=$(center_info_v next)
+
+    case "$_ci_next" in
+    '' | *[!0-9]*) ;;
+    *)
+        # A cached time that has passed comes round again
+        _ci_step=0
+
+        case "$_ci_sched" in
+        daily*) _ci_step=86400 ;;
+        Sun\ * | Mon\ * | Tue\ * | Wed\ * | Thu\ * | Fri\ * | Sat\ *) _ci_step=604800 ;;
+        esac
+
+        while [ "$_ci_step" -gt 0 ] && [ "$_ci_next" -le "$_ci_now" ]; do
+            _ci_next=$((_ci_next + _ci_step))
+        done
+
+        if [ "$_ci_next" -gt "$_ci_now" ]; then
+            set -- "$@" "$(center_line "Next run" "$(ep_rel "$_ci_next")")"
+        fi
+        ;;
+    esac
+
+    _ci_run=$(center_info_v run)
+
+    case "$_ci_run" in
+    *:*)
+        _ci_res=$(printf '%s' "${_ci_run#*:}" | tr '_' ' ')
+
+        case "$_ci_res" in
+        OK) _ci_res="$S_GOOD$_ci_res$S_OFF" ;;
+        FAILED*) _ci_res="$S_ERR$_ci_res$S_OFF" ;;
+        *) _ci_res="$S_WARN$_ci_res$S_OFF" ;;
+        esac
+
+        set -- "$@" "$(center_line "Last run" "$_ci_res  $(ep_rel "${_ci_run%%:*}")")"
+        ;;
+    '?') set -- "$@" "$(center_line "Last run" "${_ci_dim}not readable without root or sudo$S_OFF")" ;;
+    *) set -- "$@" "$(center_line "Last run" "${_ci_dim}none recorded yet$S_OFF")" ;;
+    esac
+
+    _ci_upg=$(center_info_v upg)
+
+    case "$_ci_upg" in
+    *:*) set -- "$@" "$(center_line Upgraded "${_ci_upg#*:} package(s)  $(ep_rel "${_ci_upg%%:*}")")" ;;
+    *) set -- "$@" "$(center_line Upgraded "${_ci_dim}no upgrade recorded yet$S_OFF")" ;;
+    esac
+
+    _ci_pkgs=$(center_info_v pkgs)
+
+    case "$_ci_pkgs" in
+    '' | *[!0-9]*) ;;
+    *) set -- "$@" "$(center_line Packages "changed $(ep_rel "$_ci_pkgs")  ${_ci_dim}by anyone$S_OFF")" ;;
+    esac
+
+    case "$(center_info_v running):$(center_info_v rsched):$(center_info_v pending)" in
+    1:*) set -- "$@" "$(center_line Now "${S_WARN}autoupgrade is running$S_OFF")" ;;
+    *:1:*) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF  ${_ci_dim}autoupgrade --cancel-reboot stops it$S_OFF")" ;;
+    *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}b runs it with a reboot$S_OFF")" ;;
+    *) set -- "$@" "$(center_line Reboot "${S_GOOD}not needed$S_OFF")" ;;
+    esac
+
+    _ci_domus=$(center_info_v domus)
+
+    if [ -n "$_ci_domus" ] && [ "$_ci_domus" != - ]; then
+        set -- "$@" "" "${S_ID}${S_BOLD}Xen guests running$S_OFF" "   $(printf '%s' "$_ci_domus" | sed 's/,/, /g')"
     fi
 
-    set -- "$@" "As of:     $(printf '%s\n' "$_ci_row" | cut -f 2) ($(printf '%s\n' "$_ci_row" | cut -f 6))"
+    set -- "$@" "" "${_ci_dim}As of $(printf '%s\n' "$_ci_row" | cut -f 2) ($(printf '%s\n' "$_ci_row" | cut -f 6)); r asks again$S_OFF"
     ui_modal "$_ci_key" "$@"
+}
+
+# center_line LABEL VALUE - a line of the details: the label in a column
+center_line() {
+    printf '   %-12s %s' "$1" "$2"
+}
+
+# ep_date EPOCH - the local date and time, short
+ep_date() {
+    date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null || printf '@%s' "$1"
+}
+
+# ep_rel EPOCH - "3h 5m ago" or "in 5h 2m", then the date dimmed
+ep_rel() {
+    _er_s=$(($(date +%s) - $1))
+
+    if [ "$_er_s" -ge 0 ]; then
+        printf '%s ago  %s%s%s' "$(sec_text "$_er_s")" "$_ci_dim" "$(ep_date "$1")" "$S_OFF"
+    else
+        printf 'in %s  %s%s%s' "$(sec_text $((-_er_s)))" "$_ci_dim" "$(ep_date "$1")" "$S_OFF"
+    fi
 }
 
 # center_shell wait|nowait COMMAND... - run COMMAND on the plain terminal,
