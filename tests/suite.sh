@@ -3501,7 +3501,7 @@ info_of() {
     (
         ROOT=$iroot
         TZ=UTC
-        PATH="$work/infobin:$PATH"
+        PATH="$work/infobin:$AU_FIXTURES/bin/tools/sudo-stub:$PATH"
         export TZ
         sched=$1
         xen=$2
