@@ -920,7 +920,9 @@ assert_eq "kernel step packages" "installing the kernel and firmware packages (a
     alpine_diskless_watch 1 >"$work/watch.out" &
     _w=$!
     sleep 2
-    echo mksquashfs >"$work/pg-now"
+    # In one step: the watcher reading an emptied file sees another step
+    echo mksquashfs >"$work/pg-now.new"
+    mv "$work/pg-now.new" "$work/pg-now"
     sleep 2
     kill "$_w"
 )
