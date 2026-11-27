@@ -5082,6 +5082,14 @@ center_ssh() {
     tunnel_close "$1"
 }
 
+# center_log NAME - the host's latest run log in the pager; ssh may not
+# ask for anything under the full screen
+center_log() {
+    ui_box_draw "Log" "Please wait" "Reading the latest run log of $1 ..."
+    SSH="$ssh_cmd -o BatchMode=yes" "$top/tools/deploy.sh" --log "$1" >"$stage/c.log" 2>&1 </dev/null || true
+    ui_pager "Log of $1" "$stage/c.log"
+}
+
 # center_refresh NAME... - ask the hosts again, a box says so meanwhile
 center_refresh() {
     ui_box_draw "Refresh" "Please wait" "Asking $# host(s) ..."
@@ -5108,6 +5116,7 @@ center_main() {
     scr_dirty=0
     trap 'ui_finish; deploy_cleanup' EXIT
     trap 'exit 1' INT TERM HUP
+    mkdir -p "$stage/pending"
     center_load
 
     # The rows open last time; the first time the groups
@@ -5206,7 +5215,7 @@ EOF
             ;;
         l)
             if [ "$(center_field 2)" = host ]; then
-                center_shell nowait "$top/tools/deploy.sh" --log "$(center_field 1)"
+                center_log "$(center_field 1)"
             fi
             ;;
         s)
