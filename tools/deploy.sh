@@ -965,10 +965,11 @@ ui_marks() {
     # A value inside a row is shown in bold between these two
     V_ON=$(printf '\006')
     V_OFF=$(printf '\025')
-    # A part of a row in yellow or red, up to C_END
+    # A part of a row in yellow, red or green, up to C_END
     C_WARN=$(printf '\016')
     C_BAD=$(printf '\017')
     C_END=$(printf '\020')
+    C_GOOD=$(printf '\022')
     E=$(printf '\033')
 }
 
@@ -1175,8 +1176,8 @@ ui_row_set() {
     # Bold and coloured parts: the markers take no room on the screen; a
     # row too long to show loses them
     case "$_rs_text" in
-    *"$V_ON"* | *"$C_WARN"* | *"$C_BAD"*)
-        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF$C_WARN$C_BAD$C_END")
+    *"$V_ON"* | *"$C_WARN"* | *"$C_BAD"* | *"$C_GOOD"*)
+        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF$C_WARN$C_BAD$C_GOOD$C_END")
 
         if [ "${#_rs_vis}" -gt $((_rs_in - 2)) ]; then
             _rs_text=$_rs_vis
@@ -1194,7 +1195,7 @@ ui_row_set() {
                 _rs_ce=$_rs_col
             fi
 
-            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g; s/$C_WARN/$_rs_cw/g; s/$C_BAD/$_rs_cb/g; s/$C_END/$_rs_ce/g")
+            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g; s/$C_WARN/$_rs_cw/g; s/$C_BAD/$_rs_cb/g; s/$C_GOOD/$S_GOOD/g; s/$C_END/$_rs_ce/g")
         fi
         ;;
     esac
@@ -3037,8 +3038,8 @@ host_resolve() {
 # kind (group, host or guest), depth, key, name, the keys of the rows above
 # it (space separated) and the number of rows right under it. A host goes
 # under the host on= names, or else under the dom0 that last reported a
-# guest of its name (or of its address's first label); on=- keeps it at the
-# top. Hosts at the top with group= are shown in that group. A dom0's
+# guest of its name (or of its address's first label, or of its name
+# without "-DOM0" at the end); on=- keeps it at the top. Hosts at the top with group= are shown in that group. A dom0's
 # guests that are not hosts here are "guest" rows under it
 hosts_tree() {
     printf '%s\n' "$@" >"$stage/tree.names"
@@ -3108,6 +3109,9 @@ hosts_tree() {
                 for (j = 1; j <= ngu; j++) {
                     g = tolower(gu[j])
                     h = (g in byname ? byname[g] : (g in byaddr ? byaddr[g] : ""))
+                    # ha on minibomb may be the host ha-minibomb
+                    if (h == "" && (g "-" tolower(d)) in byname)
+                        h = byname[g "-" tolower(d)]
                     if (h != "" && h != d && !(h in on) && !(h in parent)) {
                         parent[h] = d
                         continue
@@ -4815,10 +4819,12 @@ center_view() {
     fi
 
     # A cell with a problem is red (needs you) or yellow (wants a look), and
-    # so is the name; a closed row counts the problems under it. The last
-    # field is the reasons in words, for the line under the rows
+    # so is the name; a host that is fine and a group of such are green, a
+    # guest not in the hosts file stays plain. A closed row counts the
+    # problems under it. The last field is the reasons in words, for the
+    # line under the rows
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v now="$(date +%s)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 48))" -v cw="$C_WARN" -v cb="$C_BAD" -v ce="$C_END" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 48))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
@@ -4826,7 +4832,7 @@ center_view() {
             return sprintf("%-" n "s", s)
         }
         function paint(s, sev) {
-            return (sev == 2 ? cb s ce : (sev == 1 ? cw s ce : s))
+            return (sev == 2 ? cb s ce : (sev == 1 ? cw s ce : (sev < 0 ? cg s ce : s)))
         }
         function age(t) {
             if (t !~ /^[0-9]+$/)
@@ -4910,8 +4916,8 @@ center_view() {
             } else if (f[4] != build) {
                 note("older version", 1)
                 vsev = 1
-                old[n] = 1
-            }
+            } else
+                vsev = -1
 
             # The next run: a cached time that has passed comes round again
             nx = inf["next"]
@@ -5001,7 +5007,7 @@ center_view() {
                 closed = (sub_[i] > 0 && index(open, " " k " ") == 0)
                 hidden = (closed && (bad[k] + warn[k]) > 0)
                 if (kind[i] == "group") {
-                    s = (hidden ? (bad[k] > 0 ? 2 : 1) : 0)
+                    s = (bad[k] > 0 ? 2 : (warn[k] > 0 ? 1 : -1))
                     t = ""
                     nvis = 0
                     if (hidden && bad[k] > 0)
@@ -5031,7 +5037,7 @@ center_view() {
                         else if (s == 0)
                             s = 1
                     }
-                    print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " t, r
+                    print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), (s == 0 ? -1 : s)) " " t, r
                 }
             }
         }' "$stage/c.rows" "$stage/c.tree" >"$stage/c.view"
