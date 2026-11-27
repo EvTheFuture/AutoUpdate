@@ -2462,6 +2462,23 @@ assert_eq "defaults with tags" 'MAIL_FROM="web@valitron.net"|MAIL_HELO="gw1.10.0
 printf 'MAIL_FROM="other@valitron.net"\n' >"$work/dep/defaults/MAIL_FROM"
 AU_FRESH=0 DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
 assert_eq "defaults only on a new install" 'MAIL_FROM="web@valitron.net"' "$(grep '^MAIL_FROM=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+# SCHEDULE: the daily run of a new install; the command line wins, a host
+# that has autoupgrade keeps its own
+froot="$work/froot"
+rm -rf "$froot"
+mkdir -p "$froot/etc"
+printf 'SCHEDULE="off"\nMAIL_TO="all@example.org"\n' >"$work/sched-defaults.conf"
+fdeploy() {
+    SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$froot" DESTDIR="$froot" INIT=openrc \
+        DEPLOY_DEFAULTS="$work/sched-defaults.conf" DEPLOY_HOSTS="$work/no-hosts" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check "$@" root@guest 2>&1
+}
+assert_contains "defaults schedule off" "$(fdeploy)" "not scheduled (--no-schedule)"
+assert_eq "defaults with the schedule" 'MAIL_TO="all@example.org"' "$(grep '^MAIL_TO=' "$froot/etc/autoupgrade/autoupgrade.conf")"
+assert_contains "command line schedule wins" "$(fdeploy --schedule-time 04:00)" "scheduled daily at 04:00"
+assert_contains "defaults schedule only new" "$(fdeploy)" "scheduled daily at 04:00"
+printf 'SCHEDULE="25:00"\n' >"$work/sched-defaults.conf"
+assert_contains "defaults bad schedule" "$(fdeploy)" "SCHEDULE takes HH:MM or off"
 printf 'FOO=1\n' >"$work/bad-defaults.conf"
 assert_contains "defaults unknown key" "$(DEPLOY_DEFAULTS="$work/bad-defaults.conf" DEPLOY_HOSTS="$work/no-hosts" \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@x 2>&1)" "unknown key(s) FOO"

@@ -111,7 +111,8 @@
 # install gets them; --configure shows them as changes where the host has
 # no value of its own. <host> is the name here, <address> the address
 # without the user, <hostname> the host's own name, so
-# MAIL_FROM="<host>@example.org" gives each host its sender.
+# MAIL_FROM="<host>@example.org" gives each host its sender. SCHEDULE
+# (HH:MM or off) is the daily run of a new install.
 #
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
@@ -2798,9 +2799,13 @@ defaults_list() {
 }
 
 # defaults_check - every key of the common settings is one autoupgrade
-# knows, or the deploy stops
+# knows (or SCHEDULE, the daily run: HH:MM or off), or the deploy stops
 defaults_check() {
     _dc_bad=$(defaults_list | while IFS='	' read -r _dc_k _dc_v; do
+
+        if [ "$_dc_k" = SCHEDULE ]; then
+            continue
+        fi
 
         if [ "$_dc_k" != SMTP_PASSWORD ] && ! known_keys | grep -qx "$_dc_k"; then
             printf '%s ' "$_dc_k"
@@ -2810,6 +2815,19 @@ defaults_check() {
     if [ -n "$_dc_bad" ]; then
         fail "$(defaults_file): unknown key(s) $_dc_bad(see etc/autoupgrade.conf.example)"
     fi
+
+    _dc_sched=$(defaults_schedule)
+
+    case "$_dc_sched" in
+    '' | off | [01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]) ;;
+    *) fail "$(defaults_file): SCHEDULE takes HH:MM or off, not '$_dc_sched'" ;;
+    esac
+}
+
+# defaults_schedule - the daily run of the common settings (SCHEDULE),
+# empty when they do not say
+defaults_schedule() {
+    defaults_list | awk -F '\t' '$1 == "SCHEDULE" { v = $2 } END { printf "%s", v }'
 }
 
 # tags_expand VALUE [HOSTNAME] - <host> (the name here), <address> (the
@@ -2842,6 +2860,17 @@ defaults_prefill() {
     defaults_list >"$stage/defaults"
 
     while IFS='	' read -r _dp_k _dp_v; do
+
+        # The daily run for a host where autoupgrade is not installed yet
+        if [ "$_dp_k" = SCHEDULE ]; then
+
+            if [ -z "$(sed -n 's/^#schedule //p' "$stage/current")" ] && [ "$schedule_new" != "$_dp_v" ]; then
+                schedule_new=$_dp_v
+                prefilled=$((prefilled + 1))
+            fi
+
+            continue
+        fi
 
         if [ "$_dp_k" != SMTP_PASSWORD ] && ! known_keys | grep -qx "$_dp_k"; then
             continue
@@ -6158,6 +6187,7 @@ cp -R "$top/extras/xen-net" "$stage/extras/"
 # full screen configure shows them as changes instead); the host fills in
 # <host>, <address> and <hostname>
 defaults=0
+sched_default=""
 
 if [ "$interactive" = 0 ] && [ "$uninstall" = 0 ] && [ -n "$(defaults_list)" ]; then
     defaults_check
@@ -6165,9 +6195,21 @@ if [ "$interactive" = 0 ] && [ "$uninstall" = 0 ] && [ -n "$(defaults_list)" ]; 
     defaults_list >"$stage/defaults.list"
 
     while IFS='	' read -r _dd_k _dd_v; do
+
+        if [ "$_dd_k" = SCHEDULE ]; then
+            continue
+        fi
+
         printf '%s="%s"\n' "$_dd_k" "$(printf '%s' "$_dd_v" | sed 's/[\\"$`]/\\&/g')" >"$stage/deploy/defaults/$_dd_k"
         defaults=1
     done <"$stage/defaults.list"
+
+    # The daily run of a new install, unless the command line says
+    case "$install_args:$(defaults_schedule)" in
+    *schedule*:* | *:) ;;
+    *:off) sched_default="--no-schedule" ;;
+    *) sched_default="--schedule-time $(defaults_schedule)" ;;
+    esac
 fi
 
 # Environment for a staged install, only when set by the caller
@@ -6235,8 +6277,12 @@ fresh=0
 if [ ! -f '${DESTDIR:-}/etc/autoupgrade/autoupgrade.conf' ]; then
     fresh=1
 fi
+sched_default=''
+if [ \$fresh = 1 ]; then
+    sched_default='$sched_default'
+fi
 echo '#phase $install_phase'
-\$as_root env $remote_env AU_PIKVM_RW=\${AU_PIKVM_RW:-} sh tools/install.sh $install_args
+\$as_root env $remote_env AU_PIKVM_RW=\${AU_PIKVM_RW:-} sh tools/install.sh $install_args \$sched_default
 if [ $configure = 1 ] || { [ $defaults = 1 ] && [ \$fresh = 1 ]; }; then
     echo '#phase configuring'
     \$as_root env $remote_env AU_FRESH=\$fresh AU_TAG_HOST=\"\${AU_TAG_HOST:-}\" AU_TAG_ADDRESS=\"\${AU_TAG_ADDRESS:-}\" sh tools/configure.sh \"\$tmp/deploy\"
