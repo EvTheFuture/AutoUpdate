@@ -3310,6 +3310,37 @@ printf 'bad root@x tunnel=1\n' >"$work/bad-hosts.conf"
 dout=$(DEPLOY_HOSTS="$work/bad-hosts.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check bad 2>&1)
 assert_contains "deploy hosts unknown option" "$dout" "unknown option 'tunnel=1' for bad"
 
+# The client install: deploy.sh under a prefix, hosts and caches in the
+# user's own directories, an old hosts/ copied there; no build to deploy
+cpfx="$work/client"
+rm -rf "$cpfx" "$work/xc" "$work/xs" "$work/oldhosts"
+mkdir -p "$work/oldhosts"
+printf 'cabin root@guest group=home\n' >"$work/oldhosts/hosts.conf"
+: >"$work/oldhosts/routes.cache"
+cout=$(XDG_CONFIG_HOME="$work/xc" XDG_STATE_HOME="$work/xs" $AU_TEST_SHELL "$top/tools/install-client.sh" \
+    --prefix "$cpfx" --from "$work/oldhosts" 2>&1)
+assert_contains "client installed" "$cout" "Installed autoupgrade-deploy $(cat "$top/VERSION")"
+assert_eq "client hosts copied" "cabin root@guest group=home" "$(cat "$work/xc/autoupgrade/hosts.conf" 2>/dev/null)"
+assert_eq "client hosts private" 600 "$(stat -c %a "$work/xc/autoupgrade/hosts.conf" 2>/dev/null)"
+assert_eq "client cache copied" yes "$([ -f "$work/xs/autoupgrade/routes.cache" ] && echo yes || echo no)"
+assert_eq "client revision" "$(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit)" \
+    "$(cat "$cpfx/share/autoupgrade/REVISION" 2>/dev/null)"
+assert_contains "client usage" "$("$cpfx/bin/autoupgrade-deploy" --help 2>&1)" "Usage: autoupgrade-deploy [options]"
+cout=$(DEPLOY_HOSTS="" DEPLOY_STATUS="" DEPLOY_LOG="" XDG_CONFIG_HOME="$work/xc" XDG_STATE_HOME="$work/xs" \
+    "$cpfx/bin/autoupgrade-deploy" --status 2>&1)
+assert_contains "client reads the user's hosts" "$cout" "[home]"
+assert_contains "client cache in the user's state" "$cout" "$work/xs/autoupgrade/status.cache"
+dout=$(DEPLOY_HOSTS="" XDG_CONFIG_HOME="$work/xc" XDG_STATE_HOME="$work/xs" SSH="$AU_FIXTURES/bin/tools/fakessh" \
+    DEPLOY_REMOTE_ROOT="$hroot" DESTDIR="$hroot" INIT=openrc "$cpfx/bin/autoupgrade-deploy" --no-check cabin 2>&1)
+assert_contains "client deploys" "$dout" "==> cabin: done"
+assert_not_contains "client does not build" "$dout" "built "
+cout=$(XDG_CONFIG_HOME="$work/xc" XDG_STATE_HOME="$work/xs" $AU_TEST_SHELL "$top/tools/install-client.sh" \
+    --prefix "$cpfx" --from "$work/oldhosts" 2>&1)
+assert_not_contains "client keeps the user's files" "$cout" "copied "
+cout=$($AU_TEST_SHELL "$top/tools/install-client.sh" --prefix "$cpfx" --uninstall 2>&1)
+assert_eq "client removed" "no no" "$([ -e "$cpfx/share/autoupgrade" ] && echo yes || echo no) $([ -e "$cpfx/bin/autoupgrade-deploy" ] && echo yes || echo no)"
+assert_eq "client uninstall keeps the hosts" yes "$([ -f "$work/xc/autoupgrade/hosts.conf" ] && echo yes || echo no)"
+
 # Several hosts run in parallel, each one's output kept together, with a
 # summary; ssh never asks then. Every deploy notes the host in the status
 # cache. The test hosts share one root, so fakessh runs them one at a time

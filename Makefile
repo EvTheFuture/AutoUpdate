@@ -1,7 +1,7 @@
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-.PHONY: all dist lint test check install uninstall deploy clean FORCE
+.PHONY: all dist lint test check install uninstall install-client uninstall-client deploy clean FORCE
 
 all: dist
 
@@ -17,7 +17,7 @@ FORCE:
 # shellcheck is run on the merged file, so cross-library use is checked too
 lint: dist
 	shellcheck -s bash etc/bash-completion/autoupgrade tools/deploy-completion.bash
-	shellcheck -s sh dist/autoupgrade tools/build.sh tools/check-report.sh tools/configure.sh tools/deploy.sh tools/install.sh tools/xen-net-setup.sh extras/xen-net/xen-vif-reattach extras/xen-net/vif-reup etc/openrc/autoupgrade-postboot.initd tests/run.sh tests/suite.sh
+	shellcheck -s sh dist/autoupgrade tools/build.sh tools/check-report.sh tools/configure.sh tools/deploy.sh tools/install.sh tools/install-client.sh tools/xen-net-setup.sh extras/xen-net/xen-vif-reattach extras/xen-net/vif-reup etc/openrc/autoupgrade-postboot.initd tests/run.sh tests/suite.sh
 
 test: dist
 	tests/run.sh
@@ -29,6 +29,13 @@ install: dist
 
 uninstall:
 	tools/install.sh --uninstall
+
+# deploy.sh for the users of this machine: autoupgrade-deploy in PREFIX
+install-client:
+	tools/install-client.sh --prefix $(PREFIX)
+
+uninstall-client:
+	tools/install-client.sh --prefix $(PREFIX) --uninstall
 
 # make deploy HOST="root@10.0.0.5 root@pikvm" [ARGS="--check --no-schedule"]
 deploy:
