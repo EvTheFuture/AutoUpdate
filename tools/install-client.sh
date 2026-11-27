@@ -191,8 +191,15 @@ if [ -n "$_mg_files" ] && [ "$migrate" = yes ]; then
             _to=$conf/$_f
         fi
 
-        cp -p "$old/$_f" "$_to"
-        chmod 600 "$_to"
+        # Only the content and the time: cp -p fails where the target
+        # cannot take the source's ACLs. A copy that fails leaves nothing
+        if ! cp "$old/$_f" "$_to.new" || ! chmod 600 "$_to.new"; then
+            rm -f "$_to.new"
+            fail "could not copy $old/$_f to $_to"
+        fi
+
+        touch -r "$old/$_f" "$_to.new" 2>/dev/null || true
+        mv -f "$_to.new" "$_to"
         echo "copied $old/$_f to $_to"
     done
 
