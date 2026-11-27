@@ -195,7 +195,9 @@ tools/deploy.sh             # on a terminal, the same as --center
 shows the hosts as a tree on a full screen: groups, dom0s that open to
 their guests, and for each host the version (yellow when older than this
 checkout), NEXT, the time left until its next daily run (`~` with the
-timer's random delay), LAST RUN, how long ago autoupgrade last ran and how
+timer's random delay), RUN AT, the time of day of that run in your own
+time zone, so hosts in other zones compare directly (a guest whose run
+starts within an hour of its dom0's is yellow there, `near dabomb's run`), LAST RUN, how long ago autoupgrade last ran and how
 it ended (`ok`, `reboot`, `action`, `failed`), UP, the time since the host
 booted, PKGS, the time since its installed packages last changed (by
 autoupgrade or anyone else), and notes: reboot pending or scheduled,

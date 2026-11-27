@@ -73,9 +73,10 @@
 # Overview:
 #   --center               the hosts as a tree on a full screen (also
 #                          deploy.sh alone on a terminal): version, next
-#                          run, last run, time since boot and since the
-#                          packages changed, reboot pending; a dom0 opens
-#                          to its guests. Keys act on a host or on every
+#                          run and its time of day here (a guest near its
+#                          dom0's in yellow), last run, time since boot
+#                          and since the packages changed, reboot
+#                          pending; a dom0 opens to its guests. Keys act on a host or on every
 #                          host under a row: r refresh, l log, s ssh,
 #                          d deploy, D deploy to all older ones, u deploy
 #                          and run, b the same with reboot-if-needed,
@@ -5011,9 +5012,12 @@ center_view() {
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 5 : 3); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
-    if [ "$_cv_nw" -gt $((_cv_w - 59)) ]; then
-        _cv_nw=$((_cv_w - 59))
+    if [ "$_cv_nw" -gt $((_cv_w - 66)) ]; then
+        _cv_nw=$((_cv_w - 66))
     fi
+
+    # The local time of day of a run: seconds east of UTC here
+    _cv_off=$(date +%z | awk '{ s = (substr($0, 1, 1) == "-" ? -1 : 1); print s * (substr($0, 2, 2) * 3600 + substr($0, 4, 2) * 60) }')
 
     if [ "$_cv_nw" -lt 12 ]; then
         _cv_nw=12
@@ -5023,9 +5027,11 @@ center_view() {
     # so is the name; a host that is fine and a group of such are green, a
     # guest not in the hosts file stays plain. A closed row counts the
     # problems under it. The last field is the reasons in words, for the
-    # line under the rows
-    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v now="$(date +%s)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 48))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+    # line under the rows. RUN AT is the daily run in local time here; a
+    # host whose run starts within an hour of the one of the host it is
+    # under (a guest and its dom0) is yellow there
+    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 55))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
@@ -5061,6 +5067,13 @@ center_view() {
             nvis = vis + length(sep) + length(s)
             return t sep paint(s, sev)
         }
+        # hhmm TIME - the local time of day here
+        function hhmm(t) {
+            t = (t + off) % 86400
+            if (t < 0)
+                t += 86400
+            return sprintf("%02d:%02d", int(t / 3600), int(t % 3600 / 60))
+        }
         # note TEXT SEV - a reason of the host in hand
         function note(s, sev) {
             notes = fit(notes, nvis, s, sev)
@@ -5070,7 +5083,7 @@ center_view() {
         }
         BEGIN {
             print "-", "head", 0, "", "", cell("HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
-                cell("LAST RUN", 11) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
+                cell("RUN AT", 6) " " cell("LAST RUN", 11) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
         {
@@ -5125,6 +5138,8 @@ center_view() {
             sched = f[7]
             nsev = 0
             nxt = "-"
+            runat[n] = (sched == "none" ? "none" : "-")
+            daily[n] = (sched ~ /^daily/)
             if (nx ~ /^[0-9]+$/) {
                 step = (sched ~ /^daily/ ? 86400 : (sched ~ /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) / ? 604800 : 0))
                 while (step > 0 && nx <= now)
@@ -5133,6 +5148,8 @@ center_view() {
                     left = nx - now
                     nxt = (left < 3600 ? int(left / 60) "m" : (left < 172800 ? int(left / 3600) "h" : int(left / 86400) "d"))
                     nxt = (sched ~ /~/ ? "~" : "") nxt
+                    nxe[n] = nx
+                    runat[n] = (sched ~ /~/ ? "~" : "") hhmm(nx)
                 }
             } else if (sched == "none") {
                 nxt = "none"
@@ -5177,10 +5194,48 @@ center_view() {
             reason[n] = why
             name[n] = $4
             vis[n] = nvis
-            text[n] = paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev) " " \
-                paint(cell(run, 11), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " notes
+            pre[n] = paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev)
+            asev[n] = nsev
+            post[n] = paint(cell(run, 11), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " notes
+            idx[$3] = n
         }
         END {
+            # A run within an hour of the one of the host above (its dom0):
+            # the time of day for two daily runs
+            for (i = 1; i <= n; i++) {
+                if (kind[i] != "host" || nxe[i] == "")
+                    continue
+                np = split(path[i], p, " ")
+                if (np == 0 || !(p[np] in idx) || nxe[idx[p[np]]] == "")
+                    continue
+                j = idx[p[np]]
+                d = nxe[i] - nxe[j]
+                if (daily[i] && daily[j]) {
+                    d %= 86400
+                    if (d < 0)
+                        d += 86400
+                    if (d > 43200)
+                        d = 86400 - d
+                } else if (d < 0)
+                    d = -d
+                if (d < 3600) {
+                    near[i] = name[j]
+                    reason[i] = reason[i] (reason[i] == "" ? "" : ", ") "runs within an hour of " name[j] " (" runat[j] ")"
+                    if (sev[i] < 1)
+                        sev[i] = 1
+                }
+            }
+
+            for (i = 1; i <= n; i++) {
+                if (kind[i] != "host")
+                    continue
+                text[i] = pre[i] " " paint(cell(runat[i], 6), (i in near ? 1 : asev[i])) " " post[i]
+                if (i in near) {
+                    text[i] = fit(text[i], vis[i], "near " near[i] "\047s run", 1)
+                    vis[i] = nvis
+                }
+            }
+
             # What a closed row hides: the problems under it, counted, and
             # which host has which
             for (i = 1; i <= n; i++) {
@@ -5216,11 +5271,11 @@ center_view() {
                     if (hidden && warn[k] > 0)
                         t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
                     print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " \
-                        cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 11) " " \
+                        cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 11) " " \
                         cell("", 5) " " cell("", 5) " " t, (hidden ? lst[k] : "")
                 } else if (kind[i] == "guest")
                     print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("-", 13) " " cell("", 7) " " \
-                        cell("", 11) " " cell("", 5) " " cell("", 5) " Xen guest, not in " hosts, \
+                        cell("", 6) " " cell("", 11) " " cell("", 5) " " cell("", 5) " Xen guest, not in " hosts, \
                         "a Xen guest that is not in " hosts
                 else {
                     t = text[i]
