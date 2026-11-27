@@ -3541,6 +3541,10 @@ tree_of() {
     DEPLOY_HOSTS="$work/t-hosts.conf" DEPLOY_STATUS="$work/t-status.cache" DEPLOY_LOG="$work/t.log" \
         $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1
 }
+tree_of_center() {
+    DEPLOY_HOSTS="$work/t-hosts.conf" DEPLOY_STATUS="$work/t-status.cache" DEPLOY_LOG="$work/t.log" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" --center 2>&1
+}
 tout=$(tree_of)
 assert_contains "tree group" "$tout" "[lab]"
 assert_eq "tree order" "[lab] dabomb web db fw nas stray other solo loopa loopb" \
@@ -3556,6 +3560,8 @@ assert_contains "tree on=- at the top" "$tout" "
 solo "
 assert_contains "tree loop broken" "$tout" "
   loopb "
+assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
+assert_contains "no options off a terminal is the usage" "$($AU_TEST_SHELL "$top/tools/deploy.sh" </dev/null 2>&1)" "Usage: tools/deploy.sh"
 printf 'x root@h on=bad/name\n' >"$work/t-bad.conf"
 assert_contains "tree bad on=" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'on=bad/name' for x takes a name"
 

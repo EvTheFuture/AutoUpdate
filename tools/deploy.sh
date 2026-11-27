@@ -3,6 +3,7 @@
 #
 # Usage: tools/deploy.sh [options] [user@]host|name [...]
 #        tools/deploy.sh [options] --all | --outdated
+#        tools/deploy.sh [--center]
 #        tools/deploy.sh --status | --refresh [name ...]
 #        tools/deploy.sh --log[=WHICH] name [...]
 #
@@ -70,6 +71,13 @@
 #                          gives up on a host not answering for a minute
 #
 # Overview:
+#   --center               the hosts as a tree on a full screen (also
+#                          deploy.sh alone on a terminal): version, next
+#                          run, last run, time since boot and since the
+#                          packages changed, reboot pending; a dom0 opens
+#                          to its guests. Keys act on a host or on every
+#                          host under a row: r refresh, l log, s ssh,
+#                          d deploy, u deploy and run, e configure, ? help
 #   --status               every host of --all (or the ones named) with the
 #                          version last known, from hosts/status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
@@ -87,12 +95,15 @@
 # Hosts file (hosts/hosts.conf, DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
 #        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
+#        [group=GROUP] [on=NAME|-]
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
-# is tried first next time (hosts/routes.cache). Hosts with the same
-# address behind different jump hosts get their own name each; the
-# deployment log and the host keys use the name.
+# is tried first next time (hosts/routes.cache). group= and on= only place
+# the host in --center and --status: in a group, under another host (a
+# Xen guest goes under the dom0 that runs it by itself, on=- keeps it at
+# the top). Hosts with the same address behind different jump hosts get
+# their own name each; the deployment log and the host keys use the name.
 #
 # Interactive:
 #   --configure            menus over the host's current settings, a full
@@ -4714,6 +4725,540 @@ run_choose() {
     esac
 }
 
+# center_open_file - the rows the overview had open, kept next to the cache
+center_open_file() {
+    printf '%s/center.open' "$(dirname "$(status_file)")"
+}
+
+# center_save - keep the open rows for the next time
+center_save() {
+    if status_used; then
+        mkdir -p "$(dirname "$(center_open_file)")"
+        # shellcheck disable=SC2086
+        printf '%s\n' $c_open >"$(center_open_file)" 2>/dev/null || true
+    fi
+}
+
+# center_load - the tree and what the cache knows, read again
+center_load() {
+    # shellcheck disable=SC2046
+    set -- $(all_targets)
+    c_count=$#
+    hosts_tree "$@" >"$stage/c.tree"
+    status_table "$@" >"$stage/c.rows"
+    c_build=$(checkout_build)
+    c_dirty=1
+}
+
+# center_view - the visible rows: key, kind, rows under it, the keys
+# above it, a colour marker and the text in columns for the screen width
+center_view() {
+    _cv_w=$((TERM_COLS - 5))
+
+    # As wide as the longest name with its indent, if the screen has room
+    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 5 : 3); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
+
+    if [ "$_cv_nw" -gt $((_cv_w - 59)) ]; then
+        _cv_nw=$((_cv_w - 59))
+    fi
+
+    if [ "$_cv_nw" -lt 12 ]; then
+        _cv_nw=12
+    fi
+
+    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v now="$(date +%s)" \
+        -v build="$c_build" -v nw="$_cv_nw" -v w="$_cv_w" -v mbad="$M_BAD" -v mwarn="$M_WARN" \
+        -v hosts="$(hosts_file)" '
+        function cell(s, n) {
+            if (length(s) > n)
+                s = substr(s, 1, n - 2) ".."
+            return sprintf("%-" n "s", s)
+        }
+        function age(t) {
+            if (t !~ /^[0-9]+$/)
+                return (t == "?" ? "?" : "-")
+            t = now - t
+            if (t < 0)
+                t = 0
+            if (t < 3600)
+                return int(t / 60) "m"
+            if (t < 172800)
+                return int(t / 3600) "h"
+            return int(t / 86400) "d"
+        }
+        function line(name, ver, next_, run, up, pkgs, notes) {
+            return cell(name, nw) " " cell(ver, 13) " " cell(next_, 7) " " cell(run, 11) " " \
+                cell(up, 5) " " cell(pkgs, 5) " " substr(notes, 1, w - nw - 48)
+        }
+        BEGIN {
+            print "-", "head", 0, "", "", line("HOST", "VERSION", "NEXT", "LAST RUN", "UP", "PKGS", "NOTES")
+        }
+        FILENAME == rf { row[$1] = $0; next }
+        {
+            # Shown when every row above it is open
+            np = split($5, p, " ")
+            for (i = 1; i <= np; i++)
+                if (index(open, " " p[i] " ") == 0)
+                    next
+            ind = ""
+            for (i = 0; i < $2; i++)
+                ind = ind "  "
+            sign = "  "
+            if ($6 > 0)
+                sign = (index(open, " " $3 " ") ? "- " : "+ ")
+            if ($1 == "group") {
+                print $3, $1, $6, $5, "", line(ind sign "[" $4 "]", $6 " host" ($6 == 1 ? "" : "s"), "", "", "", "", "")
+                next
+            }
+            if ($1 == "guest") {
+                print $3, $1, 0, $5, "", line(ind sign $4, "-", "", "", "", "", "Xen guest, not in " hosts)
+                next
+            }
+            split(row[$4], f, "\t")
+            delete inf
+            ni = split(f[8], kv, " ")
+            for (i = 1; i <= ni; i++)
+                if ((e = index(kv[i], "=")) > 0)
+                    inf[substr(kv[i], 1, e - 1)] = substr(kv[i], e + 1)
+            mark = ""
+            notes = ""
+            ver = f[4]
+            gsub(/[()]/, "", ver)
+            if (f[3] == "unreachable") {
+                mark = mbad
+                notes = "unreachable"
+                ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
+            } else if (f[3] == "none") {
+                mark = mbad
+                notes = "not installed"
+                ver = "-"
+            } else if (f[3] == "unknown") {
+                mark = mwarn
+                notes = "never asked"
+                ver = "?"
+            } else if (f[4] != build) {
+                mark = mwarn
+                notes = "older version"
+            }
+
+            # The next run: a cached time that has passed comes round again
+            nx = inf["next"]
+            sched = f[7]
+            if (nx ~ /^[0-9]+$/) {
+                step = (sched ~ /^daily/ ? 86400 : (sched ~ /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) / ? 604800 : 0))
+                while (step > 0 && nx <= now)
+                    nx += step
+                if (nx > now) {
+                    left = nx - now
+                    nxt = (left < 3600 ? int(left / 60) "m" : (left < 172800 ? int(left / 3600) "h" : int(left / 86400) "d"))
+                    nxt = (sched ~ /~/ ? "~" : "") nxt
+                } else
+                    nxt = "-"
+            } else if (sched == "none") {
+                nxt = "none"
+                if (f[3] == "ok") {
+                    mark = (mark == "" ? mwarn : mark)
+                    notes = notes (notes == "" ? "" : ", ") "no daily run"
+                }
+            } else
+                nxt = "-"
+
+            run = "-"
+            if (inf["run"] == "?")
+                run = "?"
+            else if (inf["run"] ~ /^[0-9]+:/) {
+                e = index(inf["run"], ":")
+                res = tolower(substr(inf["run"], e + 1))
+                if (res == "reboot_pending")
+                    res = "reboot"
+                else if (res == "action_needed")
+                    res = "action"
+                run = age(substr(inf["run"], 1, e - 1)) " " res
+                if (res == "failed")
+                    mark = mbad
+                else if (res == "action" && mark != mbad)
+                    mark = mwarn
+            } else if (f[3] == "ok" && f[8] != "-")
+                run = "never"
+
+            if (inf["running"] == 1)
+                notes = notes (notes == "" ? "" : ", ") "running now"
+            if (inf["rsched"] == 1)
+                notes = notes (notes == "" ? "" : ", ") "reboot scheduled"
+            else if (inf["pending"] == 1) {
+                notes = notes (notes == "" ? "" : ", ") "reboot pending"
+                mark = (mark == "" ? mwarn : mark)
+            }
+            if (f[8] == "-" && f[3] == "ok")
+                notes = notes (notes == "" ? "" : ", ") "r asks for the times"
+
+            print $3, $1, $6, $5, mark, line(ind sign $4, ver, nxt, run, age(inf["boot"]), age(inf["pkgs"]), notes)
+        }' "$stage/c.rows" "$stage/c.tree" >"$stage/c.view"
+
+    c_lines=$(($(wc -l <"$stage/c.view") - 1))
+    c_dirty=0
+    c_width=$TERM_COLS
+}
+
+# center_field N - field N of the selected row
+center_field() {
+    sed -n "$((c_pos + 1))p" "$stage/c.view" | cut -f "$1"
+}
+
+# center_hosts - the hosts of the selected row: itself, or every host
+# under it
+center_hosts() {
+    _ch_key=$(center_field 1)
+    awk -F '\t' -v k="$_ch_key" '
+        $1 == "host" && ($3 == k || index(" " $5 " ", " " k " ")) { print $4 }' "$stage/c.tree" | tr '\n' ' '
+}
+
+# center_toggle open|close|flip - open or close the selected row
+center_toggle() {
+    _ct_key=$(center_field 1)
+
+    if [ "$(center_field 3)" = 0 ]; then
+        return 1
+    fi
+
+    _ct_is=0
+
+    case " $c_open " in
+    *" $_ct_key "*) _ct_is=1 ;;
+    esac
+
+    case "$1:$_ct_is" in
+    open:1 | close:0) return 1 ;;
+    open:0 | flip:0) c_open="$c_open $_ct_key" ;;
+    *)
+        # shellcheck disable=SC2086
+        c_open=$(printf '%s\n' $c_open | grep -vxF -- "$_ct_key" | tr '\n' ' ')
+        ;;
+    esac
+
+    c_dirty=1
+    center_save
+}
+
+# center_parent - put the cursor on the row the selected one is under
+center_parent() {
+    _cp_key=$(center_field 4)
+    _cp_key=${_cp_key##* }
+
+    if [ -z "$_cp_key" ]; then
+        return 1
+    fi
+
+    _cp_n=$(awk -F '\t' -v k="$_cp_key" 'NR > 1 && $1 == k { print NR - 1; exit }' "$stage/c.view")
+
+    if [ -n "$_cp_n" ]; then
+        c_pos=$_cp_n
+    fi
+}
+
+# ep_text EPOCH - a time for people: local date and how long ago or ahead
+ep_text() {
+    case "$1" in
+    '' | - | *[!0-9]*)
+        if [ "$1" = "?" ]; then
+            printf 'not readable without root or sudo'
+        else
+            printf 'not known'
+        fi
+        return 0
+        ;;
+    esac
+
+    _et_d=$(date -d "@$1" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || printf '@%s' "$1")
+    _et_s=$(($(date +%s) - $1))
+
+    if [ "$_et_s" -ge 0 ]; then
+        printf '%s (%s ago)' "$_et_d" "$(sec_text "$_et_s")"
+    else
+        printf '%s (in %s)' "$_et_d" "$(sec_text $((-_et_s)))"
+    fi
+}
+
+# sec_text SECONDS - 3d 4h, 5h 12m, 7m
+sec_text() {
+    if [ "$1" -ge 86400 ]; then
+        printf '%sd %sh' $(($1 / 86400)) $(($1 % 86400 / 3600))
+    elif [ "$1" -ge 3600 ]; then
+        printf '%sh %sm' $(($1 / 3600)) $(($1 % 3600 / 60))
+    else
+        printf '%sm' $(($1 / 60))
+    fi
+}
+
+# center_info_v KEY - one value of the "#info" line in $_ci_info
+center_info_v() {
+    printf '%s\n' "$_ci_info" | tr ' ' '\n' | sed -n "s/^$1=//p"
+}
+
+# center_info - a box with all that is known of the selected row
+center_info() {
+    _ci_key=$(center_field 1)
+
+    case "$(center_field 2)" in
+    group)
+        ui_modal "Group ${_ci_key#group:}" "$(center_hosts)"
+        return 0
+        ;;
+    guest)
+        _ci_g=${_ci_key#guest:}
+        ui_modal "Guest ${_ci_g#*:}" "A Xen guest of ${_ci_g%%:*}, not in $(hosts_file)." \
+            "A line for it there makes it a host here."
+        return 0
+        ;;
+    esac
+
+    _ci_row=$(awk -F '\t' -v n="$_ci_key" '$1 == n' "$stage/c.rows")
+    _ci_info=$(printf '%s\n' "$_ci_row" | cut -f 8)
+    host_resolve "$_ci_key"
+    set -- "Address:   $h_dest${h_port:+ port $h_port}${h_via:+ via $h_via}"
+
+    if [ -n "$h_dest2" ]; then
+        set -- "$@" "Also:      $h_dest2${h_via2:+ via $h_via2}"
+    fi
+
+    set -- "$@" "System:    $(printf '%s\n' "$_ci_row" | cut -f 5)" \
+        "Version:   $(printf '%s\n' "$_ci_row" | cut -f 4) (here: $c_build)" \
+        "Schedule:  $(printf '%s\n' "$_ci_row" | cut -f 7)"
+
+    _ci_run=$(center_info_v run)
+    _ci_upg=$(center_info_v upg)
+    set -- "$@" "Next run:  $(ep_text "$(center_info_v next)")" \
+        "Last run:  $(ep_text "${_ci_run%%:*}")$(case "$_ci_run" in *:*) printf ', %s' "${_ci_run#*:}" | tr '_' ' ' ;; esac)" \
+        "Upgraded:  $(ep_text "${_ci_upg%%:*}")$(case "$_ci_upg" in *:*) printf ', %s package(s)' "${_ci_upg#*:}" ;; esac)" \
+        "Packages:  $(ep_text "$(center_info_v pkgs)") last changed" \
+        "Booted:    $(ep_text "$(center_info_v boot)"), kernel $(center_info_v kernel)"
+
+    case "$(center_info_v pending):$(center_info_v rsched)" in
+    *:1) set -- "$@" "Reboot:    scheduled (autoupgrade --cancel-reboot stops it)" ;;
+    1:*) set -- "$@" "Reboot:    pending" ;;
+    esac
+
+    if [ "$(center_info_v running)" = 1 ]; then
+        set -- "$@" "Running:   autoupgrade runs now"
+    fi
+
+    if [ -n "$(center_info_v domus)" ] && [ "$(center_info_v domus)" != - ]; then
+        set -- "$@" "Guests:    $(center_info_v domus | tr ',' ' ')"
+    fi
+
+    set -- "$@" "As of:     $(printf '%s\n' "$_ci_row" | cut -f 2) ($(printf '%s\n' "$_ci_row" | cut -f 6))"
+    ui_modal "$_ci_key" "$@"
+}
+
+# center_shell wait|nowait COMMAND... - run COMMAND on the plain terminal,
+# then back to the overview (after Enter with wait)
+center_shell() {
+    _cs_wait=$1
+    shift
+    ui_term_restore
+    printf '%s[2J%s[H' "$E" "$E" >&2
+    "$@" <&4 || true
+
+    if [ "$_cs_wait" = wait ]; then
+        printf '\nEnter goes back to the overview ' >&2
+        read -r _cs_x <&4 || true
+    fi
+
+    ui_term_raw
+    ui_invalidate
+    center_load
+}
+
+# center_ssh NAME - a shell on the host
+# shellcheck disable=SC2317,SC2329
+center_ssh() {
+    host_resolve "$1"
+
+    # shellcheck disable=SC2086
+    if host_connect; then
+        $ssh_cmd $h_opts -t "$h_target" || true
+    fi
+
+    tunnel_close "$1"
+}
+
+# center_refresh NAME... - ask the hosts again, a box says so meanwhile
+center_refresh() {
+    ui_box_draw "Refresh" "Please wait" "Asking $# host(s) ..."
+    "$top/tools/deploy.sh" --refresh "$@" >"$stage/c.refresh" 2>&1 </dev/null || true
+    center_load
+}
+
+# center_main - --center: the hosts as a tree with what is known of them;
+# rows open and close, actions work on a host or every host under a row
+center_main() {
+    open_tty
+
+    if ! [ -t 4 ] || ! [ -t 2 ] || [ "${TERM:-dumb}" = dumb ]; then
+        fail "--center needs a terminal"
+    fi
+
+    ui_marks
+    ui_glyphs
+    ui_styles
+    ui_saved=$(stty -g <&4)
+    ui_finished=0
+    ui_drew=0
+    scr_valid=0
+    scr_dirty=0
+    trap 'ui_finish; deploy_cleanup' EXIT
+    trap 'exit 1' INT TERM HUP
+    center_load
+
+    # The rows open last time; the first time the groups
+    if [ -f "$(center_open_file)" ]; then
+        c_open=$(tr '\n' ' ' <"$(center_open_file)")
+    else
+        c_open=$(awk -F '\t' '$1 == "group" { printf "%s ", $3 }' "$stage/c.tree")
+    fi
+
+    if [ "$c_count" = 0 ]; then
+        fail "no hosts in $(hosts_file) or $(deploy_log_file)"
+    fi
+
+    c_pos=1
+    c_top=1
+    c_msg=""
+    ui_term_raw
+
+    while :; do
+        ui_measure
+
+        if [ "$c_dirty" = 1 ] || [ "$c_width" != "$TERM_COLS" ]; then
+            center_view
+        fi
+
+        _cm_page=$((TERM_ROWS - 6))
+
+        if [ "$c_pos" -gt "$c_lines" ]; then
+            c_pos=$c_lines
+        fi
+
+        if [ "$c_pos" -lt 1 ]; then
+            c_pos=1
+        fi
+
+        if [ "$c_pos" -lt "$c_top" ]; then
+            c_top=$c_pos
+        elif [ "$c_pos" -ge $((c_top + _cm_page)) ]; then
+            c_top=$((c_pos - _cm_page + 1))
+        fi
+
+        ui_rows_reset
+        ui_row_set 1 "$(sed -n 1p "$stage/c.view" | cut -f 6)"
+        _cm_slot=2
+        _cm_n=$c_top
+
+        # The marker and the text of the rows on the screen
+        while IFS= read -r _cm_text; do
+
+            if [ "$_cm_n" = "$c_pos" ]; then
+                ui_row_set "$_cm_slot" "$_cm_text" highlight
+            else
+                ui_row_set "$_cm_slot" "$_cm_text"
+            fi
+
+            _cm_slot=$((_cm_slot + 1))
+            _cm_n=$((_cm_n + 1))
+        done <<EOF
+$(awk -F '\t' -v a="$((c_top + 1))" -v b="$((c_top + _cm_page))" 'NR >= a && NR <= b { print $5 $6 }' "$stage/c.view")
+EOF
+
+        ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since the packages changed}"
+        c_msg=""
+        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d deploy, u upgrade, e configure, ? help, q quit"
+
+        _cm_key=$(tui_key)
+
+        case "$_cm_key" in
+        up | k) c_pos=$((c_pos - 1)) ;;
+        down | j) c_pos=$((c_pos + 1)) ;;
+        pgup) c_pos=$((c_pos - _cm_page)) ;;
+        pgdn) c_pos=$((c_pos + _cm_page)) ;;
+        home | g) c_pos=1 ;;
+        end | G) c_pos=$c_lines ;;
+        right | +) center_toggle open || true ;;
+        left | h | -) center_toggle close || center_parent || true ;;
+        ' ') center_toggle flip || true ;;
+        enter) center_toggle flip || center_info ;;
+        i) center_info ;;
+        '*')
+            c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
+            c_dirty=1
+            center_save
+            ;;
+        r)
+            # shellcheck disable=SC2046
+            set -- $(center_hosts)
+
+            if [ $# -gt 0 ]; then
+                center_refresh "$@"
+            fi
+            ;;
+        R)
+            # shellcheck disable=SC2046
+            center_refresh $(all_targets)
+            ;;
+        l)
+            if [ "$(center_field 2)" = host ]; then
+                center_shell nowait "$top/tools/deploy.sh" --log "$(center_field 1)"
+            fi
+            ;;
+        s)
+            if [ "$(center_field 2)" = host ]; then
+                center_shell nowait center_ssh "$(center_field 1)"
+            fi
+            ;;
+        e)
+            if [ "$(center_field 2)" = host ]; then
+                center_shell wait "$top/tools/deploy.sh" --configure "$(center_field 1)"
+            fi
+            ;;
+        d | u)
+            # shellcheck disable=SC2046
+            set -- $(center_hosts)
+            _cm_what="Deploy $(cat "$top/VERSION" 2>/dev/null) to"
+            _cm_opt=""
+
+            if [ "$_cm_key" = u ]; then
+                _cm_what="Deploy and run autoupgrade now on"
+                _cm_opt=--run
+            fi
+
+            if [ $# -gt 0 ] && ui_modal_confirm "$_cm_what $# host(s)?" "$*"; then
+                # shellcheck disable=SC2086
+                center_shell wait "$top/tools/deploy.sh" $_cm_opt "$@"
+            fi
+            ;;
+        '?')
+            ui_modal "Keys" "Up/Down, PgUp/PgDn, Home/End  move" \
+                "Right or +, Left or -, Space  open or close a row" \
+                "Enter        open or close, on a host its details" \
+                "i            details: times, reboot, guests" \
+                "*            open every row" \
+                "r            ask the host (all under a row) again" \
+                "R            ask every host again" \
+                "l            the host's latest run log" \
+                "s            a shell on the host (ssh)" \
+                "d            deploy to the host (all under a row)" \
+                "u            deploy and run autoupgrade now" \
+                "e            configure the host (--configure)" \
+                "q            quit" "" \
+                "Groups: group=NAME in $(hosts_file); a host goes" \
+                "under its dom0 by itself, or with on=NAME (on=- not)"
+            ;;
+        q | Q | esc | eof) break ;;
+        esac
+    done
+
+    center_save
+}
+
 # exclude_hosts NAME... - the names without those of --exclude
 exclude_hosts() {
     for _eh_x in $excludes; do
@@ -4733,10 +5278,14 @@ exclude_hosts() {
     done
 }
 
+argc=$#
+center=0
+
 while [ $# -gt 0 ]; do
 
     case "$1" in
     -v | --verbose) verbose=1 ;;
+    --center) center=1 ;;
     --list)
         deploy_list
         exit 0
@@ -4874,6 +5423,12 @@ case "$route_mode" in
 auto | primary | alt) ;;
 *) fail "--route takes auto, primary or alt" ;;
 esac
+
+# --center, or nothing at all on a terminal: the overview
+if [ "$center" = 1 ] || { [ "$argc" = 0 ] && [ -t 0 ] && [ -t 2 ] && [ -z "${DEPLOY_PLAIN:-}" ]; }; then
+    center_main
+    exit 0
+fi
 
 if [ $((all_hosts + outdated)) -gt 1 ]; then
     fail "--all and --outdated cannot be combined"
