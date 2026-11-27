@@ -79,7 +79,7 @@
 #                          host under a row: r refresh, l log, s ssh,
 #                          d deploy, D deploy to all older ones, u deploy
 #                          and run, b the same with reboot-if-needed,
-#                          e configure, ? help
+#                          e configure, a add a Xen guest, ? help
 #   --status               every host of --all (or the ones named) with the
 #                          version last known, from status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
@@ -3032,7 +3032,13 @@ host_resolve() {
     for _hr_opt in "$@"; do
 
         case "$_hr_opt" in
-        port=*) h_port=${_hr_opt#port=} ;;
+        port=*)
+            h_port=${_hr_opt#port=}
+
+            case "$h_port" in
+            '' | *[!0-9]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a number" ;;
+            esac
+            ;;
         via=*) h_via=${_hr_opt#via=} ;;
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
         alt-via=*) _hr_altvia=${_hr_opt#alt-via=} ;;
@@ -5264,6 +5270,71 @@ center_ssh() {
     tunnel_close "$1"
 }
 
+# center_add - the selected Xen guest into the hosts file, at the address
+# typed (root@NAME to start with) and on= its dom0, so it stays under it
+# while it is not running
+center_add() {
+    _ca_key=$(center_field 1)
+    _ca_key=${_ca_key#guest:}
+    _ca_dom0=${_ca_key%%:*}
+    _ca_name=${_ca_key#*:}
+
+    case "$_ca_name" in
+    '' | *[!A-Za-z0-9._-]*)
+        c_msg="$_ca_name: a host name takes letters, digits, . _ - only; add it to $(hosts_file) by hand"
+        return 0
+        ;;
+    esac
+
+    _ca_ok=0
+
+    if ui_prompt "Address of $_ca_name ([USER@]ADDRESS, then port= via= and the like)" "root@$_ca_name"; then
+        _ca_ok=1
+    fi
+
+    ui_term_raw
+    ui_invalidate
+
+    case "$_ca_ok:$answer" in
+    0:* | 1:) return 0 ;;
+    *"	"*)
+        c_msg="no tabs in the address, please"
+        return 0
+        ;;
+    esac
+
+    case " $answer " in
+    *" on="*) ;;
+    *) answer="$answer on=$_ca_dom0" ;;
+    esac
+
+    _ca_file=$(hosts_file)
+    mkdir -p "$(dirname "$_ca_file")"
+    cp "$_ca_file" "$stage/hosts.before" 2>/dev/null || : >"$stage/hosts.before"
+
+    if [ ! -f "$_ca_file" ]; then
+        (umask 077 && : >"$_ca_file")
+    fi
+
+    # A last line without its newline would take the new one with it
+    if [ -s "$_ca_file" ] && [ -n "$(tail -c 1 "$_ca_file")" ]; then
+        echo >>"$_ca_file"
+    fi
+
+    printf '%s %s
+' "$_ca_name" "$answer" >>"$_ca_file"
+
+    # The line as host_resolve reads it, or the file as it was
+    if ! _ca_err=$( (host_resolve "$_ca_name") 2>&1); then
+        cp "$stage/hosts.before" "$_ca_file"
+        c_msg="not added: $(printf '%s' "$_ca_err" | tail -n 1)"
+        return 0
+    fi
+
+    center_load
+    c_msg="$_ca_name added to $_ca_file; d deploys to it"
+}
+
 # center_log NAME - the host's latest run log in the pager; ssh may not
 # ask for anything under the full screen
 center_log() {
@@ -5364,13 +5435,13 @@ EOF
         _cm_why=$(center_field 7)
 
         if [ -n "$_cm_why" ]; then
-            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$(center_field 1 | sed 's/^group://'): $_cm_why}"
+            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$(center_field 1 | sed 's/^group://; s/^guest:.*://'): $_cm_why}"
         else
             ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since the packages changed}"
         fi
 
         c_msg=""
-        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, e configure, ? help, q quit"
+        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, e configure, a add, ? help, q quit"
 
         _cm_key=$(tui_key)
 
@@ -5458,9 +5529,17 @@ EOF
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
                 "e            configure the host (--configure)" \
+                "a            add a Xen guest to the hosts file" \
                 "q            quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
+            ;;
+        a)
+            if [ "$(center_field 2)" = guest ]; then
+                center_add
+            else
+                c_msg="a adds a Xen guest that is not in $(hosts_file) yet"
+            fi
             ;;
         D)
             # Every host with an older version, as --outdated takes them

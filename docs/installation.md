@@ -187,6 +187,7 @@ refresh; `r` asks again.
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
 | `D` | deploy to every host with an older version (as `--outdated`), after asking |
 | `e` | `--configure` the host |
+| `a` | on a Xen guest that is not in the hosts file: add it, at the address you type (`root@NAME` to start with, options like `port=` after it) and with `on=` its dom0; then `d` deploys to it |
 | `?`, `q` | the keys; quit |
 
 The rows that were open are opened again next time. Not on a terminal

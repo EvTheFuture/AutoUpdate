@@ -3596,6 +3596,8 @@ assert_contains "tree loop broken" "$tout" "
   loopb "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
 assert_contains "no options off a terminal is the usage" "$($AU_TEST_SHELL "$top/tools/deploy.sh" </dev/null 2>&1)" "Usage: tools/deploy.sh"
+printf 'x root@h port=22x\n' >"$work/t-bad.conf"
+assert_contains "port= takes a number" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'port=22x' for x takes a number"
 printf 'x root@h on=bad/name\n' >"$work/t-bad.conf"
 assert_contains "tree bad on=" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'on=bad/name' for x takes a name"
 
