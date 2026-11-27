@@ -164,9 +164,13 @@ timer's random delay), LAST RUN, how long ago autoupgrade last ran and how
 it ended (`ok`, `reboot`, `action`, `failed`), UP, the time since the host
 booted, PKGS, the time since its installed packages last changed (by
 autoupgrade or anyone else), and notes: reboot pending or scheduled,
-running now, no daily run, unreachable. Rows in red need you, yellow ones
-want a look. The times come from the cache, so they are as old as the last
-deploy or refresh; `r` asks again.
+running now, no daily run, unreachable. The cell with the problem is red
+(needs you) or yellow (wants a look), and so is the host's name; a closed
+group or dom0 counts the problems inside (`1 problem inside, 3 warnings
+inside`). The line under the rows says in words why the selected row is
+coloured; for a closed row it names each host inside and its problem. The
+times come from the cache, so they are as old as the last deploy or
+refresh; `r` asks again.
 
 | Key | |
 |---|---|
@@ -178,6 +182,7 @@ deploy or refresh; `r` asks again.
 | `l` | the host's latest run log |
 | `s` | a shell on the host over its route |
 | `d`, `u` | deploy to the host or every host under the row; `u` also runs autoupgrade (`--run`); both ask first |
+| `D` | deploy to every host with an older version (as `--outdated`), after asking |
 | `e` | `--configure` the host |
 | `?`, `q` | the keys; quit |
 
