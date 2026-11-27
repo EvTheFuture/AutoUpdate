@@ -1760,13 +1760,24 @@ ui_pager() {
 $(sed -n "$((_pg_off + 1)),$((_pg_off + _pg_page))p" "$2")
 EOF
 
-        if [ "$_pg_count" -gt "$_pg_page" ]; then
+        if [ -n "${_pg_msg:-}" ]; then
+            ui_row_set $((TERM_ROWS - 4)) "$_pg_msg"
+        elif [ "$_pg_count" -gt "$_pg_page" ]; then
             ui_row_set $((TERM_ROWS - 4)) "lines $((_pg_off + 1))-$((_pg_off + _pg_page)) of $_pg_count"
         fi
 
-        ui_flush "$1$(ui_mode_suffix)" "Up/Down scroll, PgUp/PgDn page, Home/End, q back"
+        _pg_msg=""
+        ui_flush "$1$(ui_mode_suffix)" "Up/Down scroll, PgUp/PgDn page, Home/End, c copy, q back"
 
         case "$(tui_key)" in
+        c)
+            # The whole text, not only the page
+            if clip_copy "$2"; then
+                _pg_msg="$_pg_count line(s) copied with $clip_how"
+            else
+                _pg_msg="nothing to copy with: install wl-clipboard (Wayland), xclip or xsel"
+            fi
+            ;;
         up | k)
             if [ "$_pg_off" -gt 0 ]; then
                 _pg_off=$((_pg_off - 1))
@@ -1790,6 +1801,30 @@ EOF
         q | Q | esc | enter | left | eof) return 0 ;;
         esac
     done
+}
+
+# clip_copy FILE - FILE onto the clipboard: wl-copy under Wayland, xclip
+# or xsel under X, pbcopy on macOS, otherwise the terminal's own (OSC 52,
+# also over ssh where the terminal allows it). Says which in $clip_how
+clip_copy() {
+    clip_how=""
+
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+        wl-copy <"$1" >/dev/null 2>&1 && clip_how=wl-copy
+    elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+        xclip -selection clipboard <"$1" >/dev/null 2>&1 && clip_how=xclip
+    elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then
+        xsel -b -i <"$1" >/dev/null 2>&1 && clip_how=xsel
+    elif command -v pbcopy >/dev/null 2>&1; then
+        pbcopy <"$1" >/dev/null 2>&1 && clip_how=pbcopy
+    fi
+
+    if [ -z "$clip_how" ] && command -v base64 >/dev/null 2>&1; then
+        printf '%s]52;c;%s\007' "$E" "$(base64 <"$1" | tr -d '\n')" >&2
+        clip_how="the terminal (OSC 52)"
+    fi
+
+    [ -n "$clip_how" ]
 }
 
 # ui_read_line [hidden] [TEXT] - a line typed key by key into $answer,

@@ -181,7 +181,7 @@ refresh; `r` asks again.
 | Enter, `i` | open or close; on a host all that is known: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
 | `*` | open every row |
 | `r`, `R` | ask the selected host (or every host under the row) again, or all hosts |
-| `l` | the host's latest run log |
+| `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52) |
 | `s` | a shell on the host over its route |
 | `d`, `u` | deploy to the host or every host under the row; `u` also runs autoupgrade (`--run`); both ask first |
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
