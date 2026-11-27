@@ -73,8 +73,20 @@ reboot_schedule() {
         return
     fi
 
-    nohup sh -c "sleep $((REBOOT_DELAY_MIN * 60)); sync; reboot" >/dev/null 2>&1 9>&- &
+    # A script of its own, so ps shows what waits:
+    # sh /run/autoupgrade/autoupgrade-reboot
+    _rs_wait="$AU_RUN_DIR/autoupgrade-reboot"
+    _rs_at=$(date -d "@$(($(date +%s) + REBOOT_DELAY_MIN * 60))" '+%H:%M' 2>/dev/null || echo "in $REBOOT_DELAY_MIN min")
+
+    if mkdir -p "$AU_RUN_DIR" && printf '#!/bin/sh\n# autoupgrade: reboot into %s at %s;\n# autoupgrade --cancel-reboot stops it\nsleep %s\nsync\nreboot\n' \
+        "${AU_KERNEL_TARGET:-the new kernel}" "$_rs_at" $((REBOOT_DELAY_MIN * 60)) >"$_rs_wait"; then
+        nohup sh "$_rs_wait" >/dev/null 2>&1 9>&- &
+    else
+        nohup sh -c "sleep $((REBOOT_DELAY_MIN * 60)); sync; reboot" >/dev/null 2>&1 9>&- &
+    fi
+
     echo "$!" >"$(reboot_pid_file)"
+    log INFO "reboot at $_rs_at by pid $! (ps: autoupgrade-reboot), autoupgrade --cancel-reboot stops it"
 }
 
 # The process that reboots after the delay (no systemd), for --cancel-reboot
@@ -101,7 +113,7 @@ reboot_cancel_main() {
         _rc_done=1
     fi
 
-    rm -f "$_rc_pidf"
+    rm -f "$_rc_pidf" "$AU_RUN_DIR/autoupgrade-reboot"
 
     if [ -z "$_rc_done" ]; then
         report_line "no scheduled reboot found to cancel (shutdown -c, or kill the waiting reboot by hand)"

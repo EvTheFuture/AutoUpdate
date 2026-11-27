@@ -4183,6 +4183,25 @@ AU_REBOOT_CANCEL_CMD=false cancel_run
 assert_rc "cancel nothing exit" 1
 assert_contains "cancel nothing message" "$out" "no scheduled reboot found to cancel"
 
+# Without systemd a script of its own waits, seen in ps by its name
+mkdir -p "$work/rbin"
+printf '#!/bin/sh\necho rebooted >"%s"\n' "$work/rebooted" >"$work/rbin/reboot"
+chmod 755 "$work/rbin/reboot"
+(
+    eval "$(sed -n '/^reboot_schedule() {/,/^}/p;/^reboot_pid_file() {/,/^}/p' "$top/src/lib/reboot.sh")"
+    # shellcheck disable=SC2317
+    log() { :; }
+    AU_RUN_DIR="$work/rrun"
+    AU_ROOT="$work/no-root"
+    AU_REBOOT_CMD=""
+    REBOOT_DELAY_MIN=0
+    PATH="$work/rbin:$PATH"
+    reboot_schedule
+    wait
+)
+assert_contains "reboot waits in a script of its own" "$(cat "$work/rrun/autoupgrade-reboot" 2>/dev/null)" "autoupgrade --cancel-reboot stops it"
+assert_eq "the script reboots" rebooted "$(cat "$work/rebooted" 2>/dev/null)"
+
 # Without systemd the waiting shell is found by its pid file
 sh -c 'sleep 60' &
 cancel_pid=$!
