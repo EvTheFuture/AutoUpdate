@@ -106,8 +106,17 @@ pikvm_upgrade() {
     _pu_try=1
     : >"$AU_TMP/upgrade-why"
 
+    # A new package that conflicts with an installed one: pacman asks
+    # whether to remove the old one, and --noconfirm says no. --ask=4 says
+    # yes, with PIKVM_CONFLICTS=remove
+    _pu_ask=""
+
+    if [ "${PIKVM_CONFLICTS:-ask}" = remove ]; then
+        _pu_ask=--ask=4
+    fi
+
     while :; do
-        LC_ALL=C pacman "$_pu_sync" --noconfirm ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
+        LC_ALL=C pacman "$_pu_sync" --noconfirm $_pu_ask ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
         _pu_rc=$?
         cat "$AU_TMP/pacman.out" >>"$AU_LOG_FILE"
 
@@ -126,6 +135,13 @@ pikvm_upgrade() {
         sed -n "s/^error: failed retrieving file '\([^']*\)' from \([^ ]*\) : \(.*\)/download failed: \1 from \2 (\3)/p" \
             "$AU_TMP/pacman.out" | head -n 3 >"$AU_TMP/upgrade-why"
         echo "the mirrors lag the package database; tried $_pu_try time(s), the next run tries again (more Server lines in /etc/pacman.d/mirrorlist let pacman fall back)" >>"$AU_TMP/upgrade-why"
+    fi
+
+    # Which packages, and what to do: by hand, or let autoupgrade say yes
+    if [ "$_pu_rc" != 0 ] && grep -q ' are in conflict' "$AU_TMP/pacman.out"; then
+        sed -n 's/^:: \(.*\) and \(.*\) are in conflict.*/\1 and \2 are in conflict/p' "$AU_TMP/pacman.out" |
+            sort -u | head -n 3 >"$AU_TMP/upgrade-why"
+        echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes" >>"$AU_TMP/upgrade-why"
     fi
 
     pikvm_ro

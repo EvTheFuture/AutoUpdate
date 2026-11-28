@@ -4238,6 +4238,12 @@ pk_up() {
             echo "pacman $*" >>"$work/pk.log"
             pk_n=$(($(wc -l <"$work/pk.log")))
 
+            if [ -n "${PK_CONFLICT:-}" ]; then
+                echo ":: kvmd-4.239-1 and wpa_supplicant-pikvm-2:2.10-9 are in conflict. Remove wpa_supplicant-pikvm? [y/N] error: unresolvable package conflicts detected"
+                echo ":: kvmd-4.239-1 and wpa_supplicant-pikvm-2:2.10-9 are in conflict"
+                return 1
+            fi
+
             if [ "$pk_n" -le "${PK_FAILS:-0}" ]; then
                 echo "error: failed retrieving file 'cryptsetup-2.8.9-1-aarch64.pkg.tar.xz' from mirror.archlinuxarm.org : The requested URL returned error: 404"
                 echo "warning: failed to retrieve some files"
@@ -4274,6 +4280,18 @@ assert_contains "pikvm 404 gives up" "$pout" "rc=1"
 assert_eq "pikvm 404 tries" 6 "$(wc -l <"$work/pk.log" | tr -d ' ')"
 assert_contains "pikvm 404 why" "$pout" "download failed: cryptsetup-2.8.9-1-aarch64.pkg.tar.xz from mirror.archlinuxarm.org (The requested URL returned error: 404)
 the mirrors lag the package database; tried 6 time(s), the next run tries again"
+
+# A conflict: said which, and what to do; PIKVM_CONFLICTS=remove answers yes
+rm -f "$work/pk.log"
+pout=$(PK_CONFLICT=1 pk_up)
+assert_contains "pikvm conflict fails" "$pout" "rc=1"
+assert_contains "pikvm conflict which" "$pout" "
+kvmd-4.239-1 and wpa_supplicant-pikvm-2:2.10-9 are in conflict
+unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro"
+assert_eq "pikvm conflict tried once" 1 "$(wc -l <"$work/pk.log" | tr -d ' ')"
+rm -f "$work/pk.log"
+PIKVM_CONFLICTS=remove PK_FAILS=0 pk_up >/dev/null
+assert_eq "pikvm conflicts removed" "pacman -Su --noconfirm --ask=4 --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
 
 # ro busy right after the upgrade: tried again; when it stays busy, a note
 # and a reboot flagged

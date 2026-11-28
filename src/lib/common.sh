@@ -212,6 +212,7 @@ config_defaults() {
     DOCKER_SETTLE=10
     DOCKER_PRUNE="yes"
     THIRD_PARTY_REPOS="disable"
+    PIKVM_CONFLICTS="ask"
     HOLD_ALLOW=""
     RESTART_SERVICES="yes"
     RESTART_DENY=""
@@ -315,6 +316,7 @@ config_validate() {
     config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no
     config_check_enum AUTOREMOVE "$AUTOREMOVE" no yes purge
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
+    config_check_enum PIKVM_CONFLICTS "$PIKVM_CONFLICTS" ask remove
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot
 }
