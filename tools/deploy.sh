@@ -99,6 +99,8 @@
 #                          Nothing is asked
 #   --refresh              ask the hosts in parallel first, then the same;
 #                          with --outdated, before choosing the hosts
+#   --log=follow           the latest run log as it grows, until the run
+#                          ends
 #   --log[=WHICH]          show a log of the hosts named: the latest
 #                          autoupgrade run log, or WHICH: N (the Nth newest),
 #                          a log's name (20261124-181636-19888.log), any
@@ -4651,6 +4653,39 @@ list)
 
     exit 0
     ;;
+follow)
+    # The newest log as it grows, until the run lets go of its lock (or
+    # says it finished)
+    f=$(logs | head -n 1)
+
+    if [ -z "$f" ]; then
+        echo "#nolog no run log in $d yet"
+        exit 1
+    fi
+
+    echo "#log $f"
+    tail -n +1 -f "$f" &
+    t=$!
+    trap 'kill $t 2>/dev/null' EXIT HUP INT TERM PIPE
+
+    while sleep 1; do
+
+        if grep -q 'run finished' "$f" 2>/dev/null; then
+            break
+        fi
+
+        if [ -e "$2/run/autoupgrade.lock" ] && command -v flock >/dev/null 2>&1 &&
+            flock -n "$2/run/autoupgrade.lock" true 2>/dev/null; then
+            break
+        fi
+    done
+
+    sleep 1
+    kill $t 2>/dev/null
+    wait $t 2>/dev/null
+    echo "#end"
+    exit 0
+    ;;
 "") f=$(logs | head -n 1) ;;
 *[!0-9]*)
     case "$w" in
@@ -4676,6 +4711,27 @@ cat "$f"
 SCRIPT
 }
 
+# log_follow_show - --log=follow: the lines from the host as they come
+# (read, as awk may wait for a whole block of input)
+log_follow_show() {
+    _lf_rc=0
+
+    while IFS= read -r _lf_line; do
+
+        case "$_lf_line" in
+        "#log "*) echo "==> $h_name: ${_lf_line#\#log } (live, until the run ends; Ctrl-C stops)" ;;
+        "#nolog "*)
+            echo "==> $h_name: ${o_red}${_lf_line#\#nolog }${o_off}"
+            _lf_rc=1
+            ;;
+        "#end") echo "==> $h_name: the run has ended" ;;
+        *) printf '%s\n' "$_lf_line" ;;
+        esac
+    done
+
+    return "$_lf_rc"
+}
+
 # log_show NAME... - --log: the chosen log of each host one after the other;
 # one host through the pager when the output is a terminal
 # shellcheck disable=SC2086
@@ -4695,6 +4751,19 @@ log_show() {
 
     for _lsh_name in "$@"; do
         host_resolve "$_lsh_name"
+
+        # Live: the lines as they come, no pager
+        if [ "$log_which" = follow ] && host_connect 2>"$stage/log.err"; then
+
+            if log_script | $ssh_cmd $h_opts "$h_target" "$_lsh_cmd" 2>>"$stage/log.err" | log_follow_show; then
+                :
+            else
+                _lsh_rc=1
+            fi
+
+            tunnel_close "$h_name"
+            continue
+        fi
 
         if host_connect 2>"$stage/log.err" &&
             log_script | $ssh_cmd $h_opts "$h_target" "$_lsh_cmd" >"$stage/log.out" 2>>"$stage/log.err"; then
@@ -5659,7 +5728,10 @@ center_shell() {
     shift
     ui_term_restore
     printf '%s[2J%s[H' "$E" "$E" >&2
+    # Ctrl-C ends the command, the overview stays
+    trap ':' INT
     "$@" <&4 || true
+    trap 'exit 1' INT
 
     if [ "$_cs_wait" = wait ]; then
         printf '\nEnter goes back to the overview ' >&2
@@ -5930,6 +6002,18 @@ center_rename() {
     else
         c_msg="not renamed: $(printf '%s' "$_cr_err" | tail -n 1 | sed 's/^deploy.sh: //')"
     fi
+}
+
+# center_follow NAME - the run log as it grows, on the plain terminal;
+# then the host is asked again
+center_follow() {
+    center_shell wait "$top/tools/deploy.sh" --log=follow "$1"
+    center_refresh "$1"
+}
+
+# center_running NAME - autoupgrade runs on it, as the cache last heard
+center_running() {
+    awk -F '\t' -v n="$1" '$1 == n && $8 ~ /(^| )running=1( |$)/ { f = 1 } END { exit !f }' "$stage/c.rows"
 }
 
 # center_log NAME - the host's latest run log in the pager; ssh may not
@@ -6211,8 +6295,16 @@ EOF
             center_refresh $(all_targets)
             ;;
         l)
-            if [ "$(center_field 2)" = host ]; then
+            # Live while autoupgrade runs there
+            if [ "$(center_field 2)" = host ] && center_running "$(center_field 1)"; then
+                center_follow "$(center_field 1)"
+            elif [ "$(center_field 2)" = host ]; then
                 center_log "$(center_field 1)"
+            fi
+            ;;
+        f)
+            if [ "$(center_field 2)" = host ]; then
+                center_follow "$(center_field 1)"
             fi
             ;;
         s)
@@ -6247,7 +6339,8 @@ EOF
                 "A run with a dom0 and its guests: the guests first," \
                 "the dom0 only when they are done and back." \
                 "" \
-                "l log, s ssh, e configure, n rename (the host)," \
+                "l log (live while it runs), f live log, s ssh," \
+                "e configure, n rename (the host)," \
                 "a add a Xen guest to the hosts file, q quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"

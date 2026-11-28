@@ -3504,6 +3504,20 @@ assert_rc "log missing exit" 1
 assert_contains "log missing" "$dout" "$hroot/etc/nothing: no such file"
 assert_contains "log bad name" "$(deploy_par --log='a;b' pa)" "--log takes N, list"
 assert_contains "log needs hosts" "$(deploy_par --log)" "--log needs the hosts by name"
+
+# --log=follow: the newest log as it grows, until the run says it finished
+(
+    sleep 2
+    echo "a later line" >>"$hroot/var/log/autoupgrade/20261124-031500-22.log"
+    sleep 1
+    echo "run finished: OK" >>"$hroot/var/log/autoupgrade/20261124-031500-22.log"
+) &
+dout=$(deploy_par --log=follow pa)
+wait
+assert_contains "log follow header" "$dout" "20261124-031500-22.log (live, until the run ends"
+assert_contains "log follow from the start" "$dout" "newest run"
+assert_contains "log follow later lines" "$dout" "a later line"
+assert_contains "log follow end" "$dout" "==> pa: the run has ended"
 rm -rf "$hroot/var/log/autoupgrade"
 
 # -v: every output, and the summary

@@ -225,7 +225,8 @@ refresh; `r` asks again.
 | `u` | deploy and run autoupgrade (`--run`) |
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
-| `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52) |
+| `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
+| `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
 | `s` | a shell on the host over its route |
 | `e` | `--configure` the host |
 | `a` | on a Xen guest that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
@@ -283,6 +284,7 @@ A host's logs, fetched over the same route:
 
 ```sh
 tools/deploy.sh --log daburk                      # the latest run log
+tools/deploy.sh --log=follow daburk               # the latest, live until the run ends
 tools/deploy.sh --log=list daburk                 # the 20 newest, with time and size
 tools/deploy.sh --log=2 daburk                    # the second newest
 tools/deploy.sh --log=20261124-181636-19888.log daburk
