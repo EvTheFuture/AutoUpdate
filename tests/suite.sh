@@ -3230,20 +3230,21 @@ deploy_run() {
 }
 
 # A run in waves: the hosts under another one (a dom0's guests) first,
-# then that one; a plain deploy all at once
+# then that one; a plain deploy all at once. One at a time: all of them
+# install into the same test root
 cat >"$work/w-hosts.conf" <<'HOSTS'
 d0      root@guest
 g1      root@guest   on=d0
 g2      root@guest   on=g1
 x       root@guest
 HOSTS
-wout=$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run --run d0 g1 g2 x)
+wout=$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 --run d0 g1 g2 x)
 assert_contains "waves first" "$wout" "Wave 1 of 3: g2 x"
 assert_contains "waves second" "$wout" "Wave 2 of 3: g1"
 assert_contains "waves last" "$wout" "Wave 3 of 3: d0"
 assert_eq "waves every host done" 4 "$(printf '%s\n' "$wout" | grep -c 'done, autoupgrade: ok')"
-assert_not_contains "waves for a run only" "$(DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run d0 g1)" "Wave"
-assert_not_contains "no waves without the dom0" "$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run --run g2 x)" "Wave"
+assert_not_contains "waves for a run only" "$(DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 d0 g1)" "Wave"
+assert_not_contains "no waves without the dom0" "$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 --run g2 x)" "Wave"
 
 # --test-notify: a test message sent from the host; a failure is a problem
 # shellcheck disable=SC2016
