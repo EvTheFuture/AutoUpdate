@@ -36,7 +36,9 @@
 #                          REBOOT says); and "wait": when the run reboots
 #                          the host, wait until it is back and show its
 #                          post-boot report. --configure asks on the full
-#                          screen
+#                          screen. Hosts under another one in the same run
+#                          (a dom0's guests) go first, in waves, each back
+#                          from its reboot before the next wave
 #   --reboot-wait MINUTES  how long "wait" waits for the host (30)
 #   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
 #                          (by default "lbu commit" runs at the end)
@@ -76,12 +78,16 @@
 #                          run and its time of day here (a guest near its
 #                          dom0's in yellow), last run, time since boot
 #                          and since the packages changed, reboot
-#                          pending; a dom0 opens to its guests. Keys act on a host or on every
-#                          host under a row: r refresh, l log, s ssh,
-#                          d deploy, D deploy to all older ones, u deploy
-#                          and run, b the same with reboot-if-needed,
-#                          e configure, a add a Xen guest, n rename,
-#                          t test notification, ? help
+#                          pending; a dom0 opens to its guests. Space
+#                          marks hosts (m a row and all under it), x is a
+#                          menu of the commands for them; with none
+#                          marked a command is for the row's host alone
+#                          (a dom0 without its guests) or for all of a
+#                          group: r refresh, d deploy, D deploy to all
+#                          older ones, u deploy and run, b the same with
+#                          reboot-if-needed, t test notification. And
+#                          l log, s ssh, e configure, a add a Xen guest,
+#                          n rename, ? help
 #   --rename OLD NEW       call a host of the hosts file NEW from now on:
 #                          its line, on= under it, the caches, the log and
 #                          a host key kept under the name follow; the
@@ -3245,8 +3251,9 @@ host_resolve() {
 # it (space separated) and the number of rows right under it. A host goes
 # under the host on= names, or else under the dom0 that last reported a
 # guest of its name (or of its address's first label, or of its name
-# without "-DOM0" at the end); on=- keeps it at the top. Hosts at the top with group= are shown in that group. A dom0's
-# guests that are not hosts here are "guest" rows under it
+# without "-DOM0" at the end); on=- keeps it at the top. Hosts at the top
+# with group= are shown in that group. A dom0's guests that are not hosts
+# here are "guest" rows under it
 hosts_tree() {
     printf '%s\n' "$@" >"$stage/tree.names"
     hosts_lines >"$stage/tree.hosts"
@@ -4235,6 +4242,59 @@ board_draw() {
     done
 }
 
+# host_waves NAME... - the names in the order runs may go, a line per
+# wave: a host only after every one of them under it (a dom0 after its
+# guests, as the overview has them), the rest in the first wave
+host_waves() {
+    hosts_tree "$@" | awk -F '\t' '
+        $1 == "host" {
+            n++
+            h[n] = $3
+            np = split($5, p, " ")
+            par[n] = ""
+            for (i = np; i >= 1; i--)
+                if (p[i] !~ /^(group|guest):/) {
+                    par[n] = p[i]
+                    break
+                }
+        }
+        END {
+            for (i = 1; i <= n; i++)
+                w[h[i]] = 1
+            # The tree lists a host before the ones under it: from the end,
+            # a parent is at least one wave after each of its own
+            for (i = n; i >= 1; i--)
+                if (par[i] != "" && w[par[i]] < w[h[i]] + 1)
+                    w[par[i]] = w[h[i]] + 1
+            for (i = 1; i <= n; i++)
+                if (w[h[i]] > max)
+                    max = w[h[i]]
+            for (k = 1; k <= max; k++) {
+                line = ""
+                for (i = 1; i <= n; i++)
+                    if (w[h[i]] == k)
+                        line = line (line == "" ? "" : " ") h[i]
+                print line
+            }
+        }'
+}
+
+# jobs_progress ROOT TOTAL DONE - for DEPLOY_PROGRESS: "DONE TOTAL", then a
+# line per host still at work
+jobs_progress() {
+    printf '%s %s\n' "$3" "$2"
+    _jp_i=1
+
+    while [ -d "$1/$_jp_i" ]; do
+
+        if [ -f "$1/$_jp_i/start" ] && [ ! -f "$1/$_jp_i/end" ]; then
+            cat "$1/$_jp_i/name"
+        fi
+
+        _jp_i=$((_jp_i + 1))
+    done
+}
+
 # jobs_run ROOT FUNC NAME... - FUNC NAME DIR for every name, $jobs at a
 # time, each in its own directory under ROOT. The output of a host is shown
 # whole when it ends; meanwhile a status line per host says what it does
@@ -4298,6 +4358,11 @@ jobs_run() {
                 _jr_done=$((_jr_done + 1))
             fi
         done
+
+        # Where it stands, for whoever watches (the overview)
+        if [ -n "${DEPLOY_PROGRESS:-}" ] && jobs_progress "$_jr_root" "$_jr_total" "$_jr_done" >"$DEPLOY_PROGRESS.new" 2>/dev/null; then
+            mv -f "$DEPLOY_PROGRESS.new" "$DEPLOY_PROGRESS" 2>/dev/null || true
+        fi
 
         if [ "$_jr_done" -ge "$_jr_total" ]; then
             board_clear
@@ -5016,7 +5081,7 @@ center_view() {
     _cv_w=$((TERM_COLS - 5))
 
     # As wide as the longest name with its indent, if the screen has room
-    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 5 : 3); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
+    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
     if [ "$_cv_nw" -gt $((_cv_w - 66)) ]; then
         _cv_nw=$((_cv_w - 66))
@@ -5036,7 +5101,7 @@ center_view() {
     # line under the rows. RUN AT is the daily run in local time here; a
     # host whose run starts within an hour of the one of the host it is
     # under (a guest and its dom0) is yellow there
-    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
+    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 55))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
@@ -5088,7 +5153,7 @@ center_view() {
                 worst = sev
         }
         BEGIN {
-            print "-", "head", 0, "", "", cell("HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
+            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
                 cell("RUN AT", 6) " " cell("LAST RUN", 11) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
@@ -5104,7 +5169,7 @@ center_view() {
             sign = "  "
             if ($6 > 0)
                 sign = (index(open, " " $3 " ") ? "- " : "+ ")
-            label[n] = ind sign ($1 == "group" ? "[" $4 "]" : $4)
+            label[n] = ($1 == "host" && index(marks, " " $3 " ") ? "*" : " ") ind sign ($1 == "group" ? "[" $4 "]" : $4)
             sev[n] = 0
             if ($1 != "host")
                 next
@@ -5317,9 +5382,52 @@ center_field() {
 # center_hosts - the hosts of the selected row: itself, or every host
 # under it
 center_hosts() {
+    if [ -n "$(center_marked)" ]; then
+        center_marked
+        return 0
+    fi
+
     _ch_key=$(center_field 1)
-    awk -F '\t' -v k="$_ch_key" '
+
+    case "$(center_field 2)" in
+    host) printf '%s ' "$_ch_key" ;;
+    group) center_under "$_ch_key" ;;
+    esac
+}
+
+# center_under KEY - the hosts of the row KEY and every row under it
+center_under() {
+    awk -F '\t' -v k="$1" '
         $1 == "host" && ($3 == k || index(" " $5 " ", " " k " ")) { print $4 }' "$stage/c.tree" | tr '\n' ' '
+}
+
+# center_marked - the marked hosts in the order of the tree
+center_marked() {
+    awk -F '\t' -v m=" $c_marks " '$1 == "host" && index(m, " " $3 " ") { print $3 }' "$stage/c.tree" | tr '\n' ' '
+}
+
+# center_mark NAME... - mark them, or unmark them when all are marked
+center_mark() {
+    _cmk_all=1
+
+    for _cmk_h in "$@"; do
+
+        case " $c_marks " in
+        *" $_cmk_h "*) ;;
+        *) _cmk_all=0 ;;
+        esac
+    done
+
+    for _cmk_h in "$@"; do
+        # shellcheck disable=SC2086
+        c_marks=$(printf '%s\n' $c_marks | grep -vxF -- "$_cmk_h" | tr '\n' ' ')
+
+        if [ "$_cmk_all" = 0 ]; then
+            c_marks="$c_marks $_cmk_h"
+        fi
+    done
+
+    c_dirty=1
 }
 
 # center_toggle open|close|flip - open or close the selected row
@@ -5585,6 +5693,7 @@ center_notify() {
     for _cn_h in "$@"; do
         (
             # ssh may not ask for anything under the full screen
+            # shellcheck disable=SC2030
             ssh_extra="$ssh_extra -o BatchMode=yes -o ConnectTimeout=15"
             host_resolve "$_cn_h"
             printf '==> %s\n' "$_cn_h"
@@ -5833,9 +5942,120 @@ center_log() {
 
 # center_refresh NAME... - ask the hosts again, a box says so meanwhile
 center_refresh() {
-    ui_box_draw "Refresh" "Please wait" "Asking $# host(s) ..."
-    "$top/tools/deploy.sh" --refresh "$@" >"$stage/c.refresh" 2>&1 </dev/null || true
+    rm -f "$stage/c.progress"
+    DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --refresh "$@" >"$stage/c.refresh" 2>&1 </dev/null &
+    _crf_pid=$!
+    _crf_shown=""
+
+    # How many answered, a bar, and who it still waits for
+    while kill -0 "$_crf_pid" 2>/dev/null; do
+        _crf_done=0
+        _crf_wait=""
+
+        if [ -f "$stage/c.progress" ]; then
+            _crf_done=$(head -n 1 "$stage/c.progress" | cut -d ' ' -f 1)
+            _crf_wait=$(sed 1d "$stage/c.progress" | tr '\n' ' ')
+        fi
+
+        _crf_bar=$(awk -v d="${_crf_done:-0}" -v t="$#" 'BEGIN { n = int(d * 30 / (t > 0 ? t : 1)); s = ""; for (i = 0; i < 30; i++) s = s (i < n ? "#" : "."); print s }')
+        _crf_text="$_crf_bar $_crf_done/$#|${_crf_wait:-starting}"
+
+        if [ "$_crf_text" != "$_crf_shown" ]; then
+            ui_box_draw "Refresh: asking $# host(s)" "Waiting for: $(ui_cut "${_crf_wait:-the first answers}" 60)" \
+                "[$_crf_bar] $_crf_done of $# answered"
+            _crf_shown=$_crf_text
+        fi
+
+        sleep 0.3 2>/dev/null || sleep 1
+    done
+
+    wait "$_crf_pid" || true
     center_load
+}
+
+# center_act KEY - what the key does to center_hosts: r refresh, d deploy,
+# u deploy and run, b the same with reboot-if-needed, t test notification
+center_act() {
+    # shellcheck disable=SC2046
+    set -- $(center_hosts)
+
+    if [ $# = 0 ]; then
+        c_msg="no host there: move to a host, or mark some with Space"
+        return 0
+    fi
+
+    _ca_title=Deploy
+    _ca_what="Deploy $(cat "$top/VERSION" 2>/dev/null) to"
+    _ca_opt=""
+
+    case "$c_act" in
+    r)
+        center_refresh "$@"
+        return 0
+        ;;
+    t)
+        if ui_modal_confirm "Test notification" "Send a test notification from $# host(s)?" "$*"; then
+            center_notify "$@"
+        fi
+
+        return 0
+        ;;
+    u)
+        _ca_title="Deploy and run"
+        _ca_what="Deploy and run autoupgrade now on"
+        _ca_opt=--run
+        ;;
+    b)
+        _ca_title="Deploy, run, reboot"
+        _ca_what="Deploy, run autoupgrade now and reboot when needed on"
+        _ca_opt=--run=reboot-if-needed
+        ;;
+    esac
+
+    # A host under another one in the same run goes first (deploy.sh does
+    # it in waves), a dom0 only when its guests are done
+    if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*"; then
+        # shellcheck disable=SC2086
+        center_shell wait "$top/tools/deploy.sh" $_ca_opt "$@"
+    fi
+}
+
+# center_menu - the commands for the marked hosts or the row, to choose
+center_menu() {
+    # shellcheck disable=SC2046
+    set -- $(center_hosts)
+
+    if [ $# = 0 ]; then
+        c_msg="no host there: move to a host, or mark some with Space"
+        return 0
+    fi
+
+    printf 'For %s host(s): %s\n' "$#" "$(ui_cut "$*" 60)" >"$stage/header"
+    printf '%s\n' "r	Refresh	ask them again" \
+        "d	Deploy	install $(cat "$top/VERSION" 2>/dev/null)" \
+        "u	Deploy and run	autoupgrade now" \
+        "b	Deploy, run, reboot	when an upgrade needs it" \
+        "t	Test notification	email, webhook" \
+        "-		" \
+        "q	Back	" >"$stage/items"
+    mkdir -p "$stage/pos"
+    tui=1
+    menu_free=0
+    answer=""
+    choice=""
+    ui_menu "Command"
+    ui_invalidate
+    : >"$stage/header"
+
+    case "$choice" in
+    r | d | u | b | t)
+        # The menu goes before a box comes up
+        ui_clear
+        ui_invalidate
+        c_act=$choice
+        center_act
+        ;;
+    esac
 }
 
 # center_main - --center: the hosts as a tree with what is known of them;
@@ -5874,6 +6094,8 @@ center_main() {
     c_pos=1
     c_top=1
     c_msg=""
+    c_marks=""
+    c_act=""
     ui_term_raw
 
     while :; do
@@ -5929,7 +6151,14 @@ EOF
         fi
 
         c_msg=""
-        ui_flush "autoupgrade hosts" "Enter open/info, r/R refresh, l log, s ssh, d/D deploy, u/b upgrade, t notify, e configure, a add, n rename, ? help"
+        _cm_n=$(center_marked | wc -w | tr -d ' ')
+        _cm_title="autoupgrade hosts"
+
+        if [ "$_cm_n" -gt 0 ]; then
+            _cm_title="autoupgrade hosts, $_cm_n marked"
+        fi
+
+        ui_flush "$_cm_title" "Space mark, x commands, r/R refresh, d/D deploy, u/b upgrade, t notify, l log, s ssh, ? help"
 
         _cm_key=$(tui_key)
 
@@ -5942,21 +6171,40 @@ EOF
         end | G) c_pos=$c_lines ;;
         right | +) center_toggle open || true ;;
         left | h | -) center_toggle close || center_parent || true ;;
-        ' ') center_toggle flip || true ;;
         enter) center_toggle flip || center_info ;;
+        ' ')
+            # A host, or all of a group
+            # shellcheck disable=SC2046
+            case "$(center_field 2)" in
+            host) center_mark "$(center_field 1)" ;;
+            group) center_mark $(center_under "$(center_field 1)") ;;
+            esac
+
+            c_pos=$((c_pos + 1))
+            ;;
+        m)
+            # The row and everything under it: a dom0 with its guests
+            # shellcheck disable=SC2046
+            set -- $(center_under "$(center_field 1)")
+
+            if [ $# -gt 0 ]; then
+                center_mark "$@"
+            fi
+            ;;
+        c)
+            c_marks=""
+            c_dirty=1
+            ;;
+        x) center_menu ;;
         i) center_info ;;
         '*')
             c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
             c_dirty=1
             center_save
             ;;
-        r)
-            # shellcheck disable=SC2046
-            set -- $(center_hosts)
-
-            if [ $# -gt 0 ]; then
-                center_refresh "$@"
-            fi
+        r | d | u | b | t)
+            c_act=$_cm_key
+            center_act
             ;;
         R)
             # shellcheck disable=SC2046
@@ -5977,64 +6225,36 @@ EOF
                 center_shell wait "$top/tools/deploy.sh" --configure "$(center_field 1)"
             fi
             ;;
-        d | u | b)
-            # shellcheck disable=SC2046
-            set -- $(center_hosts)
-            _cm_title=Deploy
-            _cm_what="Deploy $(cat "$top/VERSION" 2>/dev/null) to"
-            _cm_opt=""
-
-            case "$_cm_key" in
-            u)
-                _cm_title="Deploy and run"
-                _cm_what="Deploy and run autoupgrade now on"
-                _cm_opt=--run
-                ;;
-            b)
-                _cm_title="Deploy, run, reboot"
-                _cm_what="Deploy, run autoupgrade now and reboot when needed on"
-                _cm_opt=--run=reboot-if-needed
-                ;;
-            esac
-
-            if [ $# -gt 0 ] && ui_modal_confirm "$_cm_title" "$_cm_what $# host(s)?" "$*"; then
-                # shellcheck disable=SC2086
-                center_shell wait "$top/tools/deploy.sh" $_cm_opt "$@"
-            fi
-            ;;
         '?')
             ui_modal "Keys" "Up/Down, PgUp/PgDn, Home/End  move" \
-                "Right or +, Left or -, Space  open or close a row" \
+                "Right or +, Left or -  open or close a row" \
                 "Enter        open or close, on a host its details" \
                 "i            details: times, reboot, guests" \
                 "*            open every row" \
-                "r            ask the host (all under a row) again" \
-                "R            ask every host again" \
-                "l            the host's latest run log" \
-                "s            a shell on the host (ssh)" \
-                "d            deploy to the host (all under a row)" \
-                "D            deploy to every host with an older version" \
+                "Space        mark the host (on a group: all of it)" \
+                "m            mark the row and all under it (a dom0, guests)" \
+                "c            no host marked any more" \
+                "x            a command for the marked hosts, as a menu" \
+                "" \
+                "These act on the marked hosts, or else on the host" \
+                "of the row alone (a dom0 without its guests), on a" \
+                "group row on all of the group:" \
+                "r            ask again          R  every host" \
+                "d            deploy             D  every older host" \
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
-                "e            configure the host (--configure)" \
-                "a            add a Xen guest to the hosts file" \
-                "n            rename the host (here, not on the host)" \
-                "t            a test notification from the host (all under a row)" \
-                "q            quit" "" \
+                "t            a test notification" \
+                "A run with a dom0 and its guests: the guests first," \
+                "the dom0 only when they are done and back." \
+                "" \
+                "l log, s ssh, e configure, n rename (the host)," \
+                "a add a Xen guest to the hosts file, q quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
             ;;
         n)
             if [ "$(center_field 2)" = host ]; then
                 center_rename
-            fi
-            ;;
-        t)
-            # shellcheck disable=SC2046
-            set -- $(center_hosts)
-
-            if [ $# -gt 0 ] && ui_modal_confirm "Test notification" "Send a test notification from $# host(s)?" "$*"; then
-                center_notify "$@"
             fi
             ;;
         a)
@@ -6553,41 +6773,102 @@ elif [ "$configure" = 1 ]; then
     action=install+configure
 fi
 
+# deploy_wave ROOT NAME... - deploy to the names, in parallel when there
+# are several, each in its own directory under ROOT
+deploy_wave() {
+    _dw_root=$1
+    shift
+
+    if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
+        # In parallel nothing can ask for a password or a host key
+        job_limit=${job_timeout:-900}
+
+        # A run can build a kernel set or upgrade a release
+        if [ "$run_now" = 1 ] && [ -z "$job_timeout" ]; then
+            job_limit=3600
+        fi
+
+        # shellcheck disable=SC2031
+        _dw_extra=$ssh_extra
+        ssh_extra=$ssh_batch
+        echo "Deploying $version${gitrev:+ ($gitrev)} to $# hosts, $jobs at a time (at most ${job_limit}s each) ..."
+        jobs_show=deploy_show
+        jobs_run "$_dw_root" deploy_host "$@"
+        jobs_show=""
+        ssh_extra=$_dw_extra
+    else
+        _dj_i=0
+
+        for _dj_name in "$@"; do
+            _dj_i=$((_dj_i + 1))
+            mkdir -p "$_dw_root/$_dj_i"
+            printf '%s\n' "$_dj_name" >"$_dw_root/$_dj_i/name"
+            deploy_host "$_dj_name" "$_dw_root/$_dj_i"
+        done
+    fi
+}
+
 # Every host gets a directory for what its deploy leaves behind
 # shellcheck disable=SC2086
 set -- $hosts
+all_parallel=0
 
 if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
-    # In parallel nothing can ask for a password or a host key
-    job_limit=${job_timeout:-900}
+    all_parallel=1
+fi
 
-    # A run can build a kernel set or upgrade a release
-    if [ "$run_now" = 1 ] && [ -z "$job_timeout" ]; then
-        job_limit=3600
-    fi
+# A run goes in waves: the hosts under another one (a dom0's guests) are
+# done, and back when they reboot, before that one runs and may reboot
+waves=1
 
-    ssh_extra=$ssh_batch
-    echo "Deploying $version${gitrev:+ ($gitrev)} to $# hosts, $jobs at a time (at most ${job_limit}s each) ..."
-    jobs_show=deploy_show
-    jobs_run "$stage/deploy-jobs" deploy_host "$@"
-    jobs_show=""
+if [ "$run_now" = 1 ] && [ $# -gt 1 ]; then
+    host_waves "$@" >"$stage/waves"
+    waves=$(grep -c . "$stage/waves")
+fi
 
-    # With -v every output was shown: the summary sums up; otherwise each
-    # host had its line already
+if [ "$waves" -gt 1 ]; then
+    _dj_wave=0
+    _dj_all=0
+    _dj_wait=$run_wait
+
+    while IFS= read -r _dj_line; do
+        _dj_wave=$((_dj_wave + 1))
+        run_wait=$_dj_wait
+
+        # Back from a reboot before the next wave starts
+        if [ "$_dj_wave" -lt "$waves" ]; then
+            run_wait=1
+        fi
+
+        echo "Wave $_dj_wave of $waves: $_dj_line"
+        # shellcheck disable=SC2086
+        deploy_wave "$stage/wave-$_dj_wave" $_dj_line
+        _dj_k=1
+
+        while [ -d "$stage/wave-$_dj_wave/$_dj_k" ]; do
+            _dj_all=$((_dj_all + 1))
+            mkdir -p "$stage/deploy-jobs"
+            mv "$stage/wave-$_dj_wave/$_dj_k" "$stage/deploy-jobs/$_dj_all"
+            _dj_k=$((_dj_k + 1))
+        done
+
+        echo
+    done <"$stage/waves"
+
+    run_wait=$_dj_wait
+else
+    deploy_wave "$stage/deploy-jobs" "$@"
+fi
+
+# With -v every output was shown: the summary sums up; otherwise each host
+# had its line already
+if [ "$all_parallel" = 1 ]; then
+
     if [ "$verbose" = 1 ]; then
         jobs_summary "$stage/deploy-jobs"
     else
         jobs_count "$stage/deploy-jobs"
     fi
-else
-    _dj_i=0
-
-    for _dj_name in "$@"; do
-        _dj_i=$((_dj_i + 1))
-        mkdir -p "$stage/deploy-jobs/$_dj_i"
-        printf '%s\n' "$_dj_name" >"$stage/deploy-jobs/$_dj_i/name"
-        deploy_host "$_dj_name" "$stage/deploy-jobs/$_dj_i"
-    done
 fi
 
 status_merge "$stage/deploy-jobs"
@@ -6597,7 +6878,7 @@ _dj_i=1
 # parallel without -v; otherwise their whole output was shown
 problem_items=0
 
-if [ $# -gt 1 ] && [ "$jobs" -gt 1 ] && [ "$verbose" != 1 ]; then
+if [ "$all_parallel" = 1 ] && [ "$verbose" != 1 ]; then
     problem_items=1
 fi
 
