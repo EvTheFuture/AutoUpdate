@@ -154,6 +154,9 @@
 # Configuration (applied in this order, then mode 644 / 600, owner root):
 #   --config FILE          install FILE as /etc/autoupgrade/autoupgrade.conf
 #   --set KEY=VALUE        set one key in autoupgrade.conf (repeatable)
+#   --config-from NAME     the settings of the host NAME (its
+#                          autoupgrade.conf and secrets) for these hosts, as
+#                          --config and --secrets with its files
 #   --secrets FILE         install FILE as /etc/autoupgrade/secrets
 #   --secret KEY=VALUE     set one key in the secrets file (repeatable)
 #   --ask-secret KEY       prompt for a secret without echo (repeatable)
@@ -250,6 +253,7 @@ configure=0
 interactive=0
 no_defaults=0
 rename=0
+config_from=""
 V_ON=""
 V_OFF=""
 
@@ -3285,6 +3289,42 @@ host_resolve() {
     h_via2=$_hr_altvia
 }
 
+# hosts_dups - hosts of the hosts file that share their address (without
+# the user), port and jump host: NAME, the others, the address a line
+hosts_dups() {
+    hosts_lines | awk '
+        {
+            a = $2
+            sub(/^.*@/, "", a)
+            a = tolower(a)
+            port = ""
+            via = ""
+            for (i = 3; i <= NF; i++)
+                if ($i ~ /^port=/)
+                    port = substr($i, 6)
+                else if ($i ~ /^via=/)
+                    via = substr($i, 5)
+            k = a "|" port "|" via
+            names[k] = names[k] (names[k] == "" ? "" : " ") $1
+            n++
+            name[n] = $1
+            key[n] = k
+            addr[n] = a
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                c = split(names[key[i]], m, " ")
+                if (c < 2)
+                    continue
+                o = ""
+                for (j = 1; j <= c; j++)
+                    if (m[j] != name[i])
+                        o = o (o == "" ? "" : ", ") m[j]
+                print name[i] "\t" o "\t" addr[i]
+            }
+        }'
+}
+
 # hosts_tree NAME... - the hosts as a tree for the overview, one row each:
 # kind (group, host or guest), depth, key, name, the keys of the rows above
 # it (space separated) and the number of rows right under it. A host goes
@@ -5178,6 +5218,7 @@ center_load() {
     c_count=$#
     hosts_tree "$@" >"$stage/c.tree"
     status_table "$@" >"$stage/c.rows"
+    hosts_dups >"$stage/c.dups"
     c_build=$(checkout_build)
     c_dirty=1
 }
@@ -5208,7 +5249,7 @@ center_view() {
     # line under the rows. RUN AT is the daily run in local time here; a
     # host whose run starts within an hour of the one of the host it is
     # under (a guest and its dom0) is yellow there
-    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
+    awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 55))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
@@ -5264,6 +5305,7 @@ center_view() {
                 cell("RUN AT", 6) " " cell("LAST RUN", 11) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
+        FILENAME == df { dup[$1] = $2; next }
         {
             n++
             kind[n] = $1
@@ -5291,6 +5333,8 @@ center_view() {
             nvis = 0
             why = ""
             worst = 0
+            if ($4 in dup)
+                note("same address as " dup[$4], 2)
             ver = f[4]
             gsub(/[()]/, "", ver)
             vsev = 0
@@ -5474,16 +5518,44 @@ center_view() {
                     print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), (s == 0 ? -1 : s)) " " t, r
                 }
             }
-        }' "$stage/c.rows" "$stage/c.tree" >"$stage/c.view"
+        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.tree" >"$stage/c.view"
 
     c_lines=$(($(wc -l <"$stage/c.view") - 1))
+
+    # The rows as shell variables, read once per view: moving the cursor
+    # then costs no file reads (CV_T_N the text, CV_1_N... the fields)
+    eval "$(awk -F '\t' '
+        function q(s) {
+            gsub(/\047/, "\047\\\047\047", s)
+            return "\047" s "\047"
+        }
+        {
+            n = NR - 1
+            print "CV_1_" n "=" q($1) " CV_2_" n "=" q($2) " CV_3_" n "=" q($3) " CV_4_" n "=" q($4) \
+                " CV_T_" n "=" q($5 $6) " CV_7_" n "=" q($7)
+        }' "$stage/c.view")"
+    c_gen=$((c_gen + 1))
     c_dirty=0
     c_width=$TERM_COLS
 }
 
 # center_field N - field N of the selected row
 center_field() {
-    sed -n "$((c_pos + 1))p" "$stage/c.view" | cut -f "$1"
+    eval "printf '%s' \"\${CV_${1}_$c_pos-}\""
+}
+
+# center_row SLOT N highlight|"" - view row N (0 the header) on the screen
+# row SLOT; drawn by ui_row_set once per view and look, then kept
+center_row() {
+    _rw_g=""
+    eval "_rw_g=\${RC_G_${2}_${3:-n}-}"
+
+    if [ "$_rw_g" != "$c_gen" ]; then
+        eval "ui_row_set \"\$1\" \"\${CV_T_$2-}\" \"\$3\""
+        eval "RC_R_${2}_${3:-n}=\$SCR_N_$1 RC_G_${2}_${3:-n}=\$c_gen"
+    else
+        eval "SCR_N_$1=\$RC_R_${2}_${3:-n}"
+    fi
 }
 
 # center_hosts - the hosts of the selected row: itself, or every host
@@ -6159,6 +6231,95 @@ center_act() {
     fi
 }
 
+# center_copy NAME... - deploy to them with the settings (autoupgrade.conf
+# and secrets) of a host chosen from the list
+center_copy() {
+    printf '%s\n' "The settings and secrets of the host chosen go to: $(ui_cut "$*" 50)" >"$stage/header"
+    : >"$stage/items"
+
+    for _cc_h in $(all_targets); do
+
+        case " $* " in
+        *" $_cc_h "*) continue ;;
+        esac
+
+        printf '@%s\t%s\t%s\n' "$_cc_h" "$_cc_h" \
+            "$(awk -F '\t' -v n="$_cc_h" '$1 == n { print $5 }' "$stage/c.rows")" >>"$stage/items"
+    done
+
+    printf '%s\n' "-		" "q	Back	" >>"$stage/items"
+    tui=1
+    menu_free=0
+    answer=""
+    choice=""
+    ui_menu "Copy settings from"
+    ui_invalidate
+    : >"$stage/header"
+
+    case "$choice" in
+    @*) ;;
+    *) return 0 ;;
+    esac
+
+    _cc_from=${choice#@}
+
+    if ui_modal_confirm "Copy settings" "Deploy to $# host(s) with the settings of $_cc_from?" "$*" \
+        "Its whole autoupgrade.conf and secrets replace theirs; names in" \
+        "them (MAIL_FROM and the like) are $_cc_from's, e to change them after."; then
+        center_shell wait "$top/tools/deploy.sh" --config-from "$_cc_from" "$@"
+    fi
+}
+
+# center_address NAME - the rest of its line in the hosts file (address
+# and options), typed anew; a line host_resolve does not take is put back
+center_address() {
+    _cad_file=$(hosts_file)
+    _cad_now=$(hosts_lines | awk -v n="$1" '$1 == n { sub(/^[^ \t]+[ \t]+/, ""); print; exit }')
+    _cad_ok=0
+
+    if ui_prompt "Address of $1 and its options ([USER@]ADDRESS port= via= alt= group= on=)" "$_cad_now"; then
+        _cad_ok=1
+    fi
+
+    ui_term_raw
+    ui_invalidate
+
+    if [ "$_cad_ok" = 0 ] || [ -z "$answer" ] || [ "$answer" = "$_cad_now" ]; then
+        return 0
+    fi
+
+    case "$answer" in
+    *"	"* | *"#"*)
+        c_msg="no tabs or # in the line, please"
+        return 0
+        ;;
+    esac
+
+    cp "$_cad_file" "$stage/hosts.before"
+    awk -v n="$1" -v rest="$answer" '
+        {
+            line = $0
+            name = line
+            sub(/^[ \t]*/, "", name)
+            sub(/[ \t].*/, "", name)
+            if (name == n && line !~ /^[ \t]*#/) {
+                print n "  " rest
+                next
+            }
+            print
+        }' "$stage/hosts.before" >"$stage/hosts.new"
+    cat "$stage/hosts.new" >"$_cad_file"
+
+    if ! _cad_err=$( (host_resolve "$1") 2>&1); then
+        cp "$stage/hosts.before" "$_cad_file"
+        c_msg="not changed: $(printf '%s' "$_cad_err" | tail -n 1 | sed 's/^deploy.sh: //')"
+        return 0
+    fi
+
+    center_load
+    c_msg="$1 is at $answer now; d deploys there"
+}
+
 # center_goto NAME - the cursor on the row of NAME, when it is shown
 center_goto() {
     _cg_n=$(awk -F '\t' -v k="$1" 'NR > 1 && $1 == k { print NR - 1; exit }' "$stage/c.view")
@@ -6212,11 +6373,13 @@ center_menu() {
         "b	Deploy, run, reboot	(b) when an upgrade needs it" \
         "rel	Release upgrade	(U) one release further, then a run" \
         "relb	Release upgrade, reboot	(B) the same, rebooting when needed" \
-        "t	Test notification	(t) email, webhook" >>"$stage/items"
+        "t	Test notification	(t) email, webhook" \
+        "copy	Copy settings from	another host, then deploy" >>"$stage/items"
 
     if [ $# = 1 ]; then
         printf '%s\n' "-		" \
             "conf	Configure	(e) its settings" \
+            "addr	Address	change it in the hosts file" \
             "ren	Rename	(n) here, not on the host" >>"$stage/items"
     fi
 
@@ -6257,6 +6420,8 @@ center_menu() {
     ssh) center_shell nowait center_ssh "$1" ;;
     conf) center_shell wait "$top/tools/deploy.sh" --configure "$1" ;;
     ren) center_rename_of "$1" ;;
+    addr) center_address "$1" ;;
+    copy) center_copy "$@" ;;
     esac
 }
 
@@ -6395,6 +6560,31 @@ REBOOT_WAIT=$reboot_wait" ;;
     done
 }
 
+# config_fetch NAME - NAME's autoupgrade.conf and secrets into
+# $stage/from/ (only for this run), for --config-from
+config_fetch() {
+    mkdir -p "$stage/from"
+    chmod 700 "$stage/from"
+    host_resolve "$1"
+    host_connect || fail "--config-from: cannot reach $1"
+
+    # shellcheck disable=SC2016,SC2086
+    if ! $ssh_cmd $h_opts "$h_target" "d='${DEPLOY_REMOTE_ROOT:-}/etc/autoupgrade'"'
+        if [ ! -f "$d/autoupgrade.conf" ]; then echo "no autoupgrade.conf there" >&2; exit 3; fi
+        if [ "$(id -u)" = 0 ]; then s=""; else s="sudo -n"; fi
+        $s tar -C "$d" -cf - autoupgrade.conf $( [ -f "$d/secrets" ] && echo secrets )' \
+        </dev/null 2>"$stage/from.err" | tar -C "$stage/from" -xf - 2>>"$stage/from.err"; then
+        tunnel_close "$1"
+        fail "--config-from: no settings from $1: $(tail -n 1 "$stage/from.err")"
+    fi
+
+    tunnel_close "$1"
+
+    if [ ! -f "$stage/from/autoupgrade.conf" ]; then
+        fail "--config-from: no settings from $1: $(tail -n 1 "$stage/from.err")"
+    fi
+}
+
 # center_main - --center: the hosts as a tree with what is known of them;
 # rows open and close, actions work on a host or every host under a row
 center_main() {
@@ -6433,6 +6623,7 @@ center_main() {
     c_msg=""
     c_marks=""
     c_act=""
+    c_gen=0
     ui_term_raw
 
     while :; do
@@ -6459,40 +6650,41 @@ center_main() {
         fi
 
         ui_rows_reset
-        ui_row_set 1 "$(sed -n 1p "$stage/c.view" | cut -f 6)"
+        center_row 1 0 ""
         _cm_slot=2
         _cm_n=$c_top
 
-        # The marker and the text of the rows on the screen
-        while IFS= read -r _cm_text; do
+        # The rows on the screen, each drawn once per view and kept
+        while [ "$_cm_slot" -le $((_cm_page + 1)) ] && [ "$_cm_n" -le "$c_lines" ]; do
 
             if [ "$_cm_n" = "$c_pos" ]; then
-                ui_row_set "$_cm_slot" "$_cm_text" highlight
+                center_row "$_cm_slot" "$_cm_n" highlight
             else
-                ui_row_set "$_cm_slot" "$_cm_text"
+                center_row "$_cm_slot" "$_cm_n" ""
             fi
 
             _cm_slot=$((_cm_slot + 1))
             _cm_n=$((_cm_n + 1))
-        done <<EOF
-$(awk -F '\t' -v a="$((c_top + 1))" -v b="$((c_top + _cm_page))" 'NR >= a && NR <= b { print $5 $6 }' "$stage/c.view")
-EOF
+        done
 
         # Under the rows: why the selected row is coloured, else the legend
-        _cm_why=$(center_field 7)
+        eval "_cm_why=\${CV_7_$c_pos-} _cm_k=\${CV_1_$c_pos-}"
+        _cm_k=${_cm_k#group:}
+        _cm_k=${_cm_k##*:}
 
         if [ -n "$_cm_why" ]; then
-            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$(center_field 1 | sed 's/^group://; s/^guest:.*://'): $_cm_why}"
+            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$_cm_k: $_cm_why}"
         else
             ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since the packages changed}"
         fi
 
         c_msg=""
-        _cm_n=$(center_marked | wc -w | tr -d ' ')
+        # shellcheck disable=SC2086
+        set -- $c_marks
         _cm_title="autoupgrade hosts"
 
-        if [ "$_cm_n" -gt 0 ]; then
-            _cm_title="autoupgrade hosts, $_cm_n marked"
+        if [ $# -gt 0 ]; then
+            _cm_title="autoupgrade hosts, $# marked"
         fi
 
         ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, S settings, ? help"
@@ -6766,6 +6958,12 @@ while [ $# -gt 0 ]; do
         job_timeout=$2
         shift
         ;;
+    --config-from)
+        need_arg $# "$1"
+        config_from=$2
+        configure=1
+        shift
+        ;;
     --config)
         need_arg $# "$1"
         [ -f "$2" ] || fail "config file $2 not found"
@@ -6807,6 +7005,23 @@ case "$route_mode" in
 auto | primary | alt) ;;
 *) fail "--route takes auto, primary or alt" ;;
 esac
+
+# --config-from NAME: its settings and secrets, as --config and --secrets
+if [ -n "$config_from" ]; then
+
+    if [ -f "$stage/deploy/autoupgrade.conf" ] || [ -f "$stage/deploy/secrets" ]; then
+        fail "--config-from and --config or --secrets exclude each other"
+    fi
+
+    config_fetch "$config_from"
+    cp "$stage/from/autoupgrade.conf" "$stage/deploy/autoupgrade.conf"
+
+    if [ -f "$stage/from/secrets" ]; then
+        cp "$stage/from/secrets" "$stage/deploy/secrets"
+    fi
+
+    echo "the settings of $config_from: autoupgrade.conf$([ -f "$stage/from/secrets" ] && echo " and secrets")"
+fi
 
 # --rename OLD NEW: a host of the hosts file under another name
 if [ "$rename" = 1 ]; then
@@ -7166,6 +7381,19 @@ deploy_wave() {
         done
     fi
 }
+
+# Two names with one address in the hosts file reach one machine: most
+# likely a typo, so it is said before anything is done
+if [ -f "$(hosts_file)" ]; then
+    hosts_dups >"$stage/dups"
+
+    # shellcheck disable=SC2086
+    for _hd_h in $hosts; do
+        awk -F '\t' -v n="$_hd_h" -v y="$o_yellow" -v off="$o_off" '$1 == n {
+            print y "warning: " n " has the same address (" $3 ") as " $2 " in the hosts file: one machine" off
+        }' "$stage/dups" >&2
+    done
+fi
 
 # Every host gets a directory for what its deploy leaves behind
 # shellcheck disable=SC2086
