@@ -3256,6 +3256,24 @@ assert_contains "config from installed" "$(grep '^MAIL_TO=' "$hroot/etc/autoupgr
 assert_contains "config from unknown" "$(DEPLOY_HOSTS="$work/w-hosts.conf" FAKESSH_DOWN=nowhere deploy_run --config-from root@nowhere x)" "--config-from: "
 assert_contains "same address warned" "$cout" "warning: x has the same address (guest) as d0, g1, g2 in the hosts file"
 
+# A run whose reboot waits: named for --center (DEPLOY_REBOOTS), and
+# --cancel-reboot reaches autoupgrade on the host without a deploy
+printf '#!/bin/sh\necho "Result: REBOOT PENDING"\necho "To cancel the reboot: autoupgrade --cancel-reboot"\nexit 0\n' >"$work/delay-stub"
+chmod +x "$work/delay-stub"
+rm -f "$work/reboots"
+cp "$work/run-stub" "$work/run-stub.keep"
+cp "$work/delay-stub" "$work/run-stub"
+DEPLOY_REBOOTS="$work/reboots" deploy_run --run root@guest >/dev/null 2>&1
+assert_eq "delayed reboot named" root@guest "$(cat "$work/reboots" 2>/dev/null)"
+assert_contains "delayed reboot said" "$(deploy_run --run root@guest </dev/null)" \
+    "A reboot waits on: root@guest (tools/deploy.sh --cancel-reboot NAME cancels it)"
+cp "$work/run-stub.keep" "$work/run-stub"
+cout=$(deploy_run --cancel-reboot root@guest)
+assert_contains "cancel reboot reaches the host" "$cout" "==> root@guest"
+assert_contains "cancel reboot answer" "$cout" "
+--> "
+assert_contains "cancel reboot needs hosts" "$(deploy_run --cancel-reboot)" "--cancel-reboot needs the hosts by name"
+
 # --test-notify: a test message sent from the host; a failure is a problem
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "stub test notification $*"\nexit ${STUB_NOTIFY_RC:-0}\n' >"$work/notify-stub"

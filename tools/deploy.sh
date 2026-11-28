@@ -91,6 +91,10 @@
 #                          with reboot-if-needed, t test notification. And
 #                          l log, s ssh, e configure, a add a Xen guest,
 #                          n rename, Enter a menu of all for a host, ? help
+#   --cancel-reboot        the reboot autoupgrade waits to do on the hosts
+#                          named, cancelled (autoupgrade --cancel-reboot
+#                          over ssh); nothing deployed. A deploy whose run
+#                          left such a reboot offers it on a terminal
 #   --tidy-hosts           the hosts file in columns, each host with the
 #                          ones on= it right after it (comments go along;
 #                          hosts.conf.bak keeps the one before). --center
@@ -258,6 +262,7 @@ interactive=0
 no_defaults=0
 rename=0
 tidy_hosts=0
+cancel_reboot=0
 config_from=""
 V_ON=""
 V_OFF=""
@@ -4050,7 +4055,7 @@ $remote_script"; then
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
-        -v rb="$_dh_dir/run.rebooting" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
+        -v rb="$_dh_dir/run.rebooting" -v rd="$_dh_dir/run.delayed" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
         -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" -v inf="$_dh_dir/info" -v nr="$_dh_dir/notify.rc" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
@@ -4083,6 +4088,12 @@ $remote_script"; then
                 print substr($0, RSTART + 5, RLENGTH - 5) > rl
                 close(rl)
             }
+        }
+
+        # A reboot that waits a while first: it can still be cancelled
+        inrun && /To cancel the reboot: autoupgrade --cancel-reboot/ {
+            print 1 > rd
+            close(rd)
         }
 
         /^#check / { sub(/^#check /, ""); print > c; next }
@@ -6086,7 +6097,7 @@ center_notify() {
 
             # shellcheck disable=SC2086,SC2016
             if host_connect; then
-                $ssh_cmd $h_opts "$h_target" 'p=/usr/local/sbin/autoupgrade
+                $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
                     if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
                     if [ "$(id -u)" = 0 ]; then "$p" --test-notify; else sudo -n "$p" --test-notify; fi' </dev/null 2>"$stage/cn.err" && _cn_rc=0 || _cn_rc=$?
 
@@ -6435,9 +6446,32 @@ center_act() {
     esac
 
     if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*" ${_ca_note:+"$_ca_note"}; then
+        : >"$stage/c.reboots"
         # shellcheck disable=SC2086
-        center_shell wait "$top/tools/deploy.sh" $_ca_opt "$@"
+        DEPLOY_REBOOTS="$stage/c.reboots" center_shell wait "$top/tools/deploy.sh" $_ca_opt "$@"
+        center_reboots_offer
     fi
+}
+
+# center_reboots_offer - after a run: the hosts whose reboot waits, and
+# the offer to cancel it
+center_reboots_offer() {
+    # shellcheck disable=SC2046
+    set -- $(cat "$stage/c.reboots" 2>/dev/null)
+
+    if [ $# -gt 0 ] && ui_modal_confirm "A reboot waits" "Cancel the reboot autoupgrade waits to do on $# host(s)?" "$*" \
+        "The upgrade stays installed; a later run reboots."; then
+        center_cancel "$@"
+    fi
+}
+
+# center_cancel NAME... - autoupgrade --cancel-reboot on them, the answers
+# in the pager
+center_cancel() {
+    ui_box_draw "Cancel the reboot" "Please wait" "Cancelling the reboot on $# host(s) ..."
+    "$top/tools/deploy.sh" --cancel-reboot "$@" >"$stage/c.cancel" 2>&1 </dev/null || true
+    ui_pager "Cancel the reboot" "$stage/c.cancel"
+    center_load
 }
 
 # center_copy NAME... - deploy to them with the settings (autoupgrade.conf
@@ -6584,7 +6618,8 @@ center_menu() {
         "rel	Release upgrade	(U) one release further, then a run" \
         "relb	Release upgrade, reboot	(B) the same, rebooting when needed" \
         "t	Test notification	(t) email, webhook" \
-        "copy	Copy settings from	another host, then deploy" >>"$stage/items"
+        "copy	Copy settings from	another host, then deploy" \
+        "cancel	Cancel the reboot	(C) autoupgrade waits to do" >>"$stage/items"
 
     if [ $# = 1 ]; then
         printf '%s\n' "-		" \
@@ -6632,6 +6667,7 @@ center_menu() {
     ren) center_rename_of "$1" ;;
     addr) center_address "$1" ;;
     copy) center_copy "$@" ;;
+    cancel) center_cancel "$@" ;;
     esac
 }
 
@@ -6779,6 +6815,43 @@ REBOOT_WAIT=$reboot_wait" ;;
         *) return 0 ;;
         esac
     done
+}
+
+# remote_au NAME ARGS - autoupgrade ARGS on the host over ssh (sudo -n
+# when not root), nothing deployed; its answer, then "--> ..." with how it
+# went. ssh does not ask for anything
+remote_au() {
+    _ra_name=$1
+    shift
+    host_resolve "$_ra_name"
+    printf '==> %s\n' "$_ra_name"
+
+    # shellcheck disable=SC2031
+    _ra_extra=$ssh_extra
+    # shellcheck disable=SC2031
+    ssh_extra="$ssh_extra -o BatchMode=yes -o ConnectTimeout=15"
+
+    # shellcheck disable=SC2016,SC2086
+    if host_connect 2>"$stage/ra.err"; then
+        $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
+            if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
+            if [ "$(id -u)" = 0 ]; then "$p" '"$*"'; else sudo -n "$p" '"$*"'; fi' </dev/null 2>"$stage/ra.err" && _ra_rc=0 || _ra_rc=$?
+    else
+        _ra_rc=255
+    fi
+
+    if [ "$_ra_rc" = 0 ]; then
+        echo "--> done"
+    elif [ "$_ra_rc" = 255 ]; then
+        echo "--> not reached: $(ssh_why "$(tr -d '\r' <"$stage/ra.err" | grep -v '^$' | tail -n 1)")"
+    else
+        cat "$stage/ra.err"
+        echo "--> FAILED (exit $_ra_rc)"
+    fi
+
+    tunnel_close "$_ra_name"
+    ssh_extra=$_ra_extra
+    return "$_ra_rc"
 }
 
 # config_fetch NAME - NAME's autoupgrade.conf and secrets into
@@ -6954,6 +7027,14 @@ center_main() {
             ;;
         x) center_menu ;;
         S) center_settings ;;
+        C)
+            # shellcheck disable=SC2046
+            set -- $(center_hosts)
+
+            if [ $# -gt 0 ] && ui_modal_confirm "Cancel the reboot" "Cancel the reboot autoupgrade waits to do on $# host(s)?" "$*"; then
+                center_cancel "$@"
+            fi
+            ;;
         i) center_info ;;
         '*')
             c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
@@ -7011,6 +7092,7 @@ center_main() {
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
                 "t            a test notification" \
+                "C            cancel the reboot autoupgrade waits to do" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
                 "A run with a dom0 and its guests: the guests first," \
@@ -7126,6 +7208,7 @@ while [ $# -gt 0 ]; do
     --no-defaults) no_defaults=1 ;;
     --rename) rename=1 ;;
     --tidy-hosts) tidy_hosts=1 ;;
+    --cancel-reboot) cancel_reboot=1 ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -7243,6 +7326,20 @@ if [ -n "$config_from" ]; then
     fi
 
     echo "the settings of $config_from: autoupgrade.conf$([ -f "$stage/from/secrets" ] && echo " and secrets")"
+fi
+
+# --cancel-reboot NAME...: the reboot autoupgrade waits to do there,
+# cancelled; nothing deployed
+if [ "$cancel_reboot" = 1 ]; then
+    [ -n "$hosts" ] || fail "--cancel-reboot needs the hosts by name"
+    _cr_rc=0
+
+    # shellcheck disable=SC2086
+    for _cr_h in $hosts; do
+        remote_au "$_cr_h" --cancel-reboot || _cr_rc=1
+    done
+
+    exit "$_cr_rc"
 fi
 
 # --tidy-hosts: the hosts file in columns, guests after their dom0
@@ -7743,6 +7840,40 @@ done
 
 if [ -n "$check_problems" ]; then
     echo "A host's latest log: $me --log NAME (--log=list for the others)"
+fi
+
+# Reboots that wait a while: for --center (DEPLOY_REBOOTS names a file for
+# them), or the offer to cancel them on a terminal
+delayed=""
+_dj_i=1
+
+while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
+
+    if [ -s "$stage/deploy-jobs/$_dj_i/run.delayed" ]; then
+        delayed="$delayed $(cat "$stage/deploy-jobs/$_dj_i/name")"
+    fi
+
+    _dj_i=$((_dj_i + 1))
+done
+
+delayed=${delayed# }
+
+if [ -n "${DEPLOY_REBOOTS:-}" ]; then
+    printf '%s\n' "$delayed" >"$DEPLOY_REBOOTS"
+elif [ -n "$delayed" ] && [ -t 0 ] && [ -t 1 ]; then
+    echo
+    printf '%sA reboot waits on: %s%s\n' "$o_yellow" "$delayed" "$o_off"
+    printf 'c cancels it now, Enter keeps it: '
+
+    if read -r _dj_answer && [ "$_dj_answer" = c ]; then
+
+        # shellcheck disable=SC2086
+        for _dj_h in $delayed; do
+            remote_au "$_dj_h" --cancel-reboot || rc=1
+        done
+    fi
+elif [ -n "$delayed" ]; then
+    echo "A reboot waits on: $delayed ($me --cancel-reboot NAME cancels it)"
 fi
 
 exit "$rc"

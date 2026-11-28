@@ -251,6 +251,7 @@ refresh; `r` asks again.
 | `u` | deploy and run autoupgrade (`--run`) |
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
 | `U`, `B` | release upgrade: one release further, then a run (`--run=release-upgrade`); `B` reboots when needed too. A host with upgrades or a reboot pending refuses, so `u` or `b` first |
+| `C` | cancel the reboot autoupgrade waits to do (`autoupgrade --cancel-reboot` over ssh, as `--cancel-reboot`); after a run (`u`, `b`, `U`, `B`) that left such a reboot the overview offers it right away |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
