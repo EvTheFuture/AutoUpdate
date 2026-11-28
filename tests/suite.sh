@@ -3505,6 +3505,11 @@ assert_contains "log missing" "$dout" "$hroot/etc/nothing: no such file"
 assert_contains "log bad name" "$(deploy_par --log='a;b' pa)" "--log takes N, list"
 assert_contains "log needs hosts" "$(deploy_par --log)" "--log needs the hosts by name"
 
+# deploy.conf: the defaults of -j and --timeout; the options win
+printf '# mine\nJOBS="3"\nTIMEOUT=45\n' >"$work/dc.conf"
+assert_contains "deploy.conf read" "$(DEPLOY_CONF="$work/dc.conf" deploy_par --refresh pa)" "3 at a time (at most 45s each)"
+assert_contains "options win over deploy.conf" "$(DEPLOY_CONF="$work/dc.conf" deploy_par -j 2 --timeout 20 --refresh pa)" "2 at a time (at most 20s each)"
+
 # --log=follow: the newest log as it grows, until the run says it finished
 (
     sleep 2

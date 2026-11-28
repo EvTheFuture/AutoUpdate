@@ -92,6 +92,22 @@ another directory); files already there are kept, and from then on the
 checkout uses them too. `--prefix DIR` installs elsewhere, `--uninstall`
 removes it again and leaves your files.
 
+### Program settings
+
+`~/.config/autoupgrade/deploy.conf` (`DEPLOY_CONF` moves it) holds the
+defaults of the options that are about the deploy itself; the options
+still win:
+
+```sh
+JOBS=8           # hosts at a time (-j)
+TIMEOUT=1200     # seconds a host may take (--timeout; unset: 900 for a
+                 # deploy, 3600 with --run, 30 for --refresh)
+REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
+```
+
+`S` in the overview edits them, and opens the hosts file and the common
+settings in your editor.
+
 ### Common settings for every host
 
 `~/.config/autoupgrade/defaults.conf` (`DEPLOY_DEFAULTS` moves it) holds
@@ -233,6 +249,7 @@ refresh; `r` asks again.
 | `e` | `--configure` the host |
 | `a` | on a Xen guest that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
 | `n` | rename the host here, as `--rename` |
+| `S` | settings: edit the hosts file and the common settings (`defaults.conf`) in `$VISUAL` or `$EDITOR` (`vi`), checked when you are done; hosts at a time, the time limit of a host and the wait after a reboot, kept in `deploy.conf` |
 | `?`, `q` | the keys; quit |
 
 `r`, `d`, `u`, `b`, `U`, `B` and `t` act on the marked hosts; with none marked on

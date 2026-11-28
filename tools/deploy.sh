@@ -118,6 +118,10 @@
 # is no ~/.config/autoupgrade/hosts.conf. tools/install-client.sh installs
 # this as autoupgrade-deploy and copies hosts/ over.
 #
+# Program settings (~/.config/autoupgrade/deploy.conf, DEPLOY_CONF):
+# JOBS, TIMEOUT and REBOOT_WAIT, numbers, the defaults of -j, --timeout and
+# --reboot-wait. --center edits them under "Settings" (key S).
+#
 # Common settings (~/.config/autoupgrade/defaults.conf, DEPLOY_DEFAULTS):
 # lines of autoupgrade.conf (and SMTP_PASSWORD) for every host. A new
 # install gets them; --configure shows them as changes where the host has
@@ -206,6 +210,36 @@ jobs=8
 route_mode=${DEPLOY_ROUTE:-auto}
 job_timeout=""
 job_limit=0
+
+# The program's own settings (deploy.conf next to the hosts file, or
+# DEPLOY_CONF): JOBS, TIMEOUT and REBOOT_WAIT as defaults for -j,
+# --timeout and --reboot-wait, which still win
+deploy_conf=${DEPLOY_CONF:-$conf_dir/deploy.conf}
+
+# deploy_conf_get KEY - a number from deploy.conf, quotes or not
+deploy_conf_get() {
+    if [ -f "$deploy_conf" ]; then
+        sed -n "s/^[ \t]*$1=[\"']\{0,1\}\([0-9][0-9]*\)[\"']\{0,1\}[ \t]*\$/\1/p" "$deploy_conf" | tail -n 1
+    fi
+}
+
+_dc_v=$(deploy_conf_get JOBS)
+
+if [ -n "$_dc_v" ] && [ "$_dc_v" -gt 0 ]; then
+    jobs=$_dc_v
+fi
+
+_dc_v=$(deploy_conf_get TIMEOUT)
+
+if [ -n "$_dc_v" ] && [ "$_dc_v" -gt 0 ]; then
+    job_timeout=$_dc_v
+fi
+
+_dc_v=$(deploy_conf_get REBOOT_WAIT)
+
+if [ -n "$_dc_v" ] && [ "$_dc_v" -gt 0 ]; then
+    reboot_wait=$_dc_v
+fi
 # ssh gives up on a host that does not answer; in parallel runs it never
 # waits for a password or a host key either
 ssh_interactive="-o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -6226,6 +6260,141 @@ center_menu() {
     esac
 }
 
+# deploy_conf_set KEY VALUE - KEY in deploy.conf: its line replaced, or
+# added (an empty VALUE takes it out)
+deploy_conf_set() {
+    mkdir -p "$(dirname "$deploy_conf")"
+
+    if [ ! -f "$deploy_conf" ]; then
+        printf '# autoupgrade-deploy: defaults of -j (JOBS), --timeout (TIMEOUT)\n# and --reboot-wait (REBOOT_WAIT); the options still win\n' >"$deploy_conf"
+    fi
+
+    awk -v k="$1" -v v="$2" '
+        $0 ~ "^[ \t]*" k "=" { if (v != "" && !done) print k "=" v; done = 1; next }
+        { print }
+        END { if (!done && v != "") print k "=" v }' "$deploy_conf" >"$stage/deploy.conf.new" &&
+        cat "$stage/deploy.conf.new" >"$deploy_conf"
+}
+
+# center_edit FILE [TEMPLATE] - FILE in $VISUAL or $EDITOR (vi) on the
+# plain terminal; a missing one starts from TEMPLATE
+center_edit() {
+    mkdir -p "$(dirname "$1")"
+
+    if [ ! -f "$1" ]; then
+        (umask 077 && printf '%s\n' "${2:-}" >"$1")
+    fi
+
+    # shellcheck disable=SC2086
+    center_shell nowait ${VISUAL:-${EDITOR:-vi}} "$1"
+}
+
+# center_check_hosts - every line of the hosts file as host_resolve reads
+# it; the first problem in $c_msg
+center_check_hosts() {
+    _cch_err=$( (
+        hosts_lines | while read -r _cch_n _cch_rest; do
+            host_resolve "$_cch_n"
+        done
+    ) 2>&1 >/dev/null) || true
+
+    if [ -n "$_cch_err" ]; then
+        c_msg="hosts file: $(printf '%s\n' "$_cch_err" | head -n 1 | sed 's/^deploy.sh: //')"
+    fi
+}
+
+# center_settings - the program's settings: hosts file, common settings,
+# hosts at a time, time limits
+center_settings() {
+    while :; do
+        printf '%s\n' "Settings of autoupgrade-deploy, kept in $(dirname "$deploy_conf")" >"$stage/header"
+        printf '%s\n' "hosts	Hosts file	$(hosts_file)" \
+            "defaults	Common settings	$(defaults_file)" \
+            "-		" \
+            "jobs	Hosts at a time	$jobs (JOBS)" \
+            "timeout	Time limit of a host	${job_timeout:-900 s deploy, 3600 s run, 30 s refresh} (TIMEOUT)" \
+            "rwait	Wait after a reboot	$reboot_wait min (REBOOT_WAIT)" \
+            "conf	Program settings file	$deploy_conf" \
+            "-		" \
+            "q	Back	" >"$stage/items"
+        mkdir -p "$stage/pos"
+        tui=1
+        menu_free=0
+        answer=""
+        choice=""
+        ui_menu "Settings"
+        ui_invalidate
+        : >"$stage/header"
+
+        case "$choice" in
+        hosts)
+            center_edit "$(hosts_file)" "# NAME  [USER@]ADDRESS  [port=N] [via=...] [alt=...] [group=GROUP] [on=NAME|-]"
+            center_check_hosts
+            c_dirty=1
+            return 0
+            ;;
+        defaults)
+            center_edit "$(defaults_file)" "# Settings of autoupgrade.conf for every host, e.g.
+# MAIL_TO=\"ops@example.org\"
+# MAIL_FROM=\"<host>@example.org\"
+# SCHEDULE=\"03:15\"    (HH:MM or off, for a new install)"
+            chmod 600 "$(defaults_file)" 2>/dev/null || true
+
+            if ! _cs_err=$( (defaults_check) 2>&1); then
+                c_msg=$(printf '%s\n' "$_cs_err" | tail -n 1 | sed 's/^deploy.sh: //')
+            fi
+
+            return 0
+            ;;
+        jobs | timeout | rwait)
+            case "$choice" in
+            jobs) set -- JOBS "Hosts at a time (1 asks for passwords and host keys)" "$jobs" ;;
+            timeout) set -- TIMEOUT "Seconds a host may take (empty: by the command)" "$job_timeout" ;;
+            rwait) set -- REBOOT_WAIT "Minutes to wait for a host after its reboot" "$reboot_wait" ;;
+            esac
+
+            _cs_ok=0
+
+            if ui_prompt "$2" "$3"; then
+                _cs_ok=1
+            fi
+
+            ui_term_raw
+            ui_invalidate
+
+            case "$_cs_ok:$1:$answer" in
+            0:*) ;;
+            1:TIMEOUT:)
+                deploy_conf_set TIMEOUT ""
+                job_timeout=""
+                ;;
+            1:*:'' | 1:*:*[!0-9]* | 1:*:0)
+                c_msg="$1 takes a number above 0"
+                return 0
+                ;;
+            1:JOBS:*)
+                deploy_conf_set JOBS "$answer"
+                jobs=$answer
+                ;;
+            1:TIMEOUT:*)
+                deploy_conf_set TIMEOUT "$answer"
+                job_timeout=$answer
+                ;;
+            1:REBOOT_WAIT:*)
+                deploy_conf_set REBOOT_WAIT "$answer"
+                reboot_wait=$answer
+                ;;
+            esac
+            ;;
+        conf) center_edit "$deploy_conf" "# autoupgrade-deploy: defaults of -j (JOBS), --timeout (TIMEOUT)
+# and --reboot-wait (REBOOT_WAIT); the options still win
+JOBS=$jobs
+REBOOT_WAIT=$reboot_wait" ;;
+        *) return 0 ;;
+        esac
+    done
+}
+
 # center_main - --center: the hosts as a tree with what is known of them;
 # rows open and close, actions work on a host or every host under a row
 center_main() {
@@ -6326,7 +6495,7 @@ EOF
             _cm_title="autoupgrade hosts, $_cm_n marked"
         fi
 
-        ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, l log, ? help"
+        ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, S settings, ? help"
 
         _cm_key=$(tui_key)
 
@@ -6371,6 +6540,7 @@ EOF
             c_dirty=1
             ;;
         x) center_menu ;;
+        S) center_settings ;;
         i) center_info ;;
         '*')
             c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
@@ -6435,7 +6605,9 @@ EOF
                 "" \
                 "l log (live while it runs), f live log, s ssh," \
                 "e configure, n rename (the host)," \
-                "a add a Xen guest to the hosts file, q quit" "" \
+                "a add a Xen guest to the hosts file," \
+                "S settings: hosts file, common settings, hosts at" \
+                "a time, time limits; q quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
             ;;
