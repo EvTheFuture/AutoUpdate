@@ -3246,6 +3246,16 @@ assert_eq "waves every host done" 4 "$(printf '%s\n' "$wout" | grep -c 'done, au
 assert_not_contains "waves for a run only" "$(DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 d0 g1)" "Wave"
 assert_not_contains "no waves without the dom0" "$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 --run g2 x)" "Wave"
 
+# --config-from: the settings of another host for this one; two names
+# with one address are warned of
+mkdir -p "$hroot/etc/autoupgrade"
+printf 'MAIL_TO="copied@example.org"\n' >>"$hroot/etc/autoupgrade/autoupgrade.conf"
+cout=$(DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 --config-from g1 x)
+assert_contains "config from" "$cout" "the settings of g1: autoupgrade.conf"
+assert_contains "config from installed" "$(grep '^MAIL_TO=' "$hroot/etc/autoupgrade/autoupgrade.conf")" "copied@example.org"
+assert_contains "config from unknown" "$(DEPLOY_HOSTS="$work/w-hosts.conf" FAKESSH_DOWN=nowhere deploy_run --config-from root@nowhere x)" "--config-from: "
+assert_contains "same address warned" "$cout" "warning: x has the same address (guest) as d0, g1, g2 in the hosts file"
+
 # --test-notify: a test message sent from the host; a failure is a problem
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "stub test notification $*"\nexit ${STUB_NOTIFY_RC:-0}\n' >"$work/notify-stub"

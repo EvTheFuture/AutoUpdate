@@ -230,7 +230,7 @@ refresh; `r` asks again.
 |---|---|
 | Up, Down, PgUp, PgDn, Home, End | move |
 | Right or `+`, Left or `-` | open or close a group or a dom0; Left on a host goes to the row above it |
-| Enter | on a host: a menu of everything for it (details, live and latest log, shell, refresh, deploy, run, release upgrade, test notification, configure, rename), the key of each in brackets; on a group: open or close |
+| Enter | on a host: a menu of everything for it (details, live and latest log, shell, refresh, deploy, run, release upgrade, test notification, copy settings from another host, configure, change the address, rename), the key of each in brackets; on a group: open or close |
 | `i` | all that is known of the host: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
 | `*` | open every row |
 | Space | mark the host (on a group row: all of the group, or none again) and go to the next row; the title counts the marked hosts |
@@ -251,6 +251,15 @@ refresh; `r` asks again.
 | `n` | rename the host here, as `--rename` |
 | `S` | settings: edit the hosts file and the common settings (`defaults.conf`) in `$VISUAL` or `$EDITOR` (`vi`), checked when you are done; hosts at a time, the time limit of a host and the wait after a reboot, kept in `deploy.conf` |
 | `?`, `q` | the keys; quit |
+
+Two hosts of the hosts file with the same address (port and jump host
+too) are red with `same address as ...`, and a deploy to one of them warns
+first: both names reach one machine. To fix a mistyped address, use
+"Address" in the host's menu (or `S`, the hosts file); "Copy settings from"
+then deploys the settings and secrets of another host to it, as
+`--config-from NAME` does on the command line (the whole
+`autoupgrade.conf` and `secrets` of that host, so names in them such as
+`MAIL_FROM` are its own: `e` changes them after).
 
 `r`, `d`, `u`, `b`, `U`, `B` and `t` act on the marked hosts; with none marked on
 the host of the row alone, so on a dom0 without its guests (`m` marks
