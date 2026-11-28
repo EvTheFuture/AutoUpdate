@@ -214,7 +214,8 @@ refresh; `r` asks again.
 |---|---|
 | Up, Down, PgUp, PgDn, Home, End | move |
 | Right or `+`, Left or `-` | open or close a group or a dom0; Left on a host goes to the row above it |
-| Enter, `i` | open or close; on a host all that is known: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
+| Enter | on a host: a menu of everything for it (details, live and latest log, shell, refresh, deploy, run, release upgrade, test notification, configure, rename), the key of each in brackets; on a group: open or close |
+| `i` | all that is known of the host: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
 | `*` | open every row |
 | Space | mark the host (on a group row: all of the group, or none again) and go to the next row; the title counts the marked hosts |
 | `m` | mark the row and everything under it: a dom0 with its guests |
@@ -224,6 +225,7 @@ refresh; `r` asks again.
 | `d`, `D` | deploy; `D` to every host with an older version (as `--outdated`) |
 | `u` | deploy and run autoupgrade (`--run`) |
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
+| `U`, `B` | release upgrade: one release further, then a run (`--run=release-upgrade`); `B` reboots when needed too. A host with upgrades or a reboot pending refuses, so `u` or `b` first |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
@@ -233,7 +235,7 @@ refresh; `r` asks again.
 | `n` | rename the host here, as `--rename` |
 | `?`, `q` | the keys; quit |
 
-`r`, `d`, `u`, `b` and `t` act on the marked hosts; with none marked on
+`r`, `d`, `u`, `b`, `U`, `B` and `t` act on the marked hosts; with none marked on
 the host of the row alone, so on a dom0 without its guests (`m` marks
 them all), and on a group row on all hosts of the group. They ask first.
 A run (`u`, `b`, `--run`) of a host together with hosts under it goes in

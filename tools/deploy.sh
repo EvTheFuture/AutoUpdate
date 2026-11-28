@@ -31,7 +31,9 @@
 #                          MAIL_TO, the SMTP settings and the webhook
 #   --run[=OPTION,...]     run autoupgrade on the host right after the
 #                          install, with these of its options: dry-run,
-#                          no-reboot, reboot-if-needed, no-notify, verbose
+#                          no-reboot, reboot-if-needed, release-upgrade
+#                          (one release further, then the run), no-notify,
+#                          verbose
 #                          (--run alone: an ordinary run, which reboots as
 #                          REBOOT says); and "wait": when the run reboots
 #                          the host, wait until it is back and show its
@@ -85,9 +87,10 @@
 #                          (a dom0 without its guests) or for all of a
 #                          group: r refresh, d deploy, D deploy to all
 #                          older ones, u deploy and run, b the same with
-#                          reboot-if-needed, t test notification. And
+#                          reboot-if-needed, U release upgrade, B the same
+#                          with reboot-if-needed, t test notification. And
 #                          l log, s ssh, e configure, a add a Xen guest,
-#                          n rename, ? help
+#                          n rename, Enter a menu of all for a host, ? help
 #   --rename OLD NEW       call a host of the hosts file NEW from now on:
 #                          its line, on= under it, the caches, the log and
 #                          a host key kept under the name follow; the
@@ -4832,6 +4835,7 @@ run_choices() {
 dry-run	Dry run: all checks, no changes
 no-reboot	No reboot in this run
 reboot-if-needed	Reboot if needed: maintenance now, also outside REBOOT_WINDOW
+release-upgrade	Release upgrade: one step to the next release, then a run
 no-notify	No notification for this run
 verbose	Verbose output
 wait	When it reboots: wait for the host, show the post-boot report
@@ -4846,7 +4850,7 @@ run_flags() {
     for _rf_w in $1; do
 
         if ! run_choices | cut -f 1 | grep -qx -- "$_rf_w"; then
-            fail "--run: unknown option '$_rf_w' (dry-run, no-reboot, reboot-if-needed, no-notify, verbose, wait)"
+            fail "--run: unknown option '$_rf_w' (dry-run, no-reboot, reboot-if-needed, release-upgrade, no-notify, verbose, wait)"
         fi
 
         if [ "$_rf_w" != wait ]; then
@@ -6094,13 +6098,55 @@ center_act() {
         _ca_what="Deploy, run autoupgrade now and reboot when needed on"
         _ca_opt=--run=reboot-if-needed
         ;;
+    U)
+        _ca_title="Release upgrade"
+        _ca_what="One release further (then a run; reboots as REBOOT says) on"
+        _ca_opt=--run=release-upgrade
+        ;;
+    B)
+        _ca_title="Release upgrade, reboot"
+        _ca_what="One release further, then a run, rebooting when needed, on"
+        _ca_opt=--run=release-upgrade,reboot-if-needed
+        ;;
     esac
+
 
     # A host under another one in the same run goes first (deploy.sh does
     # it in waves), a dom0 only when its guests are done
-    if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*"; then
+    _ca_note=""
+
+    case "$c_act" in
+    U | B) _ca_note="A host with upgrades or a reboot pending refuses: u or b first." ;;
+    esac
+
+    if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*" ${_ca_note:+"$_ca_note"}; then
         # shellcheck disable=SC2086
         center_shell wait "$top/tools/deploy.sh" $_ca_opt "$@"
+    fi
+}
+
+# center_goto NAME - the cursor on the row of NAME, when it is shown
+center_goto() {
+    _cg_n=$(awk -F '\t' -v k="$1" 'NR > 1 && $1 == k { print NR - 1; exit }' "$stage/c.view")
+
+    if [ -z "$_cg_n" ]; then
+        return 1
+    fi
+
+    c_pos=$_cg_n
+}
+
+# center_info_of NAME, center_rename_of NAME - for a host by name, which
+# may be a marked one away from the cursor
+center_info_of() {
+    if center_goto "$1"; then
+        center_info
+    fi
+}
+
+center_rename_of() {
+    if center_goto "$1"; then
+        center_rename
     fi
 }
 
@@ -6115,13 +6161,32 @@ center_menu() {
     fi
 
     printf 'For %s host(s): %s\n' "$#" "$(ui_cut "$*" 60)" >"$stage/header"
-    printf '%s\n' "r	Refresh	ask them again" \
-        "d	Deploy	install $(cat "$top/VERSION" 2>/dev/null)" \
-        "u	Deploy and run	autoupgrade now" \
-        "b	Deploy, run, reboot	when an upgrade needs it" \
-        "t	Test notification	email, webhook" \
-        "-		" \
-        "q	Back	" >"$stage/items"
+    : >"$stage/items"
+
+    # One host: what can be looked at and done there too
+    if [ $# = 1 ]; then
+        printf '%s\n' "info	Details	(i) times, reboot, guests" \
+            "live	Live log	(f) the run log as it grows" \
+            "log	Latest log	(l) in the pager" \
+            "ssh	Shell	(s) ssh to it" \
+            "-		" >>"$stage/items"
+    fi
+
+    printf '%s\n' "r	Refresh	(r) ask again" \
+        "d	Deploy	(d) install $(cat "$top/VERSION" 2>/dev/null)" \
+        "u	Deploy and run	(u) autoupgrade now" \
+        "b	Deploy, run, reboot	(b) when an upgrade needs it" \
+        "rel	Release upgrade	(U) one release further, then a run" \
+        "relb	Release upgrade, reboot	(B) the same, rebooting when needed" \
+        "t	Test notification	(t) email, webhook" >>"$stage/items"
+
+    if [ $# = 1 ]; then
+        printf '%s\n' "-		" \
+            "conf	Configure	(e) its settings" \
+            "ren	Rename	(n) here, not on the host" >>"$stage/items"
+    fi
+
+    printf '%s\n' "-		" "q	Back	" >>"$stage/items"
     mkdir -p "$stage/pos"
     tui=1
     menu_free=0
@@ -6131,14 +6196,33 @@ center_menu() {
     ui_invalidate
     : >"$stage/header"
 
+    # The menu goes before a box comes up
+    case "$choice" in
+    q | '') return 0 ;;
+    esac
+
+    ui_clear
+    ui_invalidate
+
     case "$choice" in
     r | d | u | b | t)
-        # The menu goes before a box comes up
-        ui_clear
-        ui_invalidate
         c_act=$choice
         center_act
         ;;
+    rel)
+        c_act=U
+        center_act
+        ;;
+    relb)
+        c_act=B
+        center_act
+        ;;
+    info) center_info_of "$1" ;;
+    live) center_follow "$1" ;;
+    log) center_log "$1" ;;
+    ssh) center_shell nowait center_ssh "$1" ;;
+    conf) center_shell wait "$top/tools/deploy.sh" --configure "$1" ;;
+    ren) center_rename_of "$1" ;;
     esac
 }
 
@@ -6242,7 +6326,7 @@ EOF
             _cm_title="autoupgrade hosts, $_cm_n marked"
         fi
 
-        ui_flush "$_cm_title" "Space mark, x commands, r/R refresh, d/D deploy, u/b upgrade, t notify, l log, s ssh, ? help"
+        ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, l log, ? help"
 
         _cm_key=$(tui_key)
 
@@ -6255,7 +6339,14 @@ EOF
         end | G) c_pos=$c_lines ;;
         right | +) center_toggle open || true ;;
         left | h | -) center_toggle close || center_parent || true ;;
-        enter) center_toggle flip || center_info ;;
+        enter)
+            # A host: its menu (Right and Left open and close a dom0);
+            # a group opens or closes
+            case "$(center_field 2)" in
+            host) center_menu ;;
+            *) center_toggle flip || center_info ;;
+            esac
+            ;;
         ' ')
             # A host, or all of a group
             # shellcheck disable=SC2046
@@ -6286,7 +6377,7 @@ EOF
             c_dirty=1
             center_save
             ;;
-        r | d | u | b | t)
+        r | d | u | b | t | U | B)
             c_act=$_cm_key
             center_act
             ;;
@@ -6320,13 +6411,14 @@ EOF
         '?')
             ui_modal "Keys" "Up/Down, PgUp/PgDn, Home/End  move" \
                 "Right or +, Left or -  open or close a row" \
-                "Enter        open or close, on a host its details" \
+                "Enter        on a group: open or close it" \
                 "i            details: times, reboot, guests" \
                 "*            open every row" \
                 "Space        mark the host (on a group: all of it)" \
                 "m            mark the row and all under it (a dom0, guests)" \
                 "c            no host marked any more" \
                 "x            a command for the marked hosts, as a menu" \
+                "Enter        on a host: every command for it, as a menu" \
                 "" \
                 "These act on the marked hosts, or else on the host" \
                 "of the row alone (a dom0 without its guests), on a" \
@@ -6336,6 +6428,8 @@ EOF
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
                 "t            a test notification" \
+                "U            release upgrade: one release further, then a run" \
+                "B            the same, rebooting when needed" \
                 "A run with a dom0 and its guests: the guests first," \
                 "the dom0 only when they are done and back." \
                 "" \
