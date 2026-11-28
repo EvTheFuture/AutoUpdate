@@ -3656,9 +3656,15 @@ assert_eq "outdated cache" "pa=$pbuild pb=0.0.1 (abc1234) pc=$pbuild" \
 
 # Unreachable hosts keep their last version in the cache and are left out
 dout=$(FAKESSH_FAIL_N=1 deploy_par --refresh)
-assert_contains "refresh unreachable" "$dout" "==> pa: unreachable (ssh: connect to host jump port 22: Connection refused)"
+assert_contains "refresh unreachable" "$dout" "==> pa: unreachable (ssh: connect to host jump port 22: Connection refused: is sshd running there"
 assert_contains "status unreachable" "$(printf '%s\n' "$dout" | grep '^pa ')" "last seen: $pbuild"
 assert_contains "unreachable keeps info" "$(awk -F '\t' '$1 == "pa" { print $7 }' "$pstatus")" " boot="
+assert_contains "unreachable reason kept" "$(awk -F '\t' '$1 == "pa" { print $8 }' "$pstatus")" "Connection refused"
+assert_contains "unreachable reason hint" "$(awk -F '\t' '$1 == "pa" { print $8 }' "$pstatus")" "is sshd running there"
+eval "$(sed -n '/^ssh_why() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_contains "ssh why host key" "$(me=deploy.sh h_name=x ssh_why 'Host key verification failed.')" "host key not known yet: accept it once"
+assert_contains "ssh why key changed" "$(me=deploy.sh h_name=x ssh_why '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @')" "its host key changed"
+assert_eq "ssh why other" "something else" "$(ssh_why 'something else')"
 dout=$(deploy_par --outdated)
 assert_contains "outdated left out" "$dout" "Left out: pa (unreachable), pb (unreachable)"
 assert_contains "outdated none" "$dout" "Every host has $pbuild."
@@ -3705,6 +3711,25 @@ assert_contains "tree loop broken" "$tout" "
   loopb "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
 assert_contains "no options off a terminal is the usage" "$($AU_TEST_SHELL "$top/tools/deploy.sh" </dev/null 2>&1)" "Usage: tools/deploy.sh"
+# --tidy-hosts: columns, a host right after the one its on= names, comments
+# along with their host; says the same, and a second tidy changes nothing
+cat >"$work/tidy.conf" <<'HOSTS'
+# head
+
+dom0 root@10.0.0.1   alt=10.9.0.1
+other root@10.0.0.9
+# the guest
+g1  root@10.0.0.2  on=dom0 port=2222 # a note
+HOSTS
+tout=$(DEPLOY_HOSTS="$work/tidy.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --tidy-hosts 2>&1)
+assert_contains "tidy says so" "$tout" "hosts file tidied"
+assert_eq "tidy result" "# head||dom0   root@10.0.0.1  alt=10.9.0.1|# the guest|g1     root@10.0.0.2  port=2222  on=dom0  # a note||other  root@10.0.0.9" \
+    "$(paste -s -d '|' "$work/tidy.conf")"
+assert_eq "tidy keeps the old" yes "$([ -f "$work/tidy.conf.bak" ] && echo yes || echo no)"
+cp "$work/tidy.conf" "$work/tidy.again"
+DEPLOY_HOSTS="$work/tidy.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --tidy-hosts >/dev/null 2>&1
+assert_eq "tidy twice the same" same "$(cmp -s "$work/tidy.conf" "$work/tidy.again" && echo same || echo differs)"
+
 # --rename: the line, on= of the hosts under it, the caches, the log and a
 # host key kept under the name
 cp "$work/t-hosts.conf" "$work/r-hosts.conf"
@@ -3718,8 +3743,8 @@ rename_run() {
 }
 rout=$(rename_run dabomb minibomb)
 assert_contains "rename done" "$rout" "hosts file: dabomb is minibomb now"
-assert_eq "rename line" "minibomb  root@10.0.0.1      group=lab" "$(grep '^minibomb' "$work/r-hosts.conf")"
-assert_eq "rename on=" "db      root@10.0.0.7      on=minibomb" "$(grep '^db ' "$work/r-hosts.conf")"
+assert_eq "rename line" "minibomb root@10.0.0.1 group=lab" "$(awk '$1 == "minibomb" { $1 = $1; print }' "$work/r-hosts.conf")"
+assert_eq "rename on=" "db root@10.0.0.7 on=minibomb" "$(awk '$1 == "db" { $1 = $1; print }' "$work/r-hosts.conf")"
 assert_eq "rename status" minibomb "$(cut -f 1 "$work/r-status.cache")"
 assert_eq "rename log" minibomb "$(cut -f 2 "$work/r.log")"
 assert_eq "rename host key" "minibomb ssh-ed25519 AAAAkey" "$(tail -n 1 "$work/rhome/.ssh/known_hosts")"
@@ -3786,7 +3811,7 @@ assert_contains "tunnel prohibited message" "$dout" "    channel 2: open failed:
 # to accept it
 dout=$(FAKESSH_NEWKEY="10.99.0.2" deploy_routes --refresh --route primary rb)
 assert_contains "refresh new host key" "$dout" \
-    "==> rb: unreachable (Host key verification failed: accept the key once with tools/deploy.sh --configure rb (q quits))"
+    "==> rb: unreachable (host key not known yet: accept it once in a shell to it (s in --center, or tools/deploy.sh --configure rb))"
 assert_not_contains "refresh no carriage return" "$dout" "$(printf '\r')"
 dout=$(deploy_routes --route nowhere --status)
 assert_contains "routes bad value" "$dout" "--route takes auto, primary or alt"

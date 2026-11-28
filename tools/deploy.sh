@@ -91,6 +91,10 @@
 #                          with reboot-if-needed, t test notification. And
 #                          l log, s ssh, e configure, a add a Xen guest,
 #                          n rename, Enter a menu of all for a host, ? help
+#   --tidy-hosts           the hosts file in columns, each host with the
+#                          ones on= it right after it (comments go along;
+#                          hosts.conf.bak keeps the one before). --center
+#                          tidies it after a change of its own
 #   --rename OLD NEW       call a host of the hosts file NEW from now on:
 #                          its line, on= under it, the caches, the log and
 #                          a host key kept under the name follow; the
@@ -253,6 +257,7 @@ configure=0
 interactive=0
 no_defaults=0
 rename=0
+tidy_hosts=0
 config_from=""
 V_ON=""
 V_OFF=""
@@ -3289,6 +3294,185 @@ host_resolve() {
     h_via2=$_hr_altvia
 }
 
+# hosts_tidy FILE - the hosts file in columns: a host under the one its
+# on= names right after it, a blank line around a host with others under
+# it, the way there (port= via= alt= alt-via=) before where it is shown
+# (group= on=). Comment lines go along with the host below them, a comment
+# after a host stays on its line. Prints the tidy file
+hosts_tidy() {
+    awk '
+        function rtrim(s) {
+            sub(/[ \t]+$/, "", s)
+            return s
+        }
+        function pad(s, w) {
+            return (w > length(s) ? sprintf("%-" w "s", s) : s " ")
+        }
+        function line(i,   l) {
+            l = pad(name[i], nw) pad(addr[i], aw)
+            if (place[i] != "")
+                l = l (cw > 0 ? pad(conn[i], cw) : "") place[i]
+            else
+                l = l conn[i]
+            l = rtrim(l)
+            if (rem[i] != "")
+                l = l "  " rem[i]
+            return l
+        }
+        function emit(i,   j) {
+            if (done[i])
+                return
+            done[i] = 1
+            if (pre[i] != "")
+                printf "%s", pre[i]
+            print line(i)
+            for (j = 1; j <= n; j++)
+                if (par[j] == name[i])
+                    emit(j)
+        }
+        {
+            raw = $0
+            if (raw ~ /^[ \t]*$/) {
+                if (cbuf != "")
+                    cbuf = cbuf "\n"
+                next
+            }
+            if (raw ~ /^[ \t]*#/) {
+                cbuf = cbuf rtrim(raw) "\n"
+                next
+            }
+            n++
+            pre[n] = cbuf
+            cbuf = ""
+            body = raw
+            rem[n] = ""
+            if ((k = index(body, "#")) > 0) {
+                rem[n] = rtrim(substr(body, k))
+                body = substr(body, 1, k - 1)
+            }
+            nt = split(body, t, " ")
+            name[n] = t[1]
+            addr[n] = t[2]
+            cn = ""
+            pl = ""
+            # The way there first, in a fixed order, then where it is shown
+            for (o = 1; o <= 6; o++) {
+                key = (o == 1 ? "port=" : o == 2 ? "via=" : o == 3 ? "alt=" : o == 4 ? "alt-via=" : o == 5 ? "group=" : "on=")
+                for (i = 3; i <= nt; i++)
+                    if (index(t[i], key) == 1) {
+                        if (o <= 4)
+                            cn = cn (cn == "" ? "" : " ") t[i]
+                        else
+                            pl = pl (pl == "" ? "" : " ") t[i]
+                    }
+            }
+            # Anything else stays, at the end of the way there
+            for (i = 3; i <= nt; i++)
+                if (t[i] !~ /^(port|via|alt|alt-via|group|on)=/)
+                    cn = cn (cn == "" ? "" : " ") t[i]
+            conn[n] = cn
+            place[n] = pl
+            on = ""
+            if (match(pl, /(^| )on=[^ ]+/)) {
+                on = substr(pl, RSTART, RLENGTH)
+                sub(/^ /, "", on)
+                on = substr(on, 4)
+            }
+            par[n] = on
+            idx[t[1]] = n
+        }
+        END {
+            # A parent that is no host here, or a loop: at the top
+            for (i = 1; i <= n; i++)
+                if (par[i] == "-" || !(par[i] in idx) || par[i] == name[i])
+                    par[i] = ""
+            for (i = 1; i <= n; i++) {
+                p = par[i]
+                for (k = 0; k <= n && p != ""; k++) {
+                    if (p == name[i]) {
+                        par[i] = ""
+                        break
+                    }
+                    p = par[idx[p]]
+                }
+            }
+            for (i = 1; i <= n; i++) {
+                if (length(name[i]) + 2 > nw)
+                    nw = length(name[i]) + 2
+                if (length(addr[i]) + 2 > aw)
+                    aw = length(addr[i]) + 2
+                if (place[i] != "" && length(conn[i]) > 0 && length(conn[i]) + 2 > cw)
+                    cw = length(conn[i]) + 2
+                for (j = 1; j <= n; j++)
+                    if (par[j] == name[i])
+                        kids[i]++
+            }
+            prev = 0
+            for (i = 1; i <= n; i++) {
+                if (par[i] != "")
+                    continue
+                if (prev && (kids[i] || kids[prev] || pre[i] != ""))
+                    print ""
+                sub(/^\n+/, "", pre[i])
+                emit(i)
+                prev = i
+            }
+            if (cbuf != "") {
+                sub(/^\n+/, "", cbuf)
+                sub(/\n+$/, "\n", cbuf)
+                if (n > 0)
+                    print ""
+                printf "%s", cbuf
+            }
+        }
+    ' "$1"
+}
+
+# hosts_norm FILE - the hosts of FILE, each line its words sorted, for
+# telling that a tidy one says the same
+hosts_norm() {
+    sed 's/#.*//; /^[[:space:]]*$/d' "$1" | awk '
+        {
+            for (i = 1; i <= NF; i++)
+                w[i] = $i
+            for (i = 2; i <= NF; i++)
+                for (j = i; j > 1 && w[j - 1] > w[j]; j--) {
+                    t = w[j]
+                    w[j] = w[j - 1]
+                    w[j - 1] = t
+                }
+            l = ""
+            for (i = 1; i <= NF; i++)
+                l = l " " w[i]
+            print l
+        }' | sort
+}
+
+# hosts_tidy_file - the hosts file tidied in place when it says the same
+# after; the one before as hosts.conf.bak. Says what it did
+hosts_tidy_file() {
+    _ht_file=$(hosts_file)
+
+    if [ ! -f "$_ht_file" ]; then
+        return 0
+    fi
+
+    hosts_tidy "$_ht_file" >"$stage/hosts.tidy"
+
+    if [ "$(hosts_norm "$_ht_file")" != "$(hosts_norm "$stage/hosts.tidy")" ]; then
+        echo "the hosts file was left as it is: tidy, it would say something else" >&2
+        return 1
+    fi
+
+    if cmp -s "$_ht_file" "$stage/hosts.tidy"; then
+        return 0
+    fi
+
+    cp "$_ht_file" "$_ht_file.bak"
+    cat "$stage/hosts.tidy" >"$_ht_file"
+    echo "hosts file tidied ($_ht_file.bak is the one before)"
+}
+
 # hosts_dups - hosts of the hosts file that share their address (without
 # the user), port and jump host: NAME, the others, the address a line
 hosts_dups() {
@@ -4164,7 +4348,8 @@ status_merge() {
                 $5 = o[5]
                 $6 = o[6]
                 $7 = o[7]
-            }
+            } else if ($3 != "unreachable")
+                $8 = ""
             if (!($1 in row))
                 name[++n] = $1
             row[$1] = $0
@@ -4198,12 +4383,12 @@ status_table() {
                 h = name[i]
                 if (h in c) {
                     split(c[h], f, "\t")
-                    print f[1], f[2], f[3], f[4], f[5], "cache", (f[6] == "" ? "-" : f[6]), (f[7] == "" ? "-" : f[7])
+                    print f[1], f[2], f[3], f[4], f[5], "cache", (f[6] == "" ? "-" : f[6]), (f[7] == "" ? "-" : f[7]), f[8]
                 } else if (h in l) {
                     split(l[h], f, "\t")
-                    print h, f[1], (f[3] == "uninstall" ? "none" : "ok"), f[5], f[6], "log", "-", "-"
+                    print h, f[1], (f[3] == "uninstall" ? "none" : "ok"), f[5], f[6], "log", "-", "-", ""
                 } else {
-                    print h, "-", "unknown", "-", "-", "-", "-", "-"
+                    print h, "-", "unknown", "-", "-", "-", "-", "-", ""
                 }
             }
         }' "$stage/st.names" "$stage/st.cache" "$stage/st.log"
@@ -4593,6 +4778,29 @@ jobs_summary() {
     done
 }
 
+# ssh_why TEXT - the last thing ssh said, with what to do about it where
+# that is known
+ssh_why() {
+    case "$1" in
+    *"Host key verification failed"* | *"No ED25519 host key is known"* | *"host key for"*"is unknown"*)
+        printf 'host key not known yet: accept it once in a shell to it (s in --center, or %s --configure %s)' "$me" "$h_name"
+        ;;
+    *"REMOTE HOST IDENTIFICATION HAS CHANGED"* | *"Host key for"*"has changed"*)
+        printf 'its host key changed: if that is expected, ssh-keygen -R it, then accept the new one'
+        ;;
+    *"Permission denied"*)
+        printf '%s: is your key in its authorized_keys (and the user right)?' "${1%.}"
+        ;;
+    *"Connection refused"*)
+        printf '%s: is sshd running there, on that port?' "${1%.}"
+        ;;
+    *"timed out"* | *"No route to host"*)
+        printf '%s: is it on, and is the address right?' "${1%.}"
+        ;;
+    *) printf '%s' "$1" ;;
+    esac
+}
+
 # refresh_host NAME DIR - ask one host which version it has
 # shellcheck disable=SC2317,SC2329
 refresh_host() {
@@ -4637,18 +4845,14 @@ refresh_host() {
         _rh_why=$(tr -d '\r' <"$_rh_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
 
         # A key not accepted yet: nobody can say yes in a parallel run
-        case "$_rh_why" in
-        *"Host key verification failed"*)
-            _rh_why="${_rh_why%.}: accept the key once with $me --configure $h_name (q quits)"
-            ;;
-        esac
+        _rh_why=$(ssh_why "$_rh_why")
 
         if [ -z "$_rh_why" ] && [ -n "$h_dest2" ]; then
             _rh_why="neither route answered, see above"
         elif [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
             _rh_why="no answer within ${job_limit}s"
         fi
-        printf '%s\t%s\tunreachable\t-\t-\t-\t-\n' "$h_name" "$(utc_now)" >"$_rh_dir/status"
+        printf '%s\t%s\tunreachable\t-\t-\t-\t-\t%s\n' "$h_name" "$(utc_now)" "$(printf '%s' "$_rh_why" | tr '\t' ' ')" >"$_rh_dir/status"
         echo "==> $h_name: ${o_red}unreachable${o_off}${_rh_why:+ ($_rh_why)}"
         phase_set "$_rh_dir" unreachable
     fi
@@ -5339,7 +5543,7 @@ center_view() {
             gsub(/[()]/, "", ver)
             vsev = 0
             if (f[3] == "unreachable") {
-                note("unreachable", 2)
+                note("unreachable" (f[9] ~ /^host key not known/ ? ": host key not known, s accepts it" : (f[9] != "" ? ": " f[9] : "")), 2)
                 ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
             } else if (f[3] == "none") {
                 note("not installed", 2)
@@ -5884,11 +6088,14 @@ center_notify() {
             if host_connect; then
                 $ssh_cmd $h_opts "$h_target" 'p=/usr/local/sbin/autoupgrade
                     if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
-                    if [ "$(id -u)" = 0 ]; then "$p" --test-notify; else sudo -n "$p" --test-notify; fi' </dev/null && _cn_rc=0 || _cn_rc=$?
+                    if [ "$(id -u)" = 0 ]; then "$p" --test-notify; else sudo -n "$p" --test-notify; fi' </dev/null 2>"$stage/cn.err" && _cn_rc=0 || _cn_rc=$?
 
                 if [ "$_cn_rc" = 0 ]; then
                     echo "--> sent"
+                elif [ "$_cn_rc" = 255 ]; then
+                    echo "--> not reached: $(ssh_why "$(tr -d '\r' <"$stage/cn.err" | grep -v '^$' | tail -n 1)")"
                 else
+                    cat "$stage/cn.err"
                     echo "--> FAILED (exit $_cn_rc)"
                 fi
             else
@@ -5987,6 +6194,7 @@ center_add() {
         return 0
     fi
 
+    hosts_tidy_file >/dev/null 2>&1 || true
     center_load
     c_msg="$_ca_name added to $_ca_file; d deploys to it"
 }
@@ -6037,6 +6245,7 @@ host_rename() {
         }' "$_hn_file" >"$stage/hosts.renamed"
     cat "$stage/hosts.renamed" >"$_hn_file"
     echo "hosts file: $1 is $2 now"
+    hosts_tidy_file >/dev/null 2>&1 || true
 
     # The caches and the log: the first field, the second in the log
     for _hn_f in "$(status_file)" "$(routes_file)" "$(deploy_log_file)"; do
@@ -6316,6 +6525,7 @@ center_address() {
         return 0
     fi
 
+    hosts_tidy_file >/dev/null 2>&1 || true
     center_load
     c_msg="$1 is at $answer now; d deploys there"
 }
@@ -6474,6 +6684,7 @@ center_settings() {
     while :; do
         printf '%s\n' "Settings of autoupgrade-deploy, kept in $(dirname "$deploy_conf")" >"$stage/header"
         printf '%s\n' "hosts	Hosts file	$(hosts_file)" \
+            "tidy	Tidy the hosts file	columns, guests after their dom0" \
             "defaults	Common settings	$(defaults_file)" \
             "-		" \
             "jobs	Hosts at a time	$jobs (JOBS)" \
@@ -6507,6 +6718,16 @@ center_settings() {
 
             if ! _cs_err=$( (defaults_check) 2>&1); then
                 c_msg=$(printf '%s\n' "$_cs_err" | tail -n 1 | sed 's/^deploy.sh: //')
+            fi
+
+            return 0
+            ;;
+        tidy)
+            if _cs_err=$(hosts_tidy_file 2>&1); then
+                c_msg=${_cs_err:-the hosts file is tidy already}
+                center_load
+            else
+                c_msg=$_cs_err
             fi
 
             return 0
@@ -6904,6 +7125,7 @@ while [ $# -gt 0 ]; do
     --configure) interactive=1 ;;
     --no-defaults) no_defaults=1 ;;
     --rename) rename=1 ;;
+    --tidy-hosts) tidy_hosts=1 ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -7021,6 +7243,12 @@ if [ -n "$config_from" ]; then
     fi
 
     echo "the settings of $config_from: autoupgrade.conf$([ -f "$stage/from/secrets" ] && echo " and secrets")"
+fi
+
+# --tidy-hosts: the hosts file in columns, guests after their dom0
+if [ "$tidy_hosts" = 1 ]; then
+    hosts_tidy_file
+    exit $?
 fi
 
 # --rename OLD NEW: a host of the hosts file under another name

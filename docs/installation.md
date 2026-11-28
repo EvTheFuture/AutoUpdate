@@ -158,6 +158,15 @@ checkout that has a `hosts/` directory (git ignores it) keeps all of them
 there instead, as long as there is no `~/.config/autoupgrade/hosts.conf`;
 the client install above copies `hosts/` over.
 
+`tools/deploy.sh --tidy-hosts` (or "Tidy the hosts file" under `S` in
+`--center`) lays the file out in columns, each host with the hosts `on=` it
+right after it, a blank line around such a block, the way there (`port=`
+`via=` `alt=` `alt-via=`) before where it is shown (`group=` `on=`).
+Comment lines go along with the host below them; `hosts.conf.bak` keeps the
+file as it was, and nothing is written unless the tidy file says the same.
+`--center` tidies it after a change of its own (adding, renaming, a new
+address).
+
 `group=` and `on=` only change where `--center` and `--status` show a
 host: `group=` puts a host into a group at the top, `on=NAME` under
 another host. A Xen guest goes under its dom0 by itself: the dom0 reports
@@ -251,6 +260,12 @@ refresh; `r` asks again.
 | `n` | rename the host here, as `--rename` |
 | `S` | settings: edit the hosts file and the common settings (`defaults.conf`) in `$VISUAL` or `$EDITOR` (`vi`), checked when you are done; hosts at a time, the time limit of a host and the wait after a reboot, kept in `deploy.conf` |
 | `?`, `q` | the keys; quit |
+
+An unreachable host says why, in ssh's words with what to do: a host key
+not accepted yet (`s` opens a shell to it, where ssh asks once), a changed
+host key, a key not authorized, sshd not answering, no route. The overview
+shows it after `unreachable`, the line under the rows in full, and `t`
+says it for each host it could not reach.
 
 Two hosts of the hosts file with the same address (port and jump host
 too) are red with `same address as ...`, and a deploy to one of them warns
