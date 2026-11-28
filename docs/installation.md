@@ -213,20 +213,32 @@ refresh; `r` asks again.
 | Key | |
 |---|---|
 | Up, Down, PgUp, PgDn, Home, End | move |
-| Right or `+`, Left or `-`, Space | open or close a group or a dom0; Left on a host goes to the row above it |
+| Right or `+`, Left or `-` | open or close a group or a dom0; Left on a host goes to the row above it |
 | Enter, `i` | open or close; on a host all that is known: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
 | `*` | open every row |
-| `r`, `R` | ask the selected host (or every host under the row) again, or all hosts |
+| Space | mark the host (on a group row: all of the group, or none again) and go to the next row; the title counts the marked hosts |
+| `m` | mark the row and everything under it: a dom0 with its guests |
+| `c` | no host marked any more |
+| `x` | a menu of the commands below for the marked hosts |
+| `r`, `R` | ask again; `R` every host |
+| `d`, `D` | deploy; `D` to every host with an older version (as `--outdated`) |
+| `u` | deploy and run autoupgrade (`--run`) |
+| `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
+| `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52) |
 | `s` | a shell on the host over its route |
-| `d`, `u` | deploy to the host or every host under the row; `u` also runs autoupgrade (`--run`); both ask first |
-| `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
-| `D` | deploy to every host with an older version (as `--outdated`), after asking |
 | `e` | `--configure` the host |
 | `a` | on a Xen guest that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
 | `n` | rename the host here, as `--rename` |
-| `t` | a test notification from the host, or from every host under the row (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `?`, `q` | the keys; quit |
+
+`r`, `d`, `u`, `b` and `t` act on the marked hosts; with none marked on
+the host of the row alone, so on a dom0 without its guests (`m` marks
+them all), and on a group row on all hosts of the group. They ask first.
+A run (`u`, `b`, `--run`) of a host together with hosts under it goes in
+waves: the guests first, back from their reboots (as with `wait`), then
+the dom0, so a dom0 never reboots while its guests still upgrade. `r`
+shows how many hosts answered and which ones it still waits for.
 
 The rows that were open are opened again next time. Not on a terminal
 `deploy.sh` without arguments prints the usage.
