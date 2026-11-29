@@ -1650,16 +1650,20 @@ ui_modal_confirm() {
 tui_key() {
     if [ -n "${tui_wait:-}" ]; then
         stty min 0 time "$tui_wait" <&4
-        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1)
         stty min 1 time 0 <&4
+        _tk=${_tk##* }
 
         if [ -z "$_tk" ] && [ -t 4 ]; then
             echo tick
             return 0
         fi
     else
-        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1)
     fi
+
+    # od's blanks go without another program: this runs at every key
+    _tk=${_tk##* }
 
     case "$_tk" in
     '')
@@ -1675,25 +1679,28 @@ tui_key() {
     1b)
         # An escape sequence follows at once; a lone ESC does not
         stty min 0 time 1 <&4
-        _tk=$(dd bs=1 count=2 <&4 2>/dev/null | od -An -c | tr -d ' \n')
+        # The two bytes as hex digits: "[A" is 5b41, "OA" 4f41
+        # shellcheck disable=SC2046
+        set -- $(dd bs=1 count=2 <&4 2>/dev/null | od -An -tx1)
+        _tk=${1-}${2-}
 
         # Keys like Delete (ESC [ 3 ~) end with a ~ that is not a key
         case "$_tk" in
-        '['[0-9]) dd bs=1 count=1 <&4 >/dev/null 2>&1 ;;
+        5b3[0-9]) dd bs=1 count=1 <&4 >/dev/null 2>&1 ;;
         esac
 
         stty min 1 time 0 <&4
 
         case "$_tk" in
-        '[A' | OA) echo up ;;
-        '[B' | OB) echo down ;;
-        '[C' | OC) echo right ;;
-        '[D' | OD) echo left ;;
-        '[H' | OH | '[1') echo home ;;
-        '[F' | OF | '[4') echo end ;;
-        '[3') echo delete ;;
-        '[5') echo pgup ;;
-        '[6') echo pgdn ;;
+        5b41 | 4f41) echo up ;;
+        5b42 | 4f42) echo down ;;
+        5b43 | 4f43) echo right ;;
+        5b44 | 4f44) echo left ;;
+        5b48 | 4f48 | 5b31) echo home ;;
+        5b46 | 4f46 | 5b34) echo end ;;
+        5b33) echo delete ;;
+        5b35) echo pgup ;;
+        5b36) echo pgdn ;;
         '') echo esc ;;
         *) echo other ;;
         esac
@@ -6114,6 +6121,12 @@ center_load() {
     c_build=$(checkout_build)
     c_warn_days=$(backup_warn)
     c_dirty=1
+    # A reboot that waits somewhere: the overview counts down to it
+    c_rsched=0
+
+    if grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
+        c_rsched=1
+    fi
 }
 
 # center_backups - what is known of the hosts' backups, a line each: name,
@@ -7062,26 +7075,37 @@ center_shell() {
 # their output, rc, pid and reboots, one set of files per run
 center_runs_dir() {
     _crd=$state_dir/runs
-    mkdir -p "$_crd"
-    chmod 700 "$_crd" 2>/dev/null || true
+
+    if [ ! -d "$_crd" ]; then
+        mkdir -p "$_crd"
+        chmod 700 "$_crd" 2>/dev/null || true
+    fi
+
     printf '%s' "$_crd"
 }
 
 # center_run_alive ID - true while the run ID goes on
 center_run_alive() {
-    _cra_f=$(center_runs_dir)/$1
+    _cra_f=$state_dir/runs/$1
 
     if [ -f "$_cra_f.rc" ]; then
         return 1
     fi
 
-    if ! [ -f "$_cra_f.pid" ]; then
+    # Read without another program: this is asked at every key
+    _cra_pid=""
+
+    if [ -s "$_cra_f.pid" ]; then
+        read -r _cra_pid <"$_cra_f.pid" || true
+    fi
+
+    if [ -z "$_cra_pid" ]; then
         # Just started, its pid not written yet
         [ -f "$_cra_f.log" ] && [ $(($(date +%s) - $(date -r "$_cra_f.log" +%s 2>/dev/null || echo 0))) -lt 10 ]
         return
     fi
 
-    if kill -0 "$(cat "$_cra_f.pid")" 2>/dev/null; then
+    if kill -0 "$_cra_pid" 2>/dev/null; then
         return 0
     fi
 
@@ -7092,7 +7116,7 @@ center_run_alive() {
 
 # center_runs_active - the runs that go on, oldest first
 center_runs_active() {
-    for _cra_l in "$(center_runs_dir)"/*.log; do
+    for _cra_l in "$state_dir/runs"/*.log; do
 
         if [ -f "$_cra_l" ]; then
             _cra_id=${_cra_l##*/}
@@ -7100,6 +7124,23 @@ center_runs_active() {
 
             if center_run_alive "$_cra_id"; then
                 printf '%s\n' "$_cra_id"
+            fi
+        fi
+    done
+}
+
+# center_runs_count - how many runs go on, in c_running; no other program
+# is started for it, as the overview asks at every key
+center_runs_count() {
+    c_running=0
+
+    for _crc_l in "$state_dir/runs"/*.log; do
+
+        if [ -f "$_crc_l" ]; then
+            _crc_id=${_crc_l##*/}
+
+            if center_run_alive "${_crc_id%.log}"; then
+                c_running=$((c_running + 1))
             fi
         fi
     done
@@ -7185,7 +7226,7 @@ center_view_run() {
 # center_runs_note - a run that ended unseen in the background: say so
 # (and what reboot it left) once
 center_runs_note() {
-    for _crn_rc in "$(center_runs_dir)"/*.rc; do
+    for _crn_rc in "$state_dir/runs"/*.rc; do
 
         if ! [ -f "$_crn_rc" ]; then
             continue
@@ -9019,6 +9060,7 @@ center_main() {
     trap 'ui_finish; deploy_cleanup' EXIT
     trap 'exit 1' INT TERM HUP
     mkdir -p "$stage/pending"
+    center_runs_dir >/dev/null
     center_load
 
     # The rows open last time; the first time the groups
@@ -9112,7 +9154,8 @@ center_main() {
             _cm_title="autoupgrade hosts, $# marked"
         fi
 
-        _cm_runs=$(center_runs_active | grep -c . || true)
+        center_runs_count
+        _cm_runs=$c_running
 
         if [ "$_cm_runs" -gt 0 ]; then
             _cm_title="$_cm_title, $_cm_runs run(s) going on (v)"
@@ -9121,7 +9164,7 @@ center_main() {
         ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, S settings, ? help"
         _cm_wait=""
 
-        if [ "$_cm_runs" -gt 0 ] || grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
+        if [ "$_cm_runs" -gt 0 ] || [ "$c_rsched" = 1 ]; then
             _cm_wait=100
         fi
 
@@ -9329,7 +9372,8 @@ center_main() {
     done
 
     center_save
-    _cm_runs=$(center_runs_active | grep -c . || true)
+    center_runs_count
+    _cm_runs=$c_running
 
     if [ "$_cm_runs" -gt 0 ]; then
         ui_finish
