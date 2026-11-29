@@ -292,6 +292,14 @@ fi
 ssh_interactive="-o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 ssh_batch="-o BatchMode=yes $ssh_interactive"
 ssh_extra=$ssh_interactive
+
+# DEPLOY_BATCH=1 (a run --center keeps going in the background): nobody to
+# answer a password or host key question even for one host
+if [ "${DEPLOY_BATCH:-}" = 1 ]; then
+    ssh_interactive="-o BatchMode=yes $ssh_interactive"
+    ssh_extra=$ssh_interactive
+fi
+
 hosts=""
 configure=0
 interactive=0
@@ -4721,7 +4729,8 @@ jobs_run() {
     board_tty=0
     _jr_shown=""
 
-    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
+    # DEPLOY_BOARD=1: drawn into a file too, for a terminal that shows it
+    if { [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; } || [ "${DEPLOY_BOARD:-}" = 1 ]; then
         board_tty=1
     fi
 
@@ -6355,6 +6364,152 @@ center_shell() {
     center_load
 }
 
+# center_runs_dir - where the deploys and runs --center started keep
+# their output, rc, pid and reboots, one set of files per run
+center_runs_dir() {
+    _crd=$state_dir/runs
+    mkdir -p "$_crd"
+    chmod 700 "$_crd" 2>/dev/null || true
+    printf '%s' "$_crd"
+}
+
+# center_run_alive ID - true while the run ID goes on
+center_run_alive() {
+    _cra_f=$(center_runs_dir)/$1
+
+    if [ -f "$_cra_f.rc" ]; then
+        return 1
+    fi
+
+    if ! [ -f "$_cra_f.pid" ]; then
+        # Just started, its pid not written yet
+        [ -f "$_cra_f.log" ] && [ $(($(date +%s) - $(date -r "$_cra_f.log" +%s 2>/dev/null || echo 0))) -lt 10 ]
+        return
+    fi
+
+    if kill -0 "$(cat "$_cra_f.pid")" 2>/dev/null; then
+        return 0
+    fi
+
+    # Gone without its rc (killed): ended all the same
+    echo "?" >"$_cra_f.rc"
+    return 1
+}
+
+# center_runs_active - the runs that go on, oldest first
+center_runs_active() {
+    for _cra_l in "$(center_runs_dir)"/*.log; do
+
+        if [ -f "$_cra_l" ]; then
+            _cra_id=${_cra_l##*/}
+            _cra_id=${_cra_id%.log}
+
+            if center_run_alive "$_cra_id"; then
+                printf '%s\n' "$_cra_id"
+            fi
+        fi
+    done
+}
+
+# center_bg COMMAND... - COMMAND (deploy.sh) as a run of its own that goes
+# on when the view of it is left (Ctrl-C), the overview is quit or the
+# terminal goes; then the view of it
+center_bg() {
+    _cbg_dir=$(center_runs_dir)
+    _cbg_id=$(date +%Y%m%d-%H%M%S)-$$
+    _cbg_f=$_cbg_dir/$_cbg_id
+    printf '%s\n' "$*" | sed "s|^$top/tools/deploy.sh|$me|" >"$_cbg_f.cmd"
+    : >"$_cbg_f.reboots"
+    : >"$_cbg_f.log"
+    _cbg_detach="nohup"
+
+    # Its own session: no terminal for its signals or questions
+    if command -v setsid >/dev/null 2>&1; then
+        _cbg_detach=setsid
+    fi
+
+    # shellcheck disable=SC2016
+    DEPLOY_BATCH=1 DEPLOY_BOARD=1 DEPLOY_COLOR=always DEPLOY_REBOOTS="$_cbg_f.reboots" \
+        $_cbg_detach sh -c 'echo "$$" >"$0.pid"; "$@"; echo "$?" >"$0.rc.new"; mv -f "$0.rc.new" "$0.rc"' \
+        "$_cbg_f" "$@" >>"$_cbg_f.log" 2>&1 </dev/null &
+
+    # The older ones go, but never one that goes on
+    # shellcheck disable=SC2012
+    ls -1t "$_cbg_dir"/*.log 2>/dev/null | tail -n +21 | while IFS= read -r _cbg_old; do
+        _cbg_o=${_cbg_old%.log}
+
+        if [ -f "$_cbg_o.rc" ]; then
+            rm -f "$_cbg_o.log" "$_cbg_o.rc" "$_cbg_o.pid" "$_cbg_o.cmd" "$_cbg_o.reboots" "$_cbg_o.seen"
+        fi
+    done
+
+    center_view_run "$_cbg_id"
+}
+
+# center_view_run ID - the output of the run ID as it comes, from its
+# start; Ctrl-C goes back to the overview and the run goes on. A run that
+# ends here offers to cancel the reboots it left, as center_shell does
+center_view_run() {
+    _cvr_f=$(center_runs_dir)/$1
+    ui_term_restore
+    printf '%s[2J%s[H' "$E" "$E" >&2
+    printf '%s%s%s\n\n' "${S_WARN:-}" "$(cat "$_cvr_f.cmd" 2>/dev/null)  (Ctrl-C goes back to the overview, the run goes on)" "${S_OFF:-}" >&2
+    tail -n +1 -f "$_cvr_f.log" >&2 &
+    _cvr_t=$!
+    _cvr_stop=0
+    trap '_cvr_stop=1' INT
+
+    while [ "$_cvr_stop" = 0 ] && center_run_alive "$1"; do
+        sleep 0.3 2>/dev/null || sleep 1
+    done
+
+    # What it wrote last, before the view goes
+    sleep 0.5 2>/dev/null || sleep 1
+    kill "$_cvr_t" 2>/dev/null || true
+    wait "$_cvr_t" 2>/dev/null || true
+    trap 'exit 1' INT
+
+    if [ "$_cvr_stop" = 1 ] && center_run_alive "$1"; then
+        c_msg="the run goes on in the background; v shows it again"
+    else
+        : >"$_cvr_f.seen"
+        cp "$_cvr_f.reboots" "$stage/c.reboots" 2>/dev/null || : >"$stage/c.reboots"
+
+        if ! [ -s "$stage/c.reboots" ] || center_reboot_ask; then
+            printf '\nEnter goes back to the overview ' >&2
+            read -r _cvr_x <&4 || true
+        fi
+
+        : >"$stage/c.reboots"
+    fi
+
+    ui_term_raw
+    ui_invalidate
+    center_load
+}
+
+# center_runs_note - a run that ended unseen in the background: say so
+# (and what reboot it left) once
+center_runs_note() {
+    for _crn_rc in "$(center_runs_dir)"/*.rc; do
+
+        if ! [ -f "$_crn_rc" ]; then
+            continue
+        fi
+
+        _crn_f=${_crn_rc%.rc}
+
+        if [ -f "$_crn_f.seen" ]; then
+            continue
+        fi
+
+        : >"$_crn_f.seen"
+        _crn_r=$(awk '{ printf "%s%s", s, $1; s = " " }' "$_crn_f.reboots" 2>/dev/null)
+        c_msg="a run ended (exit $(cat "$_crn_rc")): v shows it${_crn_r:+; a reboot waits on $_crn_r, C cancels it}"
+        center_load
+    done
+}
+
 # center_reboot_ask - the reboots a run left waiting (c.reboots: NAME
 # EPOCH), counting down: y cancels them; true when it did (to see the
 # answers), false when they stay
@@ -6836,8 +6991,7 @@ center_act() {
     if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*" ${_ca_note:+"$_ca_note"}; then
         : >"$stage/c.reboots"
         # shellcheck disable=SC2086
-        DEPLOY_REBOOTS="$stage/c.reboots" center_shell wait "$top/tools/deploy.sh" $_ca_opt "$@"
-        : >"$stage/c.reboots"
+        center_bg "$top/tools/deploy.sh" $_ca_opt "$@"
     fi
 }
 
@@ -6885,7 +7039,7 @@ center_copy() {
     if ui_modal_confirm "Copy settings" "Deploy to $# host(s) with the settings of $_cc_from?" "$*" \
         "Its whole autoupgrade.conf and secrets replace theirs; names in" \
         "them (MAIL_FROM and the like) are $_cc_from's, e to change them after."; then
-        center_shell wait "$top/tools/deploy.sh" --config-from "$_cc_from" "$@"
+        center_bg "$top/tools/deploy.sh" --config-from "$_cc_from" "$@"
     fi
 }
 
@@ -8010,6 +8164,8 @@ center_main() {
     ui_term_raw
 
     while :; do
+        # A run that ended in the background since: said under the rows
+        center_runs_note
         ui_measure
 
         if [ "$c_dirty" = 1 ] || [ "$c_width" != "$TERM_COLS" ]; then
@@ -8070,10 +8226,16 @@ center_main() {
             _cm_title="autoupgrade hosts, $# marked"
         fi
 
+        _cm_runs=$(center_runs_active | grep -c . || true)
+
+        if [ "$_cm_runs" -gt 0 ]; then
+            _cm_title="$_cm_title, $_cm_runs run(s) going on (v)"
+        fi
+
         ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, S settings, ? help"
         _cm_wait=""
 
-        if grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
+        if [ "$_cm_runs" -gt 0 ] || grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
             _cm_wait=100
         fi
 
@@ -8190,6 +8352,8 @@ center_main() {
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
                 "t            a test notification" \
+                "v            the output of the run going on (or the last);" \
+                "             Ctrl-C there goes back, the run goes on" \
                 "p            fetch a backup     P  from every host" \
                 "C            cancel the reboot autoupgrade waits to do" \
                 "U            release upgrade: one release further, then a run" \
@@ -8235,8 +8399,25 @@ center_main() {
                 fi
 
                 if ui_modal_confirm Deploy "$_cm_q" ${_cm_off:+"Not reached last time, left out: $_cm_off"}; then
-                    center_shell wait "$top/tools/deploy.sh" "$@"
+                    center_bg "$top/tools/deploy.sh" "$@"
                 fi
+            fi
+            ;;
+        v)
+            # The run going on, else the latest one
+            _cm_v=$(center_runs_active | tail -n 1)
+
+            if [ -z "$_cm_v" ]; then
+                # shellcheck disable=SC2012
+                _cm_v=$(ls -1t "$(center_runs_dir)"/*.log 2>/dev/null | head -n 1)
+                _cm_v=${_cm_v##*/}
+                _cm_v=${_cm_v%.log}
+            fi
+
+            if [ -n "$_cm_v" ]; then
+                center_view_run "$_cm_v"
+            else
+                c_msg="no run started here yet"
             fi
             ;;
         tick) c_dirty=1 ;;
@@ -8245,6 +8426,13 @@ center_main() {
     done
 
     center_save
+    _cm_runs=$(center_runs_active | grep -c . || true)
+
+    if [ "$_cm_runs" -gt 0 ]; then
+        ui_finish
+        printf '%s run(s) go on in the background; %s shows them again (v), the output is in %s\n' \
+            "$_cm_runs" "$me" "$(center_runs_dir)" >&2
+    fi
 }
 
 # exclude_hosts NAME... - the names without those of --exclude
