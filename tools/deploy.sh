@@ -251,6 +251,7 @@ _dc_v=$(deploy_conf_get REBOOT_WAIT)
 if [ -n "$_dc_v" ] && [ "$_dc_v" -gt 0 ]; then
     reboot_wait=$_dc_v
 fi
+
 # ssh gives up on a host that does not answer; in parallel runs it never
 # waits for a password or a host key either
 ssh_interactive="-o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -3805,7 +3806,15 @@ host_connect() {
         elif route_probe; then
             break
         else
-            echo "route: $(route_text) does not answer ($(route_probe_why))"
+            _hc_why=$(route_probe_why)
+
+            # Through a jump host: ask it plainly whether it may and can
+            # forward, the tunnel itself only says the connection was reset
+            if [ -n "$h_via" ]; then
+                _hc_why=$(tunnel_why || printf '%s' "$_hc_why")
+            fi
+
+            echo "route: $(route_text) does not answer ($_hc_why)"
             tunnel_report
         fi
 
@@ -3922,6 +3931,41 @@ tunnel_open() {
     cat "$_to_sock.err" >&2
     echo "deploy.sh: cannot open the tunnel to $_to_addr via $h_via" >&2
     return 1
+}
+
+# tunnel_why - why the jump host of h_via does not forward to the host, in
+# words with what to do; false when that is not what went wrong
+tunnel_why() {
+    _tw_jump=$h_via
+    _tw_jport=""
+
+    case "$_tw_jump" in
+    *:*)
+        _tw_jport=${_tw_jump##*:}
+        _tw_jump=${_tw_jump%:*}
+        ;;
+    esac
+
+    _tw_t=""
+
+    if command -v timeout >/dev/null 2>&1; then
+        _tw_t="timeout 15"
+    fi
+
+    # shellcheck disable=SC2086
+    _tw_err=$($_tw_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=5 ${_tw_jport:+-p "$_tw_jport"} \
+        -W "${h_dest#*@}:${h_port:-22}" "$_tw_jump" </dev/null 2>&1 >/dev/null | tr -d '\r') || true
+
+    case "$_tw_err" in
+    *"administratively prohibited"*)
+        printf '%s does not allow forwarding: AllowTcpForwarding yes (or local) in its /etc/ssh/sshd_config, Alpine has no there' "$_tw_jump"
+        ;;
+    *"open failed"*)
+        printf '%s cannot reach %s port %s: %s' "$_tw_jump" "${h_dest#*@}" "${h_port:-22}" \
+            "$(printf '%s\n' "$_tw_err" | grep 'open failed' | tail -n 1 | sed 's/.*open failed: //')"
+        ;;
+    *) return 1 ;;
+    esac
 }
 
 # tunnel_report - what the forward of h_name said: a jump host that cannot

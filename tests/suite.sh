@@ -2447,6 +2447,28 @@ assert_eq "configure rejects broken syntax" 1 \
     "$(DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1; echo $?)"
 assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep '^MAIL_TO=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
 
+# tunnel_why: a jump host that may not forward, or cannot reach the host
+eval "$(sed -n '/^tunnel_why() {/,/^}/p' "$top/tools/deploy.sh")"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -n "$TW_SAYS" ]; then echo "channel 0: open failed: $TW_SAYS" >&2; fi\nexit 255\n' >"$work/tw-ssh"
+chmod +x "$work/tw-ssh"
+tw_of() {
+    (
+        ssh_cmd="$work/tw-ssh"
+        h_via=root@jump:2222
+        h_dest=root@10.0.0.5
+        h_port=""
+        TW_SAYS=$1
+        export TW_SAYS
+        tunnel_why
+    )
+}
+assert_eq "tunnel why prohibited" "root@jump does not allow forwarding: AllowTcpForwarding yes (or local) in its /etc/ssh/sshd_config, Alpine has no there" \
+    "$(tw_of 'administratively prohibited: open failed')"
+assert_eq "tunnel why unreachable" "root@jump cannot reach 10.0.0.5 port 22: connect failed: Connection refused" \
+    "$(tw_of 'connect failed: Connection refused')"
+assert_eq "tunnel why other" no "$(tw_of '' >/dev/null && echo yes || echo no)"
+
 # The common settings on a new install: tags filled in, --set wins; on a
 # host with a configuration they are left out
 rm -rf "$cfg" "$work/dep"
