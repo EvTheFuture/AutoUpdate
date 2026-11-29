@@ -5454,8 +5454,8 @@ center_view() {
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
-    if [ "$_cv_nw" -gt $((_cv_w - 66)) ]; then
-        _cv_nw=$((_cv_w - 66))
+    if [ "$_cv_nw" -gt $((_cv_w - 70)) ]; then
+        _cv_nw=$((_cv_w - 70))
     fi
 
     # The local time of day of a run: seconds east of UTC here
@@ -5473,7 +5473,7 @@ center_view() {
     # host whose run starts within an hour of the one of the host it is
     # under (a guest and its dom0) is yellow there
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 55))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 59))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
@@ -5525,7 +5525,7 @@ center_view() {
         }
         BEGIN {
             print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
-                cell("RUN AT", 6) " " cell("LAST RUN", 11) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
+                cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
         FILENAME == df { dup[$1] = $2; next }
@@ -5612,7 +5612,9 @@ center_view() {
                 e = index(inf["run"], ":")
                 res = tolower(substr(inf["run"], e + 1))
                 if (res == "reboot_pending")
-                    res = "reboot"
+                    res = "reboot due"
+                else if (res == "rebooting")
+                    res = "rebooted"
                 else if (res == "action_needed")
                     res = "action"
                 run = age(substr(inf["run"], 1, e - 1)) " " res
@@ -5641,7 +5643,7 @@ center_view() {
             vis[n] = nvis
             pre[n] = paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev)
             asev[n] = nsev
-            post[n] = paint(cell(run, 11), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " notes
+            post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " notes
             idx[$3] = n
         }
         END {
@@ -5716,11 +5718,11 @@ center_view() {
                     if (hidden && warn[k] > 0)
                         t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
                     print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " \
-                        cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 11) " " \
+                        cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 15) " " \
                         cell("", 5) " " cell("", 5) " " t, (hidden ? lst[k] : "")
                 } else if (kind[i] == "guest")
                     print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("-", 13) " " cell("", 7) " " \
-                        cell("", 6) " " cell("", 11) " " cell("", 5) " " cell("", 5) " Xen guest, not in " hosts, \
+                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " Xen guest, not in the hosts file (a adds it)", \
                         "a Xen guest that is not in " hosts
                 else {
                     t = text[i]
