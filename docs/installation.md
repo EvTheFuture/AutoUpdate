@@ -105,6 +105,7 @@ TIMEOUT=1200     # seconds a host may take (--timeout; unset: 900 for a
 REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
+BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
 ```
 
 `S` in the overview edits them, and opens the hosts file and the common
@@ -230,7 +231,10 @@ it ended (`ok`, `reboot due`, `reboot wait` while the reboot it set up
 still waits, `rebooted`, `not rebooted` when it never came, `action`,
 `failed`), UP, the time since the host
 booted, PKGS, the time since its installed packages last changed (by
-autoupgrade or anyone else), and notes: reboot pending, or `reboot in
+autoupgrade or anyone else), BACKUP, the time since the host's backup
+here was last checked against it (yellow with `backup 9d old` after
+`BACKUP_WARN_DAYS`, 7, or when the last try failed; `-` for a host never
+backed up), and notes: reboot pending, or `reboot in
 4m 20s` counting down (the overview is drawn again every 10 seconds then),
 running now, no daily run, unreachable. The cell with the problem is red
 (needs you) or yellow (wants a look), and so is the host's name; a host
@@ -259,6 +263,7 @@ refresh; `r` asks again.
 | `U`, `B` | release upgrade: one release further, then a run (`--run=release-upgrade`); `B` reboots when needed too. A host with upgrades or a reboot pending refuses, so `u` or `b` first |
 | `C` | cancel the reboot autoupgrade waits to do (`autoupgrade --cancel-reboot` over ssh, as `--cancel-reboot`); after a run (`u`, `b`, `U`, `B`) that left such a reboot, the prompt under its output counts down to it and `y` cancels it; on one host whose reboot waits, the menu (Enter) has it first and the details (`i`) take `C` |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
+| `p`, `P` | fetch a backup (`--backup`, see [Backups](#backups)); `P` from every host. A box shows how far it is, then a line says how many were saved and how many had nothing new; the pager shows it all when a host gave none |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
 | `s` | a shell on the host over its route |
@@ -426,6 +431,11 @@ They hold the hosts' secrets (`/etc/shadow`, ssh host keys, the
 to put them is an encrypted filesystem. The remote user must be root or
 allowed to use sudo without a password, as for a deploy. The exit status
 is 1 when a host gave no backup.
+
+In the overview `p` fetches the backup of the marked hosts (or the row's),
+`P` of every host; the BACKUP column and the details (`i`) show what is
+kept, and `S` sets the directory, how many are kept and after how many
+days a backup counts as old.
 
 ### A test notification
 

@@ -32,6 +32,7 @@ make dist                       # build dist/autoupgrade
 make install                    # as root: script, config, timer or cron
 tools/deploy.sh root@HOST       # or: build here, install there over ssh
 tools/deploy.sh                 # the hosts as a tree: next run, last run, uptime, ...
+tools/deploy.sh --backup        # fetch /etc (or a diskless host's apkovl) from every host
 vi /etc/autoupgrade/autoupgrade.conf
 autoupgrade --check             # report, change nothing
 autoupgrade --test-notify       # test email / webhook

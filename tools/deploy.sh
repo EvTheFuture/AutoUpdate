@@ -88,9 +88,10 @@
 #                          group: r refresh, d deploy, D deploy to all
 #                          older ones, u deploy and run, b the same with
 #                          reboot-if-needed, U release upgrade, B the same
-#                          with reboot-if-needed, t test notification. And
-#                          l log, s ssh, e configure, a add a Xen guest,
-#                          n rename, Enter a menu of all for a host, ? help
+#                          with reboot-if-needed, t test notification, p
+#                          fetch a backup (P from every host). And l log,
+#                          s ssh, e configure, a add a Xen guest, n
+#                          rename, Enter a menu of all for a host, ? help
 #   --cancel-reboot        the reboot autoupgrade waits to do on the hosts
 #                          named, cancelled (autoupgrade --cancel-reboot
 #                          over ssh); nothing deployed. A deploy whose run
@@ -5557,8 +5558,33 @@ center_load() {
     hosts_tree "$@" >"$stage/c.tree"
     status_table "$@" >"$stage/c.rows"
     hosts_dups >"$stage/c.dups"
+    center_backups >"$stage/c.backups"
     c_build=$(checkout_build)
+    c_warn_days=$(backup_warn)
     c_dirty=1
+}
+
+# center_backups - what is known of the hosts' backups, a line each: name,
+# when last checked and last changed (seconds since the epoch), why the
+# last try failed, how many are kept, the newest one's size and note
+center_backups() {
+    _cb_dir=$(backup_dir)
+
+    for _cb_s in "$_cb_dir"/*/state; do
+
+        if [ ! -f "$_cb_s" ]; then
+            continue
+        fi
+
+        _cb_d=${_cb_s%/state}
+        awk -F '\t' -v name="${_cb_d##*/}" -v kept="$(backup_files "$_cb_d" | grep -c . || true)" '
+            {
+                e = index($0, "=")
+                if (e > 0)
+                    v[substr($0, 1, e - 1)] = substr($0, e + 1)
+            }
+            END { printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, v["checked"], v["changed"], v["error"], kept, v["size"], v["note"] }' "$_cb_s"
+    done
 }
 
 # center_view - the visible rows: key, kind, rows under it, the keys
@@ -5569,8 +5595,8 @@ center_view() {
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
-    if [ "$_cv_nw" -gt $((_cv_w - 70)) ]; then
-        _cv_nw=$((_cv_w - 70))
+    if [ "$_cv_nw" -gt $((_cv_w - 77)) ]; then
+        _cv_nw=$((_cv_w - 77))
     fi
 
     # The local time of day of a run: seconds east of UTC here
@@ -5588,7 +5614,8 @@ center_view() {
     # host whose run starts within an hour of the one of the host it is
     # under (a guest and its dom0) is yellow there
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 59))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 66))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
@@ -5648,10 +5675,11 @@ center_view() {
         }
         BEGIN {
             print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
-                cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " NOTES", ""
+                cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
         FILENAME == df { dup[$1] = $2; next }
+        FILENAME == bf { bk[$1] = $0; next }
         {
             n++
             kind[n] = $1
@@ -5762,13 +5790,34 @@ center_view() {
             if (f[8] == "-" && f[3] == "ok")
                 note("r asks for the times", 0)
 
+            # The backup kept here: since it was last checked against
+            # the host; yellow when the last try failed or it got old
+            bkp = "-"
+            bsev = 0
+            if ($4 in bk) {
+                split(bk[$4], b, "\t")
+                if (b[2] ~ /^[0-9]+$/) {
+                    bkp = age(b[2])
+                    if (bwarn > 0 && now - b[2] > bwarn * 86400) {
+                        bsev = 1
+                        note("backup " bkp " old, p fetches one", 1)
+                    }
+                }
+                if (b[4] != "") {
+                    bsev = 1
+                    if (bkp == "-")
+                        bkp = "failed"
+                    note("backup failed: " b[4], 1)
+                }
+            }
+
             sev[n] = worst
             reason[n] = why
             name[n] = $4
             vis[n] = nvis
             pre[n] = paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev)
             asev[n] = nsev
-            post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " notes
+            post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) " " notes
             idx[$3] = n
         }
         END {
@@ -5844,10 +5893,10 @@ center_view() {
                         t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
                     print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " \
                         cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 15) " " \
-                        cell("", 5) " " cell("", 5) " " t, (hidden ? lst[k] : "")
+                        cell("", 5) " " cell("", 5) " " cell("", 6) " " t, (hidden ? lst[k] : "")
                 } else if (kind[i] == "guest")
                     print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("-", 13) " " cell("", 7) " " \
-                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " Xen guest, not in the hosts file (a adds it)", \
+                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " " cell("", 6) " Xen guest, not in the hosts file (a adds it)", \
                         "a Xen guest that is not in " hosts
                 else {
                     t = text[i]
@@ -5868,7 +5917,7 @@ center_view() {
                     print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), (s == 0 ? -1 : s)) " " t, r
                 }
             }
-        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.tree" >"$stage/c.view"
+        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.tree" >"$stage/c.view"
 
     c_lines=$(($(wc -l <"$stage/c.view") - 1))
 
@@ -6158,6 +6207,39 @@ center_info() {
     *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}b runs it with a reboot$S_OFF")" ;;
     *) set -- "$@" "$(center_line Reboot "${S_GOOD}not needed$S_OFF")" ;;
     esac
+
+    _ci_bk=$(awk -F '\t' -v n="$_ci_key" '$1 == n' "$stage/c.backups" 2>/dev/null)
+    set -- "$@" "" "${S_ID}${S_BOLD}Backup$S_OFF"
+
+    if [ -z "$_ci_bk" ]; then
+        set -- "$@" "$(center_line Kept "${_ci_dim}none yet, p fetches one$S_OFF")"
+    else
+        _ci_bt=$(printf '%s\n' "$_ci_bk" | cut -f 3)
+        _ci_bc=$(printf '%s\n' "$_ci_bk" | cut -f 2)
+        _ci_be=$(printf '%s\n' "$_ci_bk" | cut -f 4)
+        _ci_bn=$(printf '%s\n' "$_ci_bk" | cut -f 7)
+
+        case "$_ci_bt" in
+        '' | *[!0-9]*) set -- "$@" "$(center_line Kept "${_ci_dim}none yet, p fetches one$S_OFF")" ;;
+        *)
+            set -- "$@" "$(center_line Newest "$(ep_rel "$_ci_bt")  $(printf '%s\n' "$_ci_bk" | cut -f 6), $(printf '%s\n' "$_ci_bk" | cut -f 5) kept")"
+
+            if [ "$_ci_bc" != "$_ci_bt" ]; then
+                set -- "$@" "$(center_line Checked "$(ep_rel "$_ci_bc")  ${_ci_dim}the host had nothing new$S_OFF")"
+            fi
+            ;;
+        esac
+
+        if [ -n "$_ci_be" ]; then
+            set -- "$@" "$(center_line "Last try" "${S_WARN}failed$S_OFF: $(ui_cut "$_ci_be" 70)")"
+        fi
+
+        if [ -n "$_ci_bn" ]; then
+            set -- "$@" "$(center_line Note "$(ui_cut "$_ci_bn" 70)")"
+        fi
+
+        set -- "$@" "$(center_line In "${_ci_dim}$(backup_store "$_ci_key")$S_OFF")"
+    fi
 
     _ci_domus=$(center_info_v domus)
 
@@ -6550,37 +6632,59 @@ center_log() {
     ui_pager "Log of $1" "$stage/c.log"
 }
 
-# center_refresh NAME... - ask the hosts again, a box says so meanwhile
-center_refresh() {
-    rm -f "$stage/c.progress"
-    DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --refresh "$@" >"$stage/c.refresh" 2>&1 </dev/null &
-    _crf_pid=$!
-    _crf_shown=""
+# center_progress PID TOTAL TITLE DONE - a box while the run PID goes on:
+# how many of TOTAL hosts are DONE ("answered"), a bar, who it waits for
+center_progress() {
+    _cpg_shown=""
 
-    # How many answered, a bar, and who it still waits for
-    while kill -0 "$_crf_pid" 2>/dev/null; do
-        _crf_done=0
-        _crf_wait=""
+    while kill -0 "$1" 2>/dev/null; do
+        _cpg_done=0
+        _cpg_wait=""
 
         if [ -f "$stage/c.progress" ]; then
-            _crf_done=$(head -n 1 "$stage/c.progress" | cut -d ' ' -f 1)
-            _crf_wait=$(sed 1d "$stage/c.progress" | tr '\n' ' ')
+            _cpg_done=$(head -n 1 "$stage/c.progress" | cut -d ' ' -f 1)
+            _cpg_wait=$(sed 1d "$stage/c.progress" | tr '\n' ' ')
         fi
 
-        _crf_bar=$(awk -v d="${_crf_done:-0}" -v t="$#" 'BEGIN { n = int(d * 30 / (t > 0 ? t : 1)); s = ""; for (i = 0; i < 30; i++) s = s (i < n ? "#" : "."); print s }')
-        _crf_text="$_crf_bar $_crf_done/$#|${_crf_wait:-starting}"
+        _cpg_bar=$(awk -v d="${_cpg_done:-0}" -v t="$2" 'BEGIN { n = int(d * 30 / (t > 0 ? t : 1)); s = ""; for (i = 0; i < 30; i++) s = s (i < n ? "#" : "."); print s }')
+        _cpg_text="$_cpg_bar $_cpg_done/$2|${_cpg_wait:-starting}"
 
-        if [ "$_crf_text" != "$_crf_shown" ]; then
-            ui_box_draw "Refresh: asking $# host(s)" "Waiting for: $(ui_cut "${_crf_wait:-the first answers}" 60)" \
-                "[$_crf_bar] $_crf_done of $# answered"
-            _crf_shown=$_crf_text
+        if [ "$_cpg_text" != "$_cpg_shown" ]; then
+            ui_box_draw "$3 $2 host(s)" "Waiting for: $(ui_cut "${_cpg_wait:-the first answers}" 60)" \
+                "[$_cpg_bar] $_cpg_done of $2 $4"
+            _cpg_shown=$_cpg_text
         fi
 
         sleep 0.3 2>/dev/null || sleep 1
     done
 
-    wait "$_crf_pid" || true
+    wait "$1" || true
+}
+
+# center_refresh NAME... - ask the hosts again, a box says so meanwhile
+center_refresh() {
+    rm -f "$stage/c.progress"
+    DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --refresh "$@" >"$stage/c.refresh" 2>&1 </dev/null &
+    center_progress "$!" "$#" "Refresh: asking" answered
     center_load
+}
+
+# center_backup NAME... - fetch their backups, a box says how far it is;
+# then how it went in a line, or in the pager when a host gave none
+center_backup() {
+    rm -f "$stage/c.progress"
+    DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --backup "$@" >"$stage/c.backup" 2>&1 </dev/null &
+    center_progress "$!" "$#" "Backup: fetching from" "done"
+    center_load
+    _cbk_saved=$(grep -c '^==> .*: saved ' "$stage/c.backup" || true)
+    _cbk_same=$(grep -c '^==> .*: unchanged ' "$stage/c.backup" || true)
+    _cbk_bad=$(grep -c '^==> .*: no backup' "$stage/c.backup" || true)
+
+    if [ "$_cbk_bad" -gt 0 ] || [ $((_cbk_saved + _cbk_same)) = 0 ]; then
+        ui_pager "Backup" "$stage/c.backup"
+    else
+        c_msg="backup: $_cbk_saved saved, $_cbk_same unchanged, in $(backup_dir)"
+    fi
 }
 
 # center_act KEY - what the key does to center_hosts: r refresh, d deploy,
@@ -6601,6 +6705,10 @@ center_act() {
     case "$c_act" in
     r)
         center_refresh "$@"
+        return 0
+        ;;
+    p)
+        center_backup "$@"
         return 0
         ;;
     t)
@@ -6807,6 +6915,7 @@ center_menu() {
         "rel	Release upgrade	(U) one release further, then a run" \
         "relb	Release upgrade, reboot	(B) the same, rebooting when needed" \
         "t	Test notification	(t) email, webhook" \
+        "p	Backup	(p) fetch /etc or the apkovl, kept here" \
         "copy	Copy settings from	another host, then deploy" \
         "cancel	Cancel the reboot	(C) autoupgrade waits to do" >>"$stage/items"
 
@@ -6836,7 +6945,7 @@ center_menu() {
     ui_invalidate
 
     case "$choice" in
-    r | d | u | t)
+    r | d | u | t | p)
         c_act=$choice
         center_act
         ;;
@@ -6940,6 +7049,9 @@ center_settings() {
             "jobs	Hosts at a time	$jobs (JOBS)" \
             "timeout	Time limit of a host	${job_timeout:-900 s deploy, 3600 s run, 30 s refresh} (TIMEOUT)" \
             "rwait	Wait after a reboot	$reboot_wait min (REBOOT_WAIT)" \
+            "bdir	Backups are kept in	$(backup_dir) (BACKUP_DIR)" \
+            "bkeep	Backups kept of a host	$(backup_keep) (BACKUP_KEEP)" \
+            "bwarn	A backup is old after	$(backup_warn) days (BACKUP_WARN_DAYS, 0 never)" \
             "conf	Program settings file	$deploy_conf" \
             "-		" \
             "q	Back	" >"$stage/items"
@@ -7019,6 +7131,60 @@ center_settings() {
             1:REBOOT_WAIT:*)
                 deploy_conf_set REBOOT_WAIT "$answer"
                 reboot_wait=$answer
+                ;;
+            esac
+            ;;
+        bdir)
+            _cs_ok=0
+
+            if ui_prompt "Directory for the backups (empty: $data_dir/backups)" "$(deploy_conf_str BACKUP_DIR)"; then
+                _cs_ok=1
+            fi
+
+            ui_term_raw
+            ui_invalidate
+
+            case "$_cs_ok:$answer" in
+            0:*) ;;
+            1:) deploy_conf_set BACKUP_DIR "" ;;
+            1:/* | 1:\~/*) deploy_conf_set BACKUP_DIR "\"$answer\"" ;;
+            *)
+                c_msg="BACKUP_DIR takes an absolute path (or ~/...)"
+                return 0
+                ;;
+            esac
+
+            center_load
+            ;;
+        bkeep | bwarn)
+            case "$choice" in
+            bkeep) set -- BACKUP_KEEP "Backups kept of each host" "$(backup_keep)" 1 ;;
+            bwarn) set -- BACKUP_WARN_DAYS "Days after which a backup shows as old (0: never)" "$(backup_warn)" 0 ;;
+            esac
+
+            _cs_ok=0
+
+            if ui_prompt "$2" "$3"; then
+                _cs_ok=1
+            fi
+
+            ui_term_raw
+            ui_invalidate
+
+            case "$_cs_ok:$answer" in
+            0:*) ;;
+            1: | 1:*[!0-9]*)
+                c_msg="$1 takes a number"
+                return 0
+                ;;
+            *)
+                if [ "$answer" -lt "$4" ]; then
+                    c_msg="$1 takes a number above 0"
+                    return 0
+                fi
+
+                deploy_conf_set "$1" "$answer"
+                center_load
                 ;;
             esac
             ;;
@@ -7116,6 +7282,13 @@ backup_keep() {
     fi
 
     printf '%s' "$_bk_n"
+}
+
+# backup_warn - days after which a host's last backup shows yellow in the
+# overview (BACKUP_WARN_DAYS, 7; 0 never)
+backup_warn() {
+    _bw_n=$(deploy_conf_get BACKUP_WARN_DAYS)
+    printf '%s' "${_bw_n:-7}"
 }
 
 # backup_store NAME - the directory with NAME's backups
@@ -7630,7 +7803,7 @@ center_main() {
         if [ -n "$_cm_why" ]; then
             ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$_cm_k: $_cm_why}"
         else
-            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since the packages changed}"
+            ui_row_set $((TERM_ROWS - 4)) "${c_msg:-$c_count host(s); cached, r asks again. UP since boot, PKGS since they changed, BACKUP since the last one was checked}"
         fi
 
         c_msg=""
@@ -7707,13 +7880,17 @@ center_main() {
             c_dirty=1
             center_save
             ;;
-        r | d | u | b | t | U | B)
+        r | d | u | b | t | p | U | B)
             c_act=$_cm_key
             center_act
             ;;
         R)
             # shellcheck disable=SC2046
             center_refresh $(all_targets)
+            ;;
+        P)
+            # shellcheck disable=SC2046
+            center_backup $(all_targets)
             ;;
         l)
             # Live while autoupgrade runs there
@@ -7758,6 +7935,7 @@ center_main() {
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
                 "t            a test notification" \
+                "p            fetch a backup     P  from every host" \
                 "C            cancel the reboot autoupgrade waits to do" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
