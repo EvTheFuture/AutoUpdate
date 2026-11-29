@@ -2449,6 +2449,16 @@ assert_eq "configure restored previous config" 'MAIL_TO="a@example.org"' "$(grep
 
 # tunnel_why: a jump host that may not forward, or cannot reach the host
 eval "$(sed -n '/^tunnel_why() {/,/^}/p' "$top/tools/deploy.sh")"
+
+# How the details call the last run: a REBOOTING run by the boot since
+eval "$(sed -n '/^run_outcome() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_eq "outcome ok" OK "$(run_outcome 1764000000:OK 1763000000 0)"
+assert_eq "outcome rebooted" REBOOTED "$(run_outcome 1764000000:REBOOTING 1764000100 0)"
+assert_eq "outcome reboot waits" "REBOOT WAITS" "$(run_outcome 1764000000:REBOOTING 1763000000 1)"
+assert_eq "outcome not rebooted" "NOT REBOOTED, booted before the run" "$(run_outcome 1764000000:REBOOTING 1763000000 0)"
+assert_eq "outcome boot unknown" "REBOOTING, r asks whether it came" "$(run_outcome 1764000000:REBOOTING - 0)"
+assert_eq "outcome pending" "REBOOT DUE" "$(run_outcome 1764000000:REBOOT_PENDING 1763000000 0)"
+assert_eq "outcome action" "ACTION NEEDED" "$(run_outcome 1764000000:ACTION_NEEDED 1763000000 0)"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\nif [ -n "$TW_SAYS" ]; then echo "channel 0: open failed: $TW_SAYS" >&2; fi\nexit 255\n' >"$work/tw-ssh"
 chmod +x "$work/tw-ssh"

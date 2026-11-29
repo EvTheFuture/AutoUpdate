@@ -6176,10 +6176,10 @@ center_info() {
 
     case "$_ci_run" in
     *:*)
-        _ci_res=$(printf '%s' "${_ci_run#*:}" | tr '_' ' ')
+        _ci_res=$(run_outcome "$_ci_run" "$(center_info_v boot)" "$(center_info_v rsched)")
 
         case "$_ci_res" in
-        OK) _ci_res="$S_GOOD$_ci_res$S_OFF" ;;
+        OK | REBOOTED*) _ci_res="$S_GOOD$_ci_res$S_OFF" ;;
         FAILED*) _ci_res="$S_ERR$_ci_res$S_OFF" ;;
         *) _ci_res="$S_WARN$_ci_res$S_OFF" ;;
         esac
@@ -6274,6 +6274,39 @@ center_info() {
     case "$(tui_key)" in
     C | c) center_cancel "$_ci_key" ;;
     esac
+}
+
+# run_outcome RUN BOOT RSCHED - how the last run ended, for the details:
+# RUN is its "#info" value (TIME:RESULT), BOOT when the host booted. A
+# run that ended REBOOTING says whether the reboot came since: the host
+# keeps that word, the boot time tells
+run_outcome() {
+    _ro_res=$(printf '%s' "${1#*:}" | tr '_' ' ')
+
+    case "$_ro_res" in
+    REBOOTING)
+        _ro_t=${1%%:*}
+
+        if [ "$3" = 1 ]; then
+            _ro_res="REBOOT WAITS"
+        else
+
+            case "$2:$_ro_t" in
+            *[!0-9:]* | :* | *:) _ro_res="REBOOTING, r asks whether it came" ;;
+            *)
+                if [ "$2" -ge "$_ro_t" ]; then
+                    _ro_res="REBOOTED"
+                else
+                    _ro_res="NOT REBOOTED, booted before the run"
+                fi
+                ;;
+            esac
+        fi
+        ;;
+    REBOOT\ PENDING) _ro_res="REBOOT DUE" ;;
+    esac
+
+    printf '%s' "$_ro_res"
 }
 
 # center_line LABEL VALUE - a line of the details: the label in a column
