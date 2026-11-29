@@ -90,7 +90,7 @@
 #                          reboot-if-needed, U release upgrade, B the same
 #                          with reboot-if-needed, t test notification, p
 #                          fetch a backup (P from every host). And l log,
-#                          s ssh, e configure, a add a Xen guest, n
+#                          s ssh, e configure, a add a guest, n
 #                          rename, Enter a menu of all for a host, ? help
 #   --cancel-reboot        the reboot autoupgrade waits to do on the hosts
 #                          named, cancelled (autoupgrade --cancel-reboot
@@ -173,7 +173,8 @@
 # the other is tried (5); wait=1 for a host that answers at once when it
 # can be reached. group= and on= only place
 # the host in --center and --status: in a group, under another host (a
-# Xen guest goes under the dom0 that runs it by itself, on=- keeps it at
+# Xen guest goes under the dom0 that runs it by itself (a Proxmox VE VM or
+# container under its host), on=- keeps it at
 # the top). Hosts with the same address behind different jump hosts get
 # their own name each; the deployment log and the host keys use the name.
 #
@@ -675,12 +676,30 @@ for i_db in /lib/apk/db/installed /var/lib/dpkg/status /var/lib/pacman/local; do
         break
     fi
 done
-# A dom0's guests, to put them under it
+# Proxmox VE: its version, from the package database
+i_pve=$(awk '/^Package: pve-manager$/ { p = 1; next } p && /^Version: / { print $2; exit } /^$/ { p = 0 }' "$ROOT/var/lib/dpkg/status" 2>/dev/null)
+# The guests running there, to put them under it: a Xen dom0's domains, a
+# Proxmox VE host's VMs and containers
 i_domus=""
 if [ "$xen" = dom0 ]; then
     i_domus=$($i_sudo xl list 2>/dev/null | awk 'NR > 1 && $1 != "Domain-0" { printf "%s%s", s, $1; s = "," }')
+elif [ -n "$i_pve" ]; then
+    i_domus=$(
+        {
+            $i_sudo qm list 2>/dev/null | awk 'NR > 1 && $3 == "running" { print $2 }'
+            $i_sudo pct list 2>/dev/null | awk 'NR > 1 && $2 == "running" { print $NF }'
+        } | awk '$1 != "" { printf "%s%s", s, $1; s = "," }'
+    )
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--}"
+# The release of the system: Alpine's whole number, Debian's point release
+i_osver=$(sed -n 's/^VERSION_ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"' | head -n 1)
+if [ -s "$ROOT/etc/alpine-release" ]; then
+    i_osver=$(head -n 1 "$ROOT/etc/alpine-release")
+elif grep -q '^[0-9][0-9]*\.[0-9]' "$ROOT/etc/debian_version" 2>/dev/null; then
+    i_osver=$(head -n 1 "$ROOT/etc/debian_version")
+fi
+i_osver=$(printf '%s' "$i_osver" | tr -c 'A-Za-z0-9._~+-' '_')
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--}"
 SCRIPT
 }
 
@@ -1114,6 +1133,7 @@ ui_marks() {
     C_BAD=$(printf '\017')
     C_END=$(printf '\020')
     C_GOOD=$(printf '\022')
+    C_INFO=$(printf '\024')
     E=$(printf '\033')
 }
 
@@ -1157,8 +1177,10 @@ ui_styles() {
     S_WARN=""
     S_GOOD=""
     S_ERR=""
+    S_INFO=""
 
     if [ -z "${NO_COLOR:-}" ]; then
+        S_INFO="${E}[34m"
         S_ID="${E}[36m"
         S_WARN="${E}[33m"
         S_GOOD="${E}[32m"
@@ -1320,8 +1342,8 @@ ui_row_set() {
     # Bold and coloured parts: the markers take no room on the screen; a
     # row too long to show loses them
     case "$_rs_text" in
-    *"$V_ON"* | *"$C_WARN"* | *"$C_BAD"* | *"$C_GOOD"*)
-        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF$C_WARN$C_BAD$C_GOOD$C_END")
+    *"$V_ON"* | *"$C_WARN"* | *"$C_BAD"* | *"$C_GOOD"* | *"$C_INFO"*)
+        _rs_vis=$(printf '%s' "$_rs_text" | tr -d "$V_ON$V_OFF$C_WARN$C_BAD$C_GOOD$C_INFO$C_END")
 
         if [ "${#_rs_vis}" -gt $((_rs_in - 2)) ]; then
             _rs_text=$_rs_vis
@@ -1339,7 +1361,7 @@ ui_row_set() {
                 _rs_ce=$_rs_col
             fi
 
-            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g; s/$C_WARN/$_rs_cw/g; s/$C_BAD/$_rs_cb/g; s/$C_GOOD/$S_GOOD/g; s/$C_END/$_rs_ce/g")
+            _rs_text=$(printf '%s' "$_rs_text" | sed "s/$V_ON/${E}[1m/g; s/$V_OFF/${E}[22m/g; s/$C_WARN/$_rs_cw/g; s/$C_BAD/$_rs_cb/g; s/$C_GOOD/$S_GOOD/g; s/$C_INFO/$S_INFO/g; s/$C_END/$_rs_ce/g")
         fi
         ;;
     esac
@@ -5570,6 +5592,81 @@ center_save() {
     fi
 }
 
+# eol_dir - where the release data of endoflife.date is kept
+eol_dir() {
+    printf '%s/eol' "$state_dir"
+}
+
+# eol_fetch - the release data of the systems the hosts run (Alpine,
+# Debian, Ubuntu, Proxmox VE), from endoflife.date when older than a day;
+# EOL_CHECK=no in deploy.conf leaves it. A failed fetch keeps the old data
+eol_fetch() {
+    if [ "$(deploy_conf_str EOL_CHECK)" = no ]; then
+        return 0
+    fi
+
+    mkdir -p "$(eol_dir)" 2>/dev/null || return 0
+
+    for _ef_p in alpine-linux debian ubuntu proxmox-ve; do
+        _ef_f=$(eol_dir)/$_ef_p.json
+
+        if [ -s "$_ef_f" ] && [ $(($(date +%s) - $(date -r "$_ef_f" +%s 2>/dev/null || echo 0))) -lt 86400 ]; then
+            continue
+        fi
+
+        _ef_url=${DEPLOY_EOL_URL:-https://endoflife.date/api/v1/products}/$_ef_p/
+
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL -m 15 -o "$_ef_f.new" "$_ef_url" 2>/dev/null || rm -f "$_ef_f.new"
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -T 15 -O "$_ef_f.new" "$_ef_url" 2>/dev/null || rm -f "$_ef_f.new"
+        fi
+
+        if [ -s "$_ef_f.new" ] && grep -q '"releases"' "$_ef_f.new"; then
+            mv -f "$_ef_f.new" "$_ef_f"
+        else
+            rm -f "$_ef_f.new"
+        fi
+    done
+}
+
+# eol_table - the releases known, a line each: product, release, the day
+# its support ends (or -), 1 when it ended, its place (1 the newest)
+eol_table() {
+    for _et_f in "$(eol_dir)"/*.json; do
+
+        if [ -f "$_et_f" ]; then
+            _et_p=${_et_f##*/}
+            awk -v p="${_et_p%.json}" '
+                { s = s " " $0 }
+                END {
+                    i = index(s, "\"releases\"")
+                    if (i == 0)
+                        exit
+                    s = substr(s, i)
+                    gsub(/[ \t\r]+/, " ", s)
+                    gsub(/ *: */, ":", s)
+                    gsub(/ *, */, ",", s)
+                    gsub(/ *\{ */, "{", s)
+                    gsub(/ *\} */, "}", s)
+                    gsub(/"latest":\{[^}]*\}/, "", s)
+                    n = split(s, part, /\{"name":/)
+                    rank = 0
+                    for (k = 2; k <= n; k++) {
+                        if (!match(part[k], /^"[^"]*"/))
+                            continue
+                        name = substr(part[k], 2, RLENGTH - 2)
+                        eol = "-"
+                        if (match(part[k], /"eolFrom":"[0-9-]+"/))
+                            eol = substr(part[k], RSTART + 11, RLENGTH - 12)
+                        ended = (part[k] ~ /"isEol":true/ ? 1 : 0)
+                        printf "%s\t%s\t%s\t%s\t%d\n", p, name, eol, ended, ++rank
+                    }
+                }' "$_et_f"
+        fi
+    done
+}
+
 # center_load - the tree and what the cache knows, read again
 center_load() {
     # shellcheck disable=SC2046
@@ -5579,6 +5676,7 @@ center_load() {
     status_table "$@" >"$stage/c.rows"
     hosts_dups >"$stage/c.dups"
     center_backups >"$stage/c.backups"
+    eol_table >"$stage/c.eol" 2>/dev/null || : >"$stage/c.eol"
     c_build=$(checkout_build)
     c_warn_days=$(backup_warn)
     c_dirty=1
@@ -5615,8 +5713,8 @@ center_view() {
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
-    if [ "$_cv_nw" -gt $((_cv_w - 77)) ]; then
-        _cv_nw=$((_cv_w - 77))
+    if [ "$_cv_nw" -gt $((_cv_w - 88)) ]; then
+        _cv_nw=$((_cv_w - 88))
     fi
 
     # The local time of day of a run: seconds east of UTC here
@@ -5634,8 +5732,9 @@ center_view() {
     # host whose run starts within an hour of the one of the host it is
     # under (a guest and its dom0) is yellow there
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
-        -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 66))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
+        -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 77))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
@@ -5643,7 +5742,66 @@ center_view() {
             return sprintf("%-" n "s", s)
         }
         function paint(s, sev) {
-            return (sev == 2 ? cb s ce : (sev == 1 ? cw s ce : (sev < 0 ? cg s ce : s)))
+            return (sev == 2 ? cb s ce : (sev == 1 ? cw s ce : (sev == 3 ? ci s ce : (sev < 0 ? cg s ce : s))))
+        }
+        # osrel - the system of the host in hand (inf), short, and in
+        # ossev how it stands: -1 the newest release, 3 supported, 1 its
+        # support ends within 90 days, 2 it ended, 0 not known; oswhy says
+        # it in words
+        function osrel(   o, v, prod, key, alt, k, d, e, lab) {
+            o = inf["os"]
+            v = inf["osver"]
+            ossev = 0
+            oswhy = ""
+            if (inf["pve"] != "" && inf["pve"] != "-") {
+                prod = "proxmox-ve"
+                v = inf["pve"]
+                lab = "pve " v
+                key = v
+                sub(/\.[0-9]+.*$/, "", key)
+                alt = v
+                sub(/\..*$/, "", alt)
+            } else if (o == "alpine") {
+                prod = "alpine-linux"
+                lab = "alp " v
+                key = v
+                if (match(key, /^[0-9]+\.[0-9]+/))
+                    key = substr(key, 1, RLENGTH)
+            } else if (o == "debian" || o == "raspbian") {
+                prod = "debian"
+                lab = (o == "raspbian" ? "rpi " : "deb ") v
+                key = v
+                sub(/\..*$/, "", key)
+            } else if (o == "ubuntu") {
+                prod = "ubuntu"
+                lab = "ubu " v
+                key = v
+                if (match(key, /^[0-9]+\.[0-9]+/))
+                    key = substr(key, 1, RLENGTH)
+            } else
+                return (o == "" || o == "-" ? "-" : o)
+            if (v == "" || v == "-")
+                return (o == "" ? "-" : o)
+            k = prod SUBSEP key
+            if (!(k in eolday) && alt != "")
+                k = prod SUBSEP alt
+            if (!(k in eolday))
+                return lab
+            e = eolday[k]
+            if (eolend[k] == 1 || (e != "-" && e <= today)) {
+                ossev = 2
+                oswhy = "OS release out of support" (e != "-" ? " since " e : "")
+            } else if (e != "-" && e <= soon) {
+                ossev = 1
+                oswhy = "OS release out of support on " e
+            } else if (eolrank[k] == 1)
+                ossev = -1
+            else {
+                ossev = 3
+                d = newest[prod]
+                oswhy = "a newer OS release is out: " d
+            }
+            return lab
         }
         function age(t) {
             if (t !~ /^[0-9]+$/)
@@ -5694,12 +5852,20 @@ center_view() {
                 worst = sev
         }
         BEGIN {
-            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
+            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("OS", 10) " " cell("VERSION", 13) " " cell("NEXT", 7) " " \
                 cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
         FILENAME == df { dup[$1] = $2; next }
         FILENAME == bf { bk[$1] = $0; next }
+        FILENAME == ef {
+            eolday[$1, $2] = $3
+            eolend[$1, $2] = $4
+            eolrank[$1, $2] = $5
+            if ($5 == 1)
+                newest[$1] = $2
+            next
+        }
         {
             n++
             kind[n] = $1
@@ -5729,6 +5895,9 @@ center_view() {
             worst = 0
             if ($4 in dup)
                 note("same address as " dup[$4], 2)
+            os = osrel()
+            if (ossev == 2 || ossev == 1)
+                note(oswhy, ossev)
             ver = f[4]
             gsub(/[()]/, "", ver)
             vsev = 0
@@ -5835,7 +6004,7 @@ center_view() {
             reason[n] = why
             name[n] = $4
             vis[n] = nvis
-            pre[n] = paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev)
+            pre[n] = paint(cell(os, 10), ossev) " " paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev)
             asev[n] = nsev
             post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) " " notes
             idx[$3] = n
@@ -5911,13 +6080,13 @@ center_view() {
                         t = fit(t, nvis, bad[k] " problem" (bad[k] == 1 ? "" : "s") " inside", 2)
                     if (hidden && warn[k] > 0)
                         t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
-                    print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " \
+                    print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " cell("", 10) " " \
                         cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 15) " " \
                         cell("", 5) " " cell("", 5) " " cell("", 6) " " t, (hidden ? lst[k] : "")
                 } else if (kind[i] == "guest")
-                    print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("-", 13) " " cell("", 7) " " \
-                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " " cell("", 6) " Xen guest, not in the hosts file (a adds it)", \
-                        "a Xen guest that is not in " hosts
+                    print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("", 10) " " cell("-", 13) " " cell("", 7) " " \
+                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " " cell("", 6) " guest, not in the hosts file (a adds it)", \
+                        "a guest (Xen domain, Proxmox VM or container) that is not in " hosts
                 else {
                     t = text[i]
                     r = reason[i]
@@ -5937,7 +6106,7 @@ center_view() {
                     print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), (s == 0 ? -1 : s)) " " t, r
                 }
             }
-        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.tree" >"$stage/c.view"
+        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.eol" "$stage/c.tree" >"$stage/c.view"
 
     c_lines=$(($(wc -l <"$stage/c.view") - 1))
 
@@ -6104,7 +6273,7 @@ center_info() {
         ;;
     guest)
         _ci_g=${_ci_key#guest:}
-        ui_modal "Guest ${_ci_g#*:}" "A Xen guest of ${_ci_g%%:*}, not in $(hosts_file)." \
+        ui_modal "Guest ${_ci_g#*:}" "A guest running on ${_ci_g%%:*}, not in $(hosts_file)." \
             "a adds it there, as a host to deploy to."
         return 0
         ;;
@@ -6126,7 +6295,9 @@ center_info() {
         set -- "$@" "$(center_line Also "$h_dest2${h_via2:+ via $h_via2}")"
     fi
 
+    _ci_os=$(center_os_line)
     set -- "$@" "$(center_line System "$(printf '%s\n' "$_ci_row" | cut -f 5)")" \
+        ${_ci_os:+"$(center_line Release "$_ci_os")"} \
         "$(center_line Kernel "$(center_info_v kernel)")"
 
     _ci_boot=$(center_info_v boot)
@@ -6264,7 +6435,7 @@ center_info() {
     _ci_domus=$(center_info_v domus)
 
     if [ -n "$_ci_domus" ] && [ "$_ci_domus" != - ]; then
-        set -- "$@" "" "${S_ID}${S_BOLD}Xen guests running$S_OFF" "   $(printf '%s' "$_ci_domus" | sed 's/,/, /g')"
+        set -- "$@" "" "${S_ID}${S_BOLD}Guests running$S_OFF" "   $(printf '%s' "$_ci_domus" | sed 's/,/, /g')"
     fi
 
     set -- "$@" "" "${_ci_dim}As of $(printf '%s\n' "$_ci_row" | cut -f 2) ($(printf '%s\n' "$_ci_row" | cut -f 6)); r asks again$S_OFF"
@@ -6316,6 +6487,82 @@ run_outcome() {
     esac
 
     printf '%s' "$_ro_res"
+}
+
+# center_os_line - for the details: the selected host's release and how
+# its support stands, as endoflife.date has it
+center_os_line() {
+    _col_os=$(center_info_v os)
+    _col_v=$(center_info_v osver)
+    _col_pve=$(center_info_v pve)
+    _col_p=""
+    _col_k=""
+
+    case "$_col_pve:$_col_os" in
+    [0-9]*:*)
+        _col_p=proxmox-ve
+        _col_v=$_col_pve
+        _col_k=$(printf '%s' "$_col_pve" | cut -d . -f 1-2)
+        _col_k2=$(printf '%s' "$_col_pve" | cut -d . -f 1)
+        _col_label="Proxmox VE $_col_pve"
+        ;;
+    *:alpine)
+        _col_p=alpine-linux
+        _col_k=$(printf '%s' "$_col_v" | cut -d . -f 1-2)
+        _col_label="Alpine $_col_v"
+        ;;
+    *:debian | *:raspbian)
+        _col_p=debian
+        _col_k=${_col_v%%.*}
+        _col_label="Debian $_col_v"
+        ;;
+    *:ubuntu)
+        _col_p=ubuntu
+        _col_k=$(printf '%s' "$_col_v" | cut -d . -f 1-2)
+        _col_label="Ubuntu $_col_v"
+        ;;
+    *) return 0 ;;
+    esac
+
+    if [ -z "$_col_v" ] || [ "$_col_v" = - ]; then
+        return 0
+    fi
+
+    _col_row=$(awk -F '\t' -v p="$_col_p" -v k="$_col_k" -v k2="${_col_k2:-}" '
+        $1 == p && $2 == k { print; f = 1; exit }
+        $1 == p && $2 == k2 { alt = $0 }
+        END { if (!f && alt != "") print alt }' "$stage/c.eol")
+    _col_new=$(awk -F '\t' -v p="$_col_p" '$1 == p && $5 == 1 { print $2; exit }' "$stage/c.eol")
+
+    if [ -z "$_col_row" ]; then
+        printf '%s  %sno support data for it (endoflife.date, a day old at most)%s' "$_col_label" "$_ci_dim" "$S_OFF"
+        return 0
+    fi
+
+    _col_eol=$(printf '%s' "$_col_row" | cut -f 3)
+    _col_end=$(printf '%s' "$_col_row" | cut -f 4)
+    _col_rank=$(printf '%s' "$_col_row" | cut -f 5)
+    _col_until=""
+    _col_since=""
+
+    if [ "$_col_eol" != - ]; then
+        _col_until=" until $_col_eol"
+        _col_since=" since $_col_eol"
+    fi
+
+    # Dates as YYYY-MM-DD compare as text
+    if [ "$_col_end" != 1 ] && [ "$_col_eol" != - ] &&
+        awk -v e="$_col_eol" -v t="$(date +%Y-%m-%d)" 'BEGIN { exit !(e <= t) }'; then
+        _col_end=1
+    fi
+
+    if [ "$_col_end" = 1 ]; then
+        printf '%s  %sout of support%s%s; newest %s' "$_col_label" "$S_ERR" "$S_OFF" "$_col_since" "$_col_new"
+    elif [ "$_col_rank" = 1 ]; then
+        printf '%s  %sthe newest release%s%s' "$_col_label" "$S_GOOD" "$S_OFF" "${_col_until:+, supported$_col_until}"
+    else
+        printf '%s  %ssupported%s%s; newest %s' "$_col_label" "$S_INFO" "$S_OFF" "$_col_until" "$_col_new"
+    fi
 }
 
 # center_line LABEL VALUE - a line of the details: the label in a column
@@ -6598,7 +6845,7 @@ center_notify() {
     ui_pager "Test notification" "$stage/c.notify"
 }
 
-# center_add - the selected Xen guest into the hosts file, at the address
+# center_add - the selected guest into the hosts file, at the address
 # typed (root@NAME to start with) and on= its dom0, so it stays under it
 # while it is not running
 center_add() {
@@ -8161,11 +8408,20 @@ center_main() {
     c_marks=""
     c_act=""
     c_gen=0
+    eol_fetch >/dev/null 2>&1 </dev/null &
+    _cm_eol=$!
     ui_term_raw
 
     while :; do
         # A run that ended in the background since: said under the rows
         center_runs_note
+
+        # The release data came: the OS column with its colours
+        if [ -n "$_cm_eol" ] && ! kill -0 "$_cm_eol" 2>/dev/null; then
+            _cm_eol=""
+            center_load
+        fi
+
         ui_measure
 
         if [ "$c_dirty" = 1 ] || [ "$c_width" != "$TERM_COLS" ]; then
@@ -8237,6 +8493,10 @@ center_main() {
 
         if [ "$_cm_runs" -gt 0 ] || grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
             _cm_wait=100
+        fi
+
+        if [ -n "$_cm_eol" ]; then
+            _cm_wait=10
         fi
 
         _cm_key=$(tui_wait=$_cm_wait tui_key)
@@ -8363,7 +8623,7 @@ center_main() {
                 "" \
                 "l log (live while it runs), f live log, s ssh," \
                 "e configure, n rename (the host)," \
-                "a add a Xen guest to the hosts file," \
+                "a add a guest (Xen, Proxmox) to the hosts file," \
                 "S settings: hosts file, common settings, hosts at" \
                 "a time, time limits; q quit" "" \
                 "Groups: group=NAME in $(hosts_file); a host goes" \
@@ -8378,7 +8638,7 @@ center_main() {
             if [ "$(center_field 2)" = guest ]; then
                 center_add
             else
-                c_msg="a adds a Xen guest that is not in $(hosts_file) yet"
+                c_msg="a adds a guest (Xen, Proxmox) that is not in $(hosts_file) yet"
             fi
             ;;
         D)

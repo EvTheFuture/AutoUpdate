@@ -106,6 +106,7 @@ REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
 BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
+EOL_CHECK=yes    # no: the overview does not fetch the release support data
 ```
 
 `S` in the overview edits them, and opens the hosts file and the common
@@ -173,12 +174,15 @@ address).
 
 `group=` and `on=` only change where `--center` and `--status` show a
 host: `group=` puts a host into a group at the top, `on=NAME` under
-another host. A Xen guest goes under its dom0 by itself: the dom0 reports
-its running guests (`xl list`), and a host whose name, the first label of
+another host. A Xen guest goes under its dom0 by itself, and a Proxmox VE
+VM or container under its host: the dom0 reports its running guests (`xl
+list`), the Proxmox VE host its running VMs and containers (`qm list`,
+`pct list`, by their names), and a host whose name, the first label of
 its address, or its name without `-DOM0` at the end (`ha-minibomb` for the
 guest `ha` of `minibomb`) is one of them is shown under it (any case);
 `on=-` keeps it at the top. Guests that are no host of the file are listed under the
-dom0 as such.
+dom0 or Proxmox VE host as such. A run of a host and its guests does the
+guests first, and the host only when they are done and back.
 
 `--rename OLD NEW` gives a host another name here (the host itself is not
 touched): its line in the hosts file and `on=OLD` of the hosts under it,
@@ -221,8 +225,15 @@ minute.
 tools/deploy.sh             # on a terminal, the same as --center
 ```
 
-shows the hosts as a tree on a full screen: groups, dom0s that open to
-their guests, and for each host the version (yellow when older than this
+shows the hosts as a tree on a full screen: groups, dom0s and Proxmox VE
+hosts that open to their guests, and for each host OS, its system and
+release (`alp 3.23.2`, `deb 13.2`, `ubu 24.04`, `pve 9.0.3`): green the
+newest release, blue still supported but not the newest, yellow its
+support ends within 90 days, red it ended (as
+[endoflife.date](https://endoflife.date) has it, fetched once a day in the
+background into `~/.local/state/autoupgrade/eol/`; `EOL_CHECK=no` in
+deploy.conf leaves it, and without it the column is plain). VERSION is
+autoupgrade's (yellow when older than this
 checkout), NEXT, the time left until its next daily run (`~` with the
 timer's random delay), RUN AT, the time of day of that run in your own
 time zone, so hosts in other zones compare directly (a guest whose run
@@ -269,7 +280,7 @@ refresh; `r` asks again.
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
 | `s` | a shell on the host over its route |
 | `e` | `--configure` the host |
-| `a` | on a Xen guest that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
+| `a` | on a guest (Xen, Proxmox VE) that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
 | `n` | rename the host here, as `--rename` |
 | `S` | settings: edit the hosts file and the common settings (`defaults.conf`) in `$VISUAL` or `$EDITOR` (`vi`), checked when you are done; hosts at a time, the time limit of a host and the wait after a reboot, kept in `deploy.conf` |
 | `?`, `q` | the keys; quit |

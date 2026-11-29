@@ -3714,7 +3714,55 @@ echo "$$" >"$iroot/run/autoupgrade/reboot.pid"
 printf '#!/bin/sh\nsleep 120\nsync\nreboot\n' >"$iroot/run/autoupgrade/autoupgrade-reboot"
 touch -d '@1764100000' "$iroot/run/autoupgrade/autoupgrade-reboot"
 assert_contains "info reboot at" "$(info_of none domU)" " rsched=1 rat=1764100120 "
-rm -rf "$iroot"
+rm -rf "$iroot/run/autoupgrade"
+# The release: Alpine's whole number, Debian's point release
+mkdir -p "$iroot/etc"
+mkdir -p "$iroot/etc"
+echo 3.23.2 >"$iroot/etc/alpine-release"
+assert_contains "info alpine release" "$(os=alpine info_of none none)" " os=alpine osver=3.23.2 pve=-"
+rm -f "$iroot/etc/alpine-release"
+printf 'ID=debian\nVERSION_ID="13"\n' >"$iroot/etc/os-release"
+echo 13.2 >"$iroot/etc/debian_version"
+assert_contains "info debian release" "$(os=debian info_of none none)" " osver=13.2 "
+# Proxmox VE: its version, and the VMs and containers running there
+mkdir -p "$iroot/var/lib/dpkg"
+printf 'Package: libc6\nVersion: 2.41\n\nPackage: pve-manager\nStatus: install ok installed\nVersion: 9.0.3\n\n' >"$iroot/var/lib/dpkg/status"
+printf '#!/bin/sh\nprintf "      VMID NAME       STATUS     MEM(MB)\\n       100 win11      running    8192\\n       101 old        stopped    2048\\n"\n' >"$work/infobin/qm"
+printf '#!/bin/sh\nprintf "VMID       Status     Lock         Name\\n200        running                 dns\\n201        running    backup       mail\\n202        stopped                 test\\n"\n' >"$work/infobin/pct"
+chmod +x "$work/infobin/qm" "$work/infobin/pct"
+iout=$(os=debian info_of none none)
+assert_contains "info proxmox guests" "$iout" " domus=win11,dns,mail "
+assert_contains "info proxmox version" "$iout" " pve=9.0.3"
+rm -rf "$iroot" "$work/infobin/qm" "$work/infobin/pct"
+
+# The release data of endoflife.date as a table: newest first, when its
+# support ends and whether it did
+mkdir -p "$work/eolstate/eol"
+cat >"$work/eolstate/eol/alpine-linux.json" <<'JSON'
+{
+  "result": {
+    "name": "alpine-linux",
+    "links": {"html": "https://endoflife.date/alpine-linux"},
+    "releases": [
+      {
+        "name": "3.24",
+        "releaseDate": "2026-06-09",
+        "isEol": false,
+        "eolFrom": "2028-06-01",
+        "latest": {"name": "3.24.4", "date": "2026-11-01"}
+      },
+      {"name":"3.23","isEol":false,"eolFrom":"2027-11-01","latest":{"name":"3.23.8"}},
+      {"name":"3.20","isEol":true,"eolFrom":"2026-04-01","latest":{"name":"3.20.10"}}
+    ]
+  }
+}
+JSON
+eval "$(sed -n '/^eol_dir() {/,/^}/p;/^eol_table() {/,/^}/p' "$top/tools/deploy.sh")"
+etab=$(state_dir="$work/eolstate" eol_table)
+assert_contains "eol newest" "$etab" "alpine-linux	3.24	2028-06-01	0	1"
+assert_contains "eol supported" "$etab" "alpine-linux	3.23	2027-11-01	0	2"
+assert_contains "eol ended" "$etab" "alpine-linux	3.20	2026-04-01	1	3"
+assert_eq "eol only releases" 3 "$(printf '%s\n' "$etab" | grep -c .)"
 
 # --refresh asks every host in parallel; an older program shows yellow
 sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$hroot/usr/local/sbin/autoupgrade"
