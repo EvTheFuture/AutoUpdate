@@ -7135,9 +7135,15 @@ center_shell() {
     shift
     ui_term_restore
     printf '%s[2J%s[H' "$E" "$E" >&2
-    # Ctrl-C ends the command, the overview stays
-    trap ':' INT
-    "$@" <&4 || true
+    # Ctrl-C ends the command, the overview stays: it is ignored here and
+    # the command runs in a shell of its own where it is not. No trap
+    # runs in this shell for it: after one, the read of some shells never
+    # comes back (see open_tty)
+    trap '' INT
+    (
+        trap - INT
+        "$@" <&4
+    ) || true
     trap 'exit 1' INT
 
     if [ "$_cs_wait" = wait ] && [ -s "$stage/c.reboots" ] && center_reboot_ask; then
@@ -7274,11 +7280,16 @@ center_view_run() {
     tail -n +1 -f "$_cvr_f.log" >&2 &
     _cvr_t=$!
     _cvr_stop=0
-    trap '_cvr_stop=1' INT
+    # Ctrl-C ends the watching in a shell of its own and is ignored here
+    # (no trap runs in this shell: see center_shell)
+    trap '' INT
+    (
+        trap 'exit 3' INT
 
-    while [ "$_cvr_stop" = 0 ] && center_run_alive "$1"; do
-        sleep 0.3 2>/dev/null || sleep 1
-    done
+        while center_run_alive "$1"; do
+            sleep 0.3 2>/dev/null || sleep 1
+        done
+    ) || _cvr_stop=1
 
     # What it wrote last, before the view goes
     sleep 0.5 2>/dev/null || sleep 1
