@@ -50,6 +50,10 @@ done
 eval "last=\${$#}"
 
 if [ "$tunnel" = 1 ]; then
+    # A jump host reached through a forward: the address that one leads to
+    if [ "${last#*@}" = 127.0.0.1 ] && [ -n "${FAKESSH_STATE:-}" ] && [ -f "$FAKESSH_STATE/port.$lport" ]; then
+        last=$(cat "$FAKESSH_STATE/port.$lport")
+    fi
 
     if [ -n "${FAKESSH_FAIL_N:-}" ] || down "$last"; then
         echo "ssh: connect to host jump port 22: Connection refused" >&2

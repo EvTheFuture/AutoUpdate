@@ -168,7 +168,10 @@
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
-# is tried first next time (routes.cache). wait= and alt-wait= are the
+# is tried first next time (routes.cache). via= and alt-via= take more
+# than one jump host, separated by commas, in the order they are passed
+# (via=root@gw,root@inner:2222: through gw to inner, from there to the
+# host). wait= and alt-wait= are the
 # seconds the usual and the alternative route may take to connect before
 # the other is tried (5); wait=1 for a host that answers at once when it
 # can be reached. group= and on= only place
@@ -3360,7 +3363,17 @@ host_resolve() {
             '' | *[!0-9]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a number" ;;
             esac
             ;;
-        via=*) h_via=${_hr_opt#via=} ;;
+        via=* | alt-via=*)
+            # One jump host, or several in the order they are passed
+            case "${_hr_opt#*=}" in
+            ,* | *, | *,,*) fail "$(hosts_file): '$_hr_opt' for $h_name takes [USER@]JUMP[:PORT], several separated by single commas" ;;
+            esac
+
+            case "$_hr_opt" in
+            via=*) h_via=${_hr_opt#via=} ;;
+            *) _hr_altvia=${_hr_opt#alt-via=} ;;
+            esac
+            ;;
         wait=* | alt-wait=*)
             # Seconds a route may take to answer before the other is tried
             case "${_hr_opt#*=}" in
@@ -3373,7 +3386,6 @@ host_resolve() {
             esac
             ;;
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
-        alt-via=*) _hr_altvia=${_hr_opt#alt-via=} ;;
         on=* | group=*)
             # Where the overview shows the host; nothing to do with ssh
             case "${_hr_opt#*=}" in
@@ -3988,7 +4000,7 @@ host_key_alias() {
     if [ "$h_named" = 1 ]; then
         printf '%s' "$h_name"
     else
-        printf '%s-via-%s' "${h_dest#*@}" "$(printf '%s' "${h_via#*@}" | tr ':' '-')"
+        printf '%s-via-%s' "${h_dest#*@}" "$(printf '%s' "${h_via#*@}" | tr ':,' '--')"
     fi
 }
 
@@ -3998,64 +4010,160 @@ tunnel_free_port() {
     printf '%s\n' $((20000 + ${_tf_n:-$$} % 40000))
 }
 
+# tunnel_hop_alias JUMP - the name a jump host's key is kept under when it
+# is reached through a forward: its address as ssh keeps it for a direct
+# connection ([ADDRESS]:PORT with a port of its own), so a key accepted
+# once counts either way
+tunnel_hop_alias() {
+    _ta_h=${1#*@}
+
+    case "$_ta_h" in
+    *:*) printf '[%s]:%s' "${_ta_h%:*}" "${_ta_h##*:}" ;;
+    *) printf '%s' "$_ta_h" ;;
+    esac
+}
+
 # tunnel_open - the forward for h_name, reused while it is open; sets
-# tunnel_port
+# tunnel_port. With several jump hosts in h_via a chain of forwards: one
+# through the first to the second's sshd, the next through that one, the
+# last to the host. Every hop gets the same ssh options, so none of them
+# asks anything in a parallel run
 tunnel_open() {
     _to_id=$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_')
     _to_sock="$stage/tunnel-$_to_id"
-    _to_jump=$h_via
-    _to_jport=""
-
-    case "$_to_jump" in
-    *:*)
-        _to_jport=${_to_jump##*:}
-        _to_jump=${_to_jump%:*}
-        ;;
-    esac
 
     if [ -f "$_to_sock.port" ] &&
-        $ssh_cmd -S "$_to_sock" -O check "$_to_jump" 2>/dev/null; then
+        $ssh_cmd -S "$_to_sock" -O check "${h_via##*,}" 2>/dev/null; then
         tunnel_port=$(cat "$_to_sock.port")
         return 0
     fi
 
-    _to_addr=${h_dest#*@}
-    _to_try=0
+    _to_rest=$h_via
+    _to_n=0
+    _to_lport=""
 
-    while [ "$_to_try" -lt 10 ]; do
-        _to_try=$((_to_try + 1))
-        tunnel_port=$(tunnel_free_port)
+    while [ -n "$_to_rest" ]; do
+        _to_jump=${_to_rest%%,*}
+        _to_next=""
 
-        # In the background once the forward listens; a busy port is tried
-        # again with another one
-        # shellcheck disable=SC2086
-        if limited $ssh_cmd -f -N -M -S "$_to_sock" ${h_wait:+-o ConnectTimeout=$h_wait} $ssh_extra -o ExitOnForwardFailure=yes ${_to_jport:+-p "$_to_jport"} \
-            -L "127.0.0.1:$tunnel_port:$_to_addr:${h_port:-22}" "$_to_jump" 2>"$_to_sock.err"; then
-            echo "$tunnel_port" >"$_to_sock.port"
-            printf '%s\t%s\n' "$_to_sock" "$_to_jump" >>"$stage/tunnels"
-            return 0
+        case "$_to_rest" in
+        *,*)
+            _to_rest=${_to_rest#*,}
+            _to_next=${_to_rest%%,*}
+            ;;
+        *) _to_rest="" ;;
+        esac
+
+        _to_n=$((_to_n + 1))
+        _to_jhost=$_to_jump
+        _to_jport=""
+
+        case "$_to_jump" in
+        *:*)
+            _to_jport=${_to_jump##*:}
+            _to_jhost=${_to_jump%:*}
+            ;;
+        esac
+
+        # Where this hop forwards to: the next jump host's sshd, or the host
+        if [ -n "$_to_next" ]; then
+            _to_addr=${_to_next#*@}
+            _to_aport=22
+            _to_hsock="$_to_sock+$_to_n"
+
+            case "$_to_addr" in
+            *:*)
+                _to_aport=${_to_addr##*:}
+                _to_addr=${_to_addr%:*}
+                ;;
+            esac
+        else
+            _to_addr=${h_dest#*@}
+            _to_aport=${h_port:-22}
+            _to_hsock=$_to_sock
         fi
 
-        if ! grep -qi 'address already in use\|cannot listen' "$_to_sock.err"; then
-            break
+        # How this jump host is reached: directly, or through the forward
+        # of the hop before
+        if [ -z "$_to_lport" ]; then
+            _to_target=$_to_jhost
+            set -- ${_to_jport:+-p "$_to_jport"}
+        else
+            _to_target=127.0.0.1
+
+            case "$_to_jhost" in
+            *@*) _to_target="${_to_jhost%@*}@127.0.0.1" ;;
+            esac
+
+            set -- -p "$_to_lport" -o "HostKeyAlias=$(tunnel_hop_alias "$_to_jump")"
         fi
+
+        _to_try=0
+        _to_ok=0
+
+        while [ "$_to_try" -lt 10 ]; do
+            _to_try=$((_to_try + 1))
+            tunnel_port=$(tunnel_free_port)
+
+            # In the background once the forward listens; a busy port is
+            # tried again with another one
+            # shellcheck disable=SC2086
+            if limited $ssh_cmd -f -N -M -S "$_to_hsock" ${h_wait:+-o ConnectTimeout=$h_wait} $ssh_extra -o ExitOnForwardFailure=yes "$@" \
+                -L "127.0.0.1:$tunnel_port:$_to_addr:$_to_aport" "$_to_target" 2>"$_to_sock.err"; then
+                echo "$tunnel_port" >"$_to_hsock.port"
+                printf '%s\t%s\n' "$_to_hsock" "$_to_target" >>"$stage/tunnels"
+                _to_ok=1
+                break
+            fi
+
+            if ! grep -qi 'address already in use\|cannot listen' "$_to_sock.err"; then
+                break
+            fi
+        done
+
+        if [ "$_to_ok" = 0 ]; then
+            cat "$_to_sock.err" >&2
+            echo "deploy.sh: cannot open the tunnel to $_to_addr via $_to_jump" >&2
+            tunnel_close "$h_name"
+            return 1
+        fi
+
+        # How the last jump host is reached, for tunnel_why
+        if [ -z "$_to_next" ]; then
+            printf '%s\n%s\n' "$_to_target" "$*" >"$_to_sock.last"
+        fi
+
+        _to_lport=$tunnel_port
     done
 
-    cat "$_to_sock.err" >&2
-    echo "deploy.sh: cannot open the tunnel to $_to_addr via $h_via" >&2
-    return 1
+    tunnel_port=$_to_lport
 }
 
-# tunnel_why - why the jump host of h_via does not forward to the host, in
-# words with what to do; false when that is not what went wrong
+# tunnel_why - why the (last) jump host of h_via does not forward to the
+# host, in words with what to do; false when that is not what went wrong
 tunnel_why() {
-    _tw_jump=$h_via
-    _tw_jport=""
+    _tw_name=${h_via##*,}
+    _tw_jump=$_tw_name
+    _tw_opts=""
+    _tw_last="$stage/tunnel-$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_').last"
 
     case "$_tw_jump" in
     *:*)
-        _tw_jport=${_tw_jump##*:}
+        _tw_opts="-p ${_tw_jump##*:}"
         _tw_jump=${_tw_jump%:*}
+        _tw_name=$_tw_jump
+        ;;
+    esac
+
+    # Behind other jump hosts: through the forwards that lead to it
+    case "$h_via" in
+    *,*)
+        if [ ! -f "$_tw_last" ]; then
+            return 1
+        fi
+
+        _tw_jump=$(sed -n 1p "$_tw_last")
+        _tw_opts=$(sed -n 2p "$_tw_last")
         ;;
     esac
 
@@ -4065,16 +4173,18 @@ tunnel_why() {
         _tw_t="timeout 15"
     fi
 
+    set -f
     # shellcheck disable=SC2086
-    _tw_err=$($_tw_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=5 ${_tw_jport:+-p "$_tw_jport"} \
+    _tw_err=$($_tw_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=5 $_tw_opts \
         -W "${h_dest#*@}:${h_port:-22}" "$_tw_jump" </dev/null 2>&1 >/dev/null | tr -d '\r') || true
+    set +f
 
     case "$_tw_err" in
     *"administratively prohibited"*)
-        printf '%s does not allow forwarding: AllowTcpForwarding yes (or local) in its /etc/ssh/sshd_config, Alpine has no there' "$_tw_jump"
+        printf '%s does not allow forwarding: AllowTcpForwarding yes (or local) in its /etc/ssh/sshd_config, Alpine has no there' "$_tw_name"
         ;;
     *"open failed"*)
-        printf '%s cannot reach %s port %s: %s' "$_tw_jump" "${h_dest#*@}" "${h_port:-22}" \
+        printf '%s cannot reach %s port %s: %s' "$_tw_name" "${h_dest#*@}" "${h_port:-22}" \
             "$(printf '%s\n' "$_tw_err" | grep 'open failed' | tail -n 1 | sed 's/.*open failed: //')"
         ;;
     *) return 1 ;;
@@ -4092,17 +4202,26 @@ tunnel_report() {
     fi
 }
 
-# tunnel_close NAME - close the forward of one host
+# tunnel_close NAME - close the forward of one host: the last hop, then
+# the ones before it
 tunnel_close() {
     _tc_sock="$stage/tunnel-$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+    rm -f "$_tc_sock.last"
 
-    if [ ! -f "$_tc_sock.port" ]; then
+    if [ ! -f "$stage/tunnels" ]; then
         return 0
     fi
 
-    _tc_jump=$(awk -F '\t' -v s="$_tc_sock" '$1 == s { j = $2 } END { print j }' "$stage/tunnels")
-    $ssh_cmd -S "$_tc_sock" -O exit "$_tc_jump" >/dev/null 2>&1 || true
-    rm -f "$_tc_sock.port"
+    awk -F '\t' -v s="$_tc_sock" '
+        $1 == s || index($1, s "+") == 1 { l[++n] = $0 }
+        END { for (i = n; i >= 1; i--) print l[i] }' "$stage/tunnels" |
+        while IFS="$(printf '\t')" read -r _tc_s _tc_jump; do
+
+            if [ -f "$_tc_s.port" ]; then
+                $ssh_cmd -S "$_tc_s" -O exit "$_tc_jump" >/dev/null 2>&1 </dev/null || true
+                rm -f "$_tc_s.port"
+            fi
+        done
 }
 
 # deploy_abort - Ctrl-C or a signal: the jobs of a parallel run end too

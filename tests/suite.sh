@@ -3952,6 +3952,25 @@ assert_contains "alt-wait alternative" "$(grep 'root@10.8.0.7' "$work/ssh.log")"
 assert_contains "wait alternative taken" "$dout" "route: the alternative, root@10.8.0.7"
 printf 'x root@h wait=x\n' >"$work/t-bad.conf"
 assert_contains "wait= takes seconds" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'wait=x' for x takes seconds"
+# Several jump hosts: a forward through the first to the second's sshd,
+# through that one to the host; the second's key under its own address
+printf 'rn   root@10.99.0.9  via=root@jump1,admin@jump2:2222  alt=10.8.0.9  alt-via=root@relay,relay2\n' >>"$work/r-hosts.conf"
+rm -f "$work/ssh.log" "$work/routes.cache"
+dout=$(deploy_routes --refresh --route primary rn)
+assert_contains "nested via reached" "$dout" "==> rn: "
+assert_not_contains "nested via not unreachable" "$dout" "unreachable"
+nlog=$(grep -e ' -N ' "$work/ssh.log")
+assert_contains "nested via first hop" "$nlog" ":jump2:2222 root@jump1"
+nport=$(printf '%s\n' "$nlog" | sed -n 's/.* -L 127\.0\.0\.1:\([0-9]*\):jump2:2222 root@jump1$/\1/p' | head -n 1)
+assert_contains "nested via second hop" "$nlog" "-p $nport -o HostKeyAlias=[jump2]:2222 -L 127.0.0.1:"
+assert_contains "nested via second hop target" "$nlog" ":10.99.0.9:22 admin@127.0.0.1"
+# The second jump host down: said, and the alternative chain is taken
+rm -f "$work/routes.cache"
+dout=$(FAKESSH_DOWN="jump2" deploy_routes --refresh --route auto rn)
+assert_contains "nested via second hop down" "$dout" "route: root@10.99.0.9 via root@jump1,admin@jump2:2222 does not answer"
+assert_contains "nested alt-via taken" "$dout" "route: the alternative, root@10.8.0.9 via root@relay,relay2"
+printf 'x root@h via=a,,b\n' >"$work/t-bad.conf"
+assert_contains "via= no empty jump host" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'via=a,,b' for x takes [USER@]JUMP[:PORT]"
 
 # --backup: /etc as a tar.gz kept per host, a new one only when it changed
 broot="$work/b-root"

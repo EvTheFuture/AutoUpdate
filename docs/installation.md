@@ -380,6 +380,18 @@ alternative, ...`). The route that worked is kept in `routes.cache`
 office no time is lost on the office address. `--route primary` or
 `--route alt` (or `DEPLOY_ROUTE`) takes one route without trying.
 
+`via=` and `alt-via=` take more than one jump host, separated by commas, in
+the order they are passed:
+
+```
+deep   root@10.20.0.5   via=root@gw.example.org,admin@10.10.0.1:2222
+```
+
+goes through `gw.example.org` to `10.10.0.1` (as `admin`, port 2222) and
+from there to the host. Each jump host must allow forwarding
+(`AllowTcpForwarding`), and its host key is the one ssh already knows from
+`ssh -J` or a direct connection to it.
+
 `wait=` and `alt-wait=` are the seconds the usual and the alternative route
 may take to connect before the other one is tried (5 when not given). A
 host that answers at once whenever it can be reached does well with
