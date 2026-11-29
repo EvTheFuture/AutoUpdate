@@ -5313,6 +5313,14 @@ run_choose() {
     _rc_pos=1
     _rc_n=$(($(run_choices | wc -l) + 4))
 
+    # The Xen network helpers only where Xen is (dom0 or guest): a host
+    # that said it has none does not get the line
+    if grep -q '^#host .* xen=none' "$stage/current" 2>/dev/null; then
+        _rc_items="deps notify run $(run_choices | cut -f 1 | tr '\n' ' ')"
+        _rc_n=$((_rc_n - 1))
+        _rc_on=$(printf '%s\n' $_rc_on | grep -vx xennet | tr '\n' ' ')
+    fi
+
     while :; do
         set --
         _rc_i=0
