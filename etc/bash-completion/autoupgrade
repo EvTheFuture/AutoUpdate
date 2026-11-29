@@ -22,6 +22,7 @@ _autoupgrade() {
     opts="--check --dry-run --release-upgrade --no-reboot --reboot-if-needed
         --no-notify --config --verbose --status --post-boot --test-notify
         --install-deps --fallback-entry --cancel-reboot --decompress-kernel
+        --reboot --snapshot --xen-start-waiting
         --version --help"
     mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
 }

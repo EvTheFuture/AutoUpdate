@@ -1580,7 +1580,15 @@ printf 'name = "nvmehost"\n' >"$xd/etc/xen/auto/nvmehost.cfg"
 xout=$(xn "$xd")
 assert_contains "xen-net dom0 section" "$xout" "Xen network"
 assert_contains "xen-net dom0 installed" "$xout" "[ok]   dom0: xen-vif-reattach installed and running, for the vifs on fw"
-assert_not_contains "xen-net dom0 disk backend is no vif" "$xout" "nvmehost"
+assert_not_contains "xen-net dom0 disk backend is no vif" "$(printf '%s\n' "$xout" | grep 'xen-vif-reattach')" "nvmehost"
+assert_contains "xen-net dom0 disks on a driver domain, no autoupgrade" "$xout" "[warn] dom0: guests have disks on nvmehost, but autoupgrade is not installed here"
+mkdir -p "$xd/usr/local/sbin"
+printf '#!/bin/sh\n' >"$xd/usr/local/sbin/autoupgrade"
+chmod +x "$xd/usr/local/sbin/autoupgrade"
+xout=$(xn "$xd")
+assert_contains "xen-net dom0 reboot service" "$xout" "[ok]   dom0: autoupgrade-xen running: a reboot of nvmehost stops the guests on its disks first"
+assert_eq "xen-net dom0 reboot initd" yes "$([ -x "$xd/etc/init.d/autoupgrade-xen" ] && echo yes || echo no)"
+assert_contains "xen-net dom0 reboot service started" "$(cat "$work/xn.log")" "rc-update add autoupgrade-xen default"
 assert_not_contains "xen-net dom0 mac set" "$xout" "without mac="
 assert_eq "xen-net dom0 script" yes "$([ -x "$xd/usr/local/sbin/xen-vif-reattach" ] && echo yes || echo no)"
 assert_eq "xen-net dom0 initd" yes "$([ -x "$xd/etc/init.d/xen-vif-reattach" ] && echo yes || echo no)"
@@ -2970,6 +2978,239 @@ assert_eq "snapshot conf release" yes "$(snap_conf_ok 'SNAPSHOT=release; SNAPSHO
 assert_eq "snapshot conf bad mode" no "$(snap_conf_ok 'SNAPSHOT=always')"
 assert_eq "snapshot conf bad keep" no "$(snap_conf_ok 'SNAPSHOT_KEEP=0')"
 assert_eq "snapshot conf bad dataset" no "$(snap_conf_ok 'SNAPSHOT_DATASETS="/dev/zvol/x"')"
+
+# A storage driver domain's reboot through the dom0: a xenstore of files
+# ($XB, a domain's own paths under its id $XB_SELF) and an xl that stops
+# and creates domains in it
+mkdir -p "$work/xbbin" "$work/xbroot/etc/xen/auto" "$work/xbroot/proc/xen"
+cat >"$work/xbbin/xenstore-read" <<'STUB'
+#!/bin/sh
+case "$1" in
+/*) f=$XB$1 ;;
+*) f=$XB/local/domain/$XB_SELF/$1 ;;
+esac
+[ -f "$f" ] && cat "$f"
+STUB
+cat >"$work/xbbin/xenstore-list" <<'STUB'
+#!/bin/sh
+[ -d "$XB$1" ] && ls "$XB$1"
+STUB
+cat >"$work/xbbin/xenstore-rm" <<'STUB'
+#!/bin/sh
+case "$1" in
+/*) rm -rf "$XB$1" ;;
+*) rm -rf "$XB/local/domain/$XB_SELF/$1" ;;
+esac
+STUB
+cat >"$work/xbbin/xenstore-write" <<'STUB'
+#!/bin/sh
+case "$1" in
+/*) f=$XB$1 ;;
+*) f=$XB/local/domain/$XB_SELF/$1 ;;
+esac
+mkdir -p "${f%/*}"
+printf '%s\n' "$2" >"$f"
+echo "write ${f#"$XB"} $2" >>"$XB_LOG"
+
+# The dom0 said ok: the domain reboots, a new id and "ready"
+case "$1:$2" in
+/local/domain/*/data/autoupgrade/reboot-ack:ok*)
+    d=${f%/data/autoupgrade/reboot-ack}
+    name=$(cat "$d/name")
+
+    case " ${XB_NOREBOOT:-} " in
+    *" $name "*) exit 0 ;;
+    esac
+
+    rm -rf "$d"
+    n=$(($(ls "$XB/local/domain" | sort -n | tail -n 1) + 1))
+    mkdir -p "$XB/local/domain/$n/data/autoupgrade"
+    echo "$name" >"$XB/local/domain/$n/name"
+    echo "boot 1" >"$XB/local/domain/$n/data/autoupgrade/ready"
+    ;;
+esac
+
+# A guest asked: the dom0 this test plays answers at once
+case "$1" in
+data/autoupgrade/reboot)
+    if [ -n "${XB_ANSWER:-}" ]; then
+        printf '%s\n' "$XB_ANSWER" >"$XB/local/domain/$XB_SELF/data/autoupgrade/reboot-ack"
+    fi
+    ;;
+esac
+STUB
+cat >"$work/xbbin/xl" <<'STUB'
+#!/bin/sh
+echo "xl $*" >>"$XB_LOG"
+
+case "$1" in
+shutdown)
+    case " ${XB_STUCK:-} " in
+    *" $2 "*) exit 0 ;;
+    esac
+
+    for d in "$XB"/local/domain/*; do
+
+        if [ "$(cat "$d/name" 2>/dev/null)" = "$2" ]; then
+            rm -rf "$d"
+        fi
+    done
+    ;;
+create)
+    name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$2")
+
+    case " ${XB_NOSTART:-} " in
+    *" $name "*) exit 1 ;;
+    esac
+
+    n=$(($(ls "$XB/local/domain" | sort -n | tail -n 1) + 1))
+    mkdir -p "$XB/local/domain/$n/data/autoupgrade"
+    echo "$name" >"$XB/local/domain/$n/name"
+    echo "boot 1" >"$XB/local/domain/$n/data/autoupgrade/ready"
+    ;;
+esac
+STUB
+chmod +x "$work/xbbin"/*
+echo control_d >"$work/xbroot/proc/xen/capabilities"
+
+for xbn in nvme zfs net app plain; do
+    printf 'name = "%s"\n' "$xbn" >"$work/xbroot/etc/xen/auto/$xbn.cfg"
+done
+
+# xb_store - the domains: zfs on nvme's disk, net and app on zfs's (app's
+# network on net), plain on the dom0's
+xb_store() {
+    rm -rf "$work/xb" "$work/xb.log" "$work/xbstate"
+    mkdir -p "$work/xbstate/state" "$work/xbtmp"
+
+    for xbd in "0 Domain-0" "1 nvme" "2 zfs:1" "3 net:2" "5 app:2" "6 plain:0"; do
+        xbi=${xbd%% *}
+        xbn=${xbd#* }
+        mkdir -p "$work/xb/local/domain/$xbi/data"
+        echo "${xbn%%:*}" >"$work/xb/local/domain/$xbi/name"
+
+        case "$xbn" in
+        *:*)
+            mkdir -p "$work/xb/local/domain/$xbi/device/vbd/51712"
+            echo "${xbn#*:}" >"$work/xb/local/domain/$xbi/device/vbd/51712/backend-id"
+            ;;
+        esac
+    done
+
+    mkdir -p "$work/xb/local/domain/5/device/vif/0"
+    echo 3 >"$work/xb/local/domain/5/device/vif/0/backend-id"
+}
+# xb CMD ARGS... - a function with that xenstore, short waits
+xb() {
+    (
+        PATH="$work/xbbin:$PATH"
+        XB="$work/xb"
+        XB_LOG="$work/xb.log"
+        export XB XB_LOG XB_SELF XB_ANSWER XB_STUCK XB_NOSTART XB_NOREBOOT
+        AU_ROOT="$work/xbroot"
+        AU_TMP="$work/xbtmp"
+        AU_STATE_DIR="$work/xbstate"
+        AU_LOCK_FILE="$work/xb-nolock"
+        AU_LOG_FILE=/dev/null
+        AU_XEN_POLL=1
+        AU_XB_RETRY=1
+        AU_XB_ANSWER=${XB_T_ANSWER:-2}
+        AU_XB_RUNS=2
+        AU_XB_BOOT=3
+        AU_XB_READY=3
+        AU_XB_START=${XB_T_START:-0}
+        XEN_SHUTDOWN_TIMEOUT=2
+        "$@"
+    ) 2>&1
+}
+xb_store
+assert_eq "broker users of a disk" "3 net|5 app" "$(xb xen_disk_users 2 | tr '\t' ' ' | paste -s -d '|')"
+assert_eq "broker hosts of a disk" "2|1" "$(xb xen_disk_hosts 5 | paste -s -d '|')"
+xbdeps=$(xb xen_dependents 1 | tr '\t' ' ')
+assert_eq "broker chain last is the driver domain" "2 zfs 1" "$(printf '%s\n' "$xbdeps" | tail -n 1)"
+assert_eq "broker chain all" "app net zfs" "$(printf '%s\n' "$xbdeps" | awk '{ print $2 }' | sort | paste -s -d ' ')"
+assert_eq "broker config of a guest" "$work/xbroot/etc/xen/auto/zfs.cfg" "$(xb xen_cfg_of zfs)"
+# The guest's side: no answer, refused, ok
+assert_contains "request no answer" "$(XB_SELF=2 xb xen_backend_reboot; echo "rc=$?")" "the dom0 did not answer the reboot request within 2 s"
+assert_eq "request taken back" no "$([ -f "$work/xb/local/domain/2/data/autoupgrade/reboot" ] && echo yes || echo no)"
+assert_contains "request refused" "$(XB_SELF=2 XB_ANSWER="refused app did not shut down" xb xen_backend_reboot; echo "rc=$?")" "the dom0 refused the reboot: app did not shut down"
+xbout=$(XB_SELF=2 XB_ANSWER="ok 1" xb xen_backend_reboot; echo "rc=$?")
+assert_contains "request ok" "$xbout" "the dom0 stopped the guests on this host's disks"
+assert_contains "request ok rc" "$xbout" "rc=0"
+# The dom0's side: zfs asks; its guests stop, it reboots, they start
+xb_store
+mkdir -p "$work/xb/local/domain/2/data/autoupgrade"
+echo "run 1" >"$work/xb/local/domain/2/data/autoupgrade/reboot"
+xbout=$(xb xen_broker_scan; echo "rc=$?")
+xblog=$(cat "$work/xb.log")
+assert_contains "broker working first" "$xblog" "write /local/domain/2/data/autoupgrade/reboot-ack working"
+assert_contains "broker stops a guest" "$xblog" "xl shutdown app"
+assert_contains "broker stops the other" "$xblog" "xl shutdown net"
+assert_not_contains "broker leaves the others" "$xblog" "xl shutdown plain"
+assert_not_contains "broker leaves what it is on" "$xblog" "xl shutdown nvme"
+assert_contains "broker says ok" "$xblog" "write /local/domain/2/data/autoupgrade/reboot-ack ok"
+assert_contains "broker starts a guest" "$xblog" "xl create $work/xbroot/etc/xen/auto/app.cfg"
+assert_contains "broker back and ready" "$xbout" "zfs is back and ready"
+assert_contains "broker result" "$xbout" "Result: OK - driver domain zfs rebooted, 2 guest(s) stopped for it"
+assert_eq "broker nothing waits" no "$([ -f "$work/xbstate/state/xen_waiting" ] && echo yes || echo no)"
+assert_eq "broker stop before ok before start" "stop ok start" "$(printf '%s\n' "$xblog" | awk '/xl shutdown app/ { print "stop" } /reboot-ack ok/ { print "ok" } /xl create.*app.cfg/ { print "start" }' | paste -s -d ' ')"
+# Both ask: the one below takes the other along, its guests go down once
+xb_store
+mkdir -p "$work/xb/local/domain/1/data/autoupgrade" "$work/xb/local/domain/2/data/autoupgrade"
+echo "run 1" >"$work/xb/local/domain/1/data/autoupgrade/reboot"
+echo "run 2" >"$work/xb/local/domain/2/data/autoupgrade/reboot"
+date +%s >"$work/xb/local/domain/2/data/autoupgrade/running"
+xbout=$(xb xen_broker_scan; echo "rc=$?")
+xblog=$(cat "$work/xb.log")
+assert_contains "chain both get working" "$xblog" "write /local/domain/2/data/autoupgrade/reboot-ack working"
+assert_contains "chain ok to the lower one" "$xblog" "write /local/domain/1/data/autoupgrade/reboot-ack ok"
+assert_not_contains "chain no ok to the upper one" "$xblog" "write /local/domain/2/data/autoupgrade/reboot-ack ok"
+assert_eq "chain guests once" 1 "$(printf '%s\n' "$xblog" | grep -c 'xl shutdown app')"
+assert_eq "chain order" "app zfs | zfs app" "$(printf '%s\n' "$xblog" | awk '/xl shutdown (app|zfs)/ { s = s " " $3 } /xl create/ { n = $3; sub(/.*\//, "", n); sub(/\.cfg/, "", n); if (n == "app" || n == "zfs") c = c " " n } END { print substr(s, 2) " |" c }')"
+assert_contains "chain driver domain ready" "$xbout" "Xen driver domain zfs started and ready"
+assert_contains "chain result" "$xbout" "Result: OK - driver domain nvme rebooted, 3 guest(s) stopped for it"
+assert_contains "chain nothing more to do" "$(xb xen_broker_scan; echo "rc=$?")" "rc=1"
+# A guest in a run of its own: refused after the wait
+xb_store
+mkdir -p "$work/xb/local/domain/2/data/autoupgrade" "$work/xb/local/domain/5/data/autoupgrade"
+echo "run 1" >"$work/xb/local/domain/2/data/autoupgrade/reboot"
+date +%s >"$work/xb/local/domain/5/data/autoupgrade/running"
+xbout=$(xb xen_broker_scan)
+assert_contains "broker guest in a run" "$xbout" "refused: app is in an autoupgrade run of its own"
+assert_contains "broker guest in a run ack" "$(cat "$work/xb/local/domain/2/data/autoupgrade/reboot-ack")" "refused app is in an autoupgrade run"
+assert_not_contains "broker guest in a run stops nothing" "$(cat "$work/xb.log")" "xl shutdown"
+# A guest that does not stop: refused, what was stopped starts again
+xb_store
+mkdir -p "$work/xb/local/domain/2/data/autoupgrade"
+echo "run 1" >"$work/xb/local/domain/2/data/autoupgrade/reboot"
+xbout=$(XB_STUCK=app XEN_SHUTDOWN_FAIL=abort xb xen_broker_scan)
+assert_contains "broker stuck refused" "$(cat "$work/xb/local/domain/2/data/autoupgrade/reboot-ack")" "refused app did not shut down"
+assert_eq "broker stuck not rebooted" zfs "$(cat "$work/xb/local/domain/2/name")"
+assert_eq "broker stuck nothing waits" no "$([ -s "$work/xbstate/state/xen_waiting" ] && echo yes || echo no)"
+# A guest that does not start (its disk not there yet): it waits, and
+# --xen-start-waiting starts it later
+xb_store
+mkdir -p "$work/xb/local/domain/2/data/autoupgrade"
+echo "run 1" >"$work/xb/local/domain/2/data/autoupgrade/reboot"
+xbout=$(XB_NOSTART=app xb xen_broker_scan)
+assert_contains "broker not started said" "$xbout" "not started (the disk not there yet?"
+assert_contains "broker not started result" "$xbout" "Result: ACTION NEEDED - driver domain zfs rebooted"
+assert_eq "broker waiting list" app "$(cat "$work/xbstate/state/xen_waiting" 2>/dev/null)"
+xbout=$(xb xen_start_waiting_main; echo "rc=$?")
+assert_contains "start waiting" "$xbout" "Xen domain app started"
+assert_contains "start waiting rc" "$xbout" "rc=0"
+assert_eq "start waiting done" no "$([ -f "$work/xbstate/state/xen_waiting" ] && echo yes || echo no)"
+assert_contains "start waiting none" "$(xb xen_start_waiting_main)" "No guest waits to be started."
+# The dom0 does not do it: refused
+xb_store
+mkdir -p "$work/xb/local/domain/2/data/autoupgrade"
+echo "run 1" >"$work/xb/local/domain/2/data/autoupgrade/reboot"
+xbout=$(XEN_BACKEND_BROKER=no xb xen_broker_scan)
+assert_contains "broker off" "$(cat "$work/xb/local/domain/2/data/autoupgrade/reboot-ack")" "refused the dom0 does not do it"
+# A guest serves disks when its blkback has devices
+mkdir -p "$work/xbguest/sys/bus/xen-backend/devices/vbd-5-51712"
+assert_eq "serves disks" yes "$(AU_ROOT="$work/xbguest" xen_serves_disks && echo yes || echo no)"
+assert_eq "serves no disks" no "$(AU_ROOT="$work/xbroot" xen_serves_disks && echo yes || echo no)"
 
 # BACKUP_PATHS takes absolute paths
 paths_ok() {
@@ -4887,6 +5128,54 @@ assert_eq "cancel reboot forgets tried" no "$([ -f "$work/rs/state/reboot_tried"
 AU_REBOOT_CANCEL_CMD=false cancel_run
 assert_rc "cancel nothing exit" 1
 assert_contains "cancel nothing message" "$out" "no scheduled reboot found to cancel"
+
+# --reboot: a reboot now, the way a run does one
+run_e2e debian debian "$work/run.conf" --reboot
+assert_rc "reboot now exit" 20
+assert_contains "reboot now result" "$out" "Result: REBOOTING - reboot asked for by hand"
+assert_contains "reboot now scheduled" "$cmds" "reboot-stub 2"
+assert_contains "reboot now why" "$out" "reboot needed: asked for by hand (--reboot)"
+# A Xen guest that serves disks to other guests asks its dom0 first
+cp -R "$AU_FIXTURES/roots/debian" "$work/xbguestroot"
+mkdir -p "$work/xbguestroot/proc/xen" "$work/xbguestroot/sys/bus/xen-backend/devices/vbd-5-51712"
+# run_xb ANSWER CONF - autoupgrade --reboot there, the dom0 answering so
+run_xb() {
+    xb_store
+    rm -rf "$work/rs" "$work/cmd.log"*
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$work/xbguestroot" \
+            PATH="$work/xbbin:$AU_FIXTURES/bin/debian:$AU_FIXTURES/bin/notify:$PATH" \
+            XB="$work/xb" XB_LOG="$work/xb.log" XB_SELF=2 XB_ANSWER="$1" AU_XB_ANSWER=2 AU_XEN_POLL=1 \
+            AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl.log" AU_DIG_DIR="$work/dig" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$2" --reboot 2>&1
+    )
+    rc=$?
+    cmds=$(cat "$work/cmd.log" 2>/dev/null)
+}
+run_xb "ok 1" "$work/run.conf"
+assert_rc "driver domain reboot exit" 20
+assert_contains "driver domain asks" "$out" "asking the dom0 to shut them down"
+assert_contains "driver domain answered" "$out" "the dom0 stopped the guests on this host's disks"
+assert_contains "driver domain reboots at once" "$cmds" "reboot-stub 0"
+assert_contains "driver domain says it runs" "$(cat "$work/xb.log")" "write /local/domain/2/data/autoupgrade/reboot "
+run_xb "" "$work/run.conf"
+assert_rc "driver domain no answer exit" 30
+assert_contains "driver domain no answer" "$out" "Result: ACTION NEEDED - not rebooted: the dom0 did not stop the guests"
+assert_not_contains "driver domain no answer no reboot" "$cmds" "reboot-stub"
+assert_eq "driver domain no answer not expected" no "$([ -f "$work/rs/state/reboot_expected" ] && echo yes || echo no)"
+assert_eq "driver domain no answer stays pending" yes "$([ -f "$work/rs/state/pending_reboot" ] && echo yes || echo no)"
+cp "$work/run.conf" "$work/run-never.conf"
+printf 'XEN_BACKEND_REBOOT=never\n' >>"$work/run-never.conf"
+run_xb "ok 1" "$work/run-never.conf"
+assert_contains "driver domain never" "$out" "not rebooting: this host serves disks to other Xen guests"
+assert_contains "driver domain never pending" "$out" "Result: REBOOT PENDING"
+assert_not_contains "driver domain never no reboot" "$cmds" "reboot-stub"
+cp "$work/run.conf" "$work/run-self.conf"
+printf 'XEN_BACKEND_REBOOT=self\n' >>"$work/run-self.conf"
+run_xb "" "$work/run-self.conf"
+assert_contains "driver domain self" "$cmds" "reboot-stub 2"
 
 # Without systemd a script of its own waits, seen in ps by its name
 mkdir -p "$work/rbin"

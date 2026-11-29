@@ -140,6 +140,31 @@ reboot_cancel_main() {
     return "$AU_EXIT_OK"
 }
 
+# reboot_now_main - --reboot: a reboot now, the way a run does one: the
+# boot target verified, the hooks, a dom0's guests shut down first, a
+# storage driver domain's by its dom0
+reboot_now_main() {
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    AU_RUN_NOTES=""
+    AU_DISKLESS_NEW_KVER=""
+    AU_REPORT="$AU_TMP/report"
+    : >"$AU_REPORT"
+    : >"$AU_TMP/start"
+    report_line "autoupgrade $AU_VERSION reboot on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    report_line "Platform: $AU_BACKEND - $(be release)"
+    report_line "Kernel:   $(kernel_running) (running)"
+    AU_REBOOT_OVERRIDE=force
+    _rn_why="asked for by hand (--reboot)"
+
+    # A reboot that was pending keeps its reason
+    if _rn_pending=$(state_get pending_reboot 2>/dev/null) && [ "$(state_get pending_reboot_boot_id 2>/dev/null)" = "$(boot_id)" ]; then
+        _rn_why=$_rn_pending
+    fi
+
+    reboot_phase "$_rn_why" "reboot asked for by hand"
+}
+
 # ZFS pools imported now, to compare after the reboot
 reboot_zpools() {
     if have zpool; then
@@ -219,6 +244,21 @@ reboot_phase() {
         return
     fi
 
+    # A Xen guest that serves disks to other guests: never under them
+    # (XEN_BACKEND_REBOOT=never), or only once the dom0 stopped them
+    _rb_backend=0
+
+    if [ "$(xen_role)" = domU ] && [ "$XEN_BACKEND_REBOOT" != self ] && xen_serves_disks; then
+
+        if [ "$XEN_BACKEND_REBOOT" = never ]; then
+            check_item warn "not rebooting: this host serves disks to other Xen guests (XEN_BACKEND_REBOOT=never); reboot by hand with them stopped"
+            run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
+            return
+        fi
+
+        _rb_backend=1
+    fi
+
     if ! hooks_run pre-reboot; then
         run_finish "ACTION NEEDED" "$_rb_summary, a pre-reboot hook cancelled the reboot" "$AU_EXIT_ACTION"
         return
@@ -250,6 +290,9 @@ reboot_phase() {
 
     if [ "$XEN_SHUTDOWN" = yes ] && [ "$(xen_role)" = dom0 ] && _rb_xen=$(xen_shutdown_plan); then
         check_item info "Xen: shutting down $_rb_xen; then rebooting into ${AU_KERNEL_TARGET:-the current kernel}"
+    elif [ "$_rb_backend" = 1 ]; then
+        _rb_xen=""
+        check_item info "Xen: this host serves disks to other guests; asking the dom0 to shut them down, then rebooting into ${AU_KERNEL_TARGET:-the current kernel}"
     else
         _rb_xen=""
         check_item info "rebooting in $REBOOT_DELAY_MIN minute(s) into ${AU_KERNEL_TARGET:-the current kernel}"
@@ -281,6 +324,25 @@ reboot_phase() {
         fi
 
         # The guests are down, do not wait any longer
+        REBOOT_DELAY_MIN=0
+    fi
+
+    if [ "$_rb_backend" = 1 ]; then
+        report_line ""
+        report_line "Xen guests on this host's disks"
+
+        if ! xen_backend_reboot; then
+            state_clear reboot_expected
+            state_clear reboot_tried
+            state_clear reboot_trial
+            state_set last_run "$(date +%s) ACTION NEEDED" 2>/dev/null || true
+            report_line ""
+            report_line "Result: ACTION NEEDED - not rebooted: the dom0 did not stop the guests on this host's disks; the reboot stays pending"
+            notify "ACTION NEEDED" "not rebooted, the dom0 did not stop the guests on this host's disks" "$AU_REPORT"
+            return "$AU_EXIT_ACTION"
+        fi
+
+        # They are down and wait for us
         REBOOT_DELAY_MIN=0
     fi
     # Diskless: the state for the post-boot report to the boot media
@@ -331,6 +393,8 @@ postboot_main() {
     AU_CHECK_WARNS=0
     AU_REPORT="$AU_TMP/report"
     : >"$AU_REPORT"
+    # A Xen guest: up, for a dom0 that waits to start the guests on its disks
+    xen_ready_note
 
     if ! _pb_expected=$(state_get reboot_expected 2>/dev/null); then
         log INFO "post-boot: no reboot by autoupgrade pending"

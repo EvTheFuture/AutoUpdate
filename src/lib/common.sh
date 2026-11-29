@@ -204,6 +204,8 @@ config_defaults() {
     XEN_SHUTDOWN_FAIL="abort"
     XEN_AUTO_DIR=""
     XEN_MANUAL_DOMAINS=""
+    XEN_BACKEND_BROKER="yes"
+    XEN_BACKEND_REBOOT="dom0"
     XEN_GUEST_KERNEL="auto"
     DOCKER_COMPOSE_DIRS=""
     DOCKER_LABEL=""
@@ -325,6 +327,8 @@ config_validate() {
     config_check_enum TRIAL_BOOT "$TRIAL_BOOT" auto no
     config_check_enum XEN_SHUTDOWN "$XEN_SHUTDOWN" yes no
     config_check_enum XEN_SHUTDOWN_FAIL "$XEN_SHUTDOWN_FAIL" abort continue
+    config_check_enum XEN_BACKEND_BROKER "$XEN_BACKEND_BROKER" yes no
+    config_check_enum XEN_BACKEND_REBOOT "$XEN_BACKEND_REBOOT" dom0 self never
     config_check_enum XEN_GUEST_KERNEL "$XEN_GUEST_KERNEL" auto decompress keep
     config_check_enum DOCKER_IN_WINDOW "$DOCKER_IN_WINDOW" yes no
     config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no

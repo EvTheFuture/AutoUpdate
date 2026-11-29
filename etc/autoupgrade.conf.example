@@ -167,6 +167,13 @@ XEN_AUTO_DIR=""
 # the others and stay down until started again
 XEN_MANUAL_DOMAINS=""
 
+# A guest that serves disks to other guests (a storage driver domain)
+# asks the dom0 before it reboots: the dom0 (its autoupgrade-xen service)
+# shuts down the guests on those disks, and the guests on theirs, lets it
+# reboot and starts them again; XEN_SHUTDOWN_TIMEOUT and XEN_SHUTDOWN_FAIL
+# apply. no: the dom0 refuses, such a guest does not reboot by itself
+XEN_BACKEND_BROKER="yes"
+
 # ===========================================================================
 # Xen guest
 # ===========================================================================
@@ -183,6 +190,18 @@ XEN_MANUAL_DOMAINS=""
 #   decompress  always
 #   keep        never
 XEN_GUEST_KERNEL="auto"
+
+# A guest that serves disks to other guests (a storage driver domain: its
+# blkback has devices) and has a reboot to do:
+#   dom0   asks the dom0 to shut down the guests on its disks first and to
+#          start them again after (XEN_BACKEND_BROKER there); no reboot
+#          when the dom0 does not answer or refuses
+#   self   reboots like any host, the guests on its disks lose them
+#   never  does not reboot by itself: the reboot stays pending
+# With storage that needs a passphrase after a boot, REBOOT="notify" keeps
+# the reboot for when somebody is there: tools/deploy.sh --reboot (O in
+# its overview) then does it through the dom0 all the same
+XEN_BACKEND_REBOOT="dom0"
 
 # ===========================================================================
 # Packages

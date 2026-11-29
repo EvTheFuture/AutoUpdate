@@ -73,6 +73,8 @@ Usage:
   autoupgrade --test-notify
   autoupgrade --install-deps
   autoupgrade --cancel-reboot
+  autoupgrade --reboot
+  autoupgrade --xen-watch | --xen-start-waiting
   autoupgrade --snapshot [DATASET | DEVICE | GUEST]...
   autoupgrade --fallback-entry
   autoupgrade --decompress-kernel IMAGE
@@ -90,6 +92,16 @@ Options:
   --install-deps  install what the configured notifications need and is
                   missing (curl; a DNS tool for email straight to MX)
   --cancel-reboot stop a reboot scheduled with a delay (REBOOT_DELAY_MIN)
+  --reboot        reboot now, the way a run does it (the boot target
+                  verified, the hooks, the delay): a Xen dom0 shuts its
+                  guests down first, a guest that serves disks to others
+                  has its dom0 stop and start them (XEN_BACKEND_REBOOT)
+  --xen-watch     Xen dom0, run by the autoupgrade-xen service: answer the
+                  reboot requests of guests that serve disks to others
+  --xen-start-waiting
+                  Xen dom0: start the guests that were stopped for such a
+                  reboot and could not be started again (storage that
+                  waited for a passphrase)
   --snapshot      a ZFS snapshot now, as before a release upgrade
                   (SNAPSHOT): of SNAPSHOT_DATASETS, or of what is named: a
                   dataset (pool/data), the volume behind a device or file
@@ -130,6 +142,9 @@ parse_args() {
         --fallback-entry) AU_MODE="fallback-entry" ;;
         --save-state) AU_MODE="save-state" ;;
         --cancel-reboot) AU_MODE="cancel-reboot" ;;
+        --reboot) AU_MODE="reboot" ;;
+        --xen-watch) AU_MODE="xen-watch" ;;
+        --xen-start-waiting) AU_MODE="xen-start-waiting" ;;
         --snapshot)
             AU_MODE="snapshot"
 
@@ -235,7 +250,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | post-boot | release-upgrade | decompress-kernel | snapshot) ;;
+    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | post-boot | release-upgrade | decompress-kernel | snapshot | reboot | xen-watch | xen-start-waiting) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -262,6 +277,29 @@ main() {
         status_report
         exit "$AU_EXIT_OK"
     fi
+
+    # The dom0's service and its helper: beside the runs, so without their
+    # lock and run log
+    case "$AU_MODE" in
+    xen-watch | xen-start-waiting)
+        require_root
+        dirs_init
+        AU_LOG_FILE="$AU_LOG_DIR/xen-watch.txt"
+        AU_TMP=$(mktemp -d) || die "cannot create a temporary directory"
+        trap cleanup EXIT
+        trap 'exit 1' INT TERM
+        backend_detect
+        secrets_load
+
+        if [ "$AU_MODE" = xen-watch ]; then
+            xen_watch_main
+        else
+            xen_start_waiting_main
+        fi
+
+        exit $?
+        ;;
+    esac
 
     # A snapshot now: quick, and wanted while a run of another host waits
     # for it, so no lock and no run log
@@ -299,6 +337,15 @@ main() {
         be state_restore
     fi
 
+    # A Xen guest in a run: its dom0 does not shut it down under it for a
+    # driver domain's reboot
+    case "$AU_MODE" in
+    run | release-upgrade)
+        xen_run_flag set
+        cleanup_add "xen_run_flag clear"
+        ;;
+    esac
+
     case "$AU_MODE" in
     check)
         secrets_load
@@ -321,6 +368,11 @@ main() {
         ;;
     cancel-reboot)
         reboot_cancel_main
+        exit $?
+        ;;
+    reboot)
+        secrets_load
+        reboot_now_main
         exit $?
         ;;
     save-state)

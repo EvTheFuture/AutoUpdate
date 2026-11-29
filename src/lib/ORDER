@@ -19,6 +19,7 @@ bootcfg.sh
 check.sh
 run.sh
 xen.sh
+xenbroker.sh
 reboot.sh
 restart.sh
 snapshot.sh

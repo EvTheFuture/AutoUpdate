@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# autoupgrade-xen - Xen dom0: stop the guests on a storage driver domain's
+# disks before it reboots and start them again after (autoupgrade
+# --xen-watch answers its request; installed by autoupgrade's
+# tools/xen-net-setup.sh)
+
+name="autoupgrade-xen"
+description="Stop and start the guests of a storage driver domain around its reboot"
+command="/usr/local/sbin/autoupgrade"
+command_args="--xen-watch"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+    need xenstored
+    after xendomains
+    use logger net
+}

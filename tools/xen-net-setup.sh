@@ -11,7 +11,10 @@
 #       line of a cfg in /etc/xen/auto or /etc/xen): xen-vif-reattach in
 #       /usr/local/sbin and its service (OpenRC or systemd), started now
 #       and at boot; diskless Alpine keeps the script with lbu. Driver
-#       domains whose cfg lacks "driver_domain = 1" are reported
+#       domains whose cfg lacks "driver_domain = 1" are reported.
+#       With guests whose disks are on a driver domain (backend= in a disk
+#       line): the autoupgrade-xen service, autoupgrade --xen-watch, which
+#       stops and starts them around that driver domain's reboot
 #   driver domain (a guest with the xendriverdomain service): the service
 #       in the boot runlevel, exactly one xl devd running
 #   other guests: Alpine gets /etc/network/vif-reup and the mdev rule (or
@@ -94,9 +97,15 @@ cfg_files() {
 # with nomac only of those without a mac= (the list
 # may span lines; comments are ignored)
 cfg_vif_backends() {
-    awk -v nomac="${2:-}" '
+    cfg_backends "$1" vif "${2:-}"
+}
+
+# cfg_backends FILE vif|disk [nomac] - the backend= of each entry of that
+# list of a config
+cfg_backends() {
+    awk -v key="$2" -v nomac="${3:-}" '
         { sub(/#.*/, "") }
-        !on && /^[ \t]*vif[ \t]*=/ { on = 1 }
+        !on && $0 ~ "^[ \t]*" key "[ \t]*=" { on = 1 }
 
         on {
             buf = buf " " $0
@@ -172,6 +181,38 @@ svc_disable() {
     else
         rc-service "$1" stop >/dev/null 2>&1
         rc-update del "$1" >/dev/null 2>&1
+    fi
+}
+
+# setup_dom0_reboot - the autoupgrade-xen service when guests have disks
+# on driver domains: a storage driver domain's reboot goes through it
+setup_dom0_reboot() {
+    _sr_backends=$(cfg_files | while IFS= read -r _sr_f; do cfg_backends "$_sr_f" disk; done | sort -u)
+
+    if [ -z "$_sr_backends" ]; then
+        return 0
+    fi
+
+    _sr_on=$(printf '%s\n' "$_sr_backends" | paste -s -d ' ' | sed 's/ /, /g')
+
+    if [ ! -x "$ROOT/usr/local/sbin/autoupgrade" ]; then
+        item warn "dom0: guests have disks on $_sr_on, but autoupgrade is not installed here: its reboot cannot stop and start them"
+        return 0
+    fi
+
+    if [ "$(init_system)" = systemd ]; then
+        mkdir -p "$ROOT/etc/systemd/system"
+        cp "$src/autoupgrade-xen.service" "$ROOT/etc/systemd/system/autoupgrade-xen.service"
+    else
+        mkdir -p "$ROOT/etc/init.d"
+        cp "$src/autoupgrade-xen.initd" "$ROOT/etc/init.d/autoupgrade-xen"
+        chmod 755 "$ROOT/etc/init.d/autoupgrade-xen"
+    fi
+
+    if svc_enable autoupgrade-xen default; then
+        item ok "dom0: autoupgrade-xen running: a reboot of $_sr_on stops the guests on its disks first and starts them again after"
+    else
+        item warn "dom0: autoupgrade-xen installed, but its service did not start: $_sr_on cannot reboot with guests on its disks"
     fi
 }
 
@@ -351,6 +392,12 @@ remove_all() {
     case "$(role)" in
     dom0)
 
+        if [ -f "$ROOT/etc/init.d/autoupgrade-xen" ] || [ -f "$ROOT/etc/systemd/system/autoupgrade-xen.service" ]; then
+            svc_disable autoupgrade-xen
+            rm -f "$ROOT/etc/init.d/autoupgrade-xen" "$ROOT/etc/systemd/system/autoupgrade-xen.service"
+            item ok "dom0: autoupgrade-xen removed"
+        fi
+
         if [ -f "$ROOT/usr/local/sbin/xen-vif-reattach" ]; then
             svc_disable xen-vif-reattach
             rm -f "$ROOT/usr/local/sbin/xen-vif-reattach" "$ROOT/etc/init.d/xen-vif-reattach" \
@@ -386,7 +433,10 @@ if [ "$remove" = 1 ]; then
 fi
 
 case "$(role)" in
-dom0) setup_dom0 ;;
+dom0)
+    setup_dom0_reboot
+    setup_dom0
+    ;;
 driver) setup_driver ;;
 guest) setup_guest ;;
 esac
