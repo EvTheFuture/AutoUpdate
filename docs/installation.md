@@ -181,7 +181,25 @@ list`), the Proxmox VE host its running VMs and containers (`qm list`,
 its address, or its name without `-DOM0` at the end (`ha-minibomb` for the
 guest `ha` of `minibomb`) is one of them is shown under it (any case);
 `on=-` keeps it at the top. Guests that are no host of the file are listed under the
-dom0 or Proxmox VE host as such. A run of a host and its guests does the
+dom0 or Proxmox VE host as such.
+
+A Xen guest that uses a driver domain goes under that one, not straight
+under the dom0: the dom0 reports from xenstore which guest has a disk or
+a network device served by another guest, and a guest that uses several
+goes under the deepest of them. A storage chain shows as it is:
+
+```
+  - dom0
+    - nvmehost
+      - zfshost
+        - netdriver
+            guest
+```
+
+`on=` the dom0 does not keep a host from going deeper this way; `on=`
+another host, or `on=-`, still wins. A guest that is not running is not
+reported and shows where `on=` puts it. In a run the order follows the
+tree: a guest before the driver domain it is under, the dom0 last. A run of a host and its guests does the
 guests first, and the host only when they are done and back.
 
 `--rename OLD NEW` gives a host another name here (the host itself is not

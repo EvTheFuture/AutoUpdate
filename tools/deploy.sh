@@ -694,6 +694,55 @@ elif [ -n "$i_pve" ]; then
         } | awk '$1 != "" { printf "%s%s", s, $1; s = "," }'
     )
 fi
+# Which guest uses which driver domain, from xenstore: GUEST:DOMAIN+...
+# for every guest with a disk or (marked ~) only a network device served
+# by another guest; the disks' domains come first
+i_deps=""
+if [ "$xen" = dom0 ] && command -v xenstore-ls >/dev/null 2>&1; then
+    i_deps=$($i_sudo xenstore-ls -f /local/domain 2>/dev/null | awk '
+        {
+            n = split($1, p, "/")
+            v = $3
+            gsub(/"/, "", v)
+        }
+        n == 5 && p[2] == "local" && p[3] == "domain" && p[5] == "name" {
+            gsub(/[^A-Za-z0-9._-]/, "_", v)
+            name[p[4]] = v
+            next
+        }
+        n == 8 && p[5] == "device" && (p[6] == "vbd" || p[6] == "vif") && p[8] == "backend-id" && v != "0" && v != p[4] {
+            if (!(p[4] in seen))
+                order[++no] = p[4]
+            seen[p[4]] = 1
+            if (p[6] == "vbd" && !((p[4], v) in disk)) {
+                disk[p[4], v] = 1
+                dl[p[4]] = dl[p[4]] " " v
+            } else if (p[6] == "vif" && !((p[4], v) in net)) {
+                net[p[4], v] = 1
+                nl[p[4]] = nl[p[4]] " " v
+            }
+        }
+        END {
+            for (i = 1; i <= no; i++) {
+                d = order[i]
+                if (!(d in name))
+                    continue
+                out = ""
+                nd = split(dl[d], a, " ")
+                for (j = 1; j <= nd; j++)
+                    if (a[j] in name)
+                        out = out (out == "" ? "" : "+") name[a[j]]
+                nn = split(nl[d], a, " ")
+                for (j = 1; j <= nn; j++)
+                    if ((a[j] in name) && !((d, a[j]) in disk))
+                        out = out (out == "" ? "" : "+") "~" name[a[j]]
+                if (out != "") {
+                    printf "%s%s:%s", sep, name[d], out
+                    sep = ","
+                }
+            }
+        }')
+fi
 # The release of the system: Alpine's whole number, Debian's point release
 i_osver=$(sed -n 's/^VERSION_ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"' | head -n 1)
 if [ -s "$ROOT/etc/alpine-release" ]; then
@@ -702,7 +751,7 @@ elif grep -q '^[0-9][0-9]*\.[0-9]' "$ROOT/etc/debian_version" 2>/dev/null; then
     i_osver=$(head -n 1 "$ROOT/etc/debian_version")
 fi
 i_osver=$(printf '%s' "$i_osver" | tr -c 'A-Za-z0-9._~+-' '_')
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--}"
 SCRIPT
 }
 
@@ -3642,7 +3691,10 @@ hosts_dups() {
 # guest of its name (or of its address's first label, or of its name
 # without "-DOM0" at the end); on=- keeps it at the top. Hosts at the top
 # with group= are shown in that group. A dom0's guests that are not hosts
-# here are "guest" rows under it
+# here are "guest" rows under it. A guest that uses a driver domain of its
+# dom0 (a disk or a network device served by another guest, as the dom0
+# reports them) goes under that one, under the deepest when it uses
+# several: dom0, nvmehost, zfshost, netdriver, guest
 hosts_tree() {
     printf '%s\n' "$@" >"$stage/tree.names"
     hosts_lines >"$stage/tree.hosts"
@@ -3660,13 +3712,14 @@ hosts_tree() {
             sub(/\..*/, "", a)
             return tolower(a)
         }
-        function emit(h, depth, path,   j, p) {
-            print "host", depth, h, h, path, nk[h] + ng[h]
-            p = (path == "" ? h : path " " h)
-            for (j = 1; j <= nk[h]; j++)
-                emit(kid[h, j], depth + 1, p)
-            for (j = 1; j <= ng[h]; j++)
-                print "guest", depth + 1, "guest:" h ":" gname[h, j], gname[h, j], p, 0
+        function emit(id, depth, path,   j, p) {
+            if (id in isguest)
+                print "guest", depth, id, gdisp[id], path, nk[id] + 0
+            else
+                print "host", depth, id, id, path, nk[id] + 0
+            p = (path == "" ? id : path " " id)
+            for (j = 1; j <= nk[id]; j++)
+                emit(kid[id, j], depth + 1, p)
         }
         FILENAME == nf {
             if ($1 != "" && !($1 in idx)) {
@@ -3692,6 +3745,11 @@ hosts_tree() {
                 if (d != "-" && d != "")
                     domus[$1] = d
             }
+            if (match($7, /deps=[^ ]*/)) {
+                d = substr($7, RSTART + 5, RLENGTH - 5)
+                if (d != "-" && d != "")
+                    deps[$1] = d
+            }
             next
         }
         END {
@@ -3703,6 +3761,7 @@ hosts_tree() {
             }
 
             # The guests each dom0 reported: a host of that name, or a row
+            # of its own. node[] is the row of a guest, by dom0 and name
             for (i = 1; i <= n; i++) {
                 d = name[i]
                 if (!(d in domus))
@@ -3714,39 +3773,96 @@ hosts_tree() {
                     # ha on minibomb may be the host ha-minibomb
                     if (h == "" && (g "-" tolower(d)) in byname)
                         h = byname[g "-" tolower(d)]
-                    if (h != "" && h != d && !(h in on) && !(h in parent)) {
-                        parent[h] = d
+                    if (h == d)
+                        continue
+                    if (h != "") {
+                        node[d, g] = h
+                        if (!(h in hd))
+                            hd[h] = d
                         continue
                     }
-                    if (h == "")
-                        gname[d, ++ng[d]] = gu[j]
+                    id = "guest:" d ":" gu[j]
+                    node[d, g] = id
+                    isguest[id] = 1
+                    gdisp[id] = gu[j]
+                    gd[id] = d
+                    gid[++ngid] = id
+                }
+
+                # The driver domains each guest uses, and how deep each of
+                # them is itself (nvmehost 0, zfshost 1, netdriver 2)
+                nde = split(deps[d], de, ",")
+                for (j = 1; j <= nde; j++) {
+                    e = index(de[j], ":")
+                    if (e == 0)
+                        continue
+                    g = tolower(substr(de[j], 1, e - 1))
+                    uses[d, g] = tolower(substr(de[j], e + 1))
+                    gsub(/~/, "", uses[d, g])
+                }
+                for (k = 0; k < ngu; k++)
+                    for (j = 1; j <= ngu; j++) {
+                        g = tolower(gu[j])
+                        nu = split(uses[d, g], u, "+")
+                        for (m = 1; m <= nu; m++)
+                            if (((d, u[m]) in node) && u[m] != g && deep[d, u[m]] + 1 > deep[d, g] && deep[d, u[m]] < ngu)
+                                deep[d, g] = deep[d, u[m]] + 1
+                    }
+                for (j = 1; j <= ngu; j++) {
+                    g = tolower(gu[j])
+                    if (!((d, g) in node))
+                        continue
+                    best = ""
+                    nu = split(uses[d, g], u, "+")
+                    for (m = 1; m <= nu; m++)
+                        if (((d, u[m]) in node) && u[m] != g && (best == "" || deep[d, u[m]] > deep[d, best]))
+                            best = u[m]
+                    up = (best == "" ? d : node[d, best])
+                    if (node[d, g] in isguest)
+                        parent[node[d, g]] = up
+                    else if (hd[node[d, g]] == d && !(node[d, g] in dpar))
+                        dpar[node[d, g]] = up
                 }
             }
 
+            # on= says where a host goes; under the dom0 it names, the
+            # driver domain it uses there is still closer. on=- is the top
             for (i = 1; i <= n; i++) {
                 h = name[i]
-                if ((h in on) && on[h] != "-" && (on[h] in idx) && on[h] != h)
-                    parent[h] = on[h]
+                if (h in on) {
+                    if (on[h] != "-" && (on[h] in idx) && on[h] != h)
+                        parent[h] = ((h in dpar) && hd[h] == on[h] ? dpar[h] : on[h])
+                } else if (h in dpar)
+                    parent[h] = dpar[h]
             }
 
-            # A loop of on= options: the host that closes it goes to the top
-            for (i = 1; i <= n; i++) {
-                h = name[i]
+            # A loop (of on= options, or of guests that use each other):
+            # the host that closes it goes to the top, a guest row back
+            # under its dom0
+            for (i = 1; i <= n + ngid; i++) {
+                h = (i <= n ? name[i] : gid[i - n])
                 p = h
-                for (k = 0; k <= n && (p in parent); k++) {
+                for (k = 0; k <= n + ngid && (p in parent); k++) {
                     p = parent[p]
                     if (p == h) {
-                        delete parent[h]
+                        if (h in isguest)
+                            parent[h] = gd[h]
+                        else
+                            delete parent[h]
                         break
                     }
                 }
             }
 
+            # The hosts under a row first, then the guests that are none
             for (i = 1; i <= n; i++) {
                 h = name[i]
                 if (h in parent)
                     kid[parent[h], ++nk[parent[h]]] = h
             }
+
+            for (i = 1; i <= ngid; i++)
+                kid[parent[gid[i]], ++nk[parent[gid[i]]]] = gid[i]
 
             for (i = 1; i <= n; i++) {
                 h = name[i]
@@ -4706,7 +4822,7 @@ status_show() {
         }' "$stage/ss.rows" "$stage/ss.tree" | awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
         -v off="$o_off" '
         $1 == "#group" { print $2; next }
-        $1 == "#guest" { printf "%-20s %-18s %-24s %-21s %s\n", $2, "-", "-", "-", "Xen guest, not in the hosts file"; next }
+        $1 == "#guest" { printf "%-20s %-18s %-24s %-21s %s\n", $2, "-", "-", "-", "guest, not in the hosts file"; next }
         {
             ind = $1
             $0 = substr($0, length(ind) + 2)
@@ -6202,11 +6318,16 @@ center_view() {
                     print k, "group", sub_[i], path[i], "", paint(cell(label[i], nw), s) " " cell("", 11) "  " \
                         cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 15) " " \
                         cell("", 5) " " cell("", 5) " " cell("", 6) " " t, (hidden ? lst[k] : "")
-                } else if (kind[i] == "guest")
-                    print k, "guest", 0, path[i], "", cell(label[i], nw) " " cell("", 11) "  " cell("-", 13) " " cell("", 7) " " \
-                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " " cell("", 6) " guest, not in the hosts file (a adds it)", \
-                        "a guest (Xen domain, Proxmox VM or container) that is not in " hosts
-                else {
+                } else if (kind[i] == "guest") {
+                    t = fit("", 0, "guest, not in the hosts file (a adds it)", 0)
+                    if (hidden && bad[k] > 0)
+                        t = fit(t, nvis, bad[k] " problem" (bad[k] == 1 ? "" : "s") " inside", 2)
+                    if (hidden && warn[k] > 0)
+                        t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
+                    print k, "guest", sub_[i], path[i], "", cell(label[i], nw) " " cell("", 11) "  " cell("-", 13) " " cell("", 7) " " \
+                        cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " " cell("", 6) " " t, \
+                        "a guest (Xen domain, Proxmox VM or container) that is not in " hosts (hidden ? "; " lst[k] : "")
+                } else {
                     t = text[i]
                     r = reason[i]
                     s = sev[i]

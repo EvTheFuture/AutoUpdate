@@ -3708,6 +3708,32 @@ assert_eq "info next on a Sunday" "Sun 04:15" "$(TZ=UTC date -d "@$inext" '+%a %
 assert_contains "info no schedule" "$(info_of none domU)" "#info next=- "
 assert_contains "info no guests" "$(info_of none domU)" " domus=-"
 assert_contains "info no reboot waits" "$(info_of none domU)" " rsched=0 rat=- "
+# A dom0 says which guest uses which driver domain, from xenstore: the
+# disks' domains first, one that only serves its network marked ~
+cat >"$work/infobin/xenstore-ls" <<'XS'
+#!/bin/sh
+cat <<'OUT'
+/local/domain/0/name = "Domain-0"
+/local/domain/1/name = "nvmehost"
+/local/domain/2/name = "zfshost"
+/local/domain/2/device/vbd/51712/backend-id = "1"
+/local/domain/2/device/vbd/51712/state = "4"
+/local/domain/3/name = "netdriver"
+/local/domain/3/device/vbd/51712/backend-id = "2"
+/local/domain/5/name = "app"
+/local/domain/5/device/vif/0/backend-id = "3"
+/local/domain/5/device/vbd/51712/backend-id = "2"
+/local/domain/5/device/vbd/51728/backend-id = "2"
+/local/domain/6/name = "plain"
+/local/domain/6/device/vbd/51712/backend-id = "0"
+/local/domain/6/device/vif/0/backend-id = "0"
+OUT
+XS
+chmod +x "$work/infobin/xenstore-ls"
+assert_contains "info deps" "$(info_of none dom0)" " deps=zfshost:nvmehost,netdriver:zfshost,app:zfshost+~netdriver"
+assert_contains "info deps only on a dom0" "$(info_of none domU)" " deps=-"
+rm -f "$work/infobin/xenstore-ls"
+assert_contains "info no deps" "$(info_of none dom0)" " deps=-"
 # A reboot that waits in autoupgrade's own script: when it comes
 mkdir -p "$iroot/run/autoupgrade"
 echo "$$" >"$iroot/run/autoupgrade/reboot.pid"
@@ -3837,6 +3863,34 @@ assert_contains "tree on=- at the top" "$tout" "
 solo "
 assert_contains "tree loop broken" "$tout" "
   loopb "
+# A guest under the driver domain it uses, the deepest of several: dom0,
+# nvmehost, zfshost, netdriver, guest. on= the dom0 does not keep a host
+# from going deeper; a guest that is no host is a row in the chain too
+cat >"$work/d-hosts.conf" <<'HOSTS'
+d0        root@10.1.0.1
+nvmehost  root@10.1.0.2
+zfshost   root@10.1.0.3   on=d0
+app       root@10.1.0.5
+plain     root@10.1.0.6
+away      root@10.1.0.7   on=plain
+HOSTS
+printf 'd0\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tdaily 03:15 +07\tnext=- domus=nvmehost,zfshost,netdriver,app,plain,ghost,away deps=zfshost:nvmehost,netdriver:zfshost,app:zfshost+~netdriver,ghost:~netdriver,away:zfshost\n' >"$work/d-status.cache"
+tout=$(DEPLOY_HOSTS="$work/d-hosts.conf" DEPLOY_STATUS="$work/d-status.cache" DEPLOY_LOG="$work/d.log" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1)
+assert_eq "tree driver domains order" "d0 nvmehost zfshost netdriver app ghost plain away" \
+    "$(printf '%s\n' "$tout" | sed -n '2,/^$/p' | awk 'NF { printf "%s%s", s, $1; s = " " }')"
+assert_contains "tree driver domain" "$tout" "
+  nvmehost "
+assert_contains "tree driver domain on a driver domain" "$tout" "
+    zfshost "
+assert_contains "tree guest row in the chain" "$tout" "
+      netdriver "
+assert_contains "tree guest under the deepest" "$tout" "
+        app "
+assert_contains "tree guest row under a guest row" "$tout" "
+        ghost "
+assert_contains "tree on= elsewhere wins" "$tout" "
+    away "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
 assert_contains "no options off a terminal is the usage" "$($AU_TEST_SHELL "$top/tools/deploy.sh" </dev/null 2>&1)" "Usage: tools/deploy.sh"
 # --tidy-hosts: columns, a host right after the one its on= names, comments
