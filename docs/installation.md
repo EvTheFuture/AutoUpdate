@@ -432,10 +432,23 @@ to put them is an encrypted filesystem. The remote user must be root or
 allowed to use sudo without a password, as for a deploy. The exit status
 is 1 when a host gave no backup.
 
+```sh
+tools/deploy.sh --backups fw             # what is kept of fw, the newest first
+tools/deploy.sh --restore fw             # its newest backup back to fw
+tools/deploy.sh --restore=3 fw           # the third newest (or a name of --backups)
+```
+
+`--restore` never replaces anything on the host: the backup is sent back
+and unpacked as root in a directory of its own,
+`/var/tmp/autoupgrade-restore/20261129-141500/` (an apkovl is put there as
+the file it is), and the command says how to compare it with what is there
+now (`diff -r .../etc /etc`), copy a file back, and remove it again.
+
 In the overview `p` fetches the backup of the marked hosts (or the row's),
 `P` of every host; the BACKUP column and the details (`i`) show what is
 kept, and `S` sets the directory, how many are kept and after how many
-days a backup counts as old.
+days a backup counts as old. Enter on a host has Backups: the ones kept of
+it as a list, Enter on one sends it back as `--restore` does.
 
 ### A test notification
 

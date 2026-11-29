@@ -3944,6 +3944,25 @@ assert_contains "backup paths" "$(tar -tzf "$work/b-store/b1/$(sed -n 's/^file=/
 # The file gone here: fetched again though nothing changed there
 rm -f "$work/b-store/b1"/[0-9]*
 assert_contains "backup again when lost" "$(deploy_backup --backup b1)" "==> b1: saved "
+# --backups lists them; --restore sends one back, into a directory of
+# its own, the host's files left alone
+bout=$(deploy_backup --backups b1)
+assert_contains "backups list" "$bout" "    1  20"
+assert_contains "backups list file" "$bout" ".tar.gz"
+assert_contains "backups none" "$(DEPLOY_HOSTS="$work/b-hosts.conf" DEPLOY_BACKUPS="$work/b-none" $AU_TEST_SHELL "$top/tools/deploy.sh" --backups 2>&1)" "No backups in $work/b-none yet"
+mkdir -p "$broot/var/tmp"
+echo three >"$broot/etc/motd"
+bout=$(deploy_backup --restore b1)
+rc=$?
+assert_rc "restore exit" 0
+bstamp=$(sed -n 's/^file=//p' "$work/b-store/b1/state" | cut -d . -f 1)
+assert_contains "restore said" "$bout" "unpacked on b1 in /var/tmp/autoupgrade-restore/$bstamp"
+assert_eq "restore unpacked" two "$(cat "$broot/var/tmp/autoupgrade-restore/$bstamp/etc/motd" 2>/dev/null)"
+assert_eq "restore leaves the host alone" three "$(cat "$broot/etc/motd")"
+assert_contains "restore unknown" "$(deploy_backup --restore=7 b1)" "no backup '7' of b1"
+assert_contains "restore one host" "$(deploy_backup --restore b1 b2)" "--restore takes one host"
+echo two >"$broot/etc/motd"
+rm -rf "$broot/var/tmp"
 # A host not reached: said, the others still done, exit 1
 bout=$(FAKESSH_DOWN=10.0.0.2 deploy_backup --backup)
 rc=$?
@@ -3970,6 +3989,9 @@ assert_contains "backup apkovl saved" "$bout" "==> b2: saved "
 bfile=$(find "$work/b-store/b2" -name '*.apkovl.tar.gz')
 assert_eq "backup apkovl as it is" "apkovl bytes" "$(cat "$bfile")"
 assert_contains "backup apkovl unchanged" "$(deploy_backup --backup b2)" "==> b2: unchanged since"
+bout=$(deploy_backup --restore b2)
+assert_contains "restore apkovl" "$bout" "on b2 as /var/tmp/autoupgrade-restore/"
+assert_eq "restore apkovl file" "apkovl bytes" "$(cat "$broot"/var/tmp/autoupgrade-restore/*/*.apkovl.tar.gz 2>/dev/null)"
 
 # A host that takes too long is stopped and reported, the others go on
 dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)

@@ -133,6 +133,14 @@
 #                          (BACKUP_DIR in deploy.conf, or DEPLOY_BACKUPS),
 #                          the newest 10 (BACKUP_KEEP); they hold the
 #                          hosts' secrets and are readable by you only
+#   --backups              list the backups kept of the hosts named (all
+#                          without names), the newest first
+#   --restore[=WHICH]      send a backup of the host named back to it,
+#                          into a directory of its own there
+#                          (/var/tmp/autoupgrade-restore/...); nothing on
+#                          the host is replaced, what to compare and copy
+#                          is said. WHICH: N (the Nth newest of --backups)
+#                          or a backup's name; the newest without it
 #
 # Files: the hosts file is ~/.config/autoupgrade/hosts.conf, the caches
 # (status.cache, routes.cache, center.open) and deployments.log are in
@@ -292,6 +300,9 @@ rename=0
 tidy_hosts=0
 cancel_reboot=0
 backup_mode=0
+backup_list=0
+restore=0
+restore_which=""
 config_from=""
 V_ON=""
 V_OFF=""
@@ -6687,6 +6698,46 @@ center_backup() {
     fi
 }
 
+# center_backups_of NAME - its backups as a menu; Enter on one sends it
+# back to the host, into a directory of its own there
+center_backups_of() {
+    _cbo_s=$(backup_store "$1")
+
+    if [ -z "$(backup_files "$_cbo_s")" ]; then
+        c_msg="no backup of $1 yet: p fetches one"
+        return 0
+    fi
+
+    printf '%s\n' "Backups of $1, kept in $_cbo_s" "Enter sends one back to $1, into a directory of its own there" >"$stage/header"
+    : >"$stage/items"
+
+    for _cbo_f in $(backup_files "$_cbo_s"); do
+        printf '%s\t%s\t%s  %s\n' "$_cbo_f" "$(backup_when "$_cbo_f")" "$(backup_size "$_cbo_s/$_cbo_f")" "$_cbo_f" >>"$stage/items"
+    done
+
+    printf '%s\n' "-		" "q	Back	" >>"$stage/items"
+    mkdir -p "$stage/pos"
+    tui=1
+    menu_free=0
+    answer=""
+    choice=""
+    ui_menu "Backups"
+    ui_invalidate
+    : >"$stage/header"
+
+    case "$choice" in
+    q | b | '') return 0 ;;
+    esac
+
+    ui_clear
+    ui_invalidate
+
+    if ui_modal_confirm "Restore" "Send $choice back to $1?" "It is put in a directory of its own there (/var/tmp/autoupgrade-restore);" \
+        "nothing on the host is replaced."; then
+        center_shell wait "$top/tools/deploy.sh" "--restore=$choice" "$1"
+    fi
+}
+
 # center_act KEY - what the key does to center_hosts: r refresh, d deploy,
 # u deploy and run, b the same with reboot-if-needed, t test notification
 center_act() {
@@ -6905,6 +6956,7 @@ center_menu() {
             "live	Live log	(f) the run log as it grows" \
             "log	Latest log	(l) in the pager" \
             "ssh	Shell	(s) ssh to it" \
+            "bkl	Backups	kept here; one back to the host" \
             "-		" >>"$stage/items"
     fi
 
@@ -6965,6 +7017,7 @@ center_menu() {
     live) center_follow "$1" ;;
     log) center_log "$1" ;;
     ssh) center_shell nowait center_ssh "$1" ;;
+    bkl) center_backups_of "$1" ;;
     conf) center_shell wait "$top/tools/deploy.sh" --configure "$1" ;;
     ren) center_rename_of "$1" ;;
     addr) center_address "$1" ;;
@@ -7543,14 +7596,10 @@ exit "$b_rc"
 SCRIPT
 }
 
-# backup_remote_cmd SUM - the command for the host: the script above as
-# root (through sudo when we are not), told the sum of the backup here
-# shellcheck disable=SC2317,SC2329
-backup_remote_cmd() {
-    _bc_script="ROOT='${DEPLOY_REMOTE_ROOT:-}'
-LAST='$1'
-$(remote_backup_script)"
-    printf "B='%s'\n" "$(printf '%s' "$_bc_script" | sed "s/'/'\\\\''/g")"
+# remote_root_cmd SCRIPT - the command for a host that runs SCRIPT there
+# as root (through sudo when we are not); its input and output go along
+remote_root_cmd() {
+    printf "B='%s'\n" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
     cat <<'SCRIPT'
 if [ "$(id -u)" = 0 ]; then
     sh -c "$B"
@@ -7561,6 +7610,15 @@ else
     exit 3
 fi
 SCRIPT
+}
+
+# backup_remote_cmd SUM - the command for the host: remote_backup_script
+# as root, told the sum of the backup here
+# shellcheck disable=SC2317,SC2329
+backup_remote_cmd() {
+    remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+LAST='$1'
+$(remote_backup_script)"
 }
 
 # backup_prune DIR - the backups beyond the newest BACKUP_KEEP go
@@ -7650,13 +7708,15 @@ backup_host() {
             [ "$(backup_sha "$_bh_store/.incoming")" != "$_bh_sum" ]; then
             _bh_why="what came is not what the host has (sha256)"
         else
-            _bh_file="$(date -u +%Y%m%d-%H%M%S).${_bh_ext:-bin}"
+            _bh_stamp=$(date -u +%Y%m%d-%H%M%S)
 
-            # Two in one second: the earlier one keeps its name
-            while [ -e "$_bh_store/$_bh_file" ]; do
+            # Two in one second: the later one gets the next
+            while backup_files "$_bh_store" | grep -q "^$_bh_stamp\."; do
                 sleep 1
-                _bh_file="$(date -u +%Y%m%d-%H%M%S).${_bh_ext:-bin}"
+                _bh_stamp=$(date -u +%Y%m%d-%H%M%S)
             done
+
+            _bh_file="$_bh_stamp.${_bh_ext:-bin}"
 
             chmod 600 "$_bh_store/.incoming"
             mv -f "$_bh_store/.incoming" "$_bh_store/$_bh_file"
@@ -7711,6 +7771,168 @@ backup_run() {
     job_limit=0
     ssh_extra=$ssh_interactive
     ! grep -q 'failed\|timed out' "$stage/jobs-ends"
+}
+
+# backup_list_show NAME... - --backups: the backups kept of them (of every
+# host with one, without names), the newest first with its number
+backup_list_show() {
+    _bl_dir=$(backup_dir)
+
+    if [ $# = 0 ]; then
+
+        for _bl_d in "$_bl_dir"/*/; do
+
+            if [ -d "$_bl_d" ]; then
+                _bl_d=${_bl_d%/}
+                set -- "$@" "${_bl_d##*/}"
+            fi
+        done
+    fi
+
+    if [ $# = 0 ]; then
+        echo "No backups in $_bl_dir yet: $me --backup fetches them."
+        return 0
+    fi
+
+    for _bl_n in "$@"; do
+        _bl_s=$(backup_store "$_bl_n")
+        _bl_i=0
+        printf '%s  (in %s)\n' "$_bl_n" "$_bl_s"
+
+        for _bl_f in $(backup_files "$_bl_s"); do
+            _bl_i=$((_bl_i + 1))
+            printf '  %3d  %s  %6s  %s\n' "$_bl_i" "$(backup_when "$_bl_f")" "$(backup_size "$_bl_s/$_bl_f")" "$_bl_f"
+        done
+
+        if [ "$_bl_i" = 0 ]; then
+            echo "       none kept"
+        fi
+
+        _bl_e=$(backup_state "$_bl_s" error)
+
+        if [ -n "$_bl_e" ]; then
+            echo "       the last try failed: $_bl_e"
+        fi
+    done
+}
+
+# backup_pick NAME WHICH - the file name of NAME's backup WHICH: the
+# newest (empty), the Nth newest, or one by its name; fails when there
+# is none
+backup_pick() {
+    _bp_s=$(backup_store "$1")
+
+    case "$2" in
+    "") _bp_f=$(backup_files "$_bp_s" | head -n 1) ;;
+    *[!0-9]*) _bp_f=$(backup_files "$_bp_s" | grep -F -x -e "$2" | head -n 1) ;;
+    *) _bp_f=$(backup_files "$_bp_s" | awk -v n="$2" 'NR == n + 0') ;;
+    esac
+
+    if [ -z "$_bp_f" ]; then
+
+        if [ -z "$(backup_files "$_bp_s")" ]; then
+            fail "no backup of $1 in $_bp_s: $me --backup $1 fetches one"
+        fi
+
+        fail "no backup '$2' of $1: $me --backups $1 lists them"
+    fi
+
+    printf '%s' "$_bp_f"
+}
+
+# remote_restore_script - shell code for the host, run as root: the backup
+# on its input into a directory of its own, nothing else touched. $KIND
+# is tar (unpacked) or apkovl (kept as the file $NAME), $STAMP names the
+# directory, $ROOT is a test root
+remote_restore_script() {
+    cat <<'SCRIPT'
+r_dir=""
+
+for r_base in "$ROOT/var/tmp" "$ROOT/tmp"; do
+    r_try=$r_base/autoupgrade-restore/$STAMP
+
+    if mkdir -p "$r_try" 2>/dev/null && chmod 700 "$r_base/autoupgrade-restore" "$r_try" 2>/dev/null; then
+        r_dir=$r_try
+        break
+    fi
+done
+
+if [ -z "$r_dir" ]; then
+    echo "#error no directory for it in /var/tmp or /tmp"
+    exit 3
+fi
+
+if [ "$KIND" = tar ]; then
+
+    if ! tar -C "$r_dir" -xzf -; then
+        echo "#error tar could not unpack it in ${r_dir#"$ROOT"}"
+        exit 3
+    fi
+elif ! cat >"$r_dir/$NAME"; then
+    echo "#error could not write ${r_dir#"$ROOT"}/$NAME"
+    exit 3
+fi
+
+echo "#dir ${r_dir#"$ROOT"}"
+SCRIPT
+}
+
+# backup_restore NAME WHICH - --restore: that backup back on the host, in
+# a directory of its own; what to do with it there is said
+backup_restore() {
+    _br_file=$(backup_pick "$1" "$2")
+    _br_store=$(backup_store "$1")
+    _br_kind=tar
+
+    case "$_br_file" in
+    *.apkovl.*) _br_kind=apkovl ;;
+    esac
+
+    host_resolve "$1"
+    printf '==> %s: %s (%s, %s)\n' "$h_name" "$_br_file" "$(backup_when "$_br_file")" "$(backup_size "$_br_store/$_br_file")"
+
+    if ! host_connect 2>"$stage/restore.err"; then
+        tunnel_report 2>>"$stage/restore.err" || true
+        tunnel_close "$h_name"
+        fail "--restore: $1 not reached: $(ssh_why "$(tr -d '\r' <"$stage/restore.err" | grep -v '^$' | tail -n 1)")"
+    fi
+
+    _br_script="ROOT='${DEPLOY_REMOTE_ROOT:-}'
+KIND='$_br_kind'
+NAME='$_br_file'
+STAMP='${_br_file%%.*}'
+$(remote_restore_script)"
+    _br_cmd=$(remote_root_cmd "$_br_script")
+
+    # shellcheck disable=SC2086
+    $ssh_cmd $h_opts "$h_target" "$_br_cmd" <"$_br_store/$_br_file" >"$stage/restore.out" 2>"$stage/restore.err" && _br_rc=0 || _br_rc=$?
+    tunnel_close "$h_name"
+    _br_dir=$(sed -n 's/^#dir //p' "$stage/restore.out" | head -n 1)
+    _br_err=$(sed -n 's/^#error //p' "$stage/restore.out" | head -n 1)
+
+    if [ "$_br_rc" != 0 ] || [ -z "$_br_dir" ]; then
+        fail "--restore: ${_br_err:-$(ssh_why "$(tr -d '\r' <"$stage/restore.err" | grep -v '^$' | tail -n 1)")}"
+    fi
+
+    if [ "$_br_kind" = tar ]; then
+        cat <<TEXT
+--> unpacked on $h_name in $_br_dir, nothing else there was touched.
+    Its paths are under it:  $_br_dir/etc is /etc as it was
+    What differs from now:   diff -r $_br_dir/etc /etc
+    One file back:           cp -a $_br_dir/etc/FILE /etc/FILE
+    The packages it had:     $_br_dir/run/autoupgrade-backup/packages
+    Done with it:            rm -rf $_br_dir
+TEXT
+    else
+        cat <<TEXT
+--> on $h_name as $_br_dir/$_br_file, nothing else there was touched.
+    What it holds:           tar -tzf $_br_dir/$_br_file
+    One file out of it:      tar -C / -xzf $_br_dir/$_br_file etc/FILE
+    Boot with all of it:     copy it over the apkovl on the boot media
+                             (lbu's LBU_MEDIA, mounted rw), then reboot
+    Done with it:            rm -rf $_br_dir
+TEXT
+    fi
 }
 
 # center_main - --center: the hosts as a tree with what is known of them;
@@ -8066,6 +8288,12 @@ while [ $# -gt 0 ]; do
     --tidy-hosts) tidy_hosts=1 ;;
     --cancel-reboot) cancel_reboot=1 ;;
     --backup) backup_mode=1 ;;
+    --backups) backup_list=1 ;;
+    --restore) restore=1 ;;
+    --restore=*)
+        restore=1
+        restore_which=${1#--restore=}
+        ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -8215,6 +8443,27 @@ if [ "$rename" = 1 ]; then
     fi
 
     host_rename "$1" "$2"
+    exit 0
+fi
+
+# --backups [NAME...]: the backups kept here
+if [ "$backup_list" = 1 ]; then
+    # shellcheck disable=SC2086
+    backup_list_show $hosts
+    exit 0
+fi
+
+# --restore[=WHICH] NAME: a backup back on its host, in a directory of
+# its own
+if [ "$restore" = 1 ]; then
+    # shellcheck disable=SC2086
+    set -- $hosts
+
+    if [ $# -ne 1 ]; then
+        fail "--restore takes one host"
+    fi
+
+    backup_restore "$1" "$restore_which"
     exit 0
 fi
 
