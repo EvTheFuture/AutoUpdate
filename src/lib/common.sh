@@ -215,6 +215,10 @@ config_defaults() {
     PIKVM_CONFLICTS="ask"
     BACKUP_PATHS=""
     HOLD_ALLOW=""
+    SNAPSHOT="no"
+    SNAPSHOT_DATASETS=""
+    SNAPSHOT_KEEP=3
+    SNAPSHOT_REQUIRED="yes"
     RESTART_SERVICES="yes"
     RESTART_DENY=""
     RESTART_ALLOW=""
@@ -326,6 +330,19 @@ config_validate() {
     config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no
     config_check_enum AUTOREMOVE "$AUTOREMOVE" no yes purge
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
+    config_check_enum SNAPSHOT "$SNAPSHOT" no release
+    config_check_enum SNAPSHOT_REQUIRED "$SNAPSHOT_REQUIRED" yes no
+
+    case "$SNAPSHOT_KEEP" in
+    '' | *[!0-9]* | 0) die "SNAPSHOT_KEEP must be a whole number above 0, got '$SNAPSHOT_KEEP'" ;;
+    esac
+
+    for _cv_val in $SNAPSHOT_DATASETS; do
+
+        case "$_cv_val" in
+        /* | */ | *@* | *//*) die "SNAPSHOT_DATASETS takes ZFS datasets (pool/data) separated by spaces, got '$_cv_val'" ;;
+        esac
+    done
     config_check_enum PIKVM_CONFLICTS "$PIKVM_CONFLICTS" ask remove
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot

@@ -164,7 +164,7 @@
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
 #        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
-#        [group=GROUP] [on=NAME|-]
+#        [group=GROUP] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
@@ -180,6 +180,11 @@
 # container under its host), on=- keeps it at
 # the top). Hosts with the same address behind different jump hosts get
 # their own name each; the deployment log and the host keys use the name.
+# snap= names where the host's disks are for the snapshot before a
+# release upgrade (SNAPSHOT=release in its settings): the host NAME of
+# this file and the ZFS datasets (or devices) there. Without it the host
+# it is a guest of is asked (a Proxmox VE host, a Xen dom0 and through it
+# the driver domain that serves the disk).
 #
 # Interactive:
 #   --configure            menus over the host's current settings, a full
@@ -3374,6 +3379,7 @@ host_resolve() {
     h_wait=""
     h_wait1=""
     h_wait2=""
+    h_snap=""
     h_named=0
     _hr_alt=""
     _hr_altvia=""
@@ -3435,6 +3441,19 @@ host_resolve() {
             esac
             ;;
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
+        snap=*)
+            # Where its disks are, for the snapshot before a release upgrade
+            h_snap=${_hr_opt#snap=}
+
+            case "$h_snap" in
+            *:?*) ;;
+            *) fail "$(hosts_file): '$_hr_opt' for $h_name takes NAME:DATASET[,DATASET] (the host with its disks, and the ZFS datasets there)" ;;
+            esac
+
+            case "$h_snap" in
+            *[!A-Za-z0-9._:/@,+-]*) fail "$(hosts_file): '$_hr_opt' for $h_name has a character a host or dataset name does not take" ;;
+            esac
+            ;;
         on=* | group=*)
             # Where the overview shows the host; nothing to do with ssh
             case "${_hr_opt#*=}" in
@@ -3531,8 +3550,8 @@ hosts_tidy() {
             cn = ""
             pl = ""
             # The way there first, in a fixed order, then where it is shown
-            for (o = 1; o <= 8; o++) {
-                key = (o == 1 ? "port=" : o == 2 ? "wait=" : o == 3 ? "via=" : o == 4 ? "alt=" : o == 5 ? "alt-via=" : o == 6 ? "alt-wait=" : o == 7 ? "group=" : "on=")
+            for (o = 1; o <= 9; o++) {
+                key = (o == 1 ? "port=" : o == 2 ? "wait=" : o == 3 ? "via=" : o == 4 ? "alt=" : o == 5 ? "alt-via=" : o == 6 ? "alt-wait=" : o == 7 ? "group=" : o == 8 ? "on=" : "snap=")
                 for (i = 3; i <= nt; i++)
                     if (index(t[i], key) == 1) {
                         if (o <= 6)
@@ -3543,7 +3562,7 @@ hosts_tidy() {
             }
             # Anything else stays, at the end of the way there
             for (i = 3; i <= nt; i++)
-                if (t[i] !~ /^(port|wait|via|alt|alt-via|alt-wait|group|on)=/)
+                if (t[i] !~ /^(port|wait|via|alt|alt-via|alt-wait|group|on|snap)=/)
                     cn = cn (cn == "" ? "" : " ") t[i]
             conn[n] = cn
             place[n] = pl
@@ -3694,7 +3713,9 @@ hosts_dups() {
 # here are "guest" rows under it. A guest that uses a driver domain of its
 # dom0 (a disk or a network device served by another guest, as the dom0
 # reports them) goes under that one, under the deepest when it uses
-# several: dom0, nvmehost, zfshost, netdriver, guest
+# several: dom0, nvmehost, zfshost, netdriver, guest. A host row has a
+# seventh field when the host is such a guest: HOST:GUEST, the host that
+# reported it and its name there
 hosts_tree() {
     printf '%s\n' "$@" >"$stage/tree.names"
     hosts_lines >"$stage/tree.hosts"
@@ -3716,7 +3737,7 @@ hosts_tree() {
             if (id in isguest)
                 print "guest", depth, id, gdisp[id], path, nk[id] + 0
             else
-                print "host", depth, id, id, path, nk[id] + 0
+                print "host", depth, id, id, path, nk[id] + 0, (id in hg ? hg[id] : "")
             p = (path == "" ? id : path " " id)
             for (j = 1; j <= nk[id]; j++)
                 emit(kid[id, j], depth + 1, p)
@@ -3777,8 +3798,10 @@ hosts_tree() {
                         continue
                     if (h != "") {
                         node[d, g] = h
-                        if (!(h in hd))
+                        if (!(h in hd)) {
                             hd[h] = d
+                            hg[h] = d ":" gu[j]
+                        }
                         continue
                     }
                     id = "guest:" d ":" gu[j]
@@ -4412,6 +4435,148 @@ deploy_log() {
         "$version${gitrev:+ ($gitrev)}" "$_dl_kind" >>"$_dl_file"
 }
 
+# snapshot_setting KEY CONF - the host's value of KEY: what this deploy
+# sets (--set, --config) first, then CONF, its autoupgrade.conf lines
+snapshot_setting() {
+    for _ss_f in "$stage/deploy/settings/$1" "$stage/deploy/autoupgrade.conf"; do
+
+        if [ -f "$_ss_f" ] && grep -q "^$1=" "$_ss_f"; then
+            sed -n "s/^$1=//p" "$_ss_f" | tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//"
+            return 0
+        fi
+    done
+
+    printf '%s\n' "$2" | sed -n "s/^$1=//p" | tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//"
+}
+
+# snapshot_ask NAME WHAT... - autoupgrade --snapshot WHAT... on the host
+# NAME: its answer ("snapshot ...", "elsewhere DOMAIN DEVICE", or what
+# went wrong) on stdout. Changes h_*: for a subshell
+snapshot_ask() {
+    _sa_host=$1
+    shift
+
+    case "$*" in
+    *[!A-Za-z0-9._:/@+\ -]*)
+        echo "'$*' has a character a dataset, device or guest name does not take"
+        return 1
+        ;;
+    esac
+
+    host_resolve "$_sa_host"
+    _sa_err=$(mktemp "$stage/snap-err.XXXXXX")
+
+    if ! host_connect >/dev/null 2>"$_sa_err"; then
+        echo "$_sa_host not reached: $(ssh_why "$(tr -d '\r' <"$_sa_err" | grep -v '^$' | tail -n 1)")"
+        tunnel_close "$_sa_host"
+        return 1
+    fi
+
+    # shellcheck disable=SC2016,SC2086
+    limited $ssh_cmd $h_opts "$h_target" 'p="'"${DEPLOY_SNAPSHOT_CMD:-${DEPLOY_REMOTE_ROOT:-}/usr/local/sbin/autoupgrade --snapshot}"'"
+        if [ "$(id -u)" = 0 ]; then $p '"$*"'; else sudo -n $p '"$*"'; fi' </dev/null 2>&1 && _sa_rc=0 || _sa_rc=$?
+    tunnel_close "$_sa_host"
+
+    if [ "$_sa_rc" = 255 ]; then
+        echo "$_sa_host not reached"
+    fi
+
+    return "$_sa_rc"
+}
+
+# snapshot_elsewhere NAME SNAP - the snapshot of the host NAME on the host
+# that holds its disks: SNAP (its snap= option, HOST:WHAT[,WHAT]), or else
+# the host it is a guest of, and from a Xen dom0 on to the driver domain
+# that serves a disk. Prints what was made ("NAME (on HOST)") and what
+# went wrong; true when a snapshot was made and nothing failed. Run in a
+# subshell: it connects to other hosts
+snapshot_elsewhere() {
+    _se_made=0
+    _se_bad=0
+
+    if [ -n "$2" ]; then
+        _se_host=${2%%:*}
+        # shellcheck disable=SC2046
+        _se_out=$(snapshot_ask "$_se_host" $(printf '%s' "${2#*:}" | tr ',' ' ')) || _se_bad=1
+    else
+        _se_up=$(awk -F '\t' -v h="$1" '$1 == "host" && $3 == h { print $7 }' "$stage/snap.tree" 2>/dev/null)
+
+        if [ -z "$_se_up" ]; then
+            echo "$1 is not known as a guest of a host of the hosts file (--refresh asks them; or snap=NAME:DATASET on its line says where its disks are)"
+            return 1
+        fi
+
+        _se_host=${_se_up%%:*}
+        _se_out=$(snapshot_ask "$_se_host" "${_se_up#*:}") || _se_bad=1
+    fi
+
+    _se_tmp=$(mktemp "$stage/snap-out.XXXXXX")
+    printf '%s\n' "$_se_out" >"$_se_tmp"
+
+    while IFS= read -r _se_line; do
+
+        case "$_se_line" in
+        "snapshot "*)
+            echo "${_se_line#snapshot } (on $_se_host)"
+            _se_made=1
+            ;;
+        "elsewhere "*)
+            # A driver domain serves that disk: the host it is here
+            _se_dom=${_se_line#elsewhere }
+            _se_dev=${_se_dom#* }
+            _se_dom=${_se_dom%% *}
+            _se_dh=$(awk -F '\t' -v k="$_se_host:$_se_dom" '$1 == "host" && tolower($7) == tolower(k) { print $3; exit }' "$stage/snap.tree" 2>/dev/null)
+
+            if [ -z "$_se_dh" ]; then
+                echo "the disk $_se_dev is served by $_se_dom on $_se_host, which is no host of the hosts file: snap=NAME:DATASET on the line of $1 says where it is"
+                _se_bad=1
+            elif _se_o2=$(snapshot_ask "$_se_dh" "$_se_dev") && printf '%s\n' "$_se_o2" | grep -q '^snapshot '; then
+                printf '%s\n' "$_se_o2" | sed -n "s/^snapshot \(.*\)/\1 (on $_se_dh)/p"
+                _se_made=1
+            else
+                printf '%s\n' "$_se_o2" | grep -v '^$' || true
+                _se_bad=1
+            fi
+            ;;
+        "") ;;
+        *) echo "$_se_line" ;;
+        esac
+    done <"$_se_tmp"
+
+    rm -f "$_se_tmp"
+    [ "$_se_made" = 1 ] && [ "$_se_bad" = 0 ]
+}
+
+# snapshot_before - before the release upgrade of the host in h_*: when
+# its settings ask for a snapshot (SNAPSHOT=release) and it holds no
+# datasets of its own, the snapshot is taken on the host that holds its
+# disks, and a note on the host says so; the release upgrade there looks
+# for it. Without a snapshot the host decides (SNAPSHOT_REQUIRED)
+# shellcheck disable=SC2317,SC2329
+snapshot_before() {
+    # shellcheck disable=SC2086
+    _sb_conf=$(limited $ssh_cmd $h_opts "$h_target" "grep '^SNAPSHOT' '${DEPLOY_REMOTE_ROOT:-}/etc/autoupgrade/autoupgrade.conf' 2>/dev/null || true" </dev/null 2>/dev/null) || _sb_conf=""
+
+    if [ "$(snapshot_setting SNAPSHOT "$_sb_conf")" != release ] || [ -n "$(snapshot_setting SNAPSHOT_DATASETS "$_sb_conf")" ]; then
+        return 0
+    fi
+
+    echo "Snapshot before the release upgrade"
+
+    if _sb_made=$(snapshot_elsewhere "$h_name" "$h_snap"); then
+        printf '%s\n' "$_sb_made" | sed 's/^/  /'
+        # shellcheck disable=SC2086
+        printf '%s\n' "$_sb_made" | limited $ssh_cmd $h_opts "$h_target" \
+            "$(remote_root_cmd "mkdir -p '${DEPLOY_REMOTE_ROOT:-}/run' && cat >'${DEPLOY_REMOTE_ROOT:-}/run/autoupgrade-snapshot-done'")" >/dev/null 2>&1 ||
+            echo "  ${o_yellow}[warn]${o_off} could not tell $h_name that the snapshot was taken"
+    else
+        printf '%s\n' "$_sb_made" | grep -v '^$' | sed 's/^/  /' || true
+        echo "  ${o_yellow}[warn]${o_off} no snapshot was taken: SNAPSHOT_REQUIRED on $h_name decides whether the release upgrade starts"
+    fi
+
+    echo
+}
+
 # deploy_host NAME DIR - deploy to one host: the output on stdout, what it
 # does now in DIR/phase; DIR/rc, DIR/status and DIR/problem for the end
 # shellcheck disable=SC2317,SC2329
@@ -4432,6 +4597,16 @@ deploy_host() {
         phase_set "$_dh_dir" "FAILED (no tunnel)"
         return 0
     fi
+
+    # A release upgrade: the snapshot a guest cannot take itself, first
+    case " $run_flags " in
+    *" --release-upgrade "*)
+        if [ "$run_now" = 1 ] && [ "$uninstall" = 0 ]; then
+            phase_set "$_dh_dir" "snapshot"
+            snapshot_before
+        fi
+        ;;
+    esac
 
     _dh_start=$(date +%s)
 
@@ -9574,6 +9749,14 @@ all_parallel=0
 if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
     all_parallel=1
 fi
+
+# For the snapshot before a release upgrade: which host a guest is on
+case " $run_flags " in
+*" --release-upgrade "*)
+    # shellcheck disable=SC2046
+    hosts_tree $(all_targets) >"$stage/snap.tree" 2>/dev/null || : >"$stage/snap.tree"
+    ;;
+esac
 
 # A run goes in waves: the hosts under another one (a dom0's guests) are
 # done, and back when they reboot, before that one runs and may reboot

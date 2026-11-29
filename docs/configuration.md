@@ -118,6 +118,25 @@ services:
 `THIRD_PARTY_REPOS` (`disable`/`keep`) and `HOLD_ALLOW`, used only by
 `--release-upgrade`.
 
+| Key | Default | Notes |
+|---|---|---|
+| `SNAPSHOT` | `no` | `release`: a ZFS snapshot before a release upgrade |
+| `SNAPSHOT_DATASETS` | empty | this host's own datasets to snapshot, separated by spaces; empty on a guest, whose disks another host holds |
+| `SNAPSHOT_KEEP` | `3` | autoupgrade's snapshots kept of each dataset or guest |
+| `SNAPSHOT_REQUIRED` | `yes` | no snapshot stops the release upgrade; `no` goes on with a warning |
+
+With `SNAPSHOT="release"` a host with ZFS of its own snapshots
+`SNAPSHOT_DATASETS` (together, as `pool/data@autoupgrade-YYYYMMDD-HHMMSS`)
+before the package sources are switched. A guest cannot snapshot its own
+disks: `tools/deploy.sh --run=release-upgrade` (`U` and `B` in its
+overview) has it done on the host that holds them and tells the guest, see
+[installation](installation.md#snapshots-before-a-release-upgrade).
+`autoupgrade --release-upgrade` typed on such a guest says that no
+snapshot will be taken and asks `Continue anyway? [Y/n]`; without a
+terminal `SNAPSHOT_REQUIRED` decides. `autoupgrade --snapshot` takes the
+same snapshot at any time; rolling back is done by hand (`zfs rollback`,
+`qm rollback`).
+
 ### Disk space and logs
 
 `ROOT_MIN_MB`, `BOOT_MIN_MB`, `LOG_MIN_MB` are floors checked before

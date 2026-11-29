@@ -368,6 +368,29 @@ THIRD_PARTY_REPOS="disable"
 # Held packages allowed during a Debian release upgrade (else it stops)
 HOLD_ALLOW=""
 
+# A ZFS snapshot before a release upgrade: no, or release. This host's own
+# datasets (SNAPSHOT_DATASETS) are snapshotted by the release upgrade
+# itself. A guest does not hold its own disks: leave SNAPSHOT_DATASETS
+# empty there, and tools/deploy.sh --run=release-upgrade (U in its
+# overview) has the snapshot taken on the host that does (the Proxmox VE
+# host, the Xen dom0 or driver domain) before it starts the upgrade.
+# Started by hand on such a guest, the release upgrade says that no
+# snapshot will be taken and asks whether to go on
+SNAPSHOT="no"
+
+# This host's ZFS datasets to snapshot, separated by spaces (rpool/ROOT
+# rpool/var). They are snapshotted together, each by itself: a dataset
+# under one of them is named too when it is wanted
+SNAPSHOT_DATASETS=""
+
+# Snapshots kept of each dataset or guest; older ones made by autoupgrade
+# (autoupgrade-YYYYMMDD-HHMMSS) are removed, nothing else ever is
+SNAPSHOT_KEEP=3
+
+# When the snapshot cannot be taken: yes stops the release upgrade, no
+# goes on with a warning
+SNAPSHOT_REQUIRED="yes"
+
 # ===========================================================================
 # Disk space and logs
 # ===========================================================================

@@ -21,5 +21,6 @@ run.sh
 xen.sh
 reboot.sh
 restart.sh
+snapshot.sh
 release.sh
 docker.sh

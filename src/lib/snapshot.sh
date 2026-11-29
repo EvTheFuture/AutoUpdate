@@ -1,0 +1,362 @@
+#!/bin/sh
+# snapshot.sh - ZFS snapshots before a release upgrade (SNAPSHOT=release)
+#
+# "autoupgrade --snapshot [WHAT...]" takes them on the host that holds the
+# data: its own datasets (SNAPSHOT_DATASETS) without arguments, else each
+# WHAT: a dataset (pool/data), a device or file (/dev/zvol/pool/vm) or a
+# guest by its name. A Proxmox VE guest is snapshotted with qm or pct (all
+# its disks and its configuration), a Xen guest by the volumes its disks
+# are on; a disk another domain serves is only reported ("elsewhere DOMAIN
+# DEVICE"), for whoever asked to go there. Every snapshot made is printed
+# as "snapshot NAME"; of the ones made here the newest SNAPSHOT_KEEP stay
+# per dataset or guest. Only names with autoupgrade in them are removed.
+#
+# A release upgrade takes the host's own snapshot first. A host whose
+# disks are held elsewhere (a guest) cannot: tools/deploy.sh has the
+# snapshot taken on that host and leaves a note here; without it the
+# release upgrade asks on a terminal, and otherwise stops
+# (SNAPSHOT_REQUIRED=yes) or goes on with a warning.
+
+# Left by tools/deploy.sh when it had the snapshot taken elsewhere
+AU_SNAPSHOT_NOTE="/run/autoupgrade-snapshot-done"
+
+# snapshot_stamp - the time in the names of this call's snapshots (UTC)
+snapshot_stamp() {
+    date -u +%Y%m%d-%H%M%S
+}
+
+# snapshot_path_dataset PATH - the ZFS dataset behind a device or a file,
+# nothing when it is not on ZFS here
+snapshot_path_dataset() {
+    case "$1" in
+    /dev/zvol/*)
+        _sp_ds=${1#/dev/zvol/}
+        # A partition of the volume
+        printf '%s\n' "${_sp_ds%-part[0-9]*}"
+        return 0
+        ;;
+    esac
+
+    _sp_real=$(readlink -f "$1" 2>/dev/null)
+
+    if [ -z "$_sp_real" ] || [ ! -e "$_sp_real" ]; then
+        return 1
+    fi
+
+    # /dev/zdN: the name under /dev/zvol that leads to it
+    if [ -b "$_sp_real" ]; then
+        _sp_ds=$(find "$AU_ROOT/dev/zvol" -type l 2>/dev/null | while IFS= read -r _sp_link; do
+
+            if [ "$(readlink -f "$_sp_link")" = "$_sp_real" ]; then
+                printf '%s\n' "${_sp_link#"$AU_ROOT/dev/zvol/"}"
+                break
+            fi
+        done)
+
+        if [ -z "$_sp_ds" ]; then
+            return 1
+        fi
+
+        printf '%s\n' "${_sp_ds%-part[0-9]*}"
+        return 0
+    fi
+
+    # A file (a disk image): the filesystem it is in
+    _sp_ds=$(zfs list -H -o name "$_sp_real" 2>/dev/null | head -n 1)
+
+    if [ -z "$_sp_ds" ]; then
+        return 1
+    fi
+
+    printf '%s\n' "$_sp_ds"
+}
+
+# snapshot_zfs_prune DATASET - of its autoupgrade snapshots the newest
+# SNAPSHOT_KEEP stay
+snapshot_zfs_prune() {
+    zfs list -H -t snapshot -o name -s creation -d 1 "$1" 2>/dev/null |
+        awk -v p="$1@autoupgrade-" -v keep="$SNAPSHOT_KEEP" '
+            index($0, p) == 1 { l[++n] = $0 }
+            END { for (i = 1; i <= n - keep; i++) print l[i] }' |
+        while IFS= read -r _sz_old; do
+
+            # Never anything but one of our own snapshots
+            case "$_sz_old" in
+            *@autoupgrade-*)
+                if zfs destroy "$_sz_old" 2>/dev/null; then
+                    log INFO "old snapshot $_sz_old removed"
+                else
+                    log WARN "could not remove the old snapshot $_sz_old"
+                fi
+                ;;
+            esac
+        done
+}
+
+# snapshot_zfs DATASET... - one snapshot of them all at the same moment
+snapshot_zfs() {
+    _sz_tag="autoupgrade-$(snapshot_stamp)"
+    _sz_names=""
+
+    for _sz_ds in "$@"; do
+        _sz_names="$_sz_names $_sz_ds@$_sz_tag"
+    done
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        log INFO "dry run: would snapshot$_sz_names"
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    if ! _sz_err=$(zfs snapshot $_sz_names 2>&1); then
+        log ERROR "zfs snapshot$_sz_names failed: $(printf '%s\n' "$_sz_err" | words_line)"
+        return 1
+    fi
+
+    for _sz_ds in "$@"; do
+        printf 'snapshot %s@%s\n' "$_sz_ds" "$_sz_tag"
+        log DEBUG "snapshot $_sz_ds@$_sz_tag"
+        snapshot_zfs_prune "$_sz_ds"
+    done
+}
+
+# snapshot_pve NAME - a Proxmox VE guest by its name or number, with qm
+# (a VM) or pct (a container); 2 when there is no such guest
+snapshot_pve() {
+    _sv=""
+
+    if have qm; then
+        _sv=$(qm list 2>/dev/null | awk -v n="$1" 'NR > 1 && ($2 == n || $1 == n) { print "qm " $1; exit }')
+    fi
+
+    if [ -z "$_sv" ] && have pct; then
+        _sv=$(pct list 2>/dev/null | awk -v n="$1" 'NR > 1 && ($NF == n || $1 == n) { print "pct " $1; exit }')
+    fi
+
+    if [ -z "$_sv" ]; then
+        return 2
+    fi
+
+    _sv_tool=${_sv% *}
+    _sv_id=${_sv#* }
+    # Their names take letters, digits and _ only
+    _sv_name="autoupgrade_$(snapshot_stamp | tr '-' '_')"
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        log INFO "dry run: would run $_sv_tool snapshot $_sv_id $_sv_name"
+        return 0
+    fi
+
+    if ! _sv_err=$("$_sv_tool" snapshot "$_sv_id" "$_sv_name" --description "autoupgrade: before the release upgrade" 2>&1); then
+        log ERROR "$_sv_tool snapshot $_sv_id failed: $(printf '%s\n' "$_sv_err" | words_line)"
+        return 1
+    fi
+
+    printf 'snapshot %s %s (%s) %s\n' "$_sv_tool" "$_sv_id" "$1" "$_sv_name"
+    "$_sv_tool" listsnapshot "$_sv_id" 2>/dev/null | grep -o 'autoupgrade_[0-9_]*' | sort |
+        awk -v keep="$SNAPSHOT_KEEP" '{ l[++n] = $0 } END { for (i = 1; i <= n - keep; i++) print l[i] }' |
+        while IFS= read -r _sv_old; do
+
+            if "$_sv_tool" delsnapshot "$_sv_id" "$_sv_old" >/dev/null 2>&1; then
+                log INFO "old snapshot $_sv_old of $_sv_tool $_sv_id removed"
+            else
+                log WARN "could not remove the old snapshot $_sv_old of $_sv_tool $_sv_id"
+            fi
+        done
+}
+
+# snapshot_xen NAME - a Xen guest, from the dom0: the volumes of the disks
+# this host serves; "elsewhere DOMAIN DEVICE" for a disk a driver domain
+# serves. 2 when there is no such guest
+snapshot_xen() {
+    if ! have xl || ! xs_available; then
+        return 2
+    fi
+
+    _sx_id=$(xl domid "$1" 2>/dev/null) || return 2
+
+    case "$_sx_id" in
+    '' | *[!0-9]*) return 2 ;;
+    esac
+
+    _sx_list=""
+    _sx_rc=0
+    _sx_any=0
+
+    # Each disk: the domain that serves it and what it serves it from
+    for _sx_be in $(xs ls -f "/local/domain/$_sx_id/device/vbd" 2>/dev/null |
+        awk '$1 ~ /\/backend$/ { gsub(/"/, "", $3); print $3 }'); do
+        _sx_any=1
+        _sx_beid=$(printf '%s\n' "$_sx_be" | awk -F / '{ print $4 }')
+        _sx_dev=$(xs read "$_sx_be/params" 2>/dev/null)
+
+        # aio:/path, qcow2:/path and the like
+        case "$_sx_dev" in
+        /*) ;;
+        *:/*) _sx_dev=${_sx_dev#*:} ;;
+        esac
+
+        if [ -z "$_sx_dev" ]; then
+            continue
+        fi
+
+        if [ "$_sx_beid" != 0 ]; then
+            printf 'elsewhere %s %s\n' "$(xs read "/local/domain/$_sx_beid/name" 2>/dev/null)" "$_sx_dev"
+            continue
+        fi
+
+        if _sx_ds=$(snapshot_path_dataset "$_sx_dev") && [ -n "$_sx_ds" ]; then
+
+            case " $_sx_list " in
+            *" $_sx_ds "*) ;;
+            *) _sx_list="$_sx_list $_sx_ds" ;;
+            esac
+        else
+            log ERROR "the disk $_sx_dev of $1 is not on ZFS here, no snapshot of it"
+            _sx_rc=1
+        fi
+    done
+
+    if [ "$_sx_any" = 0 ]; then
+        log ERROR "no disk of $1 found in xenstore"
+        return 1
+    fi
+
+    if [ -n "$_sx_list" ]; then
+        # shellcheck disable=SC2086
+        snapshot_zfs $_sx_list || _sx_rc=1
+    fi
+
+    return "$_sx_rc"
+}
+
+# snapshot_main WHAT... - --snapshot: see the top of this file
+snapshot_main() {
+    if [ $# = 0 ]; then
+
+        if [ -z "$SNAPSHOT_DATASETS" ]; then
+            die "nothing to snapshot: SNAPSHOT_DATASETS is empty, and no dataset, device or guest was named"
+        fi
+
+        # shellcheck disable=SC2086
+        snapshot_zfs $SNAPSHOT_DATASETS
+        return
+    fi
+
+    _sm_list=""
+    _sm_rc=0
+
+    for _sm_w in "$@"; do
+
+        case "$_sm_w" in
+        /*)
+            if _sm_ds=$(snapshot_path_dataset "$_sm_w") && [ -n "$_sm_ds" ]; then
+                _sm_list="$_sm_list $_sm_ds"
+            else
+                log ERROR "$_sm_w is not on ZFS here, no snapshot of it"
+                _sm_rc=1
+            fi
+            ;;
+        */*) _sm_list="$_sm_list $_sm_w" ;;
+        *)
+            snapshot_pve "$_sm_w" && continue
+            _sm_g=$?
+
+            if [ "$_sm_g" = 2 ]; then
+                snapshot_xen "$_sm_w" && continue
+                _sm_g=$?
+            fi
+
+            # Not a guest: a pool by its name
+            if [ "$_sm_g" = 2 ] && zfs list -H -o name "$_sm_w" >/dev/null 2>&1; then
+                _sm_list="$_sm_list $_sm_w"
+                continue
+            fi
+
+            if [ "$_sm_g" = 2 ]; then
+                log ERROR "no guest and no dataset $_sm_w here"
+            fi
+
+            _sm_rc=1
+            ;;
+        esac
+    done
+
+    if [ -n "$_sm_list" ]; then
+        # shellcheck disable=SC2086
+        snapshot_zfs $_sm_list || _sm_rc=1
+    fi
+
+    return "$_sm_rc"
+}
+
+# snapshot_on_terminal - true when somebody is there to ask
+snapshot_on_terminal() {
+    [ -t 0 ] && [ -t 1 ]
+}
+
+# snapshot_before_release - SNAPSHOT=release: the snapshot before the
+# package sources are switched. False stops the release upgrade
+snapshot_before_release() {
+    if [ "$SNAPSHOT" != release ]; then
+        return 0
+    fi
+
+    if [ -n "$SNAPSHOT_DATASETS" ]; then
+        # shellcheck disable=SC2086
+        if _sb_out=$(snapshot_zfs $SNAPSHOT_DATASETS); then
+            report_line "Snapshot before the release upgrade: $(printf '%s\n' "$_sb_out" | sed 's/^snapshot //' | words_line)"
+            return 0
+        fi
+
+        if [ "$SNAPSHOT_REQUIRED" = yes ]; then
+            log ERROR "no snapshot, the release upgrade does not start (SNAPSHOT_REQUIRED=yes)"
+            return 1
+        fi
+
+        log WARN "no snapshot was taken, the release upgrade goes on (SNAPSHOT_REQUIRED=no)"
+        return 0
+    fi
+
+    # The disks are held elsewhere: tools/deploy.sh had the snapshot taken
+    # there and says so here, not long ago
+    _sb_note=$AU_ROOT$AU_SNAPSHOT_NOTE
+
+    if [ -f "$_sb_note" ] && [ $(($(date +%s) - $(date -r "$_sb_note" +%s 2>/dev/null || echo 0))) -lt 7200 ]; then
+        report_line "Snapshot before the release upgrade: $(words_line <"$_sb_note")"
+        rm -f "$_sb_note"
+        return 0
+    fi
+
+    rm -f "$_sb_note"
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        log INFO "dry run: no snapshot can be taken from here (the disks are held elsewhere)"
+        return 0
+    fi
+
+    if snapshot_on_terminal; then
+        printf '%sNo snapshot will be taken:%s this host does not hold its own disks (SNAPSHOT_DATASETS is empty),\n' "$C_YELLOW" "$C_OFF"
+        printf 'and the host that does was not asked. tools/deploy.sh --run=release-upgrade (U in its overview) asks it first.\n'
+        printf 'Continue anyway? [Y/n] '
+        read -r _sb_ans || _sb_ans=n
+
+        case "$_sb_ans" in
+        [nN]*)
+            log INFO "the release upgrade was not started: no snapshot"
+            return 1
+            ;;
+        esac
+
+        log WARN "no snapshot was taken, the release upgrade goes on as asked"
+        return 0
+    fi
+
+    if [ "$SNAPSHOT_REQUIRED" = yes ]; then
+        log ERROR "no snapshot: this host does not hold its own disks, start the release upgrade with tools/deploy.sh (it asks the host that does), or set SNAPSHOT_REQUIRED=no"
+        return 1
+    fi
+
+    log WARN "no snapshot was taken (the disks are held elsewhere), the release upgrade goes on (SNAPSHOT_REQUIRED=no)"
+    return 0
+}

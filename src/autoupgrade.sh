@@ -73,6 +73,7 @@ Usage:
   autoupgrade --test-notify
   autoupgrade --install-deps
   autoupgrade --cancel-reboot
+  autoupgrade --snapshot [DATASET | DEVICE | GUEST]...
   autoupgrade --fallback-entry
   autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
@@ -89,6 +90,13 @@ Options:
   --install-deps  install what the configured notifications need and is
                   missing (curl; a DNS tool for email straight to MX)
   --cancel-reboot stop a reboot scheduled with a delay (REBOOT_DELAY_MIN)
+  --snapshot      a ZFS snapshot now, as before a release upgrade
+                  (SNAPSHOT): of SNAPSHOT_DATASETS, or of what is named: a
+                  dataset (pool/data), the volume behind a device or file
+                  (/dev/zvol/pool/vm), or a guest of this host by its name
+                  (Proxmox VE: qm or pct snapshot; Xen dom0: the volumes
+                  of its disks). Prints "snapshot NAME" for each and keeps
+                  the newest SNAPSHOT_KEEP of its own
   --save-state    diskless: keep the state and unsent notifications on the
                   boot media for the next boot (run at shutdown by the
                   post-boot service)
@@ -122,6 +130,20 @@ parse_args() {
         --fallback-entry) AU_MODE="fallback-entry" ;;
         --save-state) AU_MODE="save-state" ;;
         --cancel-reboot) AU_MODE="cancel-reboot" ;;
+        --snapshot)
+            AU_MODE="snapshot"
+
+            # What to snapshot: the words up to the next option
+            while [ $# -gt 1 ]; do
+
+                case "$2" in
+                -*) break ;;
+                esac
+
+                AU_SNAPSHOT_WHAT="${AU_SNAPSHOT_WHAT:-} $2"
+                shift
+            done
+            ;;
         --test-watchdog) AU_MODE="test-watchdog" ;;
         --decompress-kernel)
 
@@ -213,7 +235,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | post-boot | release-upgrade | decompress-kernel) ;;
+    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | post-boot | release-upgrade | decompress-kernel | snapshot) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -239,6 +261,15 @@ main() {
         backend_detect
         status_report
         exit "$AU_EXIT_OK"
+    fi
+
+    # A snapshot now: quick, and wanted while a run of another host waits
+    # for it, so no lock and no run log
+    if [ "$AU_MODE" = snapshot ]; then
+        require_root
+        # shellcheck disable=SC2086
+        snapshot_main ${AU_SNAPSHOT_WHAT:-}
+        exit $?
     fi
 
     require_root

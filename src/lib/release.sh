@@ -255,6 +255,9 @@ release_main() {
         die "upgrades within the current release are pending, run autoupgrade first"
     fi
 
+    # SNAPSHOT=release: the state to go back to, before anything changes
+    snapshot_before_release || die "release upgrade not started: no snapshot"
+
     _rl_backup="$AU_STATE_DIR/backup/$AU_RUN_ID.tar.gz"
     mkdir -p "$AU_STATE_DIR/backup"
     # shellcheck disable=SC2046

@@ -2809,6 +2809,168 @@ assert_eq "staging auto valid" yes "$(staging_ok auto)"
 assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
 assert_eq "staging relative path refused" no "$(staging_ok data)"
 
+# SNAPSHOT: the snapshots autoupgrade --snapshot and a release upgrade take
+mkdir -p "$work/snapbin" "$work/sroot/run" "$work/sroot/img"
+cat >"$work/snapbin/zfs" <<'STUB'
+#!/bin/sh
+echo "zfs $*" >>"$SNAP_LOG"
+eval "last=\${$#}"
+
+case "$1" in
+snapshot)
+    if [ -n "${SNAP_FAIL:-}" ]; then
+        echo "cannot create snapshots: boom" >&2
+        exit 1
+    fi
+    ;;
+list)
+    case "$*" in
+    *"-t snapshot"*)
+        printf '%s@autoupgrade-20260101-000000\n%s@manual\n%s@autoupgrade-20260201-000000\n' "$last" "$last" "$last"
+        printf '%s@autoupgrade-20260301-000000\n%s@autoupgrade-20260401-000000\n' "$last" "$last"
+        ;;
+    */img/*) echo tank/images ;;
+    *" tank") echo tank ;;
+    *) exit 1 ;;
+    esac
+    ;;
+esac
+STUB
+cat >"$work/snapbin/qm" <<'STUB'
+#!/bin/sh
+echo "qm $*" >>"$SNAP_LOG"
+
+case "$1" in
+list) printf '      VMID NAME       STATUS     MEM(MB)\n       100 win11      running    8192\n' ;;
+listsnapshot) printf '`-> autoupgrade_20260101_000000 x\n `-> autoupgrade_20260201_000000 x\n  `-> byhand x\n  `-> autoupgrade_20260301_000000 x\n   `-> autoupgrade_20260401_000000 x\n    `-> current\n' ;;
+esac
+STUB
+cat >"$work/snapbin/pct" <<'STUB'
+#!/bin/sh
+echo "pct $*" >>"$SNAP_LOG"
+
+case "$1" in
+list) printf 'VMID       Status     Lock         Name\n200        running                 dns\n' ;;
+esac
+STUB
+cat >"$work/snapbin/xl" <<'STUB'
+#!/bin/sh
+case "$1 $2" in
+"domid web") echo 5 ;;
+*) exit 1 ;;
+esac
+STUB
+cat >"$work/snapbin/xenstore-ls" <<'STUB'
+#!/bin/sh
+cat <<'OUT'
+/local/domain/5/device/vbd/51712/backend = "/local/domain/0/backend/vbd/5/51712"
+/local/domain/5/device/vbd/51712/backend-id = "0"
+/local/domain/5/device/vbd/51728/backend = "/local/domain/2/backend/vbd/5/51728"
+/local/domain/5/device/vbd/51728/backend-id = "2"
+OUT
+STUB
+cat >"$work/snapbin/xenstore-read" <<'STUB'
+#!/bin/sh
+case "$1" in
+/local/domain/0/backend/vbd/5/51712/params) echo /dev/zvol/tank/vm/web ;;
+/local/domain/2/backend/vbd/5/51728/params) echo /dev/zvol/pool2/web-data ;;
+/local/domain/2/name) echo zfshost ;;
+esac
+STUB
+printf '#!/bin/sh\nexit 0\n' >"$work/snapbin/xenstore-list"
+chmod +x "$work/snapbin"/*
+: >"$work/sroot/img/disk.img"
+# snap CMD ARGS... - a snapshot function with the stubs, its calls logged
+snap() {
+    (
+        PATH="$work/snapbin:$PATH"
+        SNAP_LOG="$work/snap.log"
+        AU_ROOT="$work/sroot"
+        AU_LOG_FILE=""
+        export SNAP_LOG SNAP_FAIL
+        "$@"
+    ) 2>&1
+}
+rm -f "$work/snap.log"
+sout=$(SNAPSHOT_KEEP=3 snap snapshot_zfs tank/a tank/b)
+assert_contains "snapshot said" "$sout" "snapshot tank/a@autoupgrade-20"
+assert_eq "snapshot together" 1 "$(grep -c '^zfs snapshot tank/a@autoupgrade-[0-9-]* tank/b@autoupgrade-[0-9-]*$' "$work/snap.log")"
+assert_eq "snapshot prune oldest" "zfs destroy tank/a@autoupgrade-20260101-000000" "$(grep '^zfs destroy tank/a' "$work/snap.log")"
+assert_not_contains "snapshot prune only its own" "$(cat "$work/snap.log")" "@manual"
+assert_contains "snapshot failed" "$(SNAP_FAIL=1 snap snapshot_zfs tank/a; echo "rc=$?")" "rc=1"
+assert_eq "snapshot volume of a device" tank/vm/ha "$(snap snapshot_path_dataset /dev/zvol/tank/vm/ha-part2)"
+assert_eq "snapshot dataset of a file" tank/images "$(snap snapshot_path_dataset "$work/sroot/img/disk.img")"
+# --snapshot: datasets, devices, files and guests by their names
+rm -f "$work/snap.log"
+sout=$(snap snapshot_main tank/data /dev/zvol/tank/vm/x "$work/sroot/img/disk.img")
+assert_eq "snapshot main mixed" 1 "$(grep -c '^zfs snapshot tank/data@[a-z0-9-]* tank/vm/x@[a-z0-9-]* tank/images@[a-z0-9-]*$' "$work/snap.log")"
+rm -f "$work/snap.log"
+sout=$(SNAPSHOT_KEEP=3 snap snapshot_main win11)
+assert_contains "snapshot proxmox vm" "$sout" "snapshot qm 100 (win11) autoupgrade_20"
+assert_contains "snapshot proxmox vm call" "$(cat "$work/snap.log")" "qm snapshot 100 autoupgrade_20"
+assert_eq "snapshot proxmox prune" "qm delsnapshot 100 autoupgrade_20260101_000000" "$(grep '^qm delsnapshot' "$work/snap.log")"
+assert_contains "snapshot proxmox container" "$(snap snapshot_main dns)" "snapshot pct 200 (dns) autoupgrade_20"
+# A Xen guest: the volume this host serves; a driver domain's is named
+rm -f "$work/snap.log" "$work/snapbin/qm" "$work/snapbin/pct"
+sout=$(snap snapshot_main web)
+assert_contains "snapshot xen own disk" "$sout" "snapshot tank/vm/web@autoupgrade-20"
+assert_contains "snapshot xen disk elsewhere" "$sout" "elsewhere zfshost /dev/zvol/pool2/web-data"
+assert_contains "snapshot unknown" "$(snap snapshot_main nosuch; echo "rc=$?")" "rc=1"
+# Before a release upgrade
+rm -f "$work/snap.log"
+assert_contains "release snapshot off" "$(SNAPSHOT=no snap snapshot_before_release; echo "rc=$?")" "rc=0"
+assert_eq "release snapshot off does nothing" no "$([ -f "$work/snap.log" ] && echo yes || echo no)"
+sout=$(SNAPSHOT=release SNAPSHOT_DATASETS="rpool/ROOT rpool/var" snap snapshot_before_release; echo "rc=$?")
+assert_contains "release snapshot own" "$sout" "Snapshot before the release upgrade: rpool/ROOT@autoupgrade-20"
+assert_contains "release snapshot own ok" "$sout" "rc=0"
+assert_contains "release snapshot failed stops" "$(SNAP_FAIL=1 SNAPSHOT=release SNAPSHOT_DATASETS=rpool/ROOT SNAPSHOT_REQUIRED=yes snap snapshot_before_release; echo "rc=$?")" "rc=1"
+assert_contains "release snapshot failed goes on" "$(SNAP_FAIL=1 SNAPSHOT=release SNAPSHOT_DATASETS=rpool/ROOT SNAPSHOT_REQUIRED=no snap snapshot_before_release; echo "rc=$?")" "rc=0"
+# A guest: the deploy host had it taken and left a note; without one the
+# release upgrade stops, goes on with a warning, or asks on a terminal
+echo "tank/vm/web@autoupgrade-20261130-101500 (on zfshost)" >"$work/sroot/run/autoupgrade-snapshot-done"
+sout=$(SNAPSHOT=release SNAPSHOT_DATASETS="" snap snapshot_before_release; echo "rc=$?")
+assert_contains "release snapshot note" "$sout" "Snapshot before the release upgrade: tank/vm/web@autoupgrade-20261130-101500 (on zfshost)"
+assert_contains "release snapshot note ok" "$sout" "rc=0"
+assert_eq "release snapshot note used once" no "$([ -f "$work/sroot/run/autoupgrade-snapshot-done" ] && echo yes || echo no)"
+assert_contains "release no snapshot stops" "$(SNAPSHOT=release SNAPSHOT_DATASETS="" SNAPSHOT_REQUIRED=yes snap snapshot_before_release </dev/null; echo "rc=$?")" "rc=1"
+assert_contains "release no snapshot goes on" "$(SNAPSHOT=release SNAPSHOT_DATASETS="" SNAPSHOT_REQUIRED=no snap snapshot_before_release </dev/null; echo "rc=$?")" "rc=0"
+snap_asked() {
+    (
+        # shellcheck disable=SC2317,SC2329
+        snapshot_on_terminal() {
+            return 0
+        }
+        SNAPSHOT=release
+        SNAPSHOT_DATASETS=""
+        AU_ROOT="$work/sroot"
+        AU_LOG_FILE=""
+        printf '%s\n' "$1" | snapshot_before_release
+        echo "rc=$?"
+    ) 2>&1
+}
+sout=$(snap_asked "")
+assert_contains "release snapshot asks" "$sout" "Continue anyway? [Y/n]"
+assert_contains "release snapshot Enter goes on" "$sout" "rc=0"
+assert_contains "release snapshot n stops" "$(snap_asked n)" "rc=1"
+assert_contains "release snapshot y goes on" "$(snap_asked y)" "rc=0"
+# The settings
+snap_conf_ok() {
+    if (
+        config_defaults
+        eval "$1"
+        config_validate
+    ) >/dev/null 2>&1; then
+        echo yes
+    else
+        echo no
+    fi
+}
+assert_eq "snapshot conf default" yes "$(snap_conf_ok :)"
+assert_eq "snapshot conf release" yes "$(snap_conf_ok 'SNAPSHOT=release; SNAPSHOT_DATASETS="rpool/ROOT tank"')"
+assert_eq "snapshot conf bad mode" no "$(snap_conf_ok 'SNAPSHOT=always')"
+assert_eq "snapshot conf bad keep" no "$(snap_conf_ok 'SNAPSHOT_KEEP=0')"
+assert_eq "snapshot conf bad dataset" no "$(snap_conf_ok 'SNAPSHOT_DATASETS="/dev/zvol/x"')"
+
 # BACKUP_PATHS takes absolute paths
 paths_ok() {
     if (
@@ -4123,6 +4285,65 @@ assert_contains "backup apkovl unchanged" "$(deploy_backup --backup b2)" "==> b2
 bout=$(deploy_backup --restore b2)
 assert_contains "restore apkovl" "$bout" "on b2 as /var/tmp/autoupgrade-restore/"
 assert_eq "restore apkovl file" "apkovl bytes" "$(cat "$broot"/var/tmp/autoupgrade-restore/*/*.apkovl.tar.gz 2>/dev/null)"
+
+# The snapshot of a guest before its release upgrade (SNAPSHOT=release in
+# its settings, no datasets of its own): asked of the host it is a guest
+# of, of the driver domain a disk is served by, or where snap= says; the
+# guest is told with a note
+cat >"$work/s-hosts.conf" <<'HOSTS'
+sd0     root@10.2.0.1
+szfs    root@10.2.0.2
+sweb    root@10.2.0.3
+sapp    root@10.2.0.4   snap=szfs:tank/vm/app,tank/vm/app-data
+salone  root@10.2.0.5
+HOSTS
+printf 'sd0\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tdaily 03:15 +07\tnext=- domus=szfs,sweb deps=sweb:szfs\n' >"$work/s-status.cache"
+sroot="$work/s-root"
+mkdir -p "$sroot"
+cat >"$work/s-snap" <<STUB
+#!/bin/sh
+echo "\$*" >>"$work/s-snap.log"
+
+case "\$*" in
+sweb) echo "elsewhere szfs /dev/zvol/tank/vm/sweb" ;;
+/dev/zvol/tank/vm/sweb) echo "snapshot tank/vm/sweb@autoupgrade-1" ;;
+"tank/vm/app tank/vm/app-data") printf 'snapshot tank/vm/app@autoupgrade-1\nsnapshot tank/vm/app-data@autoupgrade-1\n' ;;
+*) exit 1 ;;
+esac
+STUB
+cat >"$work/s-run" <<STUB
+#!/bin/sh
+echo "note: \$(cat "$sroot/run/autoupgrade-snapshot-done" 2>/dev/null)"
+rm -f "$sroot/run/autoupgrade-snapshot-done"
+echo "Result: OK - stub"
+STUB
+chmod +x "$work/s-snap" "$work/s-run"
+deploy_snap() {
+    DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/s-status.cache" DEPLOY_LOG="$work/s.log" DEPLOY_ROUTES="$work/s-routes" \
+        SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_RUN_CMD="$work/s-run" DEPLOY_SNAPSHOT_CMD="$work/s-snap" \
+        DEPLOY_REMOTE_ROOT="$sroot" DESTDIR="$sroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check "$@" 2>&1
+}
+rm -f "$work/s-snap.log"
+dout=$(deploy_snap --run=release-upgrade --set SNAPSHOT=release sweb)
+assert_contains "snapshot before said" "$dout" "Snapshot before the release upgrade"
+assert_contains "snapshot on the driver domain" "$dout" "  tank/vm/sweb@autoupgrade-1 (on szfs)"
+assert_contains "snapshot note for the guest" "$dout" "note: tank/vm/sweb@autoupgrade-1 (on szfs)"
+assert_eq "snapshot asked the dom0, then the driver domain" "sweb|/dev/zvol/tank/vm/sweb" "$(paste -s -d '|' "$work/s-snap.log")"
+# snap= names the host and the datasets; the setting is the host's by now
+rm -f "$work/s-snap.log"
+dout=$(deploy_snap --run=release-upgrade sapp)
+assert_contains "snapshot by snap=" "$dout" "  tank/vm/app-data@autoupgrade-1 (on szfs)"
+assert_eq "snapshot by snap= asked" "tank/vm/app tank/vm/app-data" "$(cat "$work/s-snap.log")"
+# No host known that holds its disks: said, the host decides
+dout=$(deploy_snap --run=release-upgrade salone)
+assert_contains "snapshot nowhere" "$dout" "salone is not known as a guest of a host"
+assert_contains "snapshot nowhere warns" "$dout" "no snapshot was taken: SNAPSHOT_REQUIRED on salone decides"
+assert_eq "snapshot nowhere no note" 1 "$(printf '%s\n' "$dout" | grep -c '^note: *$')"
+# Not for a plain run, and not for a host with datasets of its own
+assert_not_contains "snapshot only for a release upgrade" "$(deploy_snap --run sweb)" "Snapshot before"
+assert_not_contains "snapshot own datasets" "$(deploy_snap --run=release-upgrade --set SNAPSHOT_DATASETS=rpool/ROOT sweb)" "Snapshot before"
+printf 'x root@h snap=nowhere\n' >"$work/t-bad.conf"
+assert_contains "snap= takes host and datasets" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'snap=nowhere' for x takes NAME:DATASET"
 
 # A host that takes too long is stopped and reported, the others go on
 dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)

@@ -148,7 +148,7 @@ move it) names the hosts, one per line:
 ```
 # NAME     [USER@]ADDRESS     [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
 #                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
-#                             [group=GROUP] [on=NAME|-]
+#                             [group=GROUP] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
 gurkhost   root@gurkhost
 dabomb     root@192.168.139.20 group=home
 minibomb   root@192.168.139.21 port=2222
@@ -491,6 +491,44 @@ In the overview `p` fetches the backup of the marked hosts (or the row's),
 kept, and `S` sets the directory, how many are kept and after how many
 days a backup counts as old. Enter on a host has Backups: the ones kept of
 it as a list, Enter on one sends it back as `--restore` does.
+
+### Snapshots before a release upgrade
+
+A host can have a ZFS snapshot taken before its release upgrade (`U`, `B`
+in the overview, `--run=release-upgrade`): `SNAPSHOT="release"` in its
+settings.
+
+- A host with ZFS of its own names its datasets in `SNAPSHOT_DATASETS`
+  and snapshots them itself, also when the release upgrade is started by
+  hand on it.
+- A guest does not hold its own disks. With `SNAPSHOT_DATASETS` empty,
+  `deploy.sh` has the snapshot taken on the host that holds them before
+  it starts the upgrade, and leaves the guest a note that says so:
+  - a Proxmox VE VM or container: on its Proxmox VE host, with `qm
+    snapshot` or `pct snapshot` (all its disks and its configuration);
+  - a Xen guest: on its dom0, the ZFS volumes its disks are on; a disk a
+    driver domain serves on that driver domain, when it is a host of the
+    hosts file;
+  - anywhere else: `snap=NAME:DATASET[,DATASET]` on the guest's line in
+    the hosts file names the host and the datasets (or devices) there.
+
+```
+web   root@10.0.0.20   snap=zfshost:tank/vm/web,tank/vm/web-data
+```
+
+Which host a guest is on is what the overview shows (`--refresh` asks the
+hosts). The snapshots are named `autoupgrade-YYYYMMDD-HHMMSS` (UTC), the
+newest `SNAPSHOT_KEEP` (3) of each dataset or guest stay, nothing else is
+ever removed. When no snapshot could be taken the output says why, and
+`SNAPSHOT_REQUIRED` on the guest decides: `yes` (the default) stops the
+release upgrade, `no` goes on with a warning. `autoupgrade
+--release-upgrade` typed on a guest in a terminal says that no snapshot
+will be taken and asks `Continue anyway? [Y/n]`.
+
+Rolling back is done by hand, on the host with the snapshot: `zfs rollback
+tank/vm/web@autoupgrade-...` with the guest stopped, or `qm rollback`.
+`autoupgrade --snapshot [DATASET | DEVICE | GUEST]...` on that host takes
+the same snapshot at any time.
 
 ### A test notification
 
