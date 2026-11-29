@@ -119,6 +119,20 @@
 #                          with time and size). One host goes through PAGER
 #                          (less) on a terminal
 #
+# Backup:
+#   --backup               fetch a backup from the hosts named (all of
+#                          them without names) and keep it here; nothing
+#                          is deployed. /etc and the list of installed
+#                          packages as a tar.gz, or the paths BACKUP_PATHS
+#                          in the host's autoupgrade.conf names; from a
+#                          diskless Alpine the apkovl of its last lbu
+#                          commit. A host whose files did not change since
+#                          its last backup sends nothing. Kept per host
+#                          in ~/.local/share/autoupgrade/backups
+#                          (BACKUP_DIR in deploy.conf, or DEPLOY_BACKUPS),
+#                          the newest 10 (BACKUP_KEEP); they hold the
+#                          hosts' secrets and are readable by you only
+#
 # Files: the hosts file is ~/.config/autoupgrade/hosts.conf, the caches
 # (status.cache, routes.cache, center.open) and deployments.log are in
 # ~/.local/state/autoupgrade (XDG_CONFIG_HOME, XDG_STATE_HOME move them).
@@ -194,10 +208,12 @@ me=${DEPLOY_NAME:-tools/deploy.sh}
 # installed copy (tools/install-client.sh) has no sources and comes built
 conf_dir=${XDG_CONFIG_HOME:-${HOME:-.}/.config}/autoupgrade
 state_dir=${XDG_STATE_HOME:-${HOME:-.}/.local/state}/autoupgrade
+data_dir=${XDG_DATA_HOME:-${HOME:-.}/.local/share}/autoupgrade
 
 if [ -f "$top/src/autoupgrade.sh" ] && [ -d "$top/hosts" ] && [ ! -f "$conf_dir/hosts.conf" ]; then
     conf_dir=$top/hosts
     state_dir=$top/hosts
+    data_dir=$top/hosts
 fi
 ssh_cmd=${SSH:-ssh}
 install_args=""
@@ -237,6 +253,13 @@ deploy_conf_get() {
     fi
 }
 
+# deploy_conf_str KEY - a text from deploy.conf, quotes or not
+deploy_conf_str() {
+    if [ -f "$deploy_conf" ]; then
+        sed -n "s/^[ \t]*$1=//p" "$deploy_conf" | tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//"
+    fi
+}
+
 _dc_v=$(deploy_conf_get JOBS)
 
 if [ -n "$_dc_v" ] && [ "$_dc_v" -gt 0 ]; then
@@ -267,6 +290,7 @@ no_defaults=0
 rename=0
 tidy_hosts=0
 cancel_reboot=0
+backup_mode=0
 config_from=""
 V_ON=""
 V_OFF=""
@@ -750,6 +774,7 @@ category_of() {
     Packages* | Service* | Docker* | Release*) echo "Updates" ;;
     Kernel* | Diskless* | Xen*) echo "Kernel and boot" ;;
     Disk*) echo "Disk space and logs" ;;
+    Backup*) echo "Backup" ;;
     *) echo "Other" ;;
     esac
 }
@@ -775,6 +800,7 @@ category_hint() {
         echo "$_ch_hint"
         ;;
     "Disk space and logs") echo "free space limits, log retention" ;;
+    Backup) echo "what --backup fetches from this host" ;;
     esac
 }
 
@@ -3058,7 +3084,7 @@ interactive_configure() {
     schedule_section=$(awk -F '\t' '$3 == "Schedule and reboots" { print $1; exit }' "$stage/sections")
     : >"$stage/categories"
 
-    for _ic_cat in Reporting "Schedule and reboots" Updates "Kernel and boot" "Disk space and logs" Other; do
+    for _ic_cat in Reporting "Schedule and reboots" Updates "Kernel and boot" "Disk space and logs" Backup Other; do
 
         if awk -F '\t' -v c="$_ic_cat" '$3 == c { found = 1 } END { exit !found }' "$stage/sections"; then
             printf '%s\n' "$_ic_cat" >>"$stage/categories"
@@ -7067,6 +7093,453 @@ config_fetch() {
     fi
 }
 
+# backup_dir - where the backups fetched from the hosts are kept, a
+# directory per host: DEPLOY_BACKUPS, BACKUP_DIR of deploy.conf, or the
+# user's data directory
+backup_dir() {
+    _bd_dir=${DEPLOY_BACKUPS:-$(deploy_conf_str BACKUP_DIR)}
+
+    case "$_bd_dir" in
+    \~/*) _bd_dir=${HOME:-.}/${_bd_dir#\~/} ;;
+    esac
+
+    printf '%s' "${_bd_dir:-$data_dir/backups}"
+}
+
+# backup_keep - how many backups of a host are kept (BACKUP_KEEP, 10)
+# shellcheck disable=SC2317,SC2329
+backup_keep() {
+    _bk_n=$(deploy_conf_get BACKUP_KEEP)
+
+    if [ -z "$_bk_n" ] || [ "$_bk_n" -lt 1 ]; then
+        _bk_n=10
+    fi
+
+    printf '%s' "$_bk_n"
+}
+
+# backup_store NAME - the directory with NAME's backups
+# shellcheck disable=SC2317,SC2329
+backup_store() {
+    printf '%s/%s' "$(backup_dir)" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')"
+}
+
+# backup_state DIR KEY - one value of what is known of a host's backups
+# (DIR/state): sum, file, kind, size, checked and changed (seconds since
+# the epoch), note, error
+# shellcheck disable=SC2317,SC2329
+backup_state() {
+    if [ -f "$1/state" ]; then
+        sed -n "s/^$2=//p" "$1/state" | head -n 1
+    fi
+}
+
+# backup_state_set DIR KEY=VALUE... - these values, the others as they were
+# shellcheck disable=SC2317,SC2329
+backup_state_set() {
+    _bs_f=$1/state
+    shift
+
+    {
+        for _bs_kv in "$@"; do
+            printf '%s' "$_bs_kv" | tr '\n\t' '  '
+            echo
+        done
+
+        if [ -f "$_bs_f" ]; then
+            cat "$_bs_f"
+        fi
+    } | awk -F = '!seen[$1]++' >"$_bs_f.new"
+    mv -f "$_bs_f.new" "$_bs_f"
+}
+
+# backup_files DIR - the backups kept in DIR, the newest first
+# shellcheck disable=SC2317,SC2329
+backup_files() {
+    for _bf_f in "$1"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].*; do
+
+        if [ -f "$_bf_f" ]; then
+            printf '%s\n' "${_bf_f##*/}"
+        fi
+    done | sort -r
+}
+
+# backup_when FILE - when a backup was fetched, from its name
+# shellcheck disable=SC2317,SC2329
+backup_when() {
+    printf '%s' "$1" | sed 's/^\(....\)\(..\)\(..\)-\(..\)\(..\).*/\1-\2-\3 \4:\5 UTC/'
+}
+
+# backup_size FILE - its size for a reader: 812K, 2.1M
+# shellcheck disable=SC2317,SC2329
+backup_size() {
+    wc -c <"$1" | awk '{
+        if ($1 >= 1048576)
+            printf "%.1fM", $1 / 1048576
+        else if ($1 >= 1024)
+            printf "%dK", $1 / 1024
+        else
+            printf "%dB", $1
+    }'
+}
+
+# backup_sha FILE - its sha256, nothing when no tool for it is here
+# shellcheck disable=SC2317,SC2329
+backup_sha() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum <"$1" | awk '{ print $1 }'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 <"$1" | awk '{ print $1 }'
+    fi
+}
+
+# remote_backup_script - shell code for the host, run as root: what
+# --backup fetches, as "#" lines (kind, name, sum, note, error) and, after
+# "#data", the file itself; "#same" instead when its sum is $LAST, the
+# one of the backup already here. $ROOT is a test root
+# shellcheck disable=SC2317,SC2329
+remote_backup_script() {
+    cat <<'SCRIPT'
+b_host=$(head -n 1 "$ROOT/etc/hostname" 2>/dev/null)
+if [ -z "$b_host" ]; then
+    b_host=$(hostname)
+fi
+b_paths=$(sed -n 's/^[ \t]*BACKUP_PATHS=//p' "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null |
+    tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//")
+b_sum() {
+    sha256sum | awk '{ print $1 }'
+}
+b_diskless=0
+if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')" = alpine ] &&
+    [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
+    b_diskless=1
+fi
+
+# Diskless Alpine: the apkovl of the last lbu commit, as it is (what the
+# host boots with), unless BACKUP_PATHS names something else
+if [ "$b_diskless" = 1 ] && [ -z "$b_paths" ]; then
+    b_media=$(sed -n 's/^[ \t]*LBU_MEDIA=//p' "$ROOT/etc/lbu/lbu.conf" 2>/dev/null | tail -n 1 | tr -d "\"'")
+    b_dir=$(sed -n 's/^[ \t]*LBU_BACKUPDIR=//p' "$ROOT/etc/lbu/lbu.conf" 2>/dev/null | tail -n 1 | tr -d "\"'")
+
+    if [ -n "$b_dir" ]; then
+        b_dir=$ROOT$b_dir
+    elif [ -n "$b_media" ]; then
+        b_dir=$ROOT/media/$b_media
+    else
+        echo "#error LBU_MEDIA is not set in /etc/lbu/lbu.conf"
+        exit 3
+    fi
+
+    b_find() {
+        ls -t "$b_dir/$b_host".apkovl.tar.gz* 2>/dev/null | head -n 1
+    }
+    b_file=$(b_find)
+    b_mounted=0
+
+    # The media is often not mounted between two commits
+    if [ -z "$b_file" ] && [ -z "$ROOT" ] && [ -n "$b_media" ] && ! grep -q " /media/$b_media " /proc/mounts &&
+        mount -o ro "/media/$b_media" 2>/dev/null; then
+        b_mounted=1
+        b_file=$(b_find)
+    fi
+
+    if [ -z "$b_file" ]; then
+        echo "#error no $b_host.apkovl.tar.gz in ${b_dir#"$ROOT"}: has lbu commit run?"
+        b_rc=3
+    else
+        echo "#kind apkovl"
+        echo "#name apkovl.tar.gz${b_file##*.apkovl.tar.gz}"
+        b_new=$(b_sum <"$b_file")
+        echo "#sum $b_new"
+
+        if command -v lbu >/dev/null 2>&1; then
+            b_n=$(lbu status 2>/dev/null | grep -c .)
+
+            if [ "${b_n:-0}" -gt 0 ]; then
+                echo "#note $b_n change(s) not committed, so not in it: lbu commit"
+            fi
+        fi
+
+        if [ "$b_new" = "$LAST" ]; then
+            echo "#same"
+            b_rc=0
+        else
+            echo "#data"
+            cat "$b_file"
+            b_rc=$?
+        fi
+    fi
+
+    if [ "$b_mounted" = 1 ]; then
+        umount "/media/$b_media" 2>/dev/null
+    fi
+
+    exit "$b_rc"
+fi
+
+# The others: the paths as a tar.gz, with the list of installed packages
+b_list=""
+b_miss=""
+set -f
+
+for b_p in ${b_paths:-/etc}; do
+    b_r=${b_p#/}
+
+    case "$b_r" in
+    "" | .. | ../* | */../* | */..) b_miss="$b_miss $b_p" ;;
+    *)
+        if [ -e "$ROOT/$b_r" ] || [ -L "$ROOT/$b_r" ]; then
+            b_list="$b_list ${b_r%/}"
+        else
+            b_miss="$b_miss $b_p"
+        fi
+        ;;
+    esac
+done
+
+set +f
+
+if [ -z "$b_list" ]; then
+    echo "#error nothing to back up: not there:$b_miss"
+    exit 3
+fi
+
+b_gen=run/autoupgrade-backup
+rm -rf "$ROOT/$b_gen"
+mkdir -p "$ROOT/$b_gen"
+chmod 700 "$ROOT/$b_gen"
+
+if [ -d "$ROOT/var/lib/dpkg" ] && command -v dpkg >/dev/null 2>&1; then
+    dpkg --admindir="$ROOT/var/lib/dpkg" --get-selections >"$ROOT/$b_gen/packages" 2>/dev/null
+
+    if [ -z "$ROOT" ] && command -v apt-mark >/dev/null 2>&1; then
+        apt-mark showmanual >"$ROOT/$b_gen/packages.manual" 2>/dev/null
+    fi
+elif [ -d "$ROOT/lib/apk/db" ] && command -v apk >/dev/null 2>&1; then
+    apk ${ROOT:+--root "$ROOT"} info -v 2>/dev/null | sort >"$ROOT/$b_gen/packages"
+elif [ -d "$ROOT/var/lib/pacman" ] && command -v pacman >/dev/null 2>&1; then
+    pacman ${ROOT:+-r "$ROOT/"} -Q >"$ROOT/$b_gen/packages" 2>/dev/null
+    pacman ${ROOT:+-r "$ROOT/"} -Qqe >"$ROOT/$b_gen/packages.manual" 2>/dev/null
+fi
+
+for b_f in packages packages.manual; do
+
+    if [ -s "$ROOT/$b_gen/$b_f" ]; then
+        b_list="$b_list $b_gen/$b_f"
+    fi
+done
+
+# What it holds: every file's content, and owner, mode and link target of
+# everything; times do not count. Proxmox' cluster filesystem has files
+# that are only its state (.version, .rrd), left out
+b_new=$(
+    cd "$ROOT/" || exit 1
+    set -f
+    {
+        find $b_list -path 'etc/pve/.*' -prune -o -type f -exec sha256sum {} +
+        find $b_list -path 'etc/pve/.*' -prune -o -exec stat -c '%a %u %g %F %N' {} +
+    } 2>/dev/null | LC_ALL=C sort | b_sum
+)
+echo "#kind tar"
+echo "#name tar.gz"
+echo "#sum $b_new"
+
+if [ -n "$b_miss" ]; then
+    echo "#note not there:$b_miss"
+fi
+
+if [ "$b_new" = "$LAST" ]; then
+    echo "#same"
+    b_rc=0
+else
+    b_ex=""
+
+    if [ -d "$ROOT/etc/pve" ]; then
+        b_ex="--exclude=etc/pve/.*"
+    fi
+
+    echo "#data"
+    set -f
+    tar -C "$ROOT/" $b_ex -czf - $b_list
+    b_rc=$?
+    set +f
+fi
+
+rm -rf "$ROOT/$b_gen"
+exit "$b_rc"
+SCRIPT
+}
+
+# backup_remote_cmd SUM - the command for the host: the script above as
+# root (through sudo when we are not), told the sum of the backup here
+# shellcheck disable=SC2317,SC2329
+backup_remote_cmd() {
+    _bc_script="ROOT='${DEPLOY_REMOTE_ROOT:-}'
+LAST='$1'
+$(remote_backup_script)"
+    printf "B='%s'\n" "$(printf '%s' "$_bc_script" | sed "s/'/'\\\\''/g")"
+    cat <<'SCRIPT'
+if [ "$(id -u)" = 0 ]; then
+    sh -c "$B"
+elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo -n sh -c "$B"
+else
+    echo "#error it takes root there, or sudo without a password"
+    exit 3
+fi
+SCRIPT
+}
+
+# backup_prune DIR - the backups beyond the newest BACKUP_KEEP go
+# shellcheck disable=SC2317,SC2329
+backup_prune() {
+    backup_files "$1" | tail -n +"$(($(backup_keep) + 1))" | while IFS= read -r _bp_f; do
+        rm -f "$1/$_bp_f"
+    done
+}
+
+# backup_host NAME DIR - fetch one host's backup into its directory; a
+# job of jobs_run
+# shellcheck disable=SC2317,SC2329
+backup_host() {
+    _bh_dir=$2
+    host_resolve "$1"
+    phase_set "$_bh_dir" connecting
+    _bh_store=$(backup_store "$h_name")
+    _bh_now=$(date +%s)
+    _bh_why=""
+    _bh_last=""
+
+    if mkdir -p "$_bh_store" 2>"$_bh_dir/err" && chmod 700 "$_bh_store"; then
+        _bh_file=$(backup_state "$_bh_store" file)
+
+        # The sum only counts while its file is still here
+        if [ -n "$_bh_file" ] && [ -f "$_bh_store/$_bh_file" ]; then
+            _bh_last=$(backup_state "$_bh_store" sum | tr -cd 'a-f0-9')
+        fi
+    else
+        _bh_why="cannot keep it here: $(tail -n 1 "$_bh_dir/err")"
+    fi
+
+    rm -f "$_bh_store/.incoming" "$_bh_dir/head" "$_bh_dir/rc"
+    : >"$_bh_dir/head"
+
+    # shellcheck disable=SC2086
+    if [ -z "$_bh_why" ] && host_connect 2>"$_bh_dir/err"; then
+        phase_set "$_bh_dir" fetching
+        _bh_cmd=$(backup_remote_cmd "$_bh_last")
+        {
+            limited $ssh_cmd $h_opts "$h_target" "$_bh_cmd" 2>"$_bh_dir/err" && _bh_rc=0 || _bh_rc=$?
+            echo "$_bh_rc" >"$_bh_dir/rc"
+        } | {
+            while IFS= read -r _bh_line; do
+
+                case "$_bh_line" in
+                "#data")
+                    cat >"$_bh_store/.incoming"
+                    break
+                    ;;
+                "#"*) printf '%s\n' "$_bh_line" >>"$_bh_dir/head" ;;
+                esac
+            done
+        } || true
+        _bh_rc=$(cat "$_bh_dir/rc" 2>/dev/null || echo 255)
+        _bh_kind=$(sed -n 's/^#kind //p' "$_bh_dir/head" | head -n 1)
+        _bh_sum=$(sed -n 's/^#sum //p' "$_bh_dir/head" | head -n 1 | tr -cd 'a-f0-9')
+        _bh_ext=$(sed -n 's/^#name //p' "$_bh_dir/head" | head -n 1 | tr -cd 'A-Za-z0-9._-')
+        _bh_note=$(sed -n 's/^#note //p' "$_bh_dir/head" | paste -s -d ';' - | sed 's/;/; /g')
+        _bh_err=$(sed -n 's/^#error //p' "$_bh_dir/head" | head -n 1)
+
+        if [ -n "$_bh_err" ]; then
+            _bh_why=$_bh_err
+        elif [ "$_bh_rc" = 124 ]; then
+            _bh_why="no end within ${backup_limit}s"
+        elif [ "$_bh_rc" != 0 ] && { [ "$_bh_kind" != tar ] || [ "$_bh_rc" != 1 ]; }; then
+            _bh_why=$(ssh_why "$(tr -d '\r' <"$_bh_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+
+            if [ "$_bh_rc" = 255 ]; then
+                _bh_why="not reached${_bh_why:+: $_bh_why}"
+            fi
+
+            _bh_why=${_bh_why:-it ended with exit $_bh_rc}
+        elif [ -z "$_bh_sum" ]; then
+            _bh_why="no answer to make sense of"
+        elif grep -qx '#same' "$_bh_dir/head"; then
+            backup_state_set "$_bh_store" "checked=$_bh_now" "note=$_bh_note" "error="
+            _bh_since=$(backup_state "$_bh_store" file)
+            echo "==> $h_name: ${o_green}unchanged${o_off} since $(backup_when "$_bh_since")${_bh_note:+ ($_bh_note)}"
+            phase_set "$_bh_dir" "done: unchanged"
+        elif [ ! -s "$_bh_store/.incoming" ]; then
+            _bh_why="nothing came"
+        elif [ "$_bh_kind" = tar ] && ! gzip -t "$_bh_store/.incoming" 2>/dev/null; then
+            _bh_why="what came is not whole (gzip -t)"
+        elif [ "$_bh_kind" = apkovl ] && [ -n "$(backup_sha "$_bh_store/.incoming")" ] &&
+            [ "$(backup_sha "$_bh_store/.incoming")" != "$_bh_sum" ]; then
+            _bh_why="what came is not what the host has (sha256)"
+        else
+            _bh_file="$(date -u +%Y%m%d-%H%M%S).${_bh_ext:-bin}"
+
+            # Two in one second: the earlier one keeps its name
+            while [ -e "$_bh_store/$_bh_file" ]; do
+                sleep 1
+                _bh_file="$(date -u +%Y%m%d-%H%M%S).${_bh_ext:-bin}"
+            done
+
+            chmod 600 "$_bh_store/.incoming"
+            mv -f "$_bh_store/.incoming" "$_bh_store/$_bh_file"
+            _bh_size=$(backup_size "$_bh_store/$_bh_file")
+
+            # tar ended with 1: it read a file that changed meanwhile
+            if [ "$_bh_rc" = 1 ]; then
+                _bh_note="${_bh_note:+$_bh_note; }tar: $(tail -n 1 "$_bh_dir/err" 2>/dev/null)"
+            fi
+
+            backup_state_set "$_bh_store" "sum=$_bh_sum" "file=$_bh_file" "kind=$_bh_kind" "size=$_bh_size" \
+                "checked=$_bh_now" "changed=$_bh_now" "note=$_bh_note" "error="
+            backup_prune "$_bh_store"
+            echo "==> $h_name: ${o_green}saved${o_off} $_bh_file ($_bh_size)${_bh_note:+ ($_bh_note)}"
+            phase_set "$_bh_dir" "done: saved $_bh_size"
+        fi
+    elif [ -z "$_bh_why" ]; then
+        tunnel_report 2>>"$_bh_dir/err"
+        _bh_why=$(ssh_why "$(tr -d '\r' <"$_bh_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+        _bh_why="not reached${_bh_why:+: $_bh_why}"
+    fi
+
+    if [ -n "$_bh_why" ]; then
+        rm -f "$_bh_store/.incoming"
+
+        if [ -d "$_bh_store" ]; then
+            backup_state_set "$_bh_store" "error=$_bh_why" "tried=$_bh_now" 2>/dev/null || true
+        fi
+
+        echo "==> $h_name: ${o_red}no backup${o_off}: $_bh_why"
+        phase_set "$_bh_dir" "failed: $_bh_why"
+    fi
+
+    tunnel_close "$h_name"
+}
+
+# backup_run NAME... - --backup: the hosts in parallel, then how it went;
+# false when a host gave none
+backup_run() {
+    backup_limit=${job_timeout:-600}
+    job_limit=$backup_limit
+    ssh_extra=$ssh_batch
+
+    if ! mkdir -p "$(backup_dir)" 2>/dev/null || ! chmod 700 "$(backup_dir)"; then
+        fail "cannot keep backups in $(backup_dir)"
+    fi
+
+    echo "Backup of $# host(s) into $(backup_dir), $jobs at a time ..."
+    rm -rf "$stage/backup"
+    jobs_run "$stage/backup" backup_host "$@"
+    jobs_count "$stage/backup"
+    job_limit=0
+    ssh_extra=$ssh_interactive
+    ! grep -q 'failed\|timed out' "$stage/jobs-ends"
+}
+
 # center_main - --center: the hosts as a tree with what is known of them;
 # rows open and close, actions work on a host or every host under a row
 center_main() {
@@ -7414,6 +7887,7 @@ while [ $# -gt 0 ]; do
     --rename) rename=1 ;;
     --tidy-hosts) tidy_hosts=1 ;;
     --cancel-reboot) cancel_reboot=1 ;;
+    --backup) backup_mode=1 ;;
     -p | --port)
         need_arg $# "$1"
         port=$2
@@ -7661,6 +8135,25 @@ if [ "$outdated" = 1 ]; then
 elif [ -n "$hosts" ] && [ -n "$excludes" ]; then
     # shellcheck disable=SC2086
     hosts=$(exclude_hosts $hosts | tr '\n' ' ')
+fi
+
+# --backup: the hosts named, or all of them; nothing deployed
+if [ "$backup_mode" = 1 ]; then
+
+    if [ -z "$hosts" ]; then
+        # shellcheck disable=SC2046
+        hosts=$(exclude_hosts $(all_targets) | tr '\n' ' ')
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $hosts
+
+    if [ $# = 0 ]; then
+        fail "no hosts in $(hosts_file) or $(deploy_log_file)"
+    fi
+
+    backup_run "$@" && _bk_rc=0 || _bk_rc=1
+    exit "$_bk_rc"
 fi
 
 if [ -z "$hosts" ]; then

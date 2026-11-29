@@ -213,6 +213,7 @@ config_defaults() {
     DOCKER_PRUNE="yes"
     THIRD_PARTY_REPOS="disable"
     PIKVM_CONFLICTS="ask"
+    BACKUP_PATHS=""
     HOLD_ALLOW=""
     RESTART_SERVICES="yes"
     RESTART_DENY=""
@@ -290,6 +291,15 @@ config_validate() {
             die "REBOOT_WINDOW must look like HH:MM-HH:MM (or always), got '$REBOOT_WINDOW'"
         fi
     fi
+
+    for _cv_val in $BACKUP_PATHS; do
+
+        case "$_cv_val" in
+        /*/../* | /*/..) die "BACKUP_PATHS takes paths without .., got '$_cv_val'" ;;
+        /?*) ;;
+        *) die "BACKUP_PATHS takes absolute paths separated by spaces, got '$_cv_val'" ;;
+        esac
+    done
 
     config_check_enum MAIL_LEVEL "$MAIL_LEVEL" info notice warning critical
     config_check_enum WEBHOOK_LEVEL "$WEBHOOK_LEVEL" info notice warning critical

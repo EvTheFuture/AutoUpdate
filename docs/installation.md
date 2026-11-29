@@ -103,6 +103,8 @@ JOBS=8           # hosts at a time (-j)
 TIMEOUT=1200     # seconds a host may take (--timeout; unset: 900 for a
                  # deploy, 3600 with --run, 30 for --refresh)
 REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
+BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
+BACKUP_KEEP=10   # backups kept per host
 ```
 
 `S` in the overview edits them, and opens the hosts file and the common
@@ -381,6 +383,49 @@ forwarding (OpenSSH `AllowTcpForwarding`, `DisableForwarding`; dropbear
 started with `-j`); `open failed: connect failed: ...` means the jump host
 cannot reach the host's ssh port. On the client side both show as
 `kex_exchange_identification: ... Connection reset by peer`.
+
+### Backups
+
+```sh
+tools/deploy.sh --backup                 # every host of the hosts file
+tools/deploy.sh --backup fw vpn          # these two
+tools/deploy.sh --backup --all --exclude st101
+```
+
+`--backup` fetches a backup of each host's configuration over the same ssh
+routes a deploy uses and keeps it on the machine `deploy.sh` runs on;
+nothing is installed or changed on the host, and it needs no access to
+your machine. What it fetches:
+
+- `/etc` as a `tar.gz`, with the list of installed packages in
+  `run/autoupgrade-backup/packages` (and `packages.manual` on Debian and
+  PiKVM, the ones installed by hand). `/etc/pve` on Proxmox and
+  `/etc/kvmd` on PiKVM are part of it.
+- `BACKUP_PATHS` in the host's `autoupgrade.conf` names other paths
+  (`BACKUP_PATHS="/etc /root /usr/local/bin"`).
+- From a diskless Alpine the apkovl of its last `lbu commit`, as it is on
+  the boot media (encrypted when lbu encrypts it). Changes not committed
+  yet are not in it; the backup says how many there are.
+
+A host first says what it has as a checksum (every file's content, owner,
+mode and link target; times do not count, an apkovl by its sha256). When
+that is what the newest backup here already holds, nothing is sent and
+the host shows as `unchanged since ...`. So `--backup` from cron every
+night keeps a new file only when something changed:
+
+```
+15 4 * * * autoupgrade-deploy --backup >/dev/null
+```
+
+The backups are in `~/.local/share/autoupgrade/backups/NAME/` (`BACKUP_DIR`
+in deploy.conf or `DEPLOY_BACKUPS` moves them; a checkout with a `hosts/`
+directory keeps them in `hosts/backups/`), named by when they were fetched
+(`20261129-141500.tar.gz`, UTC), the newest `BACKUP_KEEP` (10) per host.
+They hold the hosts' secrets (`/etc/shadow`, ssh host keys, the
+`secrets` file): the directories are readable by you only, and the place
+to put them is an encrypted filesystem. The remote user must be root or
+allowed to use sudo without a password, as for a deploy. The exit status
+is 1 when a host gave no backup.
 
 ### A test notification
 

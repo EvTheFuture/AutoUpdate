@@ -2799,6 +2799,23 @@ assert_eq "staging auto valid" yes "$(staging_ok auto)"
 assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
 assert_eq "staging relative path refused" no "$(staging_ok data)"
 
+# BACKUP_PATHS takes absolute paths
+paths_ok() {
+    if (
+        config_defaults
+        BACKUP_PATHS=$1
+        config_validate
+    ) >/dev/null 2>&1; then
+        echo yes
+    else
+        echo no
+    fi
+}
+assert_eq "backup paths empty valid" yes "$(paths_ok "")"
+assert_eq "backup paths valid" yes "$(paths_ok "/etc /usr/local/etc")"
+assert_eq "backup paths relative refused" no "$(paths_ok "/etc local")"
+assert_eq "backup paths dots refused" no "$(paths_ok "/etc/../root")"
+
 # A hosts file in the checkout is not used by the deploy tests
 DEPLOY_HOSTS="$work/no-hosts.conf"
 export DEPLOY_HOSTS
@@ -3877,6 +3894,82 @@ assert_contains "alt-wait alternative" "$(grep 'root@10.8.0.7' "$work/ssh.log")"
 assert_contains "wait alternative taken" "$dout" "route: the alternative, root@10.8.0.7"
 printf 'x root@h wait=x\n' >"$work/t-bad.conf"
 assert_contains "wait= takes seconds" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'wait=x' for x takes seconds"
+
+# --backup: /etc as a tar.gz kept per host, a new one only when it changed
+broot="$work/b-root"
+mkdir -p "$broot/etc/autoupgrade" "$broot/usr/local/etc"
+echo bhost >"$broot/etc/hostname"
+echo 'ID=debian' >"$broot/etc/os-release"
+echo one >"$broot/etc/motd"
+echo local >"$broot/usr/local/etc/x.conf"
+ln -s motd "$broot/etc/motd.link"
+printf 'b1 root@10.0.0.1\nb2 root@10.0.0.2\n' >"$work/b-hosts.conf"
+deploy_backup() {
+    DEPLOY_HOSTS="$work/b-hosts.conf" DEPLOY_BACKUPS="$work/b-store" DEPLOY_STATUS="$work/b-status" \
+        DEPLOY_LOG="$work/b.log" DEPLOY_ROUTES="$work/b-routes" DEPLOY_CONF="$work/b-deploy.conf" \
+        SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$broot" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+# backups_of NAME - how many backups of it are kept
+backups_of() {
+    find "$work/b-store/$1" -name '[0-9]*' | grep -c .
+}
+bout=$(deploy_backup --backup b1)
+rc=$?
+assert_rc "backup exit" 0
+assert_contains "backup saved" "$bout" "==> b1: saved "
+bfile=$(find "$work/b-store/b1" -name '*.tar.gz')
+assert_contains "backup holds etc" "$(tar -tzf "$bfile")" "etc/motd.link"
+assert_eq "backup private" "700 600" "$(stat -c %a "$work/b-store/b1") $(stat -c %a "$bfile")"
+assert_contains "backup state" "$(cat "$work/b-store/b1/state")" "kind=tar"
+bout=$(deploy_backup --backup b1)
+assert_contains "backup unchanged" "$bout" "==> b1: unchanged since 20"
+assert_eq "backup unchanged keeps one" 1 "$(backups_of b1)"
+touch "$broot/etc/motd"
+assert_contains "backup times do not count" "$(deploy_backup --backup b1)" "unchanged since"
+chmod 600 "$broot/etc/motd"
+assert_contains "backup mode counts" "$(deploy_backup --backup b1)" "==> b1: saved "
+echo two >"$broot/etc/motd"
+bout=$(deploy_backup --backup)
+assert_contains "backup content counts" "$bout" "==> b1: saved "
+assert_contains "backup all hosts" "$bout" "==> b2: saved "
+assert_eq "backup kept" 3 "$(backups_of b1)"
+# BACKUP_KEEP: the older ones go; BACKUP_PATHS names what is fetched
+echo 'BACKUP_KEEP=2' >"$work/b-deploy.conf"
+echo 'BACKUP_PATHS="/etc /usr/local/etc /nowhere"' >"$broot/etc/autoupgrade/autoupgrade.conf"
+bout=$(deploy_backup --backup b1)
+assert_contains "backup paths note" "$bout" "(not there: /nowhere)"
+assert_eq "backup keep" 2 "$(backups_of b1)"
+assert_contains "backup paths" "$(tar -tzf "$work/b-store/b1/$(sed -n 's/^file=//p' "$work/b-store/b1/state")")" "usr/local/etc/x.conf"
+# The file gone here: fetched again though nothing changed there
+rm -f "$work/b-store/b1"/[0-9]*
+assert_contains "backup again when lost" "$(deploy_backup --backup b1)" "==> b1: saved "
+# A host not reached: said, the others still done, exit 1
+bout=$(FAKESSH_DOWN=10.0.0.2 deploy_backup --backup)
+rc=$?
+assert_rc "backup failed exit" 1
+assert_contains "backup not reached" "$bout" "==> b2: no backup: not reached"
+assert_contains "backup others done" "$bout" "==> b1: unchanged"
+assert_contains "backup error kept" "$(cat "$work/b-store/b2/state")" "error=not reached"
+# What came is checked: a broken stream is not kept
+printf '#!/bin/sh\nprintf "#kind tar\\n#name tar.gz\\n#sum abc\\n#data\\nnot a gzip"\n' >"$work/b-badssh"
+chmod +x "$work/b-badssh"
+bout=$(SSH="$work/b-badssh" DEPLOY_HOSTS="$work/b-hosts.conf" DEPLOY_BACKUPS="$work/b-store" DEPLOY_ROUTES="$work/b-routes" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --backup b2 2>&1)
+assert_contains "backup broken refused" "$bout" "==> b2: no backup: what came is not whole"
+assert_eq "backup broken not kept" "" "$(find "$work/b-store/b2" -name '.incoming')"
+# Diskless Alpine: the apkovl of the last lbu commit, as it is
+cp -R "$AU_FIXTURES/roots/alpine-diskless" "$work/b-diskless"
+echo dl >"$work/b-diskless/etc/hostname"
+broot="$work/b-diskless"
+bout=$(deploy_backup --backup b2)
+assert_contains "backup no apkovl" "$bout" "==> b2: no backup: no dl.apkovl.tar.gz in /media/usb"
+printf 'apkovl bytes' >"$work/b-diskless/media/usb/dl.apkovl.tar.gz"
+bout=$(deploy_backup --backup b2)
+assert_contains "backup apkovl saved" "$bout" "==> b2: saved "
+bfile=$(find "$work/b-store/b2" -name '*.apkovl.tar.gz')
+assert_eq "backup apkovl as it is" "apkovl bytes" "$(cat "$bfile")"
+assert_contains "backup apkovl unchanged" "$(deploy_backup --backup b2)" "==> b2: unchanged since"
 
 # A host that takes too long is stopped and reported, the others go on
 dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)

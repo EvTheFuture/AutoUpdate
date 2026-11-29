@@ -124,6 +124,16 @@ services:
 anything else; `SPACE_MARGIN_MB` and `MIN_FREE_INODES` apply to the plan
 based estimate; `LOG_KEEP` run logs are kept.
 
+### Backup
+
+| Key | Default | Notes |
+|---|---|---|
+| `BACKUP_PATHS` | empty | what `deploy.sh --backup` fetches from this host: absolute paths separated by spaces. Empty: `/etc` with the list of installed packages; from a diskless Alpine the apkovl of the last `lbu commit` |
+
+autoupgrade itself does nothing with it; the backups are fetched by and
+kept on the machine `deploy.sh` runs on, see
+[installation](installation.md#backups).
+
 ## Examples
 
 ### Diskless Alpine with Xen, ZFS and LVM

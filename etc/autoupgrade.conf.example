@@ -388,3 +388,12 @@ MIN_FREE_INODES=2000
 
 # Run logs kept in /var/log/autoupgrade
 LOG_KEEP=30
+
+# ===========================================================================
+# Backup (fetched by the deploy host)
+# ===========================================================================
+# What deploy.sh --backup fetches from this host and keeps on the machine
+# it runs on: absolute paths separated by spaces. Empty: /etc with the
+# list of installed packages; from a diskless Alpine the apkovl of the
+# last lbu commit as it is
+BACKUP_PATHS=""
