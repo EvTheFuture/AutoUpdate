@@ -609,8 +609,19 @@ else
 fi
 # A reboot that waits: shutdown -r +N, or autoupgrade's own sleep
 i_pid=$($i_sudo cat "$ROOT/run/autoupgrade/reboot.pid" 2>/dev/null)
-if [ -e "$ROOT/run/systemd/shutdown/scheduled" ] || { [ -n "$i_pid" ] && [ -d "/proc/$i_pid" ]; }; then
+i_rat=""
+if [ -e "$ROOT/run/systemd/shutdown/scheduled" ]; then
     i_rsched=1
+    i_rat=$($i_sudo awk -F = '$1 == "USEC" { printf "%d", $2 / 1000000 }' "$ROOT/run/systemd/shutdown/scheduled" 2>/dev/null)
+elif [ -n "$i_pid" ] && [ -d "/proc/$i_pid" ]; then
+    i_rsched=1
+    # autoupgrade's own wait: the script's time and its sleep
+    i_w="$ROOT/run/autoupgrade/autoupgrade-reboot"
+    i_s=$($i_sudo awk '$1 == "sleep" { print $2; exit }' "$i_w" 2>/dev/null)
+    i_m=$($i_sudo date -r "$i_w" +%s 2>/dev/null)
+    if [ -n "$i_s" ] && [ -n "$i_m" ]; then
+        i_rat=$((i_m + i_s))
+    fi
 fi
 # The last change to the installed packages, whoever made it
 i_pkgs=""
@@ -625,7 +636,7 @@ i_domus=""
 if [ "$xen" = dom0 ]; then
     i_domus=$($i_sudo xl list 2>/dev/null | awk 'NR > 1 && $1 != "Domain-0" { printf "%s%s", s, $1; s = "," }')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--}"
 SCRIPT
 }
 
@@ -1488,7 +1499,18 @@ ui_modal_confirm() {
 # tui_key - one key press as a name: up down left right enter home end
 # pgup pgdn esc backspace eof, or the character itself
 tui_key() {
-    _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ -n "${tui_wait:-}" ]; then
+        stty min 0 time "$tui_wait" <&4
+        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+        stty min 1 time 0 <&4
+
+        if [ -z "$_tk" ] && [ -t 4 ]; then
+            echo tick
+            return 0
+        fi
+    else
+        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    fi
 
     case "$_tk" in
     '')
@@ -4159,7 +4181,7 @@ $remote_script"; then
 
         # A reboot that waits a while first: it can still be cancelled
         inrun && /To cancel the reboot: autoupgrade --cancel-reboot/ {
-            print 1 > rd
+            print (match($0, /in [0-9]+ min/) ? substr($0, RSTART + 3, RLENGTH - 7) : "-") > rd
             close(rd)
         }
 
@@ -5576,6 +5598,14 @@ center_view() {
             nvis = vis + length(sep) + length(s)
             return t sep paint(s, sev)
         }
+        # left_text SECONDS - "45s", "4m 20s" or "2h 05m"
+        function left_text(t) {
+            if (t < 60)
+                return t "s"
+            if (t < 3600)
+                return int(t / 60) "m " sprintf("%02d", t % 60) "s"
+            return int(t / 3600) "h " sprintf("%02d", int(t % 3600 / 60)) "m"
+        }
         # hhmm TIME - the local time of day here
         function hhmm(t) {
             t = (t + off) % 86400
@@ -5681,7 +5711,7 @@ center_view() {
                 if (res == "reboot_pending")
                     res = "reboot due"
                 else if (res == "rebooting")
-                    res = "rebooted"
+                    res = (inf["rsched"] == 1 ? "reboot wait" : (inf["boot"] ~ /^[0-9]+$/ && inf["boot"] + 0 < substr(inf["run"], 1, e - 1) + 0 ? "not rebooted" : "rebooted"))
                 else if (res == "action_needed")
                     res = "action"
                 run = age(substr(inf["run"], 1, e - 1)) " " res
@@ -5697,8 +5727,10 @@ center_view() {
 
             if (inf["running"] == 1)
                 note("running now", 0)
-            if (inf["rsched"] == 1)
-                note("reboot scheduled", 0)
+            if (inf["rsched"] == 1 && inf["rat"] ~ /^[0-9]+$/)
+                note(inf["rat"] + 0 > now ? "reboot in " left_text(inf["rat"] - now) : "reboot due, r asks again", 1)
+            else if (inf["rsched"] == 1)
+                note("reboot scheduled", 1)
             else if (inf["pending"] == 1)
                 note("reboot pending", 1)
             if (f[8] == "-" && f[3] == "ok")
@@ -5964,6 +5996,7 @@ center_info_v() {
 center_info() {
     _ci_key=$(center_field 1)
     _ci_dim=""
+    _ci_cancel=""
 
     if [ -n "$S_WARN" ]; then
         _ci_dim="${E}[2m"
@@ -6087,7 +6120,15 @@ center_info() {
 
     case "$(center_info_v running):$(center_info_v rsched):$(center_info_v pending)" in
     1:*) set -- "$@" "$(center_line Now "${S_WARN}autoupgrade is running$S_OFF")" ;;
-    *:1:*) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF  ${_ci_dim}autoupgrade --cancel-reboot stops it$S_OFF")" ;;
+    *:1:*)
+        _ci_rat=$(center_info_v rat)
+        _ci_cancel=1
+
+        case "$_ci_rat" in
+        '' | *[!0-9]*) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF  ${_ci_dim}C cancels it$S_OFF")" ;;
+        *) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF $(ep_rel "$_ci_rat")  ${_ci_dim}C cancels it$S_OFF")" ;;
+        esac
+        ;;
     *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}b runs it with a reboot$S_OFF")" ;;
     *) set -- "$@" "$(center_line Reboot "${S_GOOD}not needed$S_OFF")" ;;
     esac
@@ -6099,7 +6140,21 @@ center_info() {
     fi
 
     set -- "$@" "" "${_ci_dim}As of $(printf '%s\n' "$_ci_row" | cut -f 2) ($(printf '%s\n' "$_ci_row" | cut -f 6)); r asks again$S_OFF"
-    ui_modal "$_ci_key" "$@"
+
+    if [ -z "${_ci_cancel:-}" ]; then
+        ui_modal "$_ci_key" "$@"
+        return 0
+    fi
+
+    # A reboot that waits: C cancels it from here
+    _ci_cancel=""
+    ui_term_raw
+    ui_measure
+    ui_box_draw "$_ci_key" "C cancels the reboot, any other key goes back" "$@"
+
+    case "$(tui_key)" in
+    C | c) center_cancel "$_ci_key" ;;
+    esac
 }
 
 # center_line LABEL VALUE - a line of the details: the label in a column
@@ -6135,7 +6190,10 @@ center_shell() {
     "$@" <&4 || true
     trap 'exit 1' INT
 
-    if [ "$_cs_wait" = wait ]; then
+    if [ "$_cs_wait" = wait ] && [ -s "$stage/c.reboots" ] && center_reboot_ask; then
+        printf '\nEnter goes back to the overview ' >&2
+        read -r _cs_x <&4 || true
+    elif [ "$_cs_wait" = wait ] && ! [ -s "$stage/c.reboots" ]; then
         printf '\nEnter goes back to the overview ' >&2
         read -r _cs_x <&4 || true
     fi
@@ -6143,6 +6201,41 @@ center_shell() {
     ui_term_raw
     ui_invalidate
     center_load
+}
+
+# center_reboot_ask - the reboots a run left waiting (c.reboots: NAME
+# EPOCH), counting down: y cancels them; true when it did (to see the
+# answers), false when they stay
+center_reboot_ask() {
+    stty -echo -icanon min 1 time 0 <&4 2>/dev/null
+    printf '\n' >&2
+    # shellcheck disable=SC2046
+    set -- $(awk '{ print $1 }' "$stage/c.reboots")
+
+    while :; do
+        _cra_left=$(awk -v now="$(date +%s)" '
+            {
+                t = ($2 ~ /^[0-9]+$/ ? $2 - now : -1)
+                s = ($2 !~ /^[0-9]+$/ ? "" : t <= 0 ? " now" : t < 60 ? " in " t "s" : sprintf(" in %dm %02ds", t / 60, t % 60))
+                printf "%s%s%s", (NR > 1 ? ", " : ""), $1, s
+            }' "$stage/c.reboots")
+        printf '\r%s[KReboot scheduled: %s. Cancel %s [y/N]? ' "$E" "$_cra_left" "$([ $# = 1 ] && echo it || echo them)" >&2
+
+        case "$(tui_wait=10 tui_key)" in
+        tick) ;;
+        y | Y)
+            printf 'y\n' >&2
+            stty "$ui_saved" <&4 2>/dev/null
+            "$top/tools/deploy.sh" --cancel-reboot "$@" </dev/null || true
+            return 0
+            ;;
+        *)
+            printf 'n\n' >&2
+            stty "$ui_saved" <&4 2>/dev/null
+            return 1
+            ;;
+        esac
+    done
 }
 
 # center_ssh NAME - a shell on the host
@@ -6526,19 +6619,7 @@ center_act() {
         : >"$stage/c.reboots"
         # shellcheck disable=SC2086
         DEPLOY_REBOOTS="$stage/c.reboots" center_shell wait "$top/tools/deploy.sh" $_ca_opt "$@"
-        center_reboots_offer
-    fi
-}
-
-# center_reboots_offer - after a run: the hosts whose reboot waits, and
-# the offer to cancel it
-center_reboots_offer() {
-    # shellcheck disable=SC2046
-    set -- $(cat "$stage/c.reboots" 2>/dev/null)
-
-    if [ $# -gt 0 ] && ui_modal_confirm "A reboot waits" "Cancel the reboot autoupgrade waits to do on $# host(s)?" "$*" \
-        "The upgrade stays installed; a later run reboots."; then
-        center_cancel "$@"
+        : >"$stage/c.reboots"
     fi
 }
 
@@ -6679,6 +6760,11 @@ center_menu() {
     printf 'For %s host(s): %s\n' "$#" "$(ui_cut "$*" 60)" >"$stage/header"
     : >"$stage/items"
 
+    # One host whose reboot waits: cancelling it first
+    if [ $# = 1 ] && _cmn_rat=$(center_reboot_at "$1"); then
+        printf '%s\n' "cancel	Cancel the reboot	(C) $_cmn_rat" "-		" >>"$stage/items"
+    fi
+
     # One host: what can be looked at and done there too
     if [ $# = 1 ]; then
         printf '%s\n' "info	Details	(i) times, reboot, guests" \
@@ -6691,7 +6777,7 @@ center_menu() {
     printf '%s\n' "r	Refresh	(r) ask again" \
         "d	Deploy	(d) install $(cat "$top/VERSION" 2>/dev/null)" \
         "u	Deploy and run	(u) autoupgrade now" \
-        "b	Deploy, run, reboot	(b) when an upgrade needs it" \
+        "boot	Deploy, run, reboot	(b) when an upgrade needs it" \
         "rel	Release upgrade	(U) one release further, then a run" \
         "relb	Release upgrade, reboot	(B) the same, rebooting when needed" \
         "t	Test notification	(t) email, webhook" \
@@ -6715,17 +6801,21 @@ center_menu() {
     ui_invalidate
     : >"$stage/header"
 
-    # The menu goes before a box comes up
+    # The menu goes before a box comes up (q gives b: Back)
     case "$choice" in
-    q | '') return 0 ;;
+    q | b | '') return 0 ;;
     esac
 
     ui_clear
     ui_invalidate
 
     case "$choice" in
-    r | d | u | b | t)
+    r | d | u | t)
         c_act=$choice
+        center_act
+        ;;
+    boot)
+        c_act=b
         center_act
         ;;
     rel)
@@ -6746,6 +6836,27 @@ center_menu() {
     copy) center_copy "$@" ;;
     cancel) center_cancel "$@" ;;
     esac
+}
+
+# center_reboot_at NAME - "in 4m 20s" (or "waits") when a reboot waits on
+# NAME as the cache has it; false when none does
+center_reboot_at() {
+    awk -F '\t' -v n="$1" -v now="$(date +%s)" '
+        $1 == n && $8 ~ / rsched=1 / {
+            r = $8
+            if (match(r, / rat=[0-9]+ /)) {
+                t = substr(r, RSTART + 5, RLENGTH - 6) - now
+                if (t <= 0)
+                    print "due now"
+                else if (t < 60)
+                    print "in " t "s"
+                else
+                    printf "in %dm %02ds\n", t / 60, t % 60
+            } else
+                print "waits"
+            f = 1
+        }
+        END { exit !f }' "$stage/c.rows"
 }
 
 # deploy_conf_set KEY VALUE - KEY in deploy.conf: its line replaced, or
@@ -7059,8 +7170,13 @@ center_main() {
         fi
 
         ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, S settings, ? help"
+        _cm_wait=""
 
-        _cm_key=$(tui_key)
+        if grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
+            _cm_wait=100
+        fi
+
+        _cm_key=$(tui_wait=$_cm_wait tui_key)
 
         case "$_cm_key" in
         up | k) c_pos=$((c_pos - 1)) ;;
@@ -7202,10 +7318,22 @@ center_main() {
 
             if [ $# = 0 ]; then
                 c_msg="Every host the cache knows has $c_build; R asks them again"
-            elif ui_modal_confirm Deploy "Deploy $(cat "$top/VERSION") to $# older host(s)?" "$*"; then
-                center_shell wait "$top/tools/deploy.sh" "$@"
+            else
+                _cm_new=$(awk -F '\t' -v b="$c_build" '$3 == "ok" && $4 == b { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
+                _cm_off=$(awk -F '\t' '$3 != "ok" { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
+
+                if [ -z "$_cm_new" ]; then
+                    _cm_q="Deploy $(cat "$top/VERSION") to all $# hosts?"
+                else
+                    _cm_q="Deploy $(cat "$top/VERSION") to the $# hosts without it? Already there: $_cm_new"
+                fi
+
+                if ui_modal_confirm Deploy "$_cm_q" ${_cm_off:+"Not reached last time, left out: $_cm_off"}; then
+                    center_shell wait "$top/tools/deploy.sh" "$@"
+                fi
             fi
             ;;
+        tick) c_dirty=1 ;;
         q | Q | esc | eof) break ;;
         esac
     done
@@ -7921,13 +8049,28 @@ fi
 
 # Reboots that wait a while: for --center (DEPLOY_REBOOTS names a file for
 # them), or the offer to cancel them on a terminal
+# DEPLOY_REBOOTS gets a line each: NAME, then when it reboots (seconds
+# since the epoch) when the host said how long it waits
 delayed=""
 _dj_i=1
+_dj_list="$stage/reboots.list"
+: >"$_dj_list"
 
 while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
+    _dj_f="$stage/deploy-jobs/$_dj_i/run.delayed"
 
-    if [ -s "$stage/deploy-jobs/$_dj_i/run.delayed" ]; then
-        delayed="$delayed $(cat "$stage/deploy-jobs/$_dj_i/name")"
+    if [ -s "$_dj_f" ]; then
+        _dj_n=$(cat "$stage/deploy-jobs/$_dj_i/name")
+        delayed="$delayed $_dj_n"
+        _dj_min=$(cat "$_dj_f")
+        _dj_at=""
+
+        case "$_dj_min" in
+        '' | *[!0-9]*) ;;
+        *) _dj_at=$(($(date -r "$_dj_f" +%s 2>/dev/null || date +%s) + _dj_min * 60)) ;;
+        esac
+
+        printf '%s%s\n' "$_dj_n" "${_dj_at:+ $_dj_at}" >>"$_dj_list"
     fi
 
     _dj_i=$((_dj_i + 1))
@@ -7936,7 +8079,7 @@ done
 delayed=${delayed# }
 
 if [ -n "${DEPLOY_REBOOTS:-}" ]; then
-    printf '%s\n' "$delayed" >"$DEPLOY_REBOOTS"
+    cat "$_dj_list" >"$DEPLOY_REBOOTS"
 elif [ -n "$delayed" ] && [ -t 0 ] && [ -t 1 ]; then
     echo
     printf '%sA reboot waits on: %s%s\n' "$o_yellow" "$delayed" "$o_off"

@@ -3287,6 +3287,12 @@ cp "$work/run-stub" "$work/run-stub.keep"
 cp "$work/delay-stub" "$work/run-stub"
 DEPLOY_REBOOTS="$work/reboots" deploy_run --run root@guest >/dev/null 2>&1
 assert_eq "delayed reboot named" root@guest "$(cat "$work/reboots" 2>/dev/null)"
+# With the minutes the host waits: when it reboots
+sed -i 's/--cancel-reboot"/--cancel-reboot (it is in 2 min)"/' "$work/run-stub"
+DEPLOY_REBOOTS="$work/reboots" deploy_run --run root@guest >/dev/null 2>&1
+rnow=$(date +%s)
+rat=$(awk '{ print $2 }' "$work/reboots" 2>/dev/null)
+assert_eq "delayed reboot time" yes "$([ "${rat:-0}" -ge $((rnow + 100)) ] && [ "${rat:-0}" -le $((rnow + 120)) ] && echo yes || echo no)"
 assert_contains "delayed reboot said" "$(deploy_run --run root@guest </dev/null)" \
     "A reboot waits on: root@guest (tools/deploy.sh --cancel-reboot NAME cancels it)"
 cp "$work/run-stub.keep" "$work/run-stub"
@@ -3674,6 +3680,13 @@ inext=$(info_of "Sun 04:15 UTC" domU | tr ' ' '\n' | sed -n 's/^next=//p')
 assert_eq "info next on a Sunday" "Sun 04:15" "$(TZ=UTC date -d "@$inext" '+%a %H:%M' 2>/dev/null || echo "Sun 04:15")"
 assert_contains "info no schedule" "$(info_of none domU)" "#info next=- "
 assert_contains "info no guests" "$(info_of none domU)" " domus=-"
+assert_contains "info no reboot waits" "$(info_of none domU)" " rsched=0 rat=- "
+# A reboot that waits in autoupgrade's own script: when it comes
+mkdir -p "$iroot/run/autoupgrade"
+echo "$$" >"$iroot/run/autoupgrade/reboot.pid"
+printf '#!/bin/sh\nsleep 120\nsync\nreboot\n' >"$iroot/run/autoupgrade/autoupgrade-reboot"
+touch -d '@1764100000' "$iroot/run/autoupgrade/autoupgrade-reboot"
+assert_contains "info reboot at" "$(info_of none domU)" " rsched=1 rat=1764100120 "
 rm -rf "$iroot"
 
 # --refresh asks every host in parallel; an older program shows yellow

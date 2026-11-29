@@ -224,9 +224,12 @@ checkout), NEXT, the time left until its next daily run (`~` with the
 timer's random delay), RUN AT, the time of day of that run in your own
 time zone, so hosts in other zones compare directly (a guest whose run
 starts within an hour of its dom0's is yellow there, `near dabomb's run`), LAST RUN, how long ago autoupgrade last ran and how
-it ended (`ok`, `reboot due`, `rebooted`, `action`, `failed`), UP, the time since the host
+it ended (`ok`, `reboot due`, `reboot wait` while the reboot it set up
+still waits, `rebooted`, `not rebooted` when it never came, `action`,
+`failed`), UP, the time since the host
 booted, PKGS, the time since its installed packages last changed (by
-autoupgrade or anyone else), and notes: reboot pending or scheduled,
+autoupgrade or anyone else), and notes: reboot pending, or `reboot in
+4m 20s` counting down (the overview is drawn again every 10 seconds then),
 running now, no daily run, unreachable. The cell with the problem is red
 (needs you) or yellow (wants a look), and so is the host's name; a host
 that is fine is green, a group green when all inside are; a closed
@@ -252,7 +255,7 @@ refresh; `r` asks again.
 | `u` | deploy and run autoupgrade (`--run`) |
 | `b` | as `u`, rebooting when the upgrade needs it (`--run=reboot-if-needed`), whatever `REBOOT` says |
 | `U`, `B` | release upgrade: one release further, then a run (`--run=release-upgrade`); `B` reboots when needed too. A host with upgrades or a reboot pending refuses, so `u` or `b` first |
-| `C` | cancel the reboot autoupgrade waits to do (`autoupgrade --cancel-reboot` over ssh, as `--cancel-reboot`); after a run (`u`, `b`, `U`, `B`) that left such a reboot the overview offers it right away |
+| `C` | cancel the reboot autoupgrade waits to do (`autoupgrade --cancel-reboot` over ssh, as `--cancel-reboot`); after a run (`u`, `b`, `U`, `B`) that left such a reboot, the prompt under its output counts down to it and `y` cancels it; on one host whose reboot waits, the menu (Enter) has it first and the details (`i`) take `C` |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |

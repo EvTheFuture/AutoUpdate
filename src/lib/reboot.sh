@@ -294,7 +294,7 @@ reboot_phase() {
     # A delay leaves time to change one's mind
     if [ "$REBOOT_DELAY_MIN" -gt 0 ]; then
         report_line ""
-        report_line "To cancel the reboot: autoupgrade --cancel-reboot"
+        report_line "To cancel the reboot: autoupgrade --cancel-reboot (it is in $REBOOT_DELAY_MIN min)"
     fi
 
     return "$_rb_rc"
