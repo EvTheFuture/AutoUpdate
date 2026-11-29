@@ -310,6 +310,15 @@ refresh; `r` asks again.
 | `S` | settings: edit the hosts file and the common settings (`defaults.conf`) in `$VISUAL` or `$EDITOR` (`vi`), checked when you are done; hosts at a time, the time limit of a host and the wait after a reboot, kept in `deploy.conf` |
 | `?`, `q` | the keys; quit |
 
+Moving in the list starts as few programs as the shell allows. The rows
+are kept as they were drawn, and the terminal's size is asked for only
+when it changed. A key is read by the shell itself where its `read` can
+take a single key and wait a tenth of a second (busybox ash, bash 4 and
+later): no program at all. Other shells (dash, the bash 3 of macOS) need
+one `dd` and one `od` per key. A busybox ash whose `read` never comes back
+after a trap ran (1.38 does that) is noticed at the start and treated as
+those. `DEPLOY_KEYS=dd` in the environment forces the `dd` way.
+
 An unreachable host says why, in ssh's words with what to do: a host key
 not accepted yet (`s` opens a shell to it, where ssh asks once), a changed
 host key, a key not authorized, sshd not answering, no route. The overview

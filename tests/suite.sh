@@ -4301,6 +4301,40 @@ assert_contains "tree guest row under a guest row" "$tout" "
 assert_contains "tree on= elsewhere wins" "$tout" "
     away "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
+# --center on a terminal, through script(1): a row whose note has an
+# apostrophe (the rows go to the shell in quotes), every row opened, an
+# arrow key, the details of that host, a key sequence that is no key
+# here (Ctrl-Right), quit
+if script -qec true /dev/null >/dev/null 2>&1; then
+    cnow=$(date +%s)
+    {
+        printf 'd0\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tdaily 03:15 UTC\tnext=%s boot=- run=- upg=- pkgs=- pending=0 rsched=0 rat=- running=0 kernel=x domus=zfshost os=alpine osver=3.24.1 pve=- deps=-\n' "$((cnow + 7200))"
+        printf 'zfshost\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen domU\tdaily 03:16 UTC\tnext=%s boot=- run=- upg=- pkgs=- pending=0 rsched=0 rat=- running=0 kernel=x domus=- os=alpine osver=3.24.1 pve=- deps=-\n' "$((cnow + 7260))"
+    } >"$work/c-status.cache"
+    (
+        sleep 4
+        printf '*'
+        sleep 1
+        printf '\033[B'
+        sleep 1
+        printf 'i'
+        sleep 1
+        printf 'x'
+        sleep 1
+        printf '\033[1;5C'
+        sleep 1
+        printf 'q'
+    ) | DEPLOY_HOSTS="$work/d-hosts.conf" DEPLOY_STATUS="$work/c-status.cache" DEPLOY_LOG="$work/c.log" \
+        DEPLOY_ROUTES="$work/c-routes" DEPLOY_BACKUPS="$work/c-store" DEPLOY_CONF="$work/c-deploy.conf" \
+        XDG_STATE_HOME="$work/c-state" EOL_CHECK=no TERM=xterm \
+        timeout 60 script -qec "stty rows 30 cols 150; $AU_TEST_SHELL $top/tools/deploy.sh --center" \
+        /dev/null >"$work/center.out" 2>&1
+    cplain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]/\n/g' "$work/center.out")
+    assert_contains "center row with an apostrophe" "$cplain" "near d0's run"
+    assert_contains "center arrow key and details" "$cplain" "Address      root@10.1.0.3"
+    assert_not_contains "center unknown key sequence is no key" "$cplain" "Cancel the reboot"
+    assert_not_contains "center no shell error" "$cplain" "syntax error"
+fi
 # Two dom0s with a guest of the same name: each is the host named for the
 # guest and its dom0, though both have an address that starts the same,
 # and goes under the driver domain it uses there

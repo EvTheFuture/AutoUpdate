@@ -424,10 +424,60 @@ open_tty() {
 
     # The line editor needs these on a terminal, in every kind of menu
     E=$(printf '\033')
+    K_CR=$(printf '\r')
+    K_DEL=$(printf '\177')
+    K_BS=$(printf '\010')
     ui_saved=""
 
     if [ -t 4 ]; then
         ui_saved=$(stty -g <&4)
+    fi
+
+    # Some shells never come back from their own read once a trap has
+    # run: they spin (busybox ash 1.38). Tried in a shell of its own, so
+    # that this one stays as it is; a shell that passes is done at once
+    ui_trapsafe=1
+    (
+        trap ':' USR1
+        kill -USR1 "$(exec sh -c 'echo "$PPID"')"
+        read -r _ot_x </dev/null
+    ) 2>/dev/null &
+    _ot_p=$!
+    _ot_n=0
+
+    while [ "$_ot_n" -lt 6 ] && kill -0 "$_ot_p" 2>/dev/null; do
+        sleep 0.05 2>/dev/null || sleep 1
+        _ot_n=$((_ot_n + 1))
+    done
+
+    if kill -0 "$_ot_p" 2>/dev/null; then
+        kill "$_ot_p" 2>/dev/null || true
+        ui_trapsafe=0
+    fi
+
+    { wait "$_ot_p" || true; } 2>/dev/null
+
+    # The shell's own read can take one key (-n) and wait a part of a
+    # second for it (-t 0.1): busybox ash and bash 4 can, dash cannot.
+    # With it no program is started for a key; DEPLOY_KEYS=dd keeps the
+    # other way (a dd and an od for each key)
+    tui_builtin=0
+
+    # shellcheck disable=SC3045
+    if [ "$ui_trapsafe" = 1 ] && [ "${DEPLOY_KEYS:-}" != dd ] && (printf 'ab' | {
+        IFS= read -r -n 1 _ot_x && [ "$_ot_x" = a ]
+    }) 2>/dev/null && [ -z "$({ read -r -t 0.1 _ot_x </dev/null; } 2>&1 || true)" ]; then
+        tui_builtin=1
+    fi
+
+    # The terminal says when its size changed: asked for only then, not
+    # at every key. A shell without that signal, or one that a trap
+    # breaks, asks every time
+    ui_winch=0
+    ui_resized=1
+
+    if [ "$ui_trapsafe" = 1 ] && trap 'ui_resized=1' WINCH 2>/dev/null; then
+        ui_winch=1
     fi
 }
 
@@ -1292,11 +1342,16 @@ ui_cut() {
 
 # Terminal settings: key by key without echo, cursor hidden; and back
 ui_term_raw() {
+    # Back from something else on the terminal: its size is asked again
+    ui_resized=1
     stty -echo -icanon min 1 time 0 <&4 2>/dev/null
     printf '%s[?25l' "$E" >&2
 }
 
 ui_term_restore() {
+    # Keys read ahead are not for what comes now
+    : >"$stage/tui.ahead"
+
     if [ -n "${ui_saved:-}" ]; then
         stty "$ui_saved" <&4 2>/dev/null
     fi
@@ -1333,6 +1388,11 @@ ui_clear() {
 # Terminal size into TERM_ROWS and TERM_COLS; the strings that depend on the
 # width are rebuilt when it changed
 ui_measure() {
+    if [ "${ui_winch:-0}" = 1 ] && [ "${ui_resized:-1}" = 0 ] && [ -n "${geo_w:-}" ]; then
+        return 0
+    fi
+
+    ui_resized=0
     _um=$(stty size <&4 2>/dev/null)
     _um_rows=${_um% *}
     _um_cols=${_um#* }
@@ -1645,68 +1705,230 @@ ui_modal_confirm() {
     done
 }
 
+# tui_seq - the key of an escape sequence, for tui_key: the bytes after the
+# ESC start _tk_rest (as hex). Its name goes to _tk_name, what comes after
+# it stays in _tk_rest. Bytes that did not come along are waited for a
+# moment, once: a lone ESC is told by that
+tui_seq() {
+    _ts_asked=0
+
+    while :; do
+        # shellcheck disable=SC2086
+        set -- $_tk_rest
+        _ts_len=1
+        _ts_par=""
+        _ts_fin=""
+
+        case "${1-}" in
+        '') ;;
+        4f)
+            # ESC O and one more
+            _ts_len=2
+            _ts_fin=${2-}
+            ;;
+        5b)
+            # ESC [, then up to a final byte (40 to 7e)
+            shift
+
+            for _ts_b in "$@"; do
+                _ts_len=$((_ts_len + 1))
+
+                case "$_ts_b" in
+                4? | 5? | 6? | 7[0-9a-e])
+                    _ts_fin=$_ts_b
+                    break
+                    ;;
+                esac
+
+                _ts_par="$_ts_par$_ts_b"
+            done
+            ;;
+        *)
+            # ESC and a key at once (Alt and the key): one key, no name
+            _ts_fin=-
+            ;;
+        esac
+
+        if [ -n "$_ts_fin" ] || [ "$_ts_asked" = 1 ]; then
+            break
+        fi
+
+        _ts_asked=1
+        stty min 0 time 1 <&4
+        _tk_rest="$_tk_rest $(dd bs=8 count=1 <&4 2>/dev/null | od -An -tx1)"
+        stty min 1 time 0 <&4
+    done
+
+    # shellcheck disable=SC2086
+    set -- $_tk_rest
+
+    if [ $# = 0 ]; then
+        _tk_name=esc
+        return 0
+    fi
+
+    _tk_name=other
+
+    # A sequence that never ended: all of it goes
+    if [ -z "$_ts_fin" ]; then
+        _tk_rest=""
+        return 0
+    fi
+
+    case "${1-}:$_ts_par:$_ts_fin" in
+    5b::41 | 4f::41) _tk_name=up ;;
+    5b::42 | 4f::42) _tk_name=down ;;
+    5b::43 | 4f::43) _tk_name=right ;;
+    5b::44 | 4f::44) _tk_name=left ;;
+    5b::48 | 4f::48 | 5b:31:7e | 5b:37:7e) _tk_name=home ;;
+    5b::46 | 4f::46 | 5b:34:7e | 5b:38:7e) _tk_name=end ;;
+    5b:33:7e) _tk_name=delete ;;
+    5b:35:7e) _tk_name=pgup ;;
+    5b:36:7e) _tk_name=pgdn ;;
+    esac
+
+    shift "$_ts_len"
+    _tk_rest=$*
+}
+
+# tui_key_builtin - tui_key with the shell's own read (see open_tty): one
+# key without another program, the wait of tui_wait without stty
+# shellcheck disable=SC3045
+tui_key_builtin() {
+    _tk=""
+
+    if [ -n "${tui_wait:-}" ]; then
+
+        if ! IFS= read -r -n 1 -t "$((tui_wait / 10)).$((tui_wait % 10))" _tk <&4; then
+
+            # No key in that time; a terminal that is gone ends it
+            if [ -t 4 ]; then
+                echo tick
+            else
+                echo eof
+            fi
+
+            return 0
+        fi
+    elif ! IFS= read -r -n 1 _tk <&4; then
+        echo eof
+        return 0
+    fi
+
+    case "$_tk" in
+    '' | "$K_CR") echo enter ;;
+    "$K_DEL" | "$K_BS") echo backspace ;;
+    "$E")
+        # An escape sequence follows at once; a lone ESC does not
+        _tk=""
+        _tk_par=""
+        _tk_fin=""
+        IFS= read -r -n 1 -t 0.1 _tk <&4 || true
+
+        case "$_tk" in
+        '')
+            echo esc
+            return 0
+            ;;
+        O) IFS= read -r -n 1 -t 0.1 _tk_fin <&4 || true ;;
+        '[')
+            # Numbers and the like, up to the character that ends it
+            _tk_n=0
+
+            while [ "$_tk_n" -lt 16 ]; do
+                _tk_n=$((_tk_n + 1))
+                _tk_c=""
+                IFS= read -r -n 1 -t 0.1 _tk_c <&4 || break
+
+                case "$_tk_c" in
+                [0-9] | ';' | ':' | '<' | '=' | '>' | '?') _tk_par="$_tk_par$_tk_c" ;;
+                *)
+                    _tk_fin=$_tk_c
+                    break
+                    ;;
+                esac
+            done
+            ;;
+        esac
+
+        case "$_tk:$_tk_par:$_tk_fin" in
+        '[::A' | O::A) echo up ;;
+        '[::B' | O::B) echo down ;;
+        '[::C' | O::C) echo right ;;
+        '[::D' | O::D) echo left ;;
+        '[::H' | O::H | '[:1:~' | '[:7:~') echo home ;;
+        '[::F' | O::F | '[:4:~' | '[:8:~') echo end ;;
+        '[:3:~') echo delete ;;
+        '[:5:~') echo pgup ;;
+        '[:6:~') echo pgdn ;;
+        *) echo other ;;
+        esac
+        ;;
+    *) printf '%s\n' "$_tk" ;;
+    esac
+}
+
 # tui_key - one key press as a name: up down left right enter home end
 # pgup pgdn esc backspace eof, or the character itself
 tui_key() {
-    if [ -n "${tui_wait:-}" ]; then
-        stty min 0 time "$tui_wait" <&4
-        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1)
-        stty min 1 time 0 <&4
-        _tk=${_tk##* }
+    if [ "${tui_builtin:-0}" = 1 ]; then
+        tui_key_builtin
+        return 0
+    fi
 
-        if [ -z "$_tk" ] && [ -t 4 ]; then
+    # The bytes at hand, as hex: what the call before read too many of
+    _tk_rest=""
+
+    if [ -s "$stage/tui.ahead" ]; then
+        read -r _tk_rest <"$stage/tui.ahead" || true
+        : >"$stage/tui.ahead"
+    fi
+
+    # One read takes a whole key (an arrow is three bytes): one dd and one
+    # od per key, and none for a key that came along with the one before
+    if [ -z "$_tk_rest" ] && [ -n "${tui_wait:-}" ]; then
+        stty min 0 time "$tui_wait" <&4
+        _tk_rest=$(dd bs=8 count=1 <&4 2>/dev/null | od -An -tx1)
+        stty min 1 time 0 <&4
+
+        if [ -z "$_tk_rest" ] && [ -t 4 ]; then
             echo tick
             return 0
         fi
-    else
-        _tk=$(dd bs=1 count=1 <&4 2>/dev/null | od -An -tx1)
+    elif [ -z "$_tk_rest" ]; then
+        _tk_rest=$(dd bs=8 count=1 <&4 2>/dev/null | od -An -tx1)
     fi
 
-    # od's blanks go without another program: this runs at every key
-    _tk=${_tk##* }
+    # shellcheck disable=SC2086
+    set -- $_tk_rest
+    _tk=${1-}
+
+    if [ $# -gt 0 ]; then
+        shift
+    fi
+
+    _tk_rest=$*
 
     case "$_tk" in
     '')
         # Nothing read: the terminal is gone
         if ! [ -t 4 ]; then
-            echo eof
+            _tk_name=eof
         else
-            echo enter
+            _tk_name=enter
         fi
         ;;
-    0a | 0d) echo enter ;;
-    7f | 08) echo backspace ;;
-    1b)
-        # An escape sequence follows at once; a lone ESC does not
-        stty min 0 time 1 <&4
-        # The two bytes as hex digits: "[A" is 5b41, "OA" 4f41
-        # shellcheck disable=SC2046
-        set -- $(dd bs=1 count=2 <&4 2>/dev/null | od -An -tx1)
-        _tk=${1-}${2-}
-
-        # Keys like Delete (ESC [ 3 ~) end with a ~ that is not a key
-        case "$_tk" in
-        5b3[0-9]) dd bs=1 count=1 <&4 >/dev/null 2>&1 ;;
-        esac
-
-        stty min 1 time 0 <&4
-
-        case "$_tk" in
-        5b41 | 4f41) echo up ;;
-        5b42 | 4f42) echo down ;;
-        5b43 | 4f43) echo right ;;
-        5b44 | 4f44) echo left ;;
-        5b48 | 4f48 | 5b31) echo home ;;
-        5b46 | 4f46 | 5b34) echo end ;;
-        5b33) echo delete ;;
-        5b35) echo pgup ;;
-        5b36) echo pgdn ;;
-        '') echo esc ;;
-        *) echo other ;;
-        esac
-        ;;
-    *) printf '%b\n' "\\0$(printf '%o' "0x$_tk")" ;;
+    0a | 0d) _tk_name=enter ;;
+    7f | 08) _tk_name=backspace ;;
+    1b) tui_seq ;;
+    *) _tk_name=$(printf '%b' "\\0$(printf '%o' "0x$_tk")") ;;
     esac
+
+    if [ -n "$_tk_rest" ]; then
+        printf '%s\n' "$_tk_rest" >"$stage/tui.ahead"
+    fi
+
+    printf '%s\n' "$_tk_name"
 }
 
 # Position memory per menu title, so Back returns to the same item
