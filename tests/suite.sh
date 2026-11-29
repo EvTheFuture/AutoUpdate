@@ -4301,6 +4301,44 @@ assert_contains "tree guest row under a guest row" "$tout" "
 assert_contains "tree on= elsewhere wins" "$tout" "
     away "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
+# Two dom0s with a guest of the same name: each is the host named for the
+# guest and its dom0, though both have an address that starts the same,
+# and goes under the driver domain it uses there
+cat >"$work/m-hosts.conf" <<'HOSTS'
+dabomb           root@dabomb.example.org
+ha-dabomb        root@ha.dabomb.example.org      on=dabomb
+minibomb         root@minibomb.example.org
+ha-minibomb      root@ha.minibomb.example.org    on=minibomb
+backup-minibomb  root@backup.minibomb.example.org
+netdriver        root@netdriver.minibomb.example.org
+HOSTS
+{
+    printf 'dabomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tnone\tnext=- domus=zfshost,ha deps=ha:zfshost\n'
+    printf 'minibomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tnone\tnext=- domus=nvmehost,netdriver,ha,backup deps=netdriver:nvmehost,ha:nvmehost+~netdriver,backup:nvmehost\n'
+} >"$work/m-status.cache"
+# tree_m HOSTSFILE - the names of the overview's rows, in their order
+tree_m() {
+    DEPLOY_HOSTS="$1" DEPLOY_STATUS="$work/m-status.cache" DEPLOY_LOG="$work/m.log" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1 | sed -n '2,/^$/p' | awk 'NF { printf "%s%s", s, $1; s = " " }'
+}
+assert_eq "tree same guest name on two dom0s" \
+    "dabomb zfshost ha-dabomb minibomb nvmehost backup-minibomb netdriver ha-minibomb" "$(tree_m "$work/m-hosts.conf")"
+# The same with names that say nothing: the address, and of the two hosts
+# with it the one that says on= this dom0; a host named as the guest
+# that says on= the other dom0 is not this one's
+sed 's/^ha-dabomb  /hass       /; s/^ha-minibomb    /homeassistant  /' "$work/m-hosts.conf" >"$work/m2-hosts.conf"
+assert_eq "tree same address, on= says which" \
+    "dabomb zfshost hass minibomb nvmehost backup-minibomb netdriver homeassistant" "$(tree_m "$work/m2-hosts.conf")"
+sed 's/^ha-dabomb  /ha         /; s/^ha-minibomb    /homeassistant  /' "$work/m-hosts.conf" >"$work/m3-hosts.conf"
+assert_eq "tree host named as the guest is on the other dom0" \
+    "dabomb zfshost ha minibomb nvmehost backup-minibomb netdriver homeassistant" "$(tree_m "$work/m3-hosts.conf")"
+# The details say where a guest runs and what its disks and network need
+eval "$(sed -n '/^center_guest_line() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/cg"
+printf 'host\t0\tminibomb\tminibomb\t\t1\t\nhost\t3\tha-minibomb\tha-minibomb\tminibomb\t0\tminibomb:ha\n' >"$work/cg/c.tree"
+printf 'minibomb\t-\tok\t-\t-\tcache\t-\tnext=- domus=nvmehost,netdriver,ha deps=netdriver:nvmehost,ha:nvmehost+~netdriver waiting=-\t\n' >"$work/cg/c.rows"
+assert_eq "center guest line" "minibomb as ha; disks from nvmehost; network through netdriver" "$(stage="$work/cg" center_guest_line ha-minibomb)"
+assert_eq "center guest line of a dom0" "" "$(stage="$work/cg" center_guest_line minibomb)"
 # --reboot: autoupgrade --reboot on the host, nothing deployed; what goes
 # down with it is named first: the guests on a driver domain's disks and
 # on theirs (not one with only a vif there), a dom0's guests

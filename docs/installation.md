@@ -177,11 +177,16 @@ host: `group=` puts a host into a group at the top, `on=NAME` under
 another host. A Xen guest goes under its dom0 by itself, and a Proxmox VE
 VM or container under its host: the dom0 reports its running guests (`xl
 list`), the Proxmox VE host its running VMs and containers (`qm list`,
-`pct list`, by their names), and a host whose name, the first label of
-its address, or its name without `-DOM0` at the end (`ha-minibomb` for the
-guest `ha` of `minibomb`) is one of them is shown under it (any case);
-`on=-` keeps it at the top. Guests that are no host of the file are listed under the
-dom0 or Proxmox VE host as such.
+`pct list`, by their names), and the host that is such a guest is shown under
+it (any case): the host named `GUEST-DOM0` first (`ha-minibomb` for the
+guest `ha` of `minibomb`), else the one named as the guest, else one
+whose address starts with the guest's name. When two dom0s each have a
+guest `ha`, a host that says `on=` the other dom0 is left to that one,
+and of several hosts with such an address the one that says `on=` this
+dom0 is taken. `on=-` keeps a host at the top. Guests that are no host of
+the file are listed under the dom0 or Proxmox VE host as such. The
+details of a host (`i`) say whose guest it is taken for, and which driver
+domains its disks and its network come from.
 
 A Xen guest that uses a driver domain goes under that one, not straight
 under the dom0: the dom0 reports from xenstore which guest has a disk or

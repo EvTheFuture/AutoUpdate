@@ -3737,9 +3737,11 @@ hosts_dups() {
 # hosts_tree NAME... - the hosts as a tree for the overview, one row each:
 # kind (group, host or guest), depth, key, name, the keys of the rows above
 # it (space separated) and the number of rows right under it. A host goes
-# under the host on= names, or else under the dom0 that last reported a
-# guest of its name (or of its address's first label, or of its name
-# without "-DOM0" at the end); on=- keeps it at the top. Hosts at the top
+# under the host on= names, or else under the dom0 that reported a guest
+# it is: the host named GUEST-DOM0, else the one named as the guest, else
+# one with the guest's name as its address's first label (never a host
+# that says on= another dom0, or that another dom0 took; of several with
+# that address the one that says on= this dom0). on=- keeps it at the top. Hosts at the top
 # with group= are shown in that group. A dom0's guests that are not hosts
 # here are "guest" rows under it. A guest that uses a driver domain of its
 # dom0 (a disk or a network device served by another guest, as the dom0
@@ -3763,6 +3765,34 @@ hosts_tree() {
                 return tolower(a)
             sub(/\..*/, "", a)
             return tolower(a)
+        }
+        # mine(h, d) - may the host h be a guest of d: not one that says
+        # on= another host with guests, or that such a host has taken
+        function mine(h, d) {
+            if ((h in on) && on[h] != d && on[h] != "-" && (on[h] in domus))
+                return 0
+            return !((h in hd) && hd[h] != d)
+        }
+        # pick(d, g) - the host that is the guest g of d: the one named
+        # for both (ha-minibomb), one named as the guest, then one with
+        # that address, of several the one that says on= d
+        function pick(d, g,   i, c, first) {
+            c = g "-" tolower(d)
+            if ((c in byname) && mine(byname[c], d))
+                return byname[c]
+            if ((g in byname) && mine(byname[g], d))
+                return byname[g]
+            first = ""
+            for (i = 1; i <= nba[g]; i++) {
+                c = ba[g, i]
+                if (!mine(c, d))
+                    continue
+                if ((c in on) && on[c] == d)
+                    return c
+                if (first == "")
+                    first = c
+            }
+            return first
         }
         function emit(id, depth, path,   j, p) {
             if (id in isguest)
@@ -3805,11 +3835,12 @@ hosts_tree() {
             next
         }
         END {
+            for (i = 1; i <= n; i++)
+                byname[tolower(name[i])] = name[i]
             for (i = 1; i <= n; i++) {
                 h = name[i]
-                byname[tolower(h)] = h
-                if ((h in addr) && !(short(addr[h]) in byname))
-                    byaddr[short(addr[h])] = h
+                if (h in addr)
+                    ba[short(addr[h]), ++nba[short(addr[h])]] = h
             }
 
             # The guests each dom0 reported: a host of that name, or a row
@@ -3821,10 +3852,9 @@ hosts_tree() {
                 ngu = split(domus[d], gu, ",")
                 for (j = 1; j <= ngu; j++) {
                     g = tolower(gu[j])
-                    h = (g in byname ? byname[g] : (g in byaddr ? byaddr[g] : ""))
-                    # ha on minibomb may be the host ha-minibomb
-                    if (h == "" && (g "-" tolower(d)) in byname)
-                        h = byname[g "-" tolower(d)]
+                    # ha on minibomb is the host ha-minibomb, though a
+                    # host ha or with the address ha.lan is elsewhere
+                    h = pick(d, g)
                     if (h == d)
                         continue
                     if (h != "") {
@@ -6710,6 +6740,47 @@ center_info_v() {
     printf '%s\n' "$_ci_info" | tr ' ' '\n' | sed -n "s/^$1=//p"
 }
 
+# center_guest_line NAME - for a host that is a guest of another one, as
+# that one reported it: where it runs, under which name when it is
+# another one, and the driver domains its disks and its network come from
+center_guest_line() {
+    awk -F '\t' -v n="$1" -v tf="$stage/c.tree" '
+        FILENAME == tf {
+            if ($1 == "host" && $4 == n && $7 != "")
+                mine = $7
+            next
+        }
+        { info[$1] = $8 }
+        END {
+            if (mine == "")
+                exit
+            e = index(mine, ":")
+            d = substr(mine, 1, e - 1)
+            g = substr(mine, e + 1)
+            out = d (tolower(g) == tolower(n) ? "" : " as " g)
+            deps = ""
+            if (match(" " info[d] " ", / deps=[^ ]*/))
+                deps = substr(" " info[d] " ", RSTART + 6, RLENGTH - 6)
+            nde = split(deps, de, ",")
+            for (i = 1; i <= nde; i++) {
+                e = index(de[i], ":")
+                if (e == 0 || tolower(substr(de[i], 1, e - 1)) != tolower(g))
+                    continue
+                nu = split(substr(de[i], e + 1), u, "+")
+                for (j = 1; j <= nu; j++)
+                    if (u[j] ~ /^~/)
+                        net = net (net == "" ? "" : ", ") substr(u[j], 2)
+                    else
+                        disks = disks (disks == "" ? "" : ", ") u[j]
+            }
+            if (disks != "")
+                out = out "; disks from " disks
+            if (net != "")
+                out = out "; network through " net
+            print out
+        }' "$stage/c.tree" "$stage/c.rows"
+}
+
 # center_info - a box with all that is known of the selected row
 center_info() {
     _ci_key=$(center_field 1)
@@ -6747,6 +6818,12 @@ center_info() {
 
     if [ -n "$h_dest2" ]; then
         set -- "$@" "$(center_line Also "$h_dest2${h_via2:+ via $h_via2}")"
+    fi
+
+    _ci_on=$(center_guest_line "$_ci_key")
+
+    if [ -n "$_ci_on" ]; then
+        set -- "$@" "$(center_line "Guest of" "$_ci_on")"
     fi
 
     _ci_os=$(center_os_line)
