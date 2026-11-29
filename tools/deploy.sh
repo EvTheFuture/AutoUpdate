@@ -6597,9 +6597,14 @@ center_view() {
     # The rows as shell variables, read once per view: moving the cursor
     # then costs no file reads (CV_T_N the text, CV_1_N... the fields)
     eval "$(awk -F '\t' '
-        function q(s) {
-            gsub(/\047/, "\047\\\047\047", s)
-            return "\047" s "\047"
+        # In quotes for the shell; put together piece by piece, as awks
+        # differ in what a backslash in a replacement text means
+        function q(s,   n, i, a, o) {
+            n = split(s, a, "\047")
+            o = (n > 0 ? a[1] : "")
+            for (i = 2; i <= n; i++)
+                o = o "\047\\\047\047" a[i]
+            return "\047" o "\047"
         }
         {
             n = NR - 1
