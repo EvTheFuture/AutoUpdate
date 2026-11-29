@@ -3757,13 +3757,13 @@ cat >"$work/tidy.conf" <<'HOSTS'
 # head
 
 dom0 root@10.0.0.1   alt=10.9.0.1
-other root@10.0.0.9
+other root@10.0.0.9 alt-wait=3 wait=1
 # the guest
 g1  root@10.0.0.2  on=dom0 port=2222 # a note
 HOSTS
 tout=$(DEPLOY_HOSTS="$work/tidy.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --tidy-hosts 2>&1)
 assert_contains "tidy says so" "$tout" "hosts file tidied"
-assert_eq "tidy result" "# head||dom0   root@10.0.0.1  alt=10.9.0.1|# the guest|g1     root@10.0.0.2  port=2222  on=dom0  # a note||other  root@10.0.0.9" \
+assert_eq "tidy result" "# head||dom0   root@10.0.0.1  alt=10.9.0.1|# the guest|g1     root@10.0.0.2  port=2222  on=dom0  # a note||other  root@10.0.0.9  wait=1 alt-wait=3" \
     "$(paste -s -d '|' "$work/tidy.conf")"
 assert_eq "tidy keeps the old" yes "$([ -f "$work/tidy.conf.bak" ] && echo yes || echo no)"
 cp "$work/tidy.conf" "$work/tidy.again"
@@ -3855,6 +3855,15 @@ assert_contains "refresh new host key" "$dout" \
 assert_not_contains "refresh no carriage return" "$dout" "$(printf '\r')"
 dout=$(deploy_routes --route nowhere --status)
 assert_contains "routes bad value" "$dout" "--route takes auto, primary or alt"
+# wait= and alt-wait=: how long each route may take to connect
+printf 'rc   root@10.99.0.3  wait=1  alt=10.8.0.7  alt-wait=3\n' >>"$work/r-hosts.conf"
+rm -f "$work/ssh.log"
+dout=$(FAKESSH_DOWN="10.99.0.3" deploy_routes --refresh --route auto rc)
+assert_contains "wait primary" "$(grep 'root@10.99.0.3' "$work/ssh.log")" "-o BatchMode=yes -o ConnectTimeout=1 "
+assert_contains "alt-wait alternative" "$(grep 'root@10.8.0.7' "$work/ssh.log")" "-o BatchMode=yes -o ConnectTimeout=3 "
+assert_contains "wait alternative taken" "$dout" "route: the alternative, root@10.8.0.7"
+printf 'x root@h wait=x\n' >"$work/t-bad.conf"
+assert_contains "wait= takes seconds" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'wait=x' for x takes seconds"
 
 # A host that takes too long is stopped and reported, the others go on
 dout=$(FAKESSH_SLEEP=4 deploy_par --no-check --timeout 2 pa pc)

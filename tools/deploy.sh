@@ -139,13 +139,16 @@
 # (HH:MM or off) is the daily run of a new install.
 #
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
-#   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT]]
-#        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
+#   NAME [USER@]ADDRESS [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
+#        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
 #        [group=GROUP] [on=NAME|-]
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
-# is tried first next time (routes.cache). group= and on= only place
+# is tried first next time (routes.cache). wait= and alt-wait= are the
+# seconds the usual and the alternative route may take to connect before
+# the other is tried (5); wait=1 for a host that answers at once when it
+# can be reached. group= and on= only place
 # the host in --center and --status: in a group, under another host (a
 # Xen guest goes under the dom0 that runs it by itself, on=- keeps it at
 # the top). Hosts with the same address behind different jump hosts get
@@ -3226,6 +3229,9 @@ host_resolve() {
     h_via=$via
     h_dest2=""
     h_via2=""
+    h_wait=""
+    h_wait1=""
+    h_wait2=""
     h_named=0
     _hr_alt=""
     _hr_altvia=""
@@ -3265,6 +3271,17 @@ host_resolve() {
             esac
             ;;
         via=*) h_via=${_hr_opt#via=} ;;
+        wait=* | alt-wait=*)
+            # Seconds a route may take to answer before the other is tried
+            case "${_hr_opt#*=}" in
+            '' | *[!0-9]* | 0) fail "$(hosts_file): '$_hr_opt' for $h_name takes seconds (a number above 0)" ;;
+            esac
+
+            case "$_hr_opt" in
+            wait=*) h_wait1=${_hr_opt#wait=} ;;
+            *) h_wait2=${_hr_opt#alt-wait=} ;;
+            esac
+            ;;
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
         alt-via=*) _hr_altvia=${_hr_opt#alt-via=} ;;
         on=* | group=*)
@@ -3279,6 +3296,7 @@ host_resolve() {
 
     h_dest1=$h_dest
     h_via1=$h_via
+    h_wait=$h_wait1
 
     if [ -z "$_hr_alt$_hr_altvia" ]; then
         return 0
@@ -3362,11 +3380,11 @@ hosts_tidy() {
             cn = ""
             pl = ""
             # The way there first, in a fixed order, then where it is shown
-            for (o = 1; o <= 6; o++) {
-                key = (o == 1 ? "port=" : o == 2 ? "via=" : o == 3 ? "alt=" : o == 4 ? "alt-via=" : o == 5 ? "group=" : "on=")
+            for (o = 1; o <= 8; o++) {
+                key = (o == 1 ? "port=" : o == 2 ? "wait=" : o == 3 ? "via=" : o == 4 ? "alt=" : o == 5 ? "alt-via=" : o == 6 ? "alt-wait=" : o == 7 ? "group=" : "on=")
                 for (i = 3; i <= nt; i++)
                     if (index(t[i], key) == 1) {
-                        if (o <= 4)
+                        if (o <= 6)
                             cn = cn (cn == "" ? "" : " ") t[i]
                         else
                             pl = pl (pl == "" ? "" : " ") t[i]
@@ -3374,7 +3392,7 @@ hosts_tidy() {
             }
             # Anything else stays, at the end of the way there
             for (i = 3; i <= nt; i++)
-                if (t[i] !~ /^(port|via|alt|alt-via|group|on)=/)
+                if (t[i] !~ /^(port|wait|via|alt|alt-via|alt-wait|group|on)=/)
                     cn = cn (cn == "" ? "" : " ") t[i]
             conn[n] = cn
             place[n] = pl
@@ -3657,9 +3675,11 @@ route_use() {
     if [ "$1" = alt ]; then
         h_dest=$h_dest2
         h_via=$h_via2
+        h_wait=$h_wait2
     else
         h_dest=$h_dest1
         h_via=$h_via1
+        h_wait=$h_wait1
     fi
 }
 
@@ -3710,17 +3730,20 @@ routes_merge() {
 
 # route_probe - true when ssh gets an answer from the host on the route set
 # up in h_opts and h_target: logged in, or refused a login or a host key,
-# which takes an answer too. Never asks, gives up after a few seconds
+# which takes an answer too. Never asks, gives up after a few seconds: 5
+# to connect, or what wait= (alt-wait= for the other route) says, and 7
+# more to answer
 route_probe() {
     _rp_err="$stage/probe-$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_').err"
     _rp_t=""
+    _rp_s=$((${h_wait:-5} + 7))
 
     if command -v timeout >/dev/null 2>&1; then
-        _rp_t="timeout 12"
+        _rp_t="timeout $_rp_s"
     fi
 
     # shellcheck disable=SC2086
-    if $_rp_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=5 $h_opts "$h_target" true \
+    if $_rp_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=${h_wait:-5} $h_opts "$h_target" true \
         </dev/null >/dev/null 2>"$_rp_err"; then
         return 0
     fi
@@ -3731,7 +3754,7 @@ route_probe() {
 # route_probe_why - why the last probe got no answer, in ssh's words
 route_probe_why() {
     _rw=$(tr -d '\r' <"$_rp_err" 2>/dev/null | grep -v '^ *$' | grep -v '^Warning: Permanently added' | tail -n 1)
-    printf '%s' "${_rw:-no answer within 12 s}"
+    printf '%s' "${_rw:-no answer within $((${h_wait:-5} + 7)) s}"
 }
 
 # host_label - the host as shown in the output: the name, and where it is
@@ -3916,7 +3939,7 @@ tunnel_open() {
         # In the background once the forward listens; a busy port is tried
         # again with another one
         # shellcheck disable=SC2086
-        if limited $ssh_cmd -f -N -M -S "$_to_sock" $ssh_extra -o ExitOnForwardFailure=yes ${_to_jport:+-p "$_to_jport"} \
+        if limited $ssh_cmd -f -N -M -S "$_to_sock" ${h_wait:+-o ConnectTimeout=$h_wait} $ssh_extra -o ExitOnForwardFailure=yes ${_to_jport:+-p "$_to_jport"} \
             -L "127.0.0.1:$tunnel_port:$_to_addr:${h_port:-22}" "$_to_jump" 2>"$_to_sock.err"; then
             echo "$tunnel_port" >"$_to_sock.port"
             printf '%s\t%s\n' "$_to_sock" "$_to_jump" >>"$stage/tunnels"

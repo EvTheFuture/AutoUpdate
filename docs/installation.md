@@ -142,14 +142,15 @@ out; an unknown key stops the deploy.
 move it) names the hosts, one per line:
 
 ```
-# NAME     [USER@]ADDRESS     [port=N] [via=[USER@]JUMP[:PORT]]
-#                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]]
+# NAME     [USER@]ADDRESS     [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
+#                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
 #                             [group=GROUP] [on=NAME|-]
 gurkhost   root@gurkhost
 dabomb     root@192.168.139.20 group=home
 minibomb   root@192.168.139.21 port=2222
 vpn-home   root@10.99.0.1     via=root@192.168.132.253  alt=10.8.0.5
 vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222  alt-via=root@relay.example.org group=cabin
+ddns       root@192.168.30.30 wait=1 alt-via=root@10.99.90.21
 ```
 
 The caches (`status.cache`, `routes.cache`, `center.open`) and the
@@ -161,7 +162,7 @@ the client install above copies `hosts/` over.
 `tools/deploy.sh --tidy-hosts` (or "Tidy the hosts file" under `S` in
 `--center`) lays the file out in columns, each host with the hosts `on=` it
 right after it, a blank line around such a block, the way there (`port=`
-`via=` `alt=` `alt-via=`) before where it is shown (`group=` `on=`).
+`wait=` `via=` `alt=` `alt-via=` `alt-wait=`) before where it is shown (`group=` `on=`).
 Comment lines go along with the host below them; `hosts.conf.bak` keeps the
 file as it was, and nothing is written unless the tidy file says the same.
 `--center` tidies it after a change of its own (adding, renaming, a new
@@ -356,6 +357,11 @@ alternative, ...`). The route that worked is kept in `routes.cache`
 (`DEPLOY_ROUTES` moves it) and tried first next time, so away from the
 office no time is lost on the office address. `--route primary` or
 `--route alt` (or `DEPLOY_ROUTE`) takes one route without trying.
+
+`wait=` and `alt-wait=` are the seconds the usual and the alternative route
+may take to connect before the other one is tried (5 when not given). A
+host that answers at once whenever it can be reached does well with
+`wait=1`: away from home its usual route is given up after a second.
 
 Through a tunnel the host key is kept under the name (`HostKeyAlias`), so
 `vpn-home` and `vpn-cabin` do not clash in `known_hosts` although both are
