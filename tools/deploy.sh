@@ -91,11 +91,27 @@
 #                          with reboot-if-needed, t test notification, p
 #                          fetch a backup (P from every host). And l log,
 #                          s ssh, e configure, a add a guest, n
-#                          rename, Enter a menu of all for a host, ? help
+#                          rename, Enter a menu of all for a host, ? help.
+#                          O reboots the row's host now, after naming
+#                          every guest that goes down with it; W starts
+#                          the guests a Xen dom0 could not start again
+#                          after a driver domain's reboot
 #   --cancel-reboot        the reboot autoupgrade waits to do on the hosts
 #                          named, cancelled (autoupgrade --cancel-reboot
 #                          over ssh); nothing deployed. A deploy whose run
 #                          left such a reboot offers it on a terminal
+#   --reboot               the hosts named reboot now, one after the
+#                          other (autoupgrade --reboot over ssh; nothing
+#                          deployed): the way a run does it, after its
+#                          REBOOT_DELAY_MIN. A Xen dom0 shuts its guests
+#                          down first; a guest that serves disks to other
+#                          guests has its dom0 stop those first and start
+#                          them again when it is back
+#   --start-waiting        on the Xen dom0s named: start the guests that
+#                          were stopped for a driver domain's reboot and
+#                          could not be started again, for example
+#                          because their storage waited for a passphrase
+#                          (autoupgrade --xen-start-waiting over ssh)
 #   --tidy-hosts           the hosts file in columns, each host with the
 #                          ones on= it right after it (comments go along;
 #                          hosts.conf.bak keeps the one before). --center
@@ -316,6 +332,8 @@ no_defaults=0
 rename=0
 tidy_hosts=0
 cancel_reboot=0
+reboot_now=0
+start_waiting=0
 backup_mode=0
 backup_list=0
 restore=0
@@ -748,6 +766,12 @@ if [ "$xen" = dom0 ] && command -v xenstore-ls >/dev/null 2>&1; then
             }
         }')
 fi
+# The guests a dom0 stopped for a driver domain's reboot and could not
+# start again
+i_waiting=""
+if [ "$xen" = dom0 ]; then
+    i_waiting=$($i_sudo cat "$i_state/xen_waiting" 2>/dev/null | awk '$1 != "" { printf "%s%s", s, $1; s = "," }')
+fi
 # The release of the system: Alpine's whole number, Debian's point release
 i_osver=$(sed -n 's/^VERSION_ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"' | head -n 1)
 if [ -s "$ROOT/etc/alpine-release" ]; then
@@ -756,7 +780,7 @@ elif grep -q '^[0-9][0-9]*\.[0-9]' "$ROOT/etc/debian_version" 2>/dev/null; then
     i_osver=$(head -n 1 "$ROOT/etc/debian_version")
 fi
 i_osver=$(printf '%s' "$i_osver" | tr -c 'A-Za-z0-9._~+-' '_')
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--}"
 SCRIPT
 }
 
@@ -6386,6 +6410,8 @@ center_view() {
                 note("reboot scheduled", 1)
             else if (inf["pending"] == 1)
                 note("reboot pending", 1)
+            if (inf["waiting"] != "" && inf["waiting"] != "-")
+                note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
             if (f[8] == "-" && f[3] == "ok")
                 note("r asks for the times", 0)
 
@@ -6810,7 +6836,7 @@ center_info() {
         *) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF $(ep_rel "$_ci_rat")  ${_ci_dim}C cancels it$S_OFF")" ;;
         esac
         ;;
-    *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}b runs it with a reboot$S_OFF")" ;;
+    *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}O reboots now, b runs first$S_OFF")" ;;
     *) set -- "$@" "$(center_line Reboot "${S_GOOD}not needed$S_OFF")" ;;
     esac
 
@@ -6851,6 +6877,12 @@ center_info() {
 
     if [ -n "$_ci_domus" ] && [ "$_ci_domus" != - ]; then
         set -- "$@" "" "${S_ID}${S_BOLD}Guests running$S_OFF" "   $(printf '%s' "$_ci_domus" | sed 's/,/, /g')"
+    fi
+
+    _ci_waiting=$(center_info_v waiting)
+
+    if [ -n "$_ci_waiting" ] && [ "$_ci_waiting" != - ]; then
+        set -- "$@" "" "${S_WARN}${S_BOLD}Guests waiting to be started$S_OFF  ${_ci_dim}W starts them$S_OFF" "   $(printf '%s' "$_ci_waiting" | sed 's/,/, /g')"
     fi
 
     set -- "$@" "" "${_ci_dim}As of $(printf '%s\n' "$_ci_row" | cut -f 2) ($(printf '%s\n' "$_ci_row" | cut -f 6)); r asks again$S_OFF"
@@ -7657,6 +7689,162 @@ center_act() {
     fi
 }
 
+# center_reboot_down NAME - what a reboot of NAME takes down, as the
+# cache has it: "dom0<TAB>guests" for a host with guests of its own,
+# "driver<TAB>guests<TAB>its dom0" for a Xen guest with other guests on
+# its disks (and the ones on theirs), "plain" otherwise. A guest that is
+# a host of the hosts file is named as that
+center_reboot_down() {
+    awk -F '\t' -v n="$1" -v tf="$stage/c.tree" '
+        function shown(d, g) {
+            return ((d ":" tolower(g)) in hostof ? hostof[d ":" tolower(g)] : g)
+        }
+        function field(text, key,    v) {
+            if (!match(" " text " ", " " key "=[^ ]*"))
+                return ""
+            v = substr(" " text " ", RSTART + length(key) + 2, RLENGTH - length(key) - 2)
+            return (v == "-" ? "" : v)
+        }
+        FILENAME == tf {
+            if ($1 == "host" && $7 != "") {
+                e = index($7, ":")
+                hostof[substr($7, 1, e - 1) ":" tolower(substr($7, e + 1))] = $4
+                if ($4 == n)
+                    mine = $7
+            }
+            next
+        }
+        { info[$1] = $8 }
+        END {
+            out = ""
+            if (mine != "") {
+                e = index(mine, ":")
+                d = substr(mine, 1, e - 1)
+                me = tolower(substr(mine, e + 1))
+                nde = split(field(info[d], "deps"), de, ",")
+                for (i = 1; i <= nde; i++) {
+                    e = index(de[i], ":")
+                    g = substr(de[i], 1, e - 1)
+                    gname[++ng] = g
+                    nu = split(substr(de[i], e + 1), u, "+")
+                    # Disks only: a vif is attached again by itself
+                    for (j = 1; j <= nu; j++)
+                        if (u[j] !~ /^~/)
+                            on[tolower(g), tolower(u[j])] = 1
+                }
+                down[me] = 1
+                do {
+                    more = 0
+                    for (i = 1; i <= ng; i++) {
+                        g = tolower(gname[i])
+                        if (g in down)
+                            continue
+                        for (x in down)
+                            if ((g, x) in on) {
+                                down[g] = 1
+                                out = out (out == "" ? "" : " ") shown(d, gname[i])
+                                more = 1
+                                break
+                            }
+                    }
+                } while (more)
+                if (out != "") {
+                    printf "driver\t%s\t%s\n", out, d
+                    exit
+                }
+            }
+            ngu = split(field(info[n], "domus"), gu, ",")
+            for (i = 1; i <= ngu; i++)
+                out = out (out == "" ? "" : " ") shown(n, gu[i])
+            if (out != "")
+                printf "dom0\t%s\n", out
+            else
+                print "plain"
+        }' "$stage/c.tree" "$stage/c.rows"
+}
+
+# center_reboot NAME - reboot it now, once what goes down with it was
+# named and confirmed; the answers as a run of its own (v)
+center_reboot() {
+    _crb_host=$1
+    _crb=$(center_reboot_down "$1")
+    _crb_names=$(printf '%s\n' "$_crb" | cut -f 2 | fold -s -w 56 | sed 's/^/  /; s/ *$//')
+
+    {
+        printf '%s\n' "Reboot $1 now?" ""
+
+        case "$_crb" in
+        driver*)
+            printf '%s\n' "${S_WARN}These guests are on its disks and go down with it:$S_OFF" \
+                "$_crb_names" "" \
+                "$(printf '%s\n' "$_crb" | cut -f 3) shuts them down first and starts them again" \
+                "when $1 is back. What cannot start then (storage" \
+                "that waits for a passphrase) waits: W starts it."
+            ;;
+        dom0*)
+            printf '%s\n' "${S_WARN}Its guests go down with it:$S_OFF" \
+                "$_crb_names" "" \
+                "They are shut down first, and come back with it" \
+                "when they start at its boot."
+            ;;
+        *)
+            printf '%s\n' "Nothing else goes down with it, as far as the" \
+                "overview knows (r asks again)."
+            ;;
+        esac
+
+        printf '%s\n' "" "As after a run: REBOOT_DELAY_MIN first (C cancels it)," \
+            "with guests to stop right when they are down."
+    } >"$stage/c.rbtext"
+
+    set --
+
+    while IFS= read -r _crb_l; do
+        set -- "$@" "$_crb_l"
+    done <"$stage/c.rbtext"
+
+    if ui_modal_confirm "Reboot" "$@"; then
+        : >"$stage/c.reboots"
+        center_bg "$top/tools/deploy.sh" --reboot "$_crb_host"
+    fi
+}
+
+# center_waiting - the dom0s with guests that wait to be started, a line
+# each: its name, then the guests
+center_waiting() {
+    awk -F '\t' '
+        match(" " $8 " ", / waiting=[^ ]*/) {
+            w = substr(" " $8 " ", RSTART + 9, RLENGTH - 9)
+            gsub(/,/, ", ", w)
+            if (w != "-" && w != "")
+                printf "%s: %s\n", $1, w
+        }' "$stage/c.rows"
+}
+
+# center_start_waiting - start the guests that wait, on every dom0 that
+# has some; the answers as a run of its own (v)
+center_start_waiting() {
+    center_waiting >"$stage/c.waiting"
+
+    if [ ! -s "$stage/c.waiting" ]; then
+        c_msg="no guest waits to be started, as far as the overview knows (r asks a dom0 again)"
+        return 0
+    fi
+
+    _csw_hosts=$(sed 's/: .*//' "$stage/c.waiting" | tr '\n' ' ')
+    set --
+
+    while IFS= read -r _csw_l; do
+        set -- "$@" "$(ui_cut "$_csw_l" 60)"
+    done <"$stage/c.waiting"
+
+    if ui_modal_confirm "Start the waiting guests" "Start the guests that wait, a driver domain before" "the guests on its disks?" "" "$@"; then
+        : >"$stage/c.reboots"
+        # shellcheck disable=SC2086
+        center_bg "$top/tools/deploy.sh" --start-waiting $_csw_hosts
+    fi
+}
+
 # center_cancel NAME... - autoupgrade --cancel-reboot on them, the answers
 # in the pager
 center_cancel() {
@@ -7799,6 +7987,11 @@ center_menu() {
         printf '%s\n' "cancel	Cancel the reboot	(C) $_cmn_rat" "-		" >>"$stage/items"
     fi
 
+    # A dom0 with guests it could not start again
+    if [ $# = 1 ] && center_waiting | grep -q "^$1: "; then
+        printf '%s\n' "startw	Start the waiting guests	(W) $(center_waiting | sed -n "s/^$1: //p" | head -n 1)" "-		" >>"$stage/items"
+    fi
+
     # One host: what can be looked at and done there too
     if [ $# = 1 ]; then
         printf '%s\n' "info	Details	(i) times, reboot, guests" \
@@ -7822,6 +8015,7 @@ center_menu() {
 
     if [ $# = 1 ]; then
         printf '%s\n' "-		" \
+            "reboot	Reboot now	(O) names what goes down with it first" \
             "conf	Configure	(e) its settings" \
             "addr	Address	change it in the hosts file" \
             "ren	Rename	(n) here, not on the host" >>"$stage/items"
@@ -7872,6 +8066,8 @@ center_menu() {
     addr) center_address "$1" ;;
     copy) center_copy "$@" ;;
     cancel) center_cancel "$@" ;;
+    reboot) center_reboot "$1" ;;
+    startw) center_start_waiting ;;
     esac
 }
 
@@ -8100,13 +8296,16 @@ REBOOT_WAIT=$reboot_wait" ;;
 }
 
 # remote_au NAME ARGS - autoupgrade ARGS on the host over ssh (sudo -n
-# when not root), nothing deployed; its answer, then "--> ..." with how it
-# went. ssh does not ask for anything
+# when not root), nothing deployed; its answer (kept in $stage/ra.out),
+# then "--> ..." with how it went. ssh does not ask for anything. Returns
+# autoupgrade's exit code: 20 also when the connection went with a reboot
 remote_au() {
     _ra_name=$1
     shift
     host_resolve "$_ra_name"
     printf '==> %s\n' "$_ra_name"
+    : >"$stage/ra.out"
+    rm -f "$stage/ra.rc"
 
     # shellcheck disable=SC2031
     _ra_extra=$ssh_extra
@@ -8115,15 +8314,31 @@ remote_au() {
 
     # shellcheck disable=SC2016,SC2086
     if host_connect 2>"$stage/ra.err"; then
-        $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
-            if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
-            if [ "$(id -u)" = 0 ]; then "$p" '"$*"'; else sudo -n "$p" '"$*"'; fi' </dev/null 2>"$stage/ra.err" && _ra_rc=0 || _ra_rc=$?
+        {
+            $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
+                if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
+                if [ "$(id -u)" = 0 ]; then "$p" '"$*"'; else sudo -n "$p" '"$*"'; fi' </dev/null 2>"$stage/ra.err" &&
+                echo 0 >"$stage/ra.rc" || echo "$?" >"$stage/ra.rc"
+        } | tee "$stage/ra.out"
+        _ra_rc=$(cat "$stage/ra.rc" 2>/dev/null || echo 255)
     else
         _ra_rc=255
     fi
 
+    # A reboot (20): it comes, or it stays pending and the answer says why.
+    # A host that shuts down what carried the connection ends it
+    _ra_res=$(sed -n 's/^Result: \([A-Z][A-Z ]*[A-Z]\) - .*/\1/p' "$stage/ra.out" | tail -n 1)
+
+    if [ "$_ra_rc" = 255 ] && [ "$_ra_res" = REBOOTING ]; then
+        _ra_rc=20
+    fi
+
     if [ "$_ra_rc" = 0 ]; then
         echo "--> done"
+    elif [ "$_ra_rc" = 20 ] && [ "$_ra_res" = REBOOTING ]; then
+        echo "--> rebooting"
+    elif [ "$_ra_rc" = 20 ]; then
+        echo "--> not rebooting: reboot pending"
     elif [ "$_ra_rc" = 255 ]; then
         echo "--> not reached: $(ssh_why "$(tr -d '\r' <"$stage/ra.err" | grep -v '^$' | tail -n 1)")"
     else
@@ -8967,6 +9182,14 @@ center_main() {
             fi
             ;;
         i) center_info ;;
+        O)
+            if [ "$(center_field 2)" = host ]; then
+                center_reboot "$(center_field 1)"
+            else
+                c_msg="O reboots the host of the row: move to one that is in $(hosts_file)"
+            fi
+            ;;
+        W) center_start_waiting ;;
         '*')
             c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
             c_dirty=1
@@ -9031,6 +9254,11 @@ center_main() {
                 "             Ctrl-C there goes back, the run goes on" \
                 "p            fetch a backup     P  from every host" \
                 "C            cancel the reboot autoupgrade waits to do" \
+                "O            reboot the row's host now; what goes down" \
+                "             with it (a dom0's guests, the guests on a" \
+                "             driver domain's disks) is named first" \
+                "W            start the guests a dom0 could not start" \
+                "             again after a driver domain's reboot" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
                 "A run with a dom0 and its guests: the guests first," \
@@ -9183,6 +9411,8 @@ while [ $# -gt 0 ]; do
     --rename) rename=1 ;;
     --tidy-hosts) tidy_hosts=1 ;;
     --cancel-reboot) cancel_reboot=1 ;;
+    --reboot) reboot_now=1 ;;
+    --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
     --backups) backup_list=1 ;;
     --restore) restore=1 ;;
@@ -9321,6 +9551,108 @@ if [ "$cancel_reboot" = 1 ]; then
     done
 
     exit "$_cr_rc"
+fi
+
+# --reboot NAME...: a reboot now, one host after the other; the ones that
+# wait their delay first are named as after a run (DEPLOY_REBOOTS)
+if [ "$reboot_now" = 1 ]; then
+    [ -n "$hosts" ] || fail "--reboot needs the hosts by name"
+    _rn_rc=0
+    _rn_not=""
+    _rn_wait=""
+    _rn_more=0
+    : >"$stage/rn.list"
+
+    # What goes down with each, as the cache has it
+    # shellcheck disable=SC2046
+    set -- $(all_targets)
+
+    if [ $# -gt 0 ]; then
+        hosts_tree "$@" >"$stage/c.tree"
+        status_table "$@" >"$stage/c.rows"
+
+        # shellcheck disable=SC2086
+        for _rn_h in $hosts; do
+            _rn_down=$(center_reboot_down "$_rn_h")
+
+            case "$_rn_down" in
+            driver*)
+                _rn_more=1
+                echo "$_rn_h: the guests on its disks go down with it: $(printf '%s\n' "$_rn_down" | cut -f 2) ($(printf '%s\n' "$_rn_down" | cut -f 3) stops them first and starts them again after)"
+                ;;
+            dom0*)
+                _rn_more=1
+                echo "$_rn_h: its guests go down with it: $(printf '%s\n' "$_rn_down" | cut -f 2)"
+                ;;
+            esac
+        done
+    fi
+
+    if [ "$_rn_more" = 1 ] && [ "${DEPLOY_BATCH:-}" != 1 ] && [ -t 0 ] && [ -t 1 ]; then
+        printf 'Reboot %s now? [y/N] ' "$hosts"
+        read -r _rn_answer || _rn_answer=""
+
+        case "$_rn_answer" in
+        y | Y) ;;
+        *)
+            echo "Nothing rebooted."
+            exit 1
+            ;;
+        esac
+    fi
+
+    # shellcheck disable=SC2086
+    for _rn_h in $hosts; do
+        _rn_r=0
+        remote_au "$_rn_h" --reboot || _rn_r=$?
+
+        if [ "$_rn_r" != 20 ] || ! grep -q '^Result: REBOOTING' "$stage/ra.out"; then
+            _rn_rc=1
+            _rn_not="$_rn_not $_rn_h"
+            continue
+        fi
+
+        _rn_min=$(sed -n 's/.*To cancel the reboot: autoupgrade --cancel-reboot (it is in \([0-9][0-9]*\) min).*/\1/p' "$stage/ra.out" | tail -n 1)
+
+        if [ -n "$_rn_min" ]; then
+            printf '%s %s\n' "$_rn_h" $(($(date +%s) + _rn_min * 60)) >>"$stage/rn.list"
+            _rn_wait="$_rn_wait $_rn_h"
+        fi
+    done
+
+    if [ -n "$_rn_not" ]; then
+        echo "Not rebooting:$_rn_not"
+    fi
+
+    # The overview counts down to the ones that wait
+    if [ -n "$_rn_wait" ]; then
+        # shellcheck disable=SC2086
+        refresh_run $_rn_wait >/dev/null 2>&1 || true
+
+        if [ -n "${DEPLOY_REBOOTS:-}" ]; then
+            cat "$stage/rn.list" >"$DEPLOY_REBOOTS"
+        else
+            echo "A reboot waits on:$_rn_wait ($me --cancel-reboot NAME cancels it)"
+        fi
+    fi
+
+    exit "$_rn_rc"
+fi
+
+# --start-waiting DOM0...: the guests it could not start again after a
+# driver domain's reboot, started now
+if [ "$start_waiting" = 1 ]; then
+    [ -n "$hosts" ] || fail "--start-waiting needs the Xen dom0s by name"
+    _sw_rc=0
+
+    # shellcheck disable=SC2086
+    for _sw_h in $hosts; do
+        remote_au "$_sw_h" --xen-start-waiting || _sw_rc=1
+    done
+
+    # shellcheck disable=SC2086
+    refresh_run $hosts >/dev/null 2>&1 || true
+    exit "$_sw_rc"
 fi
 
 # --tidy-hosts: the hosts file in columns, guests after their dom0

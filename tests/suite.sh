@@ -4137,6 +4137,12 @@ assert_contains "info deps" "$(info_of none dom0)" " deps=zfshost:nvmehost,netdr
 assert_contains "info deps only on a dom0" "$(info_of none domU)" " deps=-"
 rm -f "$work/infobin/xenstore-ls"
 assert_contains "info no deps" "$(info_of none dom0)" " deps=-"
+# The guests a dom0 could not start again after a driver domain's reboot
+printf 'app\nweb\n' >"$iroot/var/lib/autoupgrade/state/xen_waiting"
+assert_contains "info waiting guests" "$(info_of none dom0)" " waiting=app,web"
+assert_contains "info waiting only on a dom0" "$(info_of none domU)" " waiting=-"
+rm -f "$iroot/var/lib/autoupgrade/state/xen_waiting"
+assert_contains "info nothing waits" "$(info_of none dom0)" " waiting=-"
 # A reboot that waits in autoupgrade's own script: when it comes
 mkdir -p "$iroot/run/autoupgrade"
 echo "$$" >"$iroot/run/autoupgrade/reboot.pid"
@@ -4295,6 +4301,76 @@ assert_contains "tree guest row under a guest row" "$tout" "
 assert_contains "tree on= elsewhere wins" "$tout" "
     away "
 assert_contains "center needs a terminal" "$(DEPLOY_TTY=/dev/null tree_of_center)" "--center needs a terminal"
+# --reboot: autoupgrade --reboot on the host, nothing deployed; what goes
+# down with it is named first: the guests on a driver domain's disks and
+# on theirs (not one with only a vif there), a dom0's guests
+cp "$hroot/usr/local/sbin/autoupgrade" "$work/au.keep"
+cat >"$hroot/usr/local/sbin/autoupgrade" <<'STUB'
+#!/bin/sh
+case "$1" in
+--reboot)
+    echo "Result: ${STUB_RESULT:-REBOOTING} - reboot asked for by hand. Log: /x"
+
+    if [ -n "${STUB_DELAY:-}" ]; then
+        echo "To cancel the reboot: autoupgrade --cancel-reboot (it is in 2 min)"
+    fi
+
+    exit "${STUB_AU_RC:-20}"
+    ;;
+--xen-start-waiting)
+    echo "  [ok]   Xen domain app started"
+    exit 0
+    ;;
+esac
+STUB
+chmod +x "$hroot/usr/local/sbin/autoupgrade"
+# reboot_run ARGS - deploy.sh ARGS with the driver domain hosts
+reboot_run() {
+    cp "$work/d-status.cache" "$work/rb-status.cache"
+    DEPLOY_HOSTS="$work/d-hosts.conf" DEPLOY_STATUS="$work/rb-status.cache" DEPLOY_LOG="$work/d.log" deploy_run "$@"
+}
+rout=$(reboot_run --reboot zfshost)
+rc=$?
+assert_rc "reboot exit" 0
+assert_contains "reboot names the guests on its disks" "$rout" \
+    "zfshost: the guests on its disks go down with it: netdriver app away (d0 stops them first and starts them again after)"
+assert_contains "reboot reaches the host" "$rout" "==> zfshost"
+assert_contains "reboot answer" "$rout" "--> rebooting"
+assert_not_contains "reboot at once waits for nothing" "$rout" "A reboot waits on"
+assert_contains "reboot of the lowest takes the chain" "$(reboot_run --reboot nvmehost)" \
+    "nvmehost: the guests on its disks go down with it: zfshost netdriver app away"
+assert_contains "reboot of a dom0 names its guests" "$(reboot_run --reboot d0)" \
+    "d0: its guests go down with it: nvmehost zfshost netdriver app plain ghost away"
+assert_not_contains "reboot of a plain guest names nothing" "$(reboot_run --reboot plain)" "go down with it"
+rm -f "$work/rb-reboots"
+rout=$(STUB_DELAY=1 DEPLOY_REBOOTS="$work/rb-reboots" reboot_run --reboot plain)
+rnow=$(date +%s)
+rat=$(awk '$1 == "plain" { print $2 }' "$work/rb-reboots" 2>/dev/null)
+assert_eq "reboot that waits is named with its time" yes "$([ "${rat:-0}" -ge $((rnow + 100)) ] && [ "${rat:-0}" -le $((rnow + 120)) ] && echo yes || echo no)"
+assert_contains "reboot that waits said" "$(STUB_DELAY=1 reboot_run --reboot plain)" \
+    "A reboot waits on: plain (tools/deploy.sh --cancel-reboot NAME cancels it)"
+rout=$(STUB_RESULT="REBOOT PENDING" reboot_run --reboot zfshost)
+rc=$?
+assert_rc "reboot refused exit" 1
+assert_contains "reboot refused answer" "$rout" "--> not rebooting: reboot pending"
+assert_contains "reboot refused named" "$rout" "Not rebooting: zfshost"
+rout=$(STUB_RESULT="ACTION NEEDED" STUB_AU_RC=30 reboot_run --reboot zfshost plain)
+assert_contains "reboot failed answer" "$rout" "--> FAILED (exit 30)"
+assert_contains "reboot failed named" "$rout" "Not rebooting: zfshost plain"
+assert_contains "reboot needs hosts" "$(reboot_run --reboot)" "--reboot needs the hosts by name"
+# --start-waiting: the guests a dom0 could not start again
+rout=$(reboot_run --start-waiting d0)
+rc=$?
+assert_rc "start waiting exit" 0
+assert_contains "start waiting reaches the dom0" "$rout" "==> d0"
+assert_contains "start waiting answer" "$rout" "Xen domain app started"
+assert_contains "start waiting needs hosts" "$(reboot_run --start-waiting)" "--start-waiting needs the Xen dom0s by name"
+cp "$work/au.keep" "$hroot/usr/local/sbin/autoupgrade"
+# The overview's list of the dom0s with guests that wait
+eval "$(sed -n '/^center_waiting() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/cw"
+printf 'd0\t-\tok\t-\t-\tcache\t-\tnext=- domus=a waiting=app,web\t\nd1\t-\tok\t-\t-\tcache\t-\tnext=- waiting=-\t\n' >"$work/cw/c.rows"
+assert_eq "center waiting guests" "d0: app, web" "$(stage="$work/cw" center_waiting)"
 assert_contains "no options off a terminal is the usage" "$($AU_TEST_SHELL "$top/tools/deploy.sh" </dev/null 2>&1)" "Usage: tools/deploy.sh"
 # --tidy-hosts: columns, a host right after the one its on= names, comments
 # along with their host; says the same, and a second tidy changes nothing

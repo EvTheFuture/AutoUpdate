@@ -129,7 +129,9 @@ dom0 through xenstore; the dom0's `autoupgrade-xen` service does the rest:
 Guests that could not be started (their storage waits for a passphrase,
 for example) stay in a list on the dom0. After unlocking,
 `autoupgrade --xen-start-waiting` there starts them all, in the right
-order; `W` in `deploy.sh --center` does the same from your workstation.
+order; `W` in `deploy.sh --center` does the same from your workstation
+(`tools/deploy.sh --start-waiting DOM0`), where the dom0's row says how
+many wait.
 
 | Host | Setting | Meaning |
 |---|---|---|
@@ -145,8 +147,9 @@ and `REBOOT_WINDOW`, as on any host:
   down and comes back inside the window.
 - Storage that needs a passphrase after a boot: `REBOOT="notify"`. The run
   reports REBOOT PENDING; reboot it when you are there to unlock, with
-  `autoupgrade --reboot` on it or `O` in `deploy.sh --center` (which first
-  lists every guest that goes down), then start the waiting guests.
+  `autoupgrade --reboot` on it, or `O` in `deploy.sh --center`
+  (`tools/deploy.sh --reboot NAME`), which first lists every guest that
+  goes down; then unlock and start the waiting guests.
 
 The requests and answers are in the guest's own xenstore node
 `data/autoupgrade/` (`xenstore-ls /local/domain/ID/data/autoupgrade` in
