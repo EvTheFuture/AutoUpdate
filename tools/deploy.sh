@@ -3392,13 +3392,29 @@ interactive_configure() {
 
     # Before the full screen: ssh may ask for a password or to accept a host
     # key, on the plain terminal. The remote command is expanded on the host
+    # What a refresh asks goes along, in a shell of its own (the settings
+    # read above are not its business), each line as #refresh LINE: the
+    # host's row in the overview is up to date also when nothing is applied
     # shellcheck disable=SC2086,SC2016
-    if ! { printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"; remote_read_script; } |
-        $ssh_cmd $h_opts "$h_target" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
-            >"$stage/current" 2>"$stage/current.err"; then
+    if ! {
+        printf 'KEYS="%s"\nROOT="%s"\nPREFIX="%s"\n' "$keys" "${DEPLOY_REMOTE_ROOT:-}" "${PREFIX:-/usr/local}"
+        remote_read_script
+        printf "sh <<'AU_REFRESH_END' 2>/dev/null | sed 's/^/#refresh /'\n"
+        refresh_script
+        printf 'AU_REFRESH_END\n'
+    } | $ssh_cmd $h_opts "$h_target" 'if [ "$(id -u)" = 0 ]; then sh -s; else sudo sh -s; fi' \
+        >"$stage/current" 2>"$stage/current.err"; then
         cat "$stage/current.err" >&2
         tunnel_report
         fail "cannot read the configuration of $(host_title)"
+    fi
+
+    sed -n 's/^#refresh //p' "$stage/current" >"$stage/current.refresh"
+
+    if grep -q '^#installed ' "$stage/current.refresh"; then
+        mkdir -p "$stage/cfgstat/host"
+        status_of_reply "$stage/current.refresh" >"$stage/cfgstat/host/status"
+        status_merge "$stage/cfgstat"
     fi
 
     # Full screen on a real terminal, numbered menus otherwise
@@ -5758,6 +5774,44 @@ ssh_why() {
     esac
 }
 
+# status_of_reply FILE - the status cache line of h_name from what the
+# refresh script answered (#installed, #host, #sched, #info lines)
+status_of_reply() {
+    _sr_inst=$(sed -n 's/^#installed //p' "$1" | head -n 1)
+    _sr_kind=$(host_describe "$(sed -n '/^#host /p' "$1" | head -n 1)")
+    _sr_sched=$(sed -n 's/^#sched //p' "$1" | head -n 1)
+    _sr_info=$(sed -n 's/^#info //p' "$1" | head -n 1 | tr -d '\t')
+
+    if [ "$_sr_inst" = - ]; then
+        printf '%s\t%s\tnone\t-\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "$_sr_kind" "${_sr_sched:--}" "${_sr_info:--}"
+        return 0
+    fi
+
+    _sr_rev=""
+
+    case "$_sr_inst" in
+    *" "*) _sr_rev=${_sr_inst#* } ;;
+    esac
+
+    printf '%s\t%s\tok\t%s\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "${_sr_inst%% *}${_sr_rev:+ ($_sr_rev)}" "$_sr_kind" "${_sr_sched:--}" "${_sr_info:--}"
+}
+
+# refresh_script - what a refresh runs on a host: the installed program,
+# the kind of host, its schedule, the #info line
+refresh_script() {
+    printf "PROG='%s'\nROOT='%s'\n" "${DESTDIR:-}/usr/local/sbin/autoupgrade" "${DEPLOY_REMOTE_ROOT:-}"
+    cat <<'SCRIPT'
+if [ -f "$PROG" ]; then
+    echo "#installed $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$PROG" | head -n 1) $(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$PROG" | head -n 1)"
+else
+    echo '#installed -'
+fi
+SCRIPT
+    remote_host_script
+    remote_sched_script
+    remote_info_script
+}
+
 # refresh_host NAME DIR - ask one host which version it has
 # shellcheck disable=SC2317,SC2329
 refresh_host() {
@@ -5766,32 +5820,17 @@ refresh_host() {
     phase_set "$_rh_dir" connecting
 
     # shellcheck disable=SC2086
-    if host_connect 2>"$_rh_dir/err" && limited $ssh_cmd $h_opts "$h_target" "$refresh_script" \
+    if host_connect 2>"$_rh_dir/err" && limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" \
         >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed ' "$_rh_dir/reply"; then
-        _rh_inst=$(sed -n 's/^#installed //p' "$_rh_dir/reply" | head -n 1)
-        _rh_kind=$(host_describe "$(sed -n '/^#host /p' "$_rh_dir/reply" | head -n 1)")
-        _rh_build=$(checkout_build)
-        _rh_sched=$(sed -n 's/^#sched //p' "$_rh_dir/reply" | head -n 1)
-        _rh_info=$(sed -n 's/^#info //p' "$_rh_dir/reply" | head -n 1 | tr -d '\t')
+        status_of_reply "$_rh_dir/reply" >"$_rh_dir/status"
+        _rh_ver=$(cut -f 4 "$_rh_dir/status")
 
-        if [ "$_rh_inst" = - ]; then
-            printf '%s\t%s\tnone\t-\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "$_rh_kind" "${_rh_sched:--}" "${_rh_info:--}" >"$_rh_dir/status"
+        if [ "$(cut -f 3 "$_rh_dir/status")" = none ]; then
             echo "==> $h_name: ${o_red}not installed${o_off}"
+        elif [ "$_rh_ver" = "$(checkout_build)" ]; then
+            echo "==> $h_name: ${o_green}$_rh_ver${o_off}"
         else
-            _rh_rev=""
-
-            case "$_rh_inst" in
-            *" "*) _rh_rev=${_rh_inst#* } ;;
-            esac
-
-            _rh_ver="${_rh_inst%% *}${_rh_rev:+ ($_rh_rev)}"
-            printf '%s\t%s\tok\t%s\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "$_rh_ver" "$_rh_kind" "${_rh_sched:--}" "${_rh_info:--}" >"$_rh_dir/status"
-
-            if [ "$_rh_ver" = "$_rh_build" ]; then
-                echo "==> $h_name: ${o_green}$_rh_ver${o_off}"
-            else
-                echo "==> $h_name: ${o_yellow}$_rh_ver${o_off}"
-            fi
+            echo "==> $h_name: ${o_yellow}$_rh_ver${o_off}"
         fi
 
         phase_set "$_rh_dir" "done"
@@ -6043,19 +6082,6 @@ log_show() {
 refresh_run() {
     job_limit=${job_timeout:-30}
     ssh_extra=$ssh_batch
-    refresh_script="PROG='${DESTDIR:-}/usr/local/sbin/autoupgrade'
-ROOT='${DEPLOY_REMOTE_ROOT:-}'
-$(cat <<'SCRIPT'
-if [ -f "$PROG" ]; then
-    echo "#installed $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$PROG" | head -n 1) $(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$PROG" | head -n 1)"
-else
-    echo '#installed -'
-fi
-SCRIPT
-)
-$(remote_host_script)
-$(remote_sched_script)
-$(remote_info_script)"
     echo "Asking $# host(s), $jobs at a time (at most ${job_limit}s each) ..."
     jobs_run "$stage/refresh" refresh_host "$@"
     status_merge "$stage/refresh"

@@ -3259,6 +3259,16 @@ rc=$?
 assert_rc "deploy configure quit exit" 0
 assert_contains "deploy configure quit" "$dout" "Nothing done."
 assert_eq "deploy configure quit unchanged" 'REBOOT="auto"' "$(grep '^REBOOT=' "$droot/etc/autoupgrade/autoupgrade.conf")"
+# What it read is the host's row in the status cache, also when nothing
+# is applied
+printf '2\n1\n2\nb\nq\n' >"$work/answers"
+rm -f "$work/cfg-status.cache"
+DEPLOY_STATUS="$work/cfg-status.cache" deploy_configure >/dev/null
+crow=$(grep '^root@test	' "$work/cfg-status.cache" 2>/dev/null)
+assert_contains "deploy configure quit updates the status cache" "$crow" "root@test	"
+assert_contains "deploy configure status schedule" "$(printf '%s' "$crow" | cut -f 6)" "daily 04:20"
+assert_contains "deploy configure status info" "$(printf '%s' "$crow" | cut -f 7)" "next="
+assert_not_contains "deploy configure refresh lines are no secrets" "$dout" "#refresh"
 
 # The end of the answers is a quit too
 printf '2\n1\n2\n' >"$work/answers"
