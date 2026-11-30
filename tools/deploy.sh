@@ -77,8 +77,9 @@
 # Overview:
 #   --center               the hosts as a tree on a full screen (also
 #                          deploy.sh alone on a terminal): version, next
-#                          run and its time of day here (a guest near its
-#                          dom0's in yellow), last run, time since boot
+#                          run and its time of day here (a guest's within
+#                          RUN_NEAR_MIN of its dom0's, 30, in yellow; 0
+#                          never; in deploy.conf or S), last run, time since boot
 #                          and since the packages changed, reboot
 #                          pending; a dom0 opens to its guests. Space
 #                          marks hosts (m a row and all under it), x is a
@@ -6467,6 +6468,7 @@ center_load() {
     eol_table >"$stage/c.eol" 2>/dev/null || : >"$stage/c.eol"
     c_build=$(checkout_build)
     c_warn_days=$(backup_warn)
+    c_near_min=$(run_near)
     c_dirty=1
     # A reboot that waits somewhere: the overview counts down to it
     c_rsched=0
@@ -6523,10 +6525,10 @@ center_view() {
     # guest not in the hosts file stays plain. A closed row counts the
     # problems under it. The last field is the reasons in words, for the
     # line under the rows. RUN AT is the daily run in local time here; a
-    # host whose run starts within an hour of the one of the host it is
-    # under (a guest and its dom0) is yellow there
+    # host whose run starts within RUN_NEAR_MIN of the one of the host it
+    # is under (a guest and its dom0) is yellow there
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
-        -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
+        -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 79))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
@@ -6814,8 +6816,8 @@ center_view() {
             idx[$3] = n
         }
         END {
-            # A run within an hour of the one of the host above (its dom0):
-            # the time of day for two daily runs
+            # A run within near_min minutes of the one of the host above
+            # (its dom0): the time of day for two daily runs
             for (i = 1; i <= n; i++) {
                 if (kind[i] != "host" || nxe[i] == "")
                     continue
@@ -6832,9 +6834,9 @@ center_view() {
                         d = 86400 - d
                 } else if (d < 0)
                     d = -d
-                if (d < 3600) {
+                if (d < near_min * 60) {
                     near[i] = name[j]
-                    reason[i] = reason[i] (reason[i] == "" ? "" : ", ") "runs within an hour of " name[j] " (" runat[j] ")"
+                    reason[i] = reason[i] (reason[i] == "" ? "" : ", ") "runs within " near_min " min of " name[j] " (" runat[j] ")"
                     if (sev[i] < 1)
                         sev[i] = 1
                 }
@@ -8679,6 +8681,7 @@ center_settings() {
             "bdir	Backups are kept in	$(backup_dir) (BACKUP_DIR)" \
             "bkeep	Backups kept of a host	$(backup_keep) (BACKUP_KEEP)" \
             "bwarn	A backup is old after	$(backup_warn) days (BACKUP_WARN_DAYS, 0 never)" \
+            "near	A guest's run is near its dom0's	within $(run_near) min (RUN_NEAR_MIN, 0 never)" \
             "conf	Program settings file	$deploy_conf" \
             "-		" \
             "q	Back	" >"$stage/items"
@@ -8783,10 +8786,11 @@ center_settings() {
 
             center_load
             ;;
-        bkeep | bwarn)
+        bkeep | bwarn | near)
             case "$choice" in
             bkeep) set -- BACKUP_KEEP "Backups kept of each host" "$(backup_keep)" 1 ;;
             bwarn) set -- BACKUP_WARN_DAYS "Days after which a backup shows as old (0: never)" "$(backup_warn)" 0 ;;
+            near) set -- RUN_NEAR_MIN "Minutes within which a guest's run is near its dom0's (0: never)" "$(run_near)" 0 ;;
             esac
 
             _cs_ok=0
@@ -8928,6 +8932,13 @@ backup_keep() {
     fi
 
     printf '%s' "$_bk_n"
+}
+
+# run_near - minutes within which a guest's daily run shows yellow next to
+# its dom0's in the overview (RUN_NEAR_MIN, 30; 0 never)
+run_near() {
+    _rn_n=$(deploy_conf_get RUN_NEAR_MIN)
+    printf '%s' "${_rn_n:-30}"
 }
 
 # backup_warn - days after which a host's last backup shows yellow in the

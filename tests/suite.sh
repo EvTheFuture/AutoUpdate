@@ -4335,6 +4335,16 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_not_contains "center unknown key sequence is no key" "$cplain" "Cancel the reboot"
     assert_not_contains "center no shell error" "$cplain" "syntax error"
 fi
+# RUN_NEAR_MIN: how near a guest's daily run to its dom0's is marked
+eval "$(sed -n '/^deploy_conf_get() {/,/^}/p;/^run_near() {/,/^}/p' "$top/tools/deploy.sh")"
+deploy_conf="$work/near-deploy.conf"
+rm -f "$deploy_conf"
+assert_eq "run near default" 30 "$(run_near)"
+printf 'RUN_NEAR_MIN=10\n' >"$deploy_conf"
+assert_eq "run near set" 10 "$(run_near)"
+printf 'RUN_NEAR_MIN=0\n' >"$deploy_conf"
+assert_eq "run near never" 0 "$(run_near)"
+unset deploy_conf
 # Two dom0s with a guest of the same name: each is the host named for the
 # guest and its dom0, though both have an address that starts the same,
 # and goes under the driver domain it uses there

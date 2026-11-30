@@ -106,6 +106,7 @@ REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
 BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
+RUN_NEAR_MIN=30  # a guest's daily run this near its dom0's is yellow (0: never)
 EOL_CHECK=yes    # no: the overview does not fetch the release support data
 ```
 
@@ -281,7 +282,7 @@ autoupgrade's (yellow when older than this
 checkout), NEXT, the time left until its next daily run (`~` with the
 timer's random delay), RUN AT, the time of day of that run in your own
 time zone, so hosts in other zones compare directly (a guest whose run
-starts within an hour of its dom0's is yellow there, `near dabomb's run`), LAST RUN, how long ago autoupgrade last ran and how
+starts within 30 minutes of its dom0's is yellow there, `near dabomb's run`; `RUN_NEAR_MIN` in deploy.conf, or `S` in the overview, sets the minutes, 0 turns it off), LAST RUN, how long ago autoupgrade last ran and how
 it ended (`ok`, `reboot due`, `reboot wait` while the reboot it set up
 still waits, `rebooted`, `not rebooted` when it never came, `action`,
 `failed`), UP, the time since the host
