@@ -837,7 +837,7 @@ elif grep -q '^[0-9][0-9]*\.[0-9]' "$ROOT/etc/debian_version" 2>/dev/null; then
     i_osver=$(head -n 1 "$ROOT/etc/debian_version")
 fi
 i_osver=$(printf '%s' "$i_osver" | tr -c 'A-Za-z0-9._~+-' '_')
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -)"
 SCRIPT
 }
 
@@ -7167,6 +7167,8 @@ center_info() {
     _ci_state=$(printf '%s\n' "$_ci_row" | cut -f 3)
     _ci_ver=$(printf '%s\n' "$_ci_row" | cut -f 4)
     _ci_sched=$(printf '%s\n' "$_ci_row" | cut -f 7)
+    _ci_tz=$(center_info_v tz)
+    _ci_tzoff=$(center_info_v tzoff)
     _ci_now=$(date +%s)
     host_resolve "$_ci_key"
 
@@ -7193,7 +7195,10 @@ center_info() {
 
     case "$_ci_boot" in
     '' | *[!0-9]*) set -- "$@" "$(center_line Up "${_ci_dim}not known$S_OFF")" ;;
-    *) set -- "$@" "$(center_line Up "$(sec_text $((_ci_now - _ci_boot)))  ${_ci_dim}booted $(ep_date "$_ci_boot")$S_OFF")" ;;
+    *)
+        _ci_bthere=$(ep_there "$_ci_boot")
+        set -- "$@" "$(center_line Up "$(sec_text $((_ci_now - _ci_boot)))  ${_ci_dim}booted $(ep_date "$_ci_boot")${_ci_bthere:+ $(date +%Z) here, $_ci_bthere}$S_OFF")"
+        ;;
     esac
 
     case "$_ci_state" in
@@ -7215,7 +7220,7 @@ center_info() {
     case "$_ci_sched" in
     none) set -- "$@" "$(center_line "Daily run" "${S_WARN}none$S_OFF  ${_ci_dim}it upgrades only when told to$S_OFF")" ;;
     '' | -) set -- "$@" "$(center_line "Daily run" "${_ci_dim}not known$S_OFF")" ;;
-    *) set -- "$@" "$(center_line "Daily run" "$_ci_sched")" ;;
+    *) set -- "$@" "$(center_line "Daily run" "$_ci_sched$(sched_here "$_ci_sched")")" ;;
     esac
 
     _ci_next=$(center_info_v next)
@@ -7236,7 +7241,7 @@ center_info() {
         done
 
         if [ "$_ci_next" -gt "$_ci_now" ]; then
-            set -- "$@" "$(center_line "Next run" "$(ep_rel "$_ci_next")")"
+            set -- "$@" "$(center_line "Next run" "$(ep_rel_host "$_ci_next")")"
         fi
         ;;
     esac
@@ -7253,7 +7258,7 @@ center_info() {
         *) _ci_res="$S_WARN$_ci_res$S_OFF" ;;
         esac
 
-        set -- "$@" "$(center_line "Last run" "$_ci_res  $(ep_rel "${_ci_run%%:*}")")"
+        set -- "$@" "$(center_line "Last run" "$_ci_res  $(ep_rel_host "${_ci_run%%:*}")")"
         ;;
     '?') set -- "$@" "$(center_line "Last run" "${_ci_dim}not readable without root or sudo$S_OFF")" ;;
     *) set -- "$@" "$(center_line "Last run" "${_ci_dim}none recorded yet$S_OFF")" ;;
@@ -7262,7 +7267,7 @@ center_info() {
     _ci_upg=$(center_info_v upg)
 
     case "$_ci_upg" in
-    *:*) set -- "$@" "$(center_line Upgraded "${_ci_upg#*:} package(s)  $(ep_rel "${_ci_upg%%:*}")")" ;;
+    *:*) set -- "$@" "$(center_line Upgraded "${_ci_upg#*:} package(s)  $(ep_rel_host "${_ci_upg%%:*}")")" ;;
     *) set -- "$@" "$(center_line Upgraded "${_ci_dim}no upgrade recorded yet$S_OFF")" ;;
     esac
 
@@ -7270,7 +7275,7 @@ center_info() {
 
     case "$_ci_pkgs" in
     '' | *[!0-9]*) ;;
-    *) set -- "$@" "$(center_line Packages "changed $(ep_rel "$_ci_pkgs")  ${_ci_dim}by anyone$S_OFF")" ;;
+    *) set -- "$@" "$(center_line Packages "changed $(ep_rel_host "$_ci_pkgs")  ${_ci_dim}by anyone$S_OFF")" ;;
     esac
 
     case "$(center_info_v running):$(center_info_v rsched):$(center_info_v pending)" in
@@ -7281,7 +7286,7 @@ center_info() {
 
         case "$_ci_rat" in
         '' | *[!0-9]*) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF  ${_ci_dim}C cancels it$S_OFF")" ;;
-        *) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF $(ep_rel "$_ci_rat")  ${_ci_dim}C cancels it$S_OFF")" ;;
+        *) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF $(ep_rel_host "$_ci_rat")  ${_ci_dim}C cancels it$S_OFF")" ;;
         esac
         ;;
     *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}O reboots now, b runs first$S_OFF")" ;;
@@ -7471,13 +7476,83 @@ ep_date() {
 }
 
 # ep_rel EPOCH - "3h 5m ago" or "in 5h 2m", then the date dimmed
+# tz_min +HHMM - the offset in minutes (-0130 is -90); empty when it is no
+# offset
+tz_min() {
+    case "$1" in
+    [+-][0-9][0-9][0-9][0-9])
+        # Hours and minutes without a leading 0, that would be octal
+        _tm_h=${1#?}
+        _tm_h=${_tm_h%??}
+        _tm_h=${_tm_h#0}
+        _tm_m=${1#???}
+        _tm_m=${_tm_m#0}
+        _tm=$((_tm_h * 60 + _tm_m))
+
+        case "$1" in
+        -*) _tm=$((-_tm)) ;;
+        esac
+
+        printf '%s' "$_tm"
+        ;;
+    esac
+}
+
+# ep_there EPOCH - "HH:MM ZONE there" (with the date when it is another
+# one): EPOCH on the host of the details box, when its zone (_ci_tzoff,
+# _ci_tz) is not the one here; nothing otherwise. Its offset of now is
+# used for every time
+ep_there() {
+    _et_off=$(tz_min "${_ci_tzoff:-}")
+
+    if [ -z "$_et_off" ] || [ "$_et_off" = "$(tz_min "$(date +%z)")" ]; then
+        return 0
+    fi
+
+    _et_t=$(TZ=UTC0 date -d "@$(($1 + _et_off * 60))" '+%Y-%m-%d %H:%M' 2>/dev/null) || return 0
+
+    if [ "${_et_t% *}" = "$(date -d "@$1" '+%Y-%m-%d' 2>/dev/null)" ]; then
+        _et_t=${_et_t#* }
+    fi
+
+    printf '%s %s there' "$_et_t" "${_ci_tz:-}"
+}
+
+# sched_here SCHED - "  (HH:MM ZONE here)" for a schedule like "daily 03:15
+# ICT ~30m" of the host of the details box, when its zone is not the one
+# here; nothing otherwise
+sched_here() {
+    _sh_off=$(tz_min "${_ci_tzoff:-}")
+    _sh_here=$(tz_min "$(date +%z)")
+    _sh_hm=$(printf '%s\n' "$1" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9][0-9]:[0-9][0-9]$/) { print $i; exit } }')
+
+    if [ -z "$_sh_off" ] || [ "$_sh_off" = "$_sh_here" ] || [ -z "$_sh_hm" ]; then
+        return 0
+    fi
+
+    printf '  %s(%s %s here)%s' "$_ci_dim" "$(printf '%s\n' "$_sh_hm" | awk -v d="$((_sh_here - _sh_off))" '{
+        split($0, t, ":")
+        m = ((t[1] * 60 + t[2] + d) % 1440 + 1440) % 1440
+        printf "%02d:%02d", int(m / 60), m % 60
+    }')" "$(date +%Z)" "$S_OFF"
+}
+
+# ep_rel_host EPOCH - ep_rel of a time on the host of the details box: in
+# another zone the time there too
+ep_rel_host() {
+    _erh_there=$(ep_there "$1")
+    ep_rel "$1" "${_erh_there:+ $(date +%Z) here, $_erh_there}"
+}
+
+# ep_rel EPOCH [MORE] - how long ago or until EPOCH, then the date and time
+# here (dim), MORE after it
 ep_rel() {
     _er_s=$(($(date +%s) - $1))
 
     if [ "$_er_s" -ge 0 ]; then
-        printf '%s ago  %s%s%s' "$(sec_text "$_er_s")" "$_ci_dim" "$(ep_date "$1")" "$S_OFF"
+        printf '%s ago  %s%s%s%s' "$(sec_text "$_er_s")" "$_ci_dim" "$(ep_date "$1")" "${2:-}" "$S_OFF"
     else
-        printf 'in %s  %s%s%s' "$(sec_text $((-_er_s)))" "$_ci_dim" "$(ep_date "$1")" "$S_OFF"
+        printf 'in %s  %s%s%s%s' "$(sec_text $((-_er_s)))" "$_ci_dim" "$(ep_date "$1")" "${2:-}" "$S_OFF"
     fi
 }
 

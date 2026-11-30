@@ -4345,6 +4345,24 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_not_contains "center unknown key sequence is no key" "$cplain" "Cancel the reboot"
     assert_not_contains "center no shell error" "$cplain" "syntax error"
 fi
+# The details box: a host's times in its own zone too, when it is another
+eval "$(sed -n '/^tz_min() {/,/^}/p;/^ep_there() {/,/^}/p;/^sched_here() {/,/^}/p;/^ep_date() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_eq "tz offset east" 420 "$(tz_min +0700)"
+assert_eq "tz offset west half" -570 "$(tz_min -0930)"
+assert_eq "tz offset 08 is no octal" 480 "$(tz_min +0800)"
+assert_eq "tz offset none" "" "$(tz_min -)"
+_ci_dim=""
+S_OFF=""
+_ci_tz=ICT
+_ci_tzoff=+0700
+assert_eq "time there" "10:15 ICT there" "$(TZ=UTC0 ep_there 1796008500)"
+assert_eq "time there another day" "2026-11-30 03:15 ICT there" "$(TZ=UTC0 ep_there 1795983300)"
+assert_eq "schedule here" "  (20:15 UTC here)" "$(TZ=UTC0 sched_here 'daily 03:15 ICT ~30m')"
+assert_eq "time there same zone" "" "$(TZ=ICT-7 ep_there 1796008500)"
+_ci_tzoff=-
+assert_eq "time there unknown zone" "" "$(TZ=UTC0 ep_there 1796008500)"
+unset _ci_tz _ci_tzoff _ci_dim
+
 # RUN_NEAR_MIN: how near a guest's daily run to its dom0's is marked
 eval "$(sed -n '/^deploy_conf_get() {/,/^}/p;/^run_near() {/,/^}/p' "$top/tools/deploy.sh")"
 deploy_conf="$work/near-deploy.conf"
