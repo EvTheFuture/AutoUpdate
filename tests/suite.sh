@@ -4485,6 +4485,48 @@ assert_contains "rename to a name in use" "$(rename_run db solo)" "solo is in $w
 assert_contains "rename unknown" "$(rename_run nosuch x)" "nosuch is not in"
 assert_contains "rename bad name" "$(rename_run db 'a/b')" "is not a valid name"
 
+# A name on several lines, each with on= another host: NAME-ON here, the
+# name as written shown in the overview; renamed, a host whose name here
+# changes with it (the other ha is plain ha again) takes its state along
+cat >"$work/n-hosts.conf" <<'HOSTS'
+minibomb  root@10.0.1.1
+ha        root@10.0.1.10   on=minibomb
+dabomb    root@10.0.2.1
+ha        root@10.0.2.10   on=dabomb
+solo      root@10.0.3.1
+HOSTS
+eval "$(sed -n '/^hosts_scan() {/,/^}/p' "$top/tools/deploy.sh")"
+# nscan lines|keys - hosts_scan on that hosts file
+nscan() {
+    # shellcheck disable=SC2317,SC2329
+    hosts_file() {
+        printf '%s' "$work/n-hosts.conf"
+    }
+    hosts_scan "$1"
+}
+assert_eq "names several lines keys" "ha-minibomb ha-dabomb" "$(nscan keys | awk -F '\t' '$3 == "ha" { printf "%s%s", s, $2; s = " " }')"
+assert_contains "names several lines as=" "$(nscan lines)" "ha-dabomb root@10.0.2.10 on=dabomb as=ha"
+assert_contains "names once stays" "$(nscan lines)" "solo root@10.0.3.1"
+printf 'minibomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tAlpine, Xen dom0\tnone\tnext=- domus=ha\nha-dabomb\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\tDebian, Xen domU\tnone\tnext=-\n' >"$work/n-status.cache"
+nrun() {
+    HOME="$work/rhome" DEPLOY_HOSTS="$work/n-hosts.conf" DEPLOY_STATUS="$work/n-status.cache" DEPLOY_LOG="$work/n.log" \
+        DEPLOY_ROUTES="$work/n-routes" DEPLOY_BACKUPS="$work/n-store" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+nout=$(nrun --status)
+assert_contains "names several lines under their host" "$nout" "  ha-minibomb"
+assert_contains "names several lines the other" "$(printf '%s\n' "$nout" | sed -n '/^dabomb/,$p')" "  ha-dabomb"
+assert_contains "names several lines by the name" "$(nrun --run ha)" "ha is several hosts, one for each on=: say which (ha-minibomb, ha-dabomb)"
+mkdir -p "$work/n-store/ha-dabomb"
+nout=$(nrun --rename ha-minibomb hass)
+assert_contains "names rename one of them" "$nout" "hosts file: ha-minibomb is hass now"
+assert_contains "names rename the other follows" "$nout" "status, routes and the deployment log of ha-dabomb follow to ha"
+assert_eq "names rename the other status" "minibomb ha" "$(cut -f 1 "$work/n-status.cache" | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "names rename the other backups" yes "$([ -d "$work/n-store/ha" ] && echo yes || echo no)"
+assert_eq "names rename the line" "hass root@10.0.1.10 on=minibomb" "$(awk '$1 == "hass" { $1 = $1; print }' "$work/n-hosts.conf")"
+printf 'ha root@10.0.4.1\nha root@10.0.4.2\n' >"$work/n2-hosts.conf"
+assert_contains "names twice without on=" "$(DEPLOY_HOSTS="$work/n2-hosts.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check ha 2>&1)" \
+    "ha is on more than one line; a name may be there again only with on= another host on each line"
+
 printf 'x root@h port=22x\n' >"$work/t-bad.conf"
 assert_contains "port= takes a number" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'port=22x' for x takes a number"
 printf 'x root@h on=bad/name\n' >"$work/t-bad.conf"

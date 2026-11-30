@@ -117,9 +117,11 @@
 #                          hosts.conf.bak keeps the one before). --center
 #                          tidies it after a change of its own
 #   --rename OLD NEW       call a host of the hosts file NEW from now on:
-#                          its line, on= under it, the caches, the log and
-#                          a host key kept under the name follow; the
-#                          host itself is not changed
+#                          its line, on= under it, the caches, the log,
+#                          the backups and a host key kept under the name
+#                          follow; the host itself is not changed. A name
+#                          on several lines (each with on= another host) is
+#                          NAME-ON here: ha with on=minibomb is ha-minibomb
 #   --status               every host of --all (or the ones named) with the
 #                          version last known, from status.cache
 #                          (DEPLOY_STATUS moves it): green this checkout's,
@@ -3606,11 +3608,78 @@ hosts_file() {
     printf '%s' "${DEPLOY_HOSTS:-$conf_dir/hosts.conf}"
 }
 
-# hosts_lines - the entries of the hosts file, without comments
-hosts_lines() {
-    if [ -f "$(hosts_file)" ]; then
-        sed 's/#.*//; /^[[:space:]]*$/d' "$(hosts_file)"
+# hosts_scan lines|keys - the hosts of the hosts file. A name may be on
+# several lines when each of them has on= another host: such a line is
+# NAME-ON here (ha with on=minibomb is ha-minibomb), as a guest
+# of that name on that host is found by. lines: each entry with that name
+# first, as=NAME after the options of a line named so; keys: the line
+# number, the name here and the one in the file, a line each
+hosts_scan() {
+    if [ ! -f "$(hosts_file)" ]; then
+        return 0
     fi
+
+    awk -v mode="$1" '
+        # The words of a line, without its comment; their number
+        function words(s) {
+            sub(/#.*/, "", s)
+            return split(s, w, " ")
+        }
+        function on_of(nw,   i, o) {
+            o = ""
+            for (i = 3; i <= nw; i++)
+                if (w[i] ~ /^on=/)
+                    o = substr(w[i], 4)
+            return o
+        }
+        FNR == NR {
+            if ((nw = words($0)) == 0)
+                next
+            o = on_of(nw)
+            cnt[w[1]]++
+            if (o == "" || o == "-" || ((w[1], o) in onc))
+                bad[w[1]] = 1
+            onc[w[1], o] = 1
+            seen[w[1]] = 1
+            next
+        }
+        {
+            if ((nw = words($0)) == 0)
+                next
+            k = w[1]
+            o = on_of(nw)
+            made = 0
+            if (cnt[k] > 1 && !(k in bad) && !((k "-" o) in seen)) {
+                k = k "-" o
+                made = 1
+            }
+            if (mode == "keys") {
+                print FNR "\t" k "\t" w[1]
+                next
+            }
+            line = k
+            for (i = 2; i <= nw; i++)
+                line = line " " w[i]
+            print line (made ? " as=" w[1] : "")
+        }' "$(hosts_file)" "$(hosts_file)"
+}
+
+# hosts_lines - the entries of the hosts file, without comments, each
+# under its name here (see hosts_scan)
+hosts_lines() {
+    hosts_scan lines
+}
+
+# hosts_twice - the names here that are on more than one line all the
+# same (no on=, or the same one): NAME and how often, a line each
+hosts_twice() {
+    hosts_scan keys | awk -F '\t' '
+        { c[$2]++ }
+        END {
+            for (k in c)
+                if (c[k] > 1)
+                    print k "\t" c[k]
+        }'
 }
 
 # hosts_names - the names in the hosts file, in its order
@@ -3636,7 +3705,23 @@ host_resolve() {
     h_named=0
     _hr_alt=""
     _hr_altvia=""
-    _hr_line=$(hosts_lines | awk -v n="$1" '$1 == n { print; exit }')
+    # In a variable, not a file: hosts are looked up in parallel jobs
+    _hr_all=$(hosts_lines)
+    _hr_line=$(printf '%s\n' "$_hr_all" | awk -v n="$1" '$1 == n { print; exit }')
+
+    # A name that stands for several hosts here (ha with on=minibomb and
+    # with on=dabomb) is none of them, and not an address to try
+    if [ -z "$_hr_line" ]; then
+        _hr_many=$(printf '%s\n' "$_hr_all" | awk -v n="$1" '$NF == "as=" n { printf "%s%s", s, $1; s = ", " }')
+
+        if [ -n "$_hr_many" ]; then
+            fail "$(hosts_file): $1 is several hosts, one for each on=: say which ($_hr_many)"
+        fi
+    fi
+
+    if [ "$(printf '%s\n' "$_hr_all" | awk -v n="$1" '$1 == n { c++ } END { print c + 0 }')" -gt 1 ]; then
+        fail "$(hosts_file): $1 is on more than one line; a name may be there again only with on= another host on each line"
+    fi
 
     if [ -z "$_hr_line" ]; then
         h_dest1=$h_dest
@@ -3694,6 +3779,9 @@ host_resolve() {
             esac
             ;;
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
+        as=*)
+            # The name in the file of a host on several lines (hosts_scan)
+            ;;
         snap=*)
             # Where its disks are, for the snapshot before a release upgrade
             h_snap=${_hr_opt#snap=}
@@ -4020,7 +4108,7 @@ hosts_tree() {
             if (id in isguest)
                 print "guest", depth, id, gdisp[id], path, nk[id] + 0
             else
-                print "host", depth, id, id, path, nk[id] + 0, (id in hg ? hg[id] : "")
+                print "host", depth, id, id, path, nk[id] + 0, (id in hg ? hg[id] : ""), (id in written ? written[id] : "")
             p = (path == "" ? id : path " " id)
             for (j = 1; j <= nk[id]; j++)
                 emit(kid[id, j], depth + 1, p)
@@ -4040,6 +4128,8 @@ hosts_tree() {
                     on[w[1]] = substr(w[i], 4)
                 else if (w[i] ~ /^group=/)
                     grp[w[1]] = substr(w[i], 7)
+                else if (w[i] ~ /^as=/)
+                    written[w[1]] = substr(w[i], 4)
             }
             next
         }
@@ -6368,6 +6458,7 @@ center_load() {
     hosts_tree "$@" >"$stage/c.tree"
     status_table "$@" >"$stage/c.rows"
     hosts_dups >"$stage/c.dups"
+    hosts_twice | awk -F '\t' '{ print $1 "\t" $2 "\t#twice" }' >>"$stage/c.dups"
     center_backups >"$stage/c.backups"
     eol_table >"$stage/c.eol" 2>/dev/null || : >"$stage/c.eol"
     c_build=$(checkout_build)
@@ -6555,7 +6646,13 @@ center_view() {
                 cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
-        FILENAME == df { dup[$1] = $2; next }
+        FILENAME == df {
+            if ($3 == "#twice")
+                twice[$1] = $2
+            else
+                dup[$1] = $2
+            next
+        }
         FILENAME == bf { bk[$1] = $0; next }
         FILENAME == ef {
             eolday[$1, $2] = $3
@@ -6577,7 +6674,7 @@ center_view() {
             sign = "  "
             if ($6 > 0)
                 sign = (index(open, " " $3 " ") ? "- " : "+ ")
-            label[n] = ($1 == "host" && index(marks, " " $3 " ") ? "*" : " ") ind sign ($1 == "group" ? "[" $4 "]" : $4)
+            label[n] = ($1 == "host" && index(marks, " " $3 " ") ? "*" : " ") ind sign ($1 == "group" ? "[" $4 "]" : ($1 == "host" && $8 != "" ? $8 : $4))
             sev[n] = 0
             if ($1 != "host")
                 next
@@ -6594,6 +6691,8 @@ center_view() {
             worst = 0
             if ($4 in dup)
                 note("same address as " dup[$4], 2)
+            if ($4 in twice)
+                note("on " twice[$4] " lines of the hosts file: on= another host on each, or names of their own", 2)
             os = osrel()
             if (ossev == 2 || ossev == 1)
                 note(oswhy, ossev)
@@ -7691,11 +7790,6 @@ center_add() {
         ;;
     esac
 
-    if hosts_lines | awk -v n="$_ca_name" '$1 == n { f = 1 } END { exit !f }'; then
-        c_msg="$_ca_name is in $(hosts_file) already"
-        return 0
-    fi
-
     case "$_ca_ok:$answer" in
     0:* | 1:) return 0 ;;
     *"	"*)
@@ -7722,19 +7816,36 @@ center_add() {
         echo >>"$_ca_file"
     fi
 
-    printf '%s %s
-' "$_ca_name" "$answer" >>"$_ca_file"
+    hosts_scan keys >"$stage/ca.keys"
+    printf '%s %s\n' "$_ca_name" "$answer" >>"$_ca_file"
+
+    # Its name here: the one typed, or NAME-DOM0 when the name is there
+    # with on= another host already (see hosts_scan)
+    _ca_key=$(hosts_scan keys | tail -n 1 | cut -f 2)
+
+    if [ -n "$(hosts_twice | awk -F '\t' -v n="$_ca_key" '$1 == n')" ]; then
+        cp "$stage/hosts.before" "$_ca_file"
+        c_msg="$_ca_name is in $(hosts_file) already; again only with on= another host on each line"
+        return 0
+    fi
 
     # The line as host_resolve reads it, or the file as it was
-    if ! _ca_err=$( (host_resolve "$_ca_name") 2>&1); then
+    if ! _ca_err=$( (host_resolve "$_ca_key") 2>&1); then
         cp "$stage/hosts.before" "$_ca_file"
         c_msg="not added: $(printf '%s' "$_ca_err" | tail -n 1)"
         return 0
     fi
 
+    # A host of that name there already is NAME-ITSHOST now, its state too
+    hosts_rekey "$stage/ca.keys" >/dev/null 2>&1 || true
     hosts_tidy_file >/dev/null 2>&1 || true
     center_load
-    c_msg="$_ca_name added to $_ca_file; d deploys to it"
+
+    if [ "$_ca_key" = "$_ca_name" ]; then
+        c_msg="$_ca_name added to $_ca_file; d deploys to it"
+    else
+        c_msg="$_ca_name added to $_ca_file, $_ca_key on the command line; d deploys to it"
+    fi
 }
 
 # host_rename OLD NEW - a host of the hosts file under another name: its
@@ -7752,26 +7863,38 @@ host_rename() {
         fail "$1 has that name already"
     fi
 
-    if ! hosts_lines | awk -v n="$1" '$1 == n { f = 1 } END { exit !f }'; then
+    _hn_line=$(hosts_line_of "$1")
+
+    if [ -z "$_hn_line" ]; then
         fail "$1 is not in $_hn_file"
     fi
 
-    if hosts_lines | awk -v n="$2" '$1 == n { f = 1 } END { exit !f }'; then
+    hosts_scan keys >"$stage/hn.keys"
+    cp "$_hn_file" "$stage/hn.before"
+
+    # The name at the start of its line
+    awk -v l="$_hn_line" -v n="$2" '
+        FNR == l && match($0, /^[ \t]*[^ \t#]+/) {
+            lead = substr($0, 1, RLENGTH)
+            name = lead
+            sub(/^[ \t]*/, "", name)
+            $0 = substr(lead, 1, length(lead) - length(name)) n substr($0, RLENGTH + 1)
+        }
+        { print }' "$stage/hn.before" >"$stage/hosts.renamed"
+    cat "$stage/hosts.renamed" >"$_hn_file"
+
+    # Its name here now: NEW, or NEW-ON when NEW is there with on= too
+    _hn_new=$(hosts_scan keys | awk -F '\t' -v l="$_hn_line" '$1 == l { print $2 }')
+
+    if [ -n "$(hosts_twice | awk -F '\t' -v n="$_hn_new" '$1 == n')" ] || [ "$_hn_new" = "$1" ]; then
+        cat "$stage/hn.before" >"$_hn_file"
         fail "$2 is in $_hn_file already"
     fi
 
-    # The name at the start of its line, on=OLD anywhere; the rest of each
-    # line (comments, spacing) as it is
-    awk -v o="$1" -v n="$2" '
+    # on=OLD anywhere; the rest of each line (comments, spacing) as it is
+    awk -v o="$1" -v n="$_hn_new" '
         {
             line = $0
-            if (match(line, /^[ \t]*[^ \t#]+/)) {
-                lead = substr(line, 1, RLENGTH)
-                name = lead
-                sub(/^[ \t]*/, "", name)
-                if (name == o)
-                    line = substr(lead, 1, length(lead) - length(name)) n substr(line, RLENGTH + 1)
-            }
             while (match(line, "(^|[ \t])on=" o "([ \t#]|$)")) {
                 pre = substr(line, 1, RSTART - 1)
                 mid = substr(line, RSTART, RLENGTH)
@@ -7782,9 +7905,15 @@ host_rename() {
             print line
         }' "$_hn_file" >"$stage/hosts.renamed"
     cat "$stage/hosts.renamed" >"$_hn_file"
-    echo "hosts file: $1 is $2 now"
+    echo "hosts file: $1 is $_hn_new now"
+    hosts_rekey "$stage/hn.keys"
     hosts_tidy_file >/dev/null 2>&1 || true
+}
 
+# host_state_move OLD NEW - what is kept of the host OLD (the caches, the
+# deployment log, the rows open in the overview, its backups and its host
+# key where ssh keeps it under the name) under NEW. Says what it did
+host_state_move() {
     # The caches and the log: the first field, the second in the log
     for _hn_f in "$(status_file)" "$(routes_file)" "$(deploy_log_file)"; do
 
@@ -7809,7 +7938,15 @@ host_rename() {
             cat "$stage/renamed" >"$(center_open_file)"
     fi
 
-    echo "status, routes and the deployment log follow"
+    echo "status, routes and the deployment log of $1 follow to $2"
+
+    # The backups, when there are none under the new name yet
+    _hn_b=$(backup_store "$1")
+
+    if [ -d "$_hn_b" ] && ! [ -e "$(backup_store "$2")" ]; then
+        mv "$_hn_b" "$(backup_store "$2")"
+        echo "backups: $_hn_b is $(backup_store "$2") now"
+    fi
 
     # A host key kept under the name (HostKeyAlias): the same key under the
     # new name too. Hashed entries cannot be read; ssh asks once then
@@ -7835,6 +7972,26 @@ host_rename() {
     fi
 }
 
+# hosts_rekey BEFORE - after a change of the hosts file that left its lines
+# where they were: each host whose name here changed with it (ha is
+# ha-minibomb once a second ha is added) takes what is kept of it along.
+# BEFORE is hosts_scan keys from before the change
+hosts_rekey() {
+    hosts_scan keys >"$stage/rekey.after"
+    awk -F '\t' -v bf="$1" '
+        FILENAME == bf { old[$1] = $2; next }
+        ($1 in old) && old[$1] != $2 { print old[$1] "\t" $2 }' "$1" "$stage/rekey.after" >"$stage/rekey.moves"
+
+    while IFS='	' read -r _hk_old _hk_new; do
+        host_state_move "$_hk_old" "$_hk_new"
+    done <"$stage/rekey.moves"
+}
+
+# hosts_line_of NAME - the line number of the host NAME (its name here)
+hosts_line_of() {
+    hosts_scan keys | awk -F '\t' -v n="$1" '$2 == n { print $1; exit }'
+}
+
 # center_rename - the selected host under a new name, typed
 center_rename() {
     _cr_old=$(center_field 1)
@@ -7852,10 +8009,13 @@ center_rename() {
     fi
 
     if _cr_err=$( (host_rename "$_cr_old" "$answer") 2>&1); then
+        # Its name here: the new one, or NAME-ON (see hosts_scan)
+        _cr_new=$(printf '%s\n' "$_cr_err" | sed -n 's/^hosts file: .* is \([^ ]*\) now$/\1/p' | head -n 1)
+        _cr_new=${_cr_new:-$answer}
         # shellcheck disable=SC2086
-        c_open=$(printf '%s\n' $c_open | awk -v o="$_cr_old" -v n="$answer" '$0 == o { $0 = n } { print }' | tr '\n' ' ')
+        c_open=$(printf '%s\n' $c_open | awk -v o="$_cr_old" -v n="$_cr_new" '$0 == o { $0 = n } { print }' | tr '\n' ' ')
         center_load
-        c_msg="$_cr_old is $answer now"
+        c_msg="$_cr_old is $_cr_new now"
     else
         c_msg="not renamed: $(printf '%s' "$_cr_err" | tail -n 1 | sed 's/^deploy.sh: //')"
     fi
@@ -8253,7 +8413,8 @@ center_copy() {
 # and options), typed anew; a line host_resolve does not take is put back
 center_address() {
     _cad_file=$(hosts_file)
-    _cad_now=$(hosts_lines | awk -v n="$1" '$1 == n { sub(/^[^ \t]+[ \t]+/, ""); print; exit }')
+    _cad_line=$(hosts_line_of "$1")
+    _cad_now=$(awk -v l="$_cad_line" 'FNR == l { sub(/#.*/, ""); sub(/^[ \t]*[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$_cad_file")
     _cad_ok=0
 
     if ui_prompt "Address of $1 and its options ([USER@]ADDRESS port= via= alt= group= on=)" "$_cad_now"; then
@@ -8275,29 +8436,31 @@ center_address() {
     esac
 
     cp "$_cad_file" "$stage/hosts.before"
-    awk -v n="$1" -v rest="$answer" '
-        {
-            line = $0
-            name = line
+    hosts_scan keys >"$stage/cad.keys"
+    awk -v l="$_cad_line" -v rest="$answer" '
+        FNR == l {
+            name = $0
             sub(/^[ \t]*/, "", name)
             sub(/[ \t].*/, "", name)
-            if (name == n && line !~ /^[ \t]*#/) {
-                print n "  " rest
-                next
-            }
-            print
-        }' "$stage/hosts.before" >"$stage/hosts.new"
+            print name "  " rest
+            next
+        }
+        { print }' "$stage/hosts.before" >"$stage/hosts.new"
     cat "$stage/hosts.new" >"$_cad_file"
 
-    if ! _cad_err=$( (host_resolve "$1") 2>&1); then
+    # Its name here may change with on= (see hosts_scan)
+    _cad_key=$(hosts_scan keys | awk -F '\t' -v l="$_cad_line" '$1 == l { print $2 }')
+
+    if ! _cad_err=$( (host_resolve "$_cad_key") 2>&1); then
         cp "$stage/hosts.before" "$_cad_file"
         c_msg="not changed: $(printf '%s' "$_cad_err" | tail -n 1 | sed 's/^deploy.sh: //')"
         return 0
     fi
 
+    hosts_rekey "$stage/cad.keys" >/dev/null 2>&1 || true
     hosts_tidy_file >/dev/null 2>&1 || true
     center_load
-    c_msg="$1 is at $answer now; d deploys there"
+    c_msg="$_cad_key is at $answer now; d deploys there"
 }
 
 # center_goto NAME - the cursor on the row of NAME, when it is shown

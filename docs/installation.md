@@ -207,11 +207,32 @@ reported and shows where `on=` puts it. In a run the order follows the
 tree: a guest before the driver domain it is under, the dom0 last. A run of a host and its guests does the
 guests first, and the host only when they are done and back.
 
+Guests of the same name on different dom0s (an `ha` on each) can keep it
+in the hosts file, when each of those lines has `on=` its own dom0:
+
+```
+ha   root@192.168.30.10   on=minibomb
+ha   root@192.168.1.10    on=dabomb
+```
+
+The overview shows them as `ha`, each under its dom0. Everywhere else
+each is `NAME-DOM0`: `tools/deploy.sh ha-minibomb`, `--configure
+ha-dabomb`, the status cache, the backups, `on=ha-minibomb` for a host
+under one of them. `ha` alone is refused there with that list, as it
+could be either. Lines with the same name and no `on=` (or `on=-`, or the
+same `on=`) are refused, and the overview marks them. `a` takes such a
+name too: the host of that name already there is `ha-minibomb` from then
+on, and its status and backups go along.
+
 `--rename OLD NEW` gives a host another name here (the host itself is not
 touched): its line in the hosts file and `on=OLD` of the hosts under it,
-the caches and the deployment log follow, and a host key that ssh keeps
-under the name (with `via=` or `alt=`) is added under the new name too,
-unless `known_hosts` is hashed; then ssh asks once.
+the caches, the deployment log and the backups follow, and a host key that
+ssh keeps under the name (with `via=` or `alt=`) is added under the new
+name too, unless `known_hosts` is hashed; then ssh asks once. A host whose
+name here changes with it (the other `ha` is plain `ha` again) takes its
+state along the same way. A change by hand in the hosts file does not:
+the next `r` asks such a host anew, and its backups stay under the old
+name.
 
 A name works wherever a host does (`tools/deploy.sh vpn-home`,
 `--configure vpn-home`), and
