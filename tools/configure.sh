@@ -10,8 +10,9 @@
 #   secret/KEY         one KEY="value" assignment for the secrets file
 #   defaults/KEY       the user's common settings: applied only to a new
 #                      install (AU_FRESH=1) and where settings/ and secret/
-#                      do not set the key; <host>, <address> (AU_TAG_HOST,
-#                      AU_TAG_ADDRESS) and <hostname> are filled in
+#                      do not set the key; <host>, <fqdn>, <address>
+#                      (AU_TAG_HOST, AU_TAG_FQDN, AU_TAG_ADDRESS) and
+#                      <hostname> are filled in
 #
 # Whole files are installed first, then single keys: an existing KEY= line
 # is replaced in place (its comment stays), a missing one is appended.
@@ -97,9 +98,10 @@ fi
 # The common settings first, so that settings/ and secret/ come after
 if [ "${AU_FRESH:-0}" = 1 ] && [ -d "$src/defaults" ]; then
     AU_TAG_HOSTNAME=$(cat "$DESTDIR/etc/hostname" 2>/dev/null || hostname)
-    AU_TAG_HOST=${AU_TAG_HOST:-$AU_TAG_HOSTNAME}
+    AU_TAG_HOST=${AU_TAG_HOST:-${AU_TAG_HOSTNAME%%.*}}
+    AU_TAG_FQDN=${AU_TAG_FQDN:-$AU_TAG_HOSTNAME}
     AU_TAG_ADDRESS=${AU_TAG_ADDRESS:-$AU_TAG_HOSTNAME}
-    export AU_TAG_HOST AU_TAG_ADDRESS AU_TAG_HOSTNAME
+    export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS AU_TAG_HOSTNAME
     mkdir -p "$src/defaults.filled"
 
     for assignment in "$src"/defaults/*; do
@@ -120,6 +122,7 @@ if [ "${AU_FRESH:-0}" = 1 ] && [ -d "$src/defaults" ]; then
             }
             {
                 $0 = rep($0, "<host>", ENVIRON["AU_TAG_HOST"])
+                $0 = rep($0, "<fqdn>", ENVIRON["AU_TAG_FQDN"])
                 $0 = rep($0, "<address>", ENVIRON["AU_TAG_ADDRESS"])
                 print rep($0, "<hostname>", ENVIRON["AU_TAG_HOSTNAME"])
             }' "$assignment" >"$src/defaults.filled/$key"

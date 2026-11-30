@@ -128,10 +128,11 @@ REBOOT_WINDOW="03:00-05:00"
 SCHEDULE="off"             # the daily run of a new install: HH:MM or off
 ```
 
-Tags are filled in per host: `<host>` the name in the hosts file (or the
-address without the user for a host given on the command line),
-`<address>` the address without the user, `<hostname>` the host's own
-host name. A new install (a host without `autoupgrade.conf`) gets them all;
+Tags are filled in per host: `<host>` the name in the hosts file without
+its domain (`fw-st101` for `fw-st101.valitron.net`; for a host given on
+the command line its address without the user, an IP address whole),
+`<fqdn>` that name in full, `<address>` the address without the user,
+`<hostname>` the host's own host name. A new install (a host without `autoupgrade.conf`) gets them all;
 `--set` and `--secret` still win. `SCHEDULE` is not a setting of
 autoupgrade but the daily run deploy installs: `HH:MM` or `off`, for a new
 install only (`--schedule-time` and `--no-schedule` win; a host that has

@@ -178,9 +178,11 @@
 # Common settings (~/.config/autoupgrade/defaults.conf, DEPLOY_DEFAULTS):
 # lines of autoupgrade.conf (and SMTP_PASSWORD) for every host. A new
 # install gets them; --configure shows them as changes where the host has
-# no value of its own. <host> is the name here, <address> the address
-# without the user, <hostname> the host's own name, so
-# MAIL_FROM="<host>@example.org" gives each host its sender. SCHEDULE
+# no value of its own. <host> is the name here without its domain
+# (fw-st101 of fw-st101.example.org; an IP address stays whole), <fqdn> the
+# name here in full, <address> the address without the user, <hostname>
+# the host's own name, so MAIL_FROM="<host>@example.org" gives each host
+# its sender. SCHEDULE
 # (HH:MM or off) is the daily run of a new install.
 #
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
@@ -3242,6 +3244,18 @@ tag_safe() {
     printf '%s' "$1" | tr -cd 'A-Za-z0-9._:@[]-'
 }
 
+# tag_host NAME - NAME for <host>: without a user and without its domain;
+# an IP address as it is
+tag_host() {
+    _th=${1#*@}
+
+    case "$_th" in
+    *:* | *[[]*) printf '%s' "$_th" ;;
+    *[!0-9.]*) printf '%s' "${_th%%.*}" ;;
+    *) printf '%s' "$_th" ;;
+    esac
+}
+
 # defaults_file - the user's common settings for every host
 defaults_file() {
     printf '%s' "${DEPLOY_DEFAULTS:-$conf_dir/defaults.conf}"
@@ -3307,10 +3321,11 @@ defaults_schedule() {
     defaults_list | awk -F '\t' '$1 == "SCHEDULE" { v = $2 } END { printf "%s", v }'
 }
 
-# tags_expand VALUE [HOSTNAME] - <host> (the name here), <address> (the
-# address without the user) and <hostname> (the host's own, when known)
+# tags_expand VALUE [HOSTNAME] - <host> (the name here without its
+# domain), <fqdn> (the name here), <address> (the address without the
+# user) and <hostname> (the host's own, when known)
 tags_expand() {
-    AU_TV=$1 AU_TH=${h_name#*@} AU_TA=${h_dest#*@} AU_TN=${2:-} awk '
+    AU_TV=$1 AU_TH=$(tag_host "$h_name") AU_TF=${h_name#*@} AU_TA=${h_dest#*@} AU_TN=${2:-} awk '
         function rep(s, a, b,   i, out) {
             out = ""
             while ((i = index(s, a)) > 0) {
@@ -3321,6 +3336,7 @@ tags_expand() {
         }
         BEGIN {
             v = rep(ENVIRON["AU_TV"], "<host>", ENVIRON["AU_TH"])
+            v = rep(v, "<fqdn>", ENVIRON["AU_TF"])
             v = rep(v, "<address>", ENVIRON["AU_TA"])
             if (ENVIRON["AU_TN"] != "")
                 v = rep(v, "<hostname>", ENVIRON["AU_TN"])
@@ -5009,7 +5025,7 @@ deploy_host() {
     {
         # shellcheck disable=SC2086
         if (cd "$stage" && tar -cf - dist etc tools deploy extras) |
-            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'
+            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "$(tag_host "$h_name")")' AU_TAG_FQDN='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'
 $remote_script"; then
             echo 0 >"$_dh_dir/ssh.rc"
         else
@@ -10506,7 +10522,7 @@ cp -R "$top/extras/xen-net" "$stage/extras/"
 
 # The common settings go along for a host without a configuration yet (the
 # full screen configure shows them as changes instead); the host fills in
-# <host>, <address> and <hostname>
+# <host>, <fqdn>, <address> and <hostname>
 defaults=0
 sched_default=""
 
@@ -10606,7 +10622,7 @@ echo '#phase $install_phase'
 \$as_root env $remote_env AU_PIKVM_RW=\${AU_PIKVM_RW:-} sh tools/install.sh $install_args \$sched_default
 if [ $configure = 1 ] || { [ $defaults = 1 ] && [ \$fresh = 1 ]; }; then
     echo '#phase configuring'
-    \$as_root env $remote_env AU_FRESH=\$fresh AU_TAG_HOST=\"\${AU_TAG_HOST:-}\" AU_TAG_ADDRESS=\"\${AU_TAG_ADDRESS:-}\" sh tools/configure.sh \"\$tmp/deploy\"
+    \$as_root env $remote_env AU_FRESH=\$fresh AU_TAG_HOST=\"\${AU_TAG_HOST:-}\" AU_TAG_FQDN=\"\${AU_TAG_FQDN:-}\" AU_TAG_ADDRESS=\"\${AU_TAG_ADDRESS:-}\" sh tools/configure.sh \"\$tmp/deploy\"
 fi
 if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_DEPS_CMD:-}' ]; }; then
     echo '#phase installing what the notifications need'

@@ -2502,6 +2502,30 @@ assert_eq "defaults with tags" 'MAIL_FROM="web@valitron.net"|MAIL_HELO="gw1.10.0
 printf 'MAIL_FROM="other@valitron.net"\n' >"$work/dep/defaults/MAIL_FROM"
 AU_FRESH=0 DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
 assert_eq "defaults only on a new install" 'MAIL_FROM="web@valitron.net"' "$(grep '^MAIL_FROM=' "$cfg/etc/autoupgrade/autoupgrade.conf")"
+# <fqdn>: the name in full; <host> without the domain when only the host's
+# own name is known
+rm -rf "$cfg"
+mkdir -p "$cfg/etc"
+echo gw1.lan >"$cfg/etc/hostname"
+printf 'MAIL_HELO="<fqdn>"\n' >"$work/dep/defaults/MAIL_HELO"
+printf 'MAIL_FROM="<host>@valitron.net"\n' >"$work/dep/defaults/MAIL_FROM"
+AU_FRESH=1 AU_TAG_HOST=fw-st101 AU_TAG_FQDN=fw-st101.valitron.net DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
+assert_eq "defaults with fqdn" 'MAIL_FROM="fw-st101@valitron.net"|MAIL_HELO="fw-st101.valitron.net"' \
+    "$(grep '^MAIL_\(FROM\|HELO\)=' "$cfg/etc/autoupgrade/autoupgrade.conf" | sort | paste -s -d '|')"
+rm -rf "$cfg"
+mkdir -p "$cfg/etc"
+echo gw1.lan >"$cfg/etc/hostname"
+AU_FRESH=1 DESTDIR="$cfg" $AU_TEST_SHELL "$top/tools/configure.sh" "$work/dep" >/dev/null 2>&1
+assert_eq "defaults tags from the hostname" 'MAIL_FROM="gw1@valitron.net"|MAIL_HELO="gw1.lan"' \
+    "$(grep '^MAIL_\(FROM\|HELO\)=' "$cfg/etc/autoupgrade/autoupgrade.conf" | sort | paste -s -d '|')"
+printf 'MAIL_HELO="<hostname>.<address>"\n' >"$work/dep/defaults/MAIL_HELO"
+# tag_host: the name for <host>
+eval "$(sed -n '/^tag_host() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_eq "tag host domain cut" fw-st101 "$(tag_host fw-st101.valitron.net)"
+assert_eq "tag host user cut" web "$(tag_host root@web.lan)"
+assert_eq "tag host ipv4 whole" 10.0.0.2 "$(tag_host root@10.0.0.2)"
+assert_eq "tag host ipv6 whole" fd00::2 "$(tag_host fd00::2)"
+assert_eq "tag host plain" ha-minibomb "$(tag_host ha-minibomb)"
 # SCHEDULE: the daily run of a new install; the command line wins, a host
 # that has autoupgrade keeps its own
 froot="$work/froot"
