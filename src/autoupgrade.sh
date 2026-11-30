@@ -72,7 +72,7 @@ Usage:
   autoupgrade --post-boot
   autoupgrade --test-notify
   autoupgrade --install-deps
-  autoupgrade --cancel-reboot
+  autoupgrade --cancel-reboot | --reboot-now
   autoupgrade --reboot
   autoupgrade --xen-watch | --xen-start-waiting
   autoupgrade --snapshot [DATASET | DEVICE | GUEST]...
@@ -92,6 +92,7 @@ Options:
   --install-deps  install what the configured notifications need and is
                   missing (curl; a DNS tool for email straight to MX)
   --cancel-reboot stop a reboot scheduled with a delay (REBOOT_DELAY_MIN)
+  --reboot-now    such a reboot now instead of when the delay is over
   --reboot        reboot now, the way a run does it (the boot target
                   verified, the hooks, the delay): a Xen dom0 shuts its
                   guests down first, a guest that serves disks to others
@@ -142,6 +143,7 @@ parse_args() {
         --fallback-entry) AU_MODE="fallback-entry" ;;
         --save-state) AU_MODE="save-state" ;;
         --cancel-reboot) AU_MODE="cancel-reboot" ;;
+        --reboot-now) AU_MODE="reboot-soon" ;;
         --reboot) AU_MODE="reboot" ;;
         --xen-watch) AU_MODE="xen-watch" ;;
         --xen-start-waiting) AU_MODE="xen-start-waiting" ;;
@@ -250,7 +252,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | post-boot | release-upgrade | decompress-kernel | snapshot | reboot | xen-watch | xen-start-waiting) ;;
+    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | reboot | xen-watch | xen-start-waiting) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -368,6 +370,10 @@ main() {
         ;;
     cancel-reboot)
         reboot_cancel_main
+        exit $?
+        ;;
+    reboot-soon)
+        reboot_soon_main
         exit $?
         ;;
     reboot)

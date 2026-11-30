@@ -140,6 +140,37 @@ reboot_cancel_main() {
     return "$AU_EXIT_OK"
 }
 
+# reboot_soon_main - --reboot-now: a reboot that waits for its delay
+# (REBOOT_DELAY_MIN) happens now. All before it is done already (the boot
+# target, the hooks, the guests): the waiting ends, nothing else changes
+reboot_soon_main() {
+    _rs_pidf=$(reboot_pid_file)
+    _rs_done=""
+
+    if [ -n "${AU_REBOOT_NOW_CMD:-}" ]; then
+        $AU_REBOOT_NOW_CMD && _rs_done=1
+    elif [ -s "$_rs_pidf" ] && _rs_pid=$(cat "$_rs_pidf") && kill -0 "$_rs_pid" 2>/dev/null; then
+
+        # Its sleep ended, the waiting script goes on with sync and reboot
+        if pkill -P "$_rs_pid" sleep 2>/dev/null; then
+            _rs_done=1
+        fi
+    elif [ -f "$AU_ROOT/run/systemd/shutdown/scheduled" ] && have shutdown; then
+        # systemd: the scheduled shutdown -r, now
+        sync
+        shutdown -r now "autoupgrade: reboot now instead of after the delay" >>"$AU_LOG_FILE" 2>&1 && _rs_done=1
+    fi
+
+    if [ -z "$_rs_done" ]; then
+        report_line "no reboot waits for its delay here (autoupgrade --reboot does one)"
+        return "$AU_EXIT_FAIL"
+    fi
+
+    log INFO "scheduled reboot brought forward: now"
+    report_line "rebooting now instead of after the delay"
+    return "$AU_EXIT_OK"
+}
+
 # reboot_now_main - --reboot: a reboot now, the way a run does one: the
 # boot target verified, the hooks, a dom0's guests shut down first, a
 # storage driver domain's by its dom0

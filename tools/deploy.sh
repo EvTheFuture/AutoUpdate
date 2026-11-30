@@ -100,6 +100,9 @@
 #                          named, cancelled (autoupgrade --cancel-reboot
 #                          over ssh); nothing deployed. A deploy whose run
 #                          left such a reboot offers it on a terminal
+#   --reboot-now           the reboot autoupgrade waits to do on the hosts
+#                          named, now instead of after REBOOT_DELAY_MIN
+#                          (autoupgrade --reboot-now over ssh)
 #   --reboot               the hosts named reboot now, one after the
 #                          other (autoupgrade --reboot over ssh; nothing
 #                          deployed): the way a run does it, after its
@@ -334,6 +337,7 @@ no_defaults=0
 rename=0
 tidy_hosts=0
 cancel_reboot=0
+reboot_soon=0
 reboot_now=0
 start_waiting=0
 backup_mode=0
@@ -7660,8 +7664,8 @@ center_runs_note() {
 }
 
 # center_reboot_ask - the reboots a run left waiting (c.reboots: NAME
-# EPOCH), counting down: y cancels them; true when it did (to see the
-# answers), false when they stay
+# EPOCH), counting down: y cancels them, r has them happen now; true when
+# one of those was done (to see the answers), false when they wait on
 center_reboot_ask() {
     stty -echo -icanon min 1 time 0 <&4 2>/dev/null
     printf '\n' >&2
@@ -7675,7 +7679,7 @@ center_reboot_ask() {
                 s = ($2 !~ /^[0-9]+$/ ? "" : t <= 0 ? " now" : t < 60 ? " in " t "s" : sprintf(" in %dm %02ds", t / 60, t % 60))
                 printf "%s%s%s", (NR > 1 ? ", " : ""), $1, s
             }' "$stage/c.reboots")
-        printf '\r%s[KReboot scheduled: %s. Cancel %s [y/N]? ' "$E" "$_cra_left" "$([ $# = 1 ] && echo it || echo them)" >&2
+        printf '\r%s[KReboot scheduled: %s. Cancel %s (y), reboot now (r) or wait [N]? ' "$E" "$_cra_left" "$([ $# = 1 ] && echo it || echo them)" >&2
 
         case "$(tui_wait=10 tui_key)" in
         tick) ;;
@@ -7683,6 +7687,12 @@ center_reboot_ask() {
             printf 'y\n' >&2
             stty "$ui_saved" <&4 2>/dev/null
             "$top/tools/deploy.sh" --cancel-reboot "$@" </dev/null || true
+            return 0
+            ;;
+        r | R)
+            printf 'r\n' >&2
+            stty "$ui_saved" <&4 2>/dev/null
+            "$top/tools/deploy.sh" --reboot-now "$@" </dev/null || true
             return 0
             ;;
         *)
@@ -9933,6 +9943,7 @@ while [ $# -gt 0 ]; do
     --rename) rename=1 ;;
     --tidy-hosts) tidy_hosts=1 ;;
     --cancel-reboot) cancel_reboot=1 ;;
+    --reboot-now) reboot_soon=1 ;;
     --reboot) reboot_now=1 ;;
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
@@ -10073,6 +10084,19 @@ if [ "$cancel_reboot" = 1 ]; then
     done
 
     exit "$_cr_rc"
+fi
+
+# --reboot-now NAME...: the reboot autoupgrade waits to do there, now
+if [ "$reboot_soon" = 1 ]; then
+    [ -n "$hosts" ] || fail "--reboot-now needs the hosts by name"
+    _rs_rc=0
+
+    # shellcheck disable=SC2086
+    for _rs_h in $hosts; do
+        remote_au "$_rs_h" --reboot-now || _rs_rc=1
+    done
+
+    exit "$_rs_rc"
 fi
 
 # --reboot NAME...: a reboot now, one host after the other; the ones that
@@ -10761,15 +10785,24 @@ if [ -n "${DEPLOY_REBOOTS:-}" ]; then
 elif [ -n "$delayed" ] && [ -t 0 ] && [ -t 1 ]; then
     echo
     printf '%sA reboot waits on: %s%s\n' "$o_yellow" "$delayed" "$o_off"
-    printf 'c cancels it now, Enter keeps it: '
+    printf 'c cancels it, r reboots now, Enter keeps it: '
+    _dj_answer=""
+    read -r _dj_answer || true
 
-    if read -r _dj_answer && [ "$_dj_answer" = c ]; then
-
+    case "$_dj_answer" in
+    c | C)
         # shellcheck disable=SC2086
         for _dj_h in $delayed; do
             remote_au "$_dj_h" --cancel-reboot || rc=1
         done
-    fi
+        ;;
+    r | R)
+        # shellcheck disable=SC2086
+        for _dj_h in $delayed; do
+            remote_au "$_dj_h" --reboot-now || rc=1
+        done
+        ;;
+    esac
 elif [ -n "$delayed" ]; then
     echo "A reboot waits on: $delayed ($me --cancel-reboot NAME cancels it)"
 fi

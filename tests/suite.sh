@@ -4393,6 +4393,10 @@ case "$1" in
     echo "  [ok]   Xen domain app started"
     exit 0
     ;;
+--reboot-now)
+    echo "rebooting now instead of after the delay"
+    exit 0
+    ;;
 esac
 STUB
 chmod +x "$hroot/usr/local/sbin/autoupgrade"
@@ -4430,6 +4434,13 @@ rout=$(STUB_RESULT="ACTION NEEDED" STUB_AU_RC=30 reboot_run --reboot zfshost pla
 assert_contains "reboot failed answer" "$rout" "--> FAILED (exit 30)"
 assert_contains "reboot failed named" "$rout" "Not rebooting: zfshost plain"
 assert_contains "reboot needs hosts" "$(reboot_run --reboot)" "--reboot needs the hosts by name"
+# --reboot-now: the reboot that waits, at once
+rout=$(reboot_run --reboot-now plain)
+rc=$?
+assert_rc "reboot at once exit" 0
+assert_contains "reboot at once reaches the host" "$rout" "==> plain"
+assert_contains "reboot at once answer" "$rout" "rebooting now instead of after the delay"
+assert_contains "reboot at once needs hosts" "$(reboot_run --reboot-now)" "--reboot-now needs the hosts by name"
 # --start-waiting: the guests a dom0 could not start again
 rout=$(reboot_run --start-waiting d0)
 rc=$?
@@ -5318,6 +5329,34 @@ assert_eq "cancel reboot forgets tried" no "$([ -f "$work/rs/state/reboot_tried"
 AU_REBOOT_CANCEL_CMD=false cancel_run
 assert_rc "cancel nothing exit" 1
 assert_contains "cancel nothing message" "$out" "no scheduled reboot found to cancel"
+
+# --reboot-now: the reboot that waits for its delay, at once
+soon_run() {
+    out=$(
+        AU_ROOT="$AU_FIXTURES/roots/debian" PATH="$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$work/soonrun" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run-auto.conf" --reboot-now 2>&1
+    )
+    rc=$?
+}
+AU_REBOOT_NOW_CMD=true soon_run
+assert_rc "reboot now waiting exit" 0
+assert_contains "reboot now waiting message" "$out" "rebooting now instead of after the delay"
+AU_REBOOT_NOW_CMD=false soon_run
+assert_rc "reboot now nothing exit" 1
+assert_contains "reboot now nothing message" "$out" "no reboot waits for its delay here (autoupgrade --reboot does one)"
+# The waiting script: its sleep ends, it goes on
+mkdir -p "$work/soonrun"
+printf '#!/bin/sh\nsleep 30\necho rebooted >"%s"\n' "$work/soon.done" >"$work/soonrun/autoupgrade-reboot"
+rm -f "$work/soon.done"
+sh "$work/soonrun/autoupgrade-reboot" &
+echo "$!" >"$work/soonrun/reboot.pid"
+sleep 1
+soon_run
+assert_rc "reboot now script exit" 0
+wait 2>/dev/null
+assert_eq "reboot now script goes on" rebooted "$(cat "$work/soon.done" 2>/dev/null)"
 
 # --reboot: a reboot now, the way a run does one
 run_e2e debian debian "$work/run.conf" --reboot

@@ -12,6 +12,7 @@ autoupgrade --release-upgrade       one release step, then a run (by hand only)
 autoupgrade --test-notify           send a test email/webhook, show each step
 autoupgrade --reboot                reboot now, the way a run does it
 autoupgrade --cancel-reboot         stop a reboot that waits for its delay
+autoupgrade --reboot-now            that reboot now instead of after the delay
 autoupgrade --snapshot [WHAT]...    a ZFS snapshot now (SNAPSHOT)
 autoupgrade --xen-start-waiting     Xen dom0: start the guests left down after
                                     a driver domain's reboot
