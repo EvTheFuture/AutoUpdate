@@ -5387,7 +5387,6 @@ status_table() {
 # unreachable or unknown) as last known, not asked now
 status_show() {
     _ss_build=$(checkout_build)
-    printf '%-20s %-18s %-24s %-21s %s\n' HOST VERSION "DAILY RUN (HOST TIME)" "AS OF" SYSTEM
     status_table "$@" >"$stage/ss.rows"
     hosts_tree "$@" >"$stage/ss.tree"
 
@@ -5404,10 +5403,25 @@ status_show() {
                 print "#guest", ind $4
             else if ($4 in row)
                 print ind, row[$4]
-        }' "$stage/ss.rows" "$stage/ss.tree" | awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
+        }' "$stage/ss.rows" "$stage/ss.tree" >"$stage/ss.lines"
+
+    # The HOST column as wide as its longest name (at least 20)
+    awk -F '\t' -v build="$_ss_build" -v g="$o_green" -v y="$o_yellow" -v r="$o_red" \
         -v off="$o_off" '
+        FNR == NR {
+            n = ($1 ~ /^#/ ? length($2) : length($1) + length($2))
+            if (n > w)
+                w = n
+            next
+        }
+        FNR == 1 {
+            if (w < 20)
+                w = 20
+            fmt = "%-" w "s"
+            printf fmt " %-18s %-24s %-21s %s\n", "HOST", "VERSION", "DAILY RUN (HOST TIME)", "AS OF", "SYSTEM"
+        }
         $1 == "#group" { print $2; next }
-        $1 == "#guest" { printf "%-20s %-18s %-24s %-21s %s\n", $2, "-", "-", "-", "guest, not in the hosts file"; next }
+        $1 == "#guest" { printf fmt " %-18s %-24s %-21s %s\n", $2, "-", "-", "-", "guest, not in the hosts file"; next }
         {
             ind = $1
             $0 = substr($0, length(ind) + 2)
@@ -5428,8 +5442,8 @@ status_show() {
                 scol = y
             if ($3 == "none" || $3 == "unknown")
                 sched = "-"
-            printf "%-20s %s%-18s%s %s%-24s%s %-21s %s\n", ind $1, col, ver, off, scol, sched, (scol != "" ? off : ""), when, sys
-        }'
+            printf fmt " %s%-18s%s %s%-24s%s %-21s %s\n", ind $1, col, ver, off, scol, sched, (scol != "" ? off : ""), when, sys
+        }' "$stage/ss.lines" "$stage/ss.lines"
     echo
     echo "Cached state, not asked now ($(status_file)); * from the deployment log."
     echo "--refresh asks every host again (also for a schedule shown as -)."
@@ -5485,7 +5499,8 @@ board_draw() {
                 _bd_t=$(printf '%d:%02d' $((_bd_s / 60)) $((_bd_s % 60)))
             fi
 
-            board_text="$board_text$(printf '  %-20s %-22s %s' "$(cat "$_bd_d/name")" "$_bd_p" "$_bd_t")
+            # shellcheck disable=SC2059
+            board_text="$board_text$(printf "  %-${jobs_w:-20}s %-22s %s" "$(cat "$_bd_d/name")" "$_bd_p" "$_bd_t")
 "
         elif [ -n "$_bd_p" ] && [ "$_bd_p" != queued ] && [ "$_bd_p" != "$(cat "$_bd_d/shownphase" 2>/dev/null)" ]; then
             printf '  [%s] %s\n' "$(cat "$_bd_d/name")" "$_bd_p"
@@ -5556,6 +5571,15 @@ jobs_run() {
     shift 2
     _jr_total=$#
     _jr_i=0
+    # The name column of the lines about them: as wide as the longest name
+    jobs_w=20
+
+    for _jr_name in "$@"; do
+
+        if [ "${#_jr_name}" -gt "$jobs_w" ]; then
+            jobs_w=${#_jr_name}
+        fi
+    done
 
     for _jr_name in "$@"; do
         _jr_i=$((_jr_i + 1))
@@ -5728,7 +5752,8 @@ deploy_show() {
         _ds_what="$_ds_what, alternative route"
     fi
 
-    printf '  %-20s %s%s, %s%s\n' "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
+    # shellcheck disable=SC2059
+    printf "  %-${jobs_w:-20}s %s%s, %s%s\n" "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
 }
 
 # jobs_count ROOT - how the hosts ended, counted
@@ -5762,7 +5787,8 @@ jobs_summary() {
         _js_p=$(cat "$1/$_js_i/phase")
         _js_c=$(phase_color "$_js_p")
 
-        printf '  %-20s %s%s%s\n' "$(cat "$1/$_js_i/name")" "$_js_c" "$_js_p" "$o_off"
+        # shellcheck disable=SC2059
+        printf "  %-${jobs_w:-20}s %s%s%s\n" "$(cat "$1/$_js_i/name")" "$_js_c" "$_js_p" "$o_off"
         _js_i=$((_js_i + 1))
     done
 }

@@ -3749,6 +3749,11 @@ chmod +x "$work/delay-stub"
 rm -f "$work/reboots"
 cp "$work/run-stub" "$work/run-stub.keep"
 cp "$work/delay-stub" "$work/run-stub"
+# The name column as wide as the longest name: the line of each host
+# lines up after it
+wout=$(deploy_run root@nvmehost-st101.valitron.net root@g2 2>&1)
+assert_contains "deploy long name column" "$wout" "  root@nvmehost-st101.valitron.net done"
+assert_contains "deploy short name padded to it" "$wout" "  root@g2                          done"
 DEPLOY_REBOOTS="$work/reboots" deploy_run --run root@guest >/dev/null 2>&1
 assert_eq "delayed reboot named" root@guest "$(cat "$work/reboots" 2>/dev/null)"
 # With the minutes the host waits: when it reboots
