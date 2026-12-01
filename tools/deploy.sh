@@ -4528,15 +4528,29 @@ route_probe_why() {
 # host_label - the host as shown in the output: the name, and where it is
 # reached when that is not the name itself
 host_label() {
+    _hl_d1=$(label_dest "$h_dest1")
+    _hl_d2=$(label_dest "$h_dest2")
+    _hl_d=$(label_dest "$h_dest")
+
     if [ -n "$h_dest2" ]; then
-        printf '%s (%s%s, or %s%s)' "$h_name" "$h_dest1" "${h_via1:+ via $h_via1}" "$h_dest2" \
+        printf '%s (%s%s, or %s%s)' "$h_name" "$_hl_d1" "${h_via1:+ via $h_via1}" "$_hl_d2" \
             "${h_via2:+ via $h_via2}"
-    elif [ "$h_dest" = "$h_name" ] && [ -z "$h_via" ]; then
+    elif [ "$_hl_d" = "$h_name" ] && [ -z "$h_via" ]; then
         printf '%s' "$h_name"
-    elif [ "$h_dest" = "$h_name" ]; then
+    elif [ "$_hl_d" = "$h_name" ]; then
         printf '%s via %s' "$h_name" "$h_via"
     else
-        printf '%s (%s%s)' "$h_name" "$h_dest" "${h_via:+ via $h_via}"
+        printf '%s (%s%s)' "$h_name" "$_hl_d" "${h_via:+ via $h_via}"
+    fi
+}
+
+# label_dest DEST - DEST as the host is reached: through the gate, as its
+# restricted user instead of the user of the hosts file
+label_dest() {
+    if [ -n "$1" ] && [ "${access:-root}" = gate ]; then
+        printf '%s@%s' "${h_gate_user:-$(gate_user_default)}" "${1#*@}"
+    else
+        printf '%s' "$1"
     fi
 }
 

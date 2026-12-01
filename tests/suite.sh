@@ -6495,6 +6495,7 @@ assert_eq "gate publish files" yes "$([ -s "$work/gpub/${gbuild##*/}" ] && [ -s 
 # the host, and a value that tries to be a command stays a value
 rm -f "$work/gate-pwned"
 gout=$(gate_server --no-check --set MAIL_TO=ops@example.org --set "MAIL_FROM=x\$(touch $work/gate-pwned)\`touch $work/gate-pwned\`\";touch $work/gate-pwned;\"" gw)
+assert_contains "gate: the header names the restricted user" "$gout" "==> gw (autoupgrade@10.0.0.7)"
 assert_contains "gate deploy uses the signed build" "$gout" "the signed build ${gbuild##*/}"
 assert_contains "gate deploy done" "$gout" "==> gw: done"
 assert_contains "gate deploy installed" "$gout" "installed autoupgrade $AU_VERSION"
