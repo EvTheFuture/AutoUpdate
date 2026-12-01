@@ -124,7 +124,7 @@ cp "$top/dist/autoupgrade" "$s/dist/"
 cp -R "$top/etc" "$s/"
 cp -R "$top/extras/xen-net" "$s/extras/"
 
-for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh deploy-completion.bash; do
+for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh host-deploy.sh deploy-completion.bash; do
     cp "$top/tools/$_t" "$s/tools/"
 done
 

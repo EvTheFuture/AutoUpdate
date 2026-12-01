@@ -5843,6 +5843,33 @@ status_of_reply() {
     printf '%s\t%s\tok\t%s\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "${_sr_inst%% *}${_sr_rev:+ ($_sr_rev)}" "$_sr_kind" "${_sr_sched:--}" "${_sr_info:--}"
 }
 
+# host_info_file - tools/host-info.sh of a build: what a refresh asks, as a
+# file the host keeps (the end of a deploy and the gate run it). ROOT and
+# PROG come in its environment; INFO_INSTALLED=0 leaves "#installed" out
+host_info_file() {
+    cat <<'SCRIPT'
+#!/bin/sh
+# host-info.sh - what a refresh of tools/deploy.sh asks a host: the
+# installed version, the kind of host, its schedule and the "#info" line.
+# Made by tools/deploy.sh from the script it sends for a refresh.
+ROOT=${ROOT:-}
+PROG=${PROG:-$ROOT/usr/local/sbin/autoupgrade}
+
+if [ "${INFO_INSTALLED:-1}" = 1 ]; then
+
+    if [ -f "$PROG" ]; then
+        echo "#installed $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$PROG" | head -n 1) $(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$PROG" | head -n 1)"
+    else
+        echo '#installed -'
+    fi
+fi
+
+SCRIPT
+    remote_host_script
+    remote_sched_script
+    remote_info_script
+}
+
 # refresh_script - what a refresh runs on a host: the installed program,
 # the kind of host, its schedule, the #info line
 refresh_script() {
@@ -10547,7 +10574,9 @@ fi
 mkdir -p "$stage/dist" "$stage/tools"
 cp "$top/dist/autoupgrade" "$stage/dist/"
 cp -R "$top/etc" "$stage/"
-cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" "$stage/tools/"
+cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" \
+    "$top/tools/host-deploy.sh" "$stage/tools/"
+host_info_file >"$stage/tools/host-info.sh"
 mkdir -p "$stage/extras"
 cp -R "$top/extras/xen-net" "$stage/extras/"
 
@@ -10580,19 +10609,6 @@ if [ "$interactive" = 0 ] && [ "$uninstall" = 0 ] && [ -n "$(defaults_list)" ]; 
     esac
 fi
 
-# Environment for a staged install, only when set by the caller
-remote_env=""
-
-if [ -n "${DESTDIR:-}" ]; then
-    remote_env="$remote_env DESTDIR='$DESTDIR'"
-fi
-
-if [ -n "${INIT:-}" ]; then
-    remote_env="$remote_env INIT='$INIT'"
-fi
-
-check_mode=problems
-install_phase=installing
 run_flags=""
 
 if [ "$run_now" = 1 ] && [ "$uninstall" = 1 ]; then
@@ -10609,113 +10625,49 @@ if [ "$run_now" = 1 ]; then
     esac
 fi
 
-if [ "$uninstall" = 1 ]; then
-    install_phase=removing
-fi
+# sq TEXT - TEXT in single quotes for the shell on the host
+sq() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
 
-if [ "$run_check" = 2 ]; then
-    check_mode=full
-fi
+# host_deploy_env - what tools/host-deploy.sh is told in its environment,
+# as NAME='value' words
+host_deploy_env() {
+    printf 'HD_UNINSTALL=%s HD_INSTALL_ARGS=%s HD_SCHED_DEFAULT=%s HD_CONFIGURE=%s HD_DEFAULTS=%s' \
+        "$uninstall" "$(sq "$install_args")" "$(sq "$sched_default")" "$configure" "$defaults"
+    printf ' HD_INSTALL_DEPS=%s HD_XEN_NET=%s HD_LBU_COMMIT=%s HD_RUN_CHECK=%s HD_TEST_NOTIFY=%s HD_RUN_NOW=%s HD_RUN_FLAGS=%s' \
+        "$install_deps" "$xen_net" "$lbu_commit" "$run_check" "$test_notify" "$run_now" "$(sq "${run_flags:-}")"
 
-# Runs on the host: unpack stdin into a private temporary directory,
-# install, configure, lbu commit on diskless Alpine, check (the report ends
-# with a "#check" line), clean up. sudo when the user is not root.
+    # A staged install and stand-ins for autoupgrade, in tests
+    for _he_v in DESTDIR INIT; do
+        eval "_he_val=\${$_he_v:-}"
+
+        if [ -n "$_he_val" ]; then
+            printf ' %s=%s' "$_he_v" "$(sq "$_he_val")"
+        fi
+    done
+
+    for _he_v in REMOTE_ROOT:HD_ROOT DEPS_CMD:HD_DEPS_CMD ENTRY_CMD:HD_ENTRY_CMD CHECK_CMD:HD_CHECK_CMD NOTIFY_CMD:HD_NOTIFY_CMD RUN_CMD:HD_RUN_CMD; do
+        eval "_he_val=\${DEPLOY_${_he_v%%:*}:-}"
+
+        if [ -n "$_he_val" ]; then
+            printf ' %s=%s' "${_he_v#*:}" "$(sq "$_he_val")"
+        fi
+    done
+}
+
+# Runs on the host: unpack stdin into a private temporary directory and
+# hand over to tools/host-deploy.sh of the build (install, configure, lbu
+# commit on diskless Alpine, check, a run; sudo when the user is not
+# root), clean up
 remote_script="set -e
 umask 077
-if [ \"\$(id -u)\" = 0 ]; then as_root=''; else as_root='sudo'; fi
 tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
 cd \"\$tmp\"
-# PiKVM: the root is read-only outside rw ... ro; writable for every step
-# here (install, configure, dependencies), read-only again at the end
-if [ -d /etc/kvmd ] && [ -z '${DESTDIR:-}' ] && command -v rw >/dev/null 2>&1; then
-    echo 'PiKVM: file systems read-write for the deploy'
-    \$as_root rw >/dev/null 2>&1 || true
-    trap 'rm -rf \"\$tmp\"; if \$as_root ro >/dev/null 2>&1; then echo \"PiKVM: file systems read-only again\"; else echo \"PiKVM: ro failed, the file systems stay read-write until a reboot\"; fi' EXIT
-    export AU_PIKVM_RW=held
-fi
-prog='${DESTDIR:-}/usr/local/sbin/autoupgrade'
-if [ -f \"\$prog\" ]; then
-    echo \"#installed \$(sed -n 's/^AU_VERSION=\\\"\\(.*\\)\\\"\$/\\1/p' \"\$prog\" | head -n 1) \$(sed -n 's/^AU_GITREV=\\\"\\(.*\\)\\\"\$/\\1/p' \"\$prog\" | head -n 1)\"
-else
-    echo '#installed -'
-fi
-fresh=0
-if [ ! -f '${DESTDIR:-}/etc/autoupgrade/autoupgrade.conf' ]; then
-    fresh=1
-fi
-sched_default=''
-if [ \$fresh = 1 ]; then
-    sched_default='$sched_default'
-fi
-echo '#phase $install_phase'
-\$as_root env $remote_env AU_PIKVM_RW=\${AU_PIKVM_RW:-} sh tools/install.sh $install_args \$sched_default
-if [ $configure = 1 ] || { [ $defaults = 1 ] && [ \$fresh = 1 ]; }; then
-    echo '#phase configuring'
-    \$as_root env $remote_env AU_FRESH=\$fresh AU_TAG_HOST=\"\${AU_TAG_HOST:-}\" AU_TAG_FQDN=\"\${AU_TAG_FQDN:-}\" AU_TAG_ADDRESS=\"\${AU_TAG_ADDRESS:-}\" sh tools/configure.sh \"\$tmp/deploy\"
-fi
-if [ $install_deps = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_DEPS_CMD:-}' ]; }; then
-    echo '#phase installing what the notifications need'
-    \$as_root ${DEPLOY_DEPS_CMD:-/usr/local/sbin/autoupgrade --install-deps} 2>&1 | grep -v 'install-deps: nothing needed' || true
-    # PiKVM: installing packages ends with ro
-    if [ \"\${AU_PIKVM_RW:-}\" = held ]; then
-        \$as_root rw >/dev/null 2>&1 || true
-    fi
-fi
-if [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_ENTRY_CMD:-}' ]; }; then
-    echo '#phase boot entries'
-    \$as_root ${DEPLOY_ENTRY_CMD:-/usr/local/sbin/autoupgrade --fallback-entry} 2>&1 || true
-fi
-if [ $xen_net = 1 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then
-    echo '#phase Xen network helpers'
-    if [ $uninstall = 1 ]; then
-        \$as_root env ROOT='${DEPLOY_REMOTE_ROOT:-}' sh tools/xen-net-setup.sh --remove extras/xen-net
-    else
-        \$as_root env ROOT='${DEPLOY_REMOTE_ROOT:-}' sh tools/xen-net-setup.sh extras/xen-net
-    fi
-fi
-root_fs=\$(awk '\$2 == \"/\" { t = \$3 } END { print t }' '${DEPLOY_REMOTE_ROOT:-}/proc/mounts' 2>/dev/null || true)
-if [ $lbu_commit = 1 ] && [ \"\$root_fs\" = tmpfs ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_REMOTE_ROOT:-}' ]; }; then
-    echo '#phase lbu commit'
-    echo 'diskless: lbu commit'
-    \$as_root lbu commit
-fi
-if [ $run_check != 0 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_CHECK_CMD:-}' ]; }; then
-    echo '#phase checking'
-    echo
-    \$as_root sh tools/check-report.sh $check_mode ${DEPLOY_CHECK_CMD:-/usr/local/sbin/autoupgrade --check}
-fi
-if [ $test_notify = 1 ] && [ $uninstall = 0 ] && { [ -z '${DESTDIR:-}' ] || [ -n '${DEPLOY_NOTIFY_CMD:-}' ]; }; then
-    echo '#phase test notification'
-    echo
-    echo 'autoupgrade --test-notify'
-    set +e
-    \$as_root ${DEPLOY_NOTIFY_CMD:-/usr/local/sbin/autoupgrade --test-notify}
-    echo \"#notify-rc \$?\"
-    set -e
-fi
-if [ $run_now = 1 ] && [ $uninstall = 0 ]; then
-    echo '#phase running autoupgrade'
-    echo \"#bootid \$(cat '${DEPLOY_REMOTE_ROOT:-}/proc/sys/kernel/random/boot_id' 2>/dev/null)\"
-    echo
-    echo 'autoupgrade ${run_flags:-}'
-    set +e
-    \$as_root ${DEPLOY_RUN_CMD:-/usr/local/sbin/autoupgrade} ${run_flags:-}
-    echo \"#run-rc \$?\"
-    set -e
-fi"
-
-# What kind of host it is, for the deployment log, and its schedule as the
-# install left it ("#host" and "#sched" lines taken out of the output here)
-remote_script="$remote_script
-(
-set +e
-ROOT='${DEPLOY_REMOTE_ROOT:-}'
-$(remote_host_script)
-$(remote_sched_script)
-$(remote_info_script)
-)"
+export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS
+$(host_deploy_env) sh tools/host-deploy.sh"
 
 rc=0
 check_problems=""
