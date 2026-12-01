@@ -5920,6 +5920,14 @@ GATE_PUBKEY="$(cat "$ghome/conf/gate_key.pub")"
 GATE_FROM="10.0.0.5,10.99.90.0/24"
 CONF
 printf 'ACCESS=gate\nGATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/server.conf"
+# gate_own - the staged host's files are this user's again: where the
+# suite does not run as root, an install goes through sudo and leaves
+# files of root that the tests then could not read or change
+gate_own() {
+    if [ "$(id -u)" != 0 ]; then
+        sudo -n chown -R "$(id -u)" "$groot" 2>/dev/null || true
+    fi
+}
 # gate_laptop ARGS - deploy.sh as the laptop has it: root on the hosts,
 # the signing key
 gate_laptop() {
@@ -5927,6 +5935,7 @@ gate_laptop() {
         DEPLOY_HOSTS="$ghome/laptop-hosts.conf" DEPLOY_STATUS="$ghome/laptop-status" DEPLOY_LOG="$ghome/laptop.log" \
         SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$groot" DESTDIR="$groot" INIT=openrc AU_GATE_STAGED=1 \
         HD_GATE_HOW="${GATE_HOW:-doas}" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+    gate_own
 }
 # gate_server ARGS - deploy.sh as the control center has it: the
 # restricted key only, every ssh ends in the gate
@@ -5935,6 +5944,7 @@ gate_server() {
         DEPLOY_HOSTS="$ghome/server-hosts.conf" DEPLOY_STATUS="$ghome/server-status" DEPLOY_LOG="$ghome/server.log" \
         SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_GATE="$groot/usr/local/libexec/autoupgrade-gate" \
         FAKESSH_LOG="$work/gate-ssh.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+    gate_own
 }
 # gate_ask REQUEST - the gate, asked as sshd would
 gate_ask() {
@@ -6078,6 +6088,7 @@ gate_install() {
     printf '%s\n' "$1" >"$work/gin/settings"
     out=$( (cd "$work/gin" && tar -cf - build.tar build.tar.sig settings) | SSH_ORIGINAL_COMMAND="install $2" "$groot/usr/local/libexec/autoupgrade-gate" 2>&1)
     rc=$?
+    gate_own
 }
 gate_install "setting BACKUP_PATHS /etc/shadow" ""
 assert_rc "gate install root only setting exit" 64
