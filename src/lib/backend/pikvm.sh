@@ -70,6 +70,33 @@ pikvm_install_pkgs() {
     return "$_pi_rc"
 }
 
+# pikvm_kept_instead PACMANOUT - the packages pacman kept in an upgrade in
+# place of a new one it dropped ("removing 'new' from target list because
+# it conflicts with 'kept'"), where something then needs the new one
+# itself ("unable to satisfy dependency 'new...'"); with spaces
+pikvm_kept_instead() {
+    awk -F "'" '
+        /^warning: removing .* from target list because it conflicts with / {
+            new = $2
+            old = $4
+            sub(/-[^-]*-[^-]*$/, "", new)
+            sub(/-[^-]*-[^-]*$/, "", old)
+            kept[new] = old
+        }
+        /unable to satisfy dependency / {
+            dep = $2
+            sub(/[<>=].*/, "", dep)
+            needed[dep] = 1
+        }
+        END {
+            for (new in kept)
+                if ((new in needed) && !(kept[new] in done)) {
+                    done[kept[new]] = 1
+                    printf "%s ", kept[new]
+                }
+        }' "$1"
+}
+
 # pikvm_upgrade HELD PLANFILE - the root filesystem is read-only, so it is
 # remounted with rw for the upgrade and back with ro afterwards (also on
 # errors through the exit cleanup)
@@ -139,10 +166,29 @@ pikvm_upgrade() {
         _pu_ask=--ask=4
     fi
 
+    _pu_swapped=""
+
     while :; do
         LC_ALL=C pacman "$_pu_sync" --noconfirm $_pu_ask ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
         _pu_rc=$?
         cat "$AU_TMP/pacman.out" >>"$AU_LOG_FILE"
+
+        # pacman dropped a new package because the new version of an
+        # installed one stands in for it, and then something needs the new
+        # one itself (wiringpi, with wiringpi-pikvm in the same upgrade).
+        # There is no question to answer. With PIKVM_CONFLICTS=remove:
+        # once more without upgrading the installed one, so that the new
+        # one conflicts with it and replaces it
+        if [ "$_pu_rc" != 0 ] && [ -n "$_pu_ask" ] && [ -z "$_pu_swapped" ]; then
+            _pu_swapped=$(pikvm_kept_instead "$AU_TMP/pacman.out")
+
+            if [ -n "$_pu_swapped" ]; then
+                log WARN "pacman kept $_pu_swapped and dropped what something needs in its place; once more, without upgrading it, so that it is replaced"
+                _pu_ignore="${_pu_ignore:+$_pu_ignore,}$(printf '%s' "$_pu_swapped" | sed 's/ $//; s/ /,/g')"
+                _pu_sync=-Su
+                continue
+            fi
+        fi
 
         if [ "$_pu_rc" = 0 ] || ! grep -q 'failed to retrieve some files' "$AU_TMP/pacman.out" ||
             [ "$_pu_try" -ge "${AU_PIKVM_TRIES:-6}" ]; then
@@ -161,23 +207,28 @@ pikvm_upgrade() {
         echo "the mirrors lag the package database; tried $_pu_try time(s), the next run tries again (more Server lines in /etc/pacman.d/mirrorlist let pacman fall back)" >>"$AU_TMP/upgrade-why"
     fi
 
-    # Which packages, and what to do: by hand, or let autoupgrade say yes
-    if [ "$_pu_rc" != 0 ] && grep -q ' are in conflict' "$AU_TMP/pacman.out"; then
-        sed -n 's/^:: \(.*\) and \(.*\) are in conflict.*/\1 and \2 are in conflict/p' "$AU_TMP/pacman.out" |
-            sort -u | head -n 3 >"$AU_TMP/upgrade-why"
-        echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes" >>"$AU_TMP/upgrade-why"
-    fi
-
-    # A new package that is to replace an installed one (wiringpi for
-    # wiringpi-pikvm): asked whether to remove the old one, --noconfirm
-    # says no, pacman drops the new one, and what needs it cannot be
-    # installed
-    if [ "$_pu_rc" != 0 ] && [ ! -s "$AU_TMP/upgrade-why" ] && grep -q 'because it conflicts with' "$AU_TMP/pacman.out"; then
+    # Packages that cannot be there together. A conflict with an installed
+    # one is a question, and --noconfirm says no. A new package that
+    # conflicts with another one of the same upgrade is dropped without a
+    # question when that one stands in for it (provides it). Which, what
+    # needs them, and what to do
+    if [ "$_pu_rc" != 0 ] && grep -q -e ' are in conflict' -e 'because it conflicts with' "$AU_TMP/pacman.out"; then
         {
-            sed -n "s/^warning: removing '\([^']*\)' from target list because it conflicts with '\([^']*\)'.*/\1 is to replace the installed \2, which pacman would have to remove/p" \
+            sed -n 's/^:: \(.*\) and \(.*\) are in conflict.*/\1 and \2 are in conflict/p' "$AU_TMP/pacman.out" |
+                sort -u | head -n 3
+            sed -n "s/^warning: removing '\([^']*\)' from target list because it conflicts with '\([^']*\)'.*/pacman dropped \1 from the upgrade: \2, upgraded with it, stands in for it/p" \
                 "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 3
-            sed -n 's/^:: \(unable to satisfy dependency .*\)/\1/p' "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 3
-            echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes"
+            sed -n 's/^:: \(unable to satisfy dependency .*\)/\1/p' "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 4
+
+            if [ -n "$_pu_ask" ]; then
+                echo "PIKVM_CONFLICTS=remove is set, and pacman still cannot put this upgrade together; by hand: rw; pacman -Syu; ro, or PiKVM's own pikvm-update"
+            else
+                echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes"
+
+                if [ -n "$(pikvm_kept_instead "$AU_TMP/pacman.out")" ]; then
+                    echo "with PIKVM_CONFLICTS=remove autoupgrade also tries once more without upgrading $(pikvm_kept_instead "$AU_TMP/pacman.out" | sed 's/ $//'), so that the new package replaces it"
+                fi
+            fi
         } >"$AU_TMP/upgrade-why"
 
         if [ -n "$1" ]; then

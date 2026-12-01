@@ -63,7 +63,7 @@ entry run at 03:15), otherwise `REBOOT=auto` never finds the window open.
 | `PROTECTED_PKGS` | `auto` | a run that would remove one stops |
 | `MAX_REMOVALS` | `5` | more removals stop the run |
 | `REBOOT_IF_UPGRADED` | `musl libc6 glibc systemd` | these need a reboot rather than restarts |
-| `PIKVM_CONFLICTS` | `ask` | PiKVM: a new package conflicting with an installed one or replacing it (kvmd and `wpa_supplicant-pikvm`, `wiringpi` for `wiringpi-pikvm`): `ask` stops the run and says which and what to do by hand, `remove` lets pacman remove the installed one (`--ask=4`), as answering yes by hand |
+| `PIKVM_CONFLICTS` | `ask` | PiKVM: a new package conflicting with an installed one or replacing it (kvmd and `wpa_supplicant-pikvm`, `wiringpi` for `wiringpi-pikvm`): `ask` stops the run and says which and what to do by hand, `remove` lets pacman remove the installed one (`--ask=4`), as answering yes by hand; it also tries once more when pacman dropped a new package in favour of the new version of an installed one that cannot stand in for it (then without upgrading that one, so that it is replaced) |
 
 ### Service restarts
 

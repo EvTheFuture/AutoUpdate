@@ -5310,6 +5310,12 @@ pk_up() {
             fi
 
             if [ -n "${PK_REPLACE:-}" ]; then
+                # Without upgrading the one pacman kept, the new one
+                # replaces it
+                case "${PK_SWAP_OK:-}:$*" in
+                1:*wiringpi-pikvm*) return 0 ;;
+                esac
+
                 echo "warning: kvmd: ignoring package upgrade (4.144-1 => 4.241-1)"
                 echo "warning: removing 'wiringpi-1:3.19-1' from target list because it conflicts with 'wiringpi-pikvm-1:3.18-1'"
                 echo "error: failed to prepare transaction (could not satisfy dependencies)"
@@ -5399,10 +5405,31 @@ held back in this run: kvmd kvmd-platform. pacman does not upgrade around a pack
 rm -f "$work/pk.log"
 pout=$(PK_REPLACE=1 pk_up)
 assert_contains "pikvm replacement dropped: which, and what to do" "$pout" "rc=1
-wiringpi-1:3.19-1 is to replace the installed wiringpi-pikvm-1:3.18-1, which pacman would have to remove
+pacman dropped wiringpi-1:3.19-1 from the upgrade: wiringpi-pikvm-1:3.18-1, upgraded with it, stands in for it
 unable to satisfy dependency 'wiringpi>=1:3.19' required by kvmd-fan
 unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes
+with PIKVM_CONFLICTS=remove autoupgrade also tries once more without upgrading wiringpi-pikvm, so that the new package replaces it
 held back in this run: kvmd kvmd-platform."
+assert_eq "pikvm replacement dropped: one try without the setting" 1 "$(wc -l <"$work/pk.log" | tr -d ' ')"
+# With PIKVM_CONFLICTS=remove: once more without upgrading the package
+# pacman kept, so that the new one replaces it
+rm -f "$work/pk.log"
+pout=$(PIKVM_CONFLICTS=remove PK_REPLACE=1 PK_SWAP_OK=1 pk_up)
+assert_contains "pikvm replacement: second try goes through" "$pout" "rc=0"
+assert_eq "pikvm replacement: second try leaves the kept one out" "pacman -Su --noconfirm --ask=4 --ignore kvmd,kvmd-platform
+pacman -Su --noconfirm --ask=4 --ignore kvmd,kvmd-platform,wiringpi-pikvm" "$(cat "$work/pk.log")"
+rm -f "$work/pk.log"
+pout=$(PIKVM_CONFLICTS=remove PK_REPLACE=1 pk_up)
+assert_contains "pikvm replacement: still not possible is said" "$pout" "PIKVM_CONFLICTS=remove is set, and pacman still cannot put this upgrade together"
+assert_eq "pikvm replacement: tried twice, not more" 2 "$(wc -l <"$work/pk.log" | tr -d ' ')"
+# Both kinds in one failure, as a PiKVM had them: only the dropped one
+# whose replacement is needed is left out
+printf '%s\n' "warning: removing 'wiringpi-1:3.19-1' from target list because it conflicts with 'wiringpi-pikvm-1:3.18-1'" \
+    ":: kvmd-4.241-1 and wpa_supplicant-pikvm-2:2.10-15 are in conflict. Remove wpa_supplicant-pikvm? [y/N]" \
+    "error: failed to prepare transaction (could not satisfy dependencies)" \
+    ":: unable to satisfy dependency 'wpa_supplicant' required by kvmd" \
+    ":: unable to satisfy dependency 'wiringpi>=1:3.19' required by kvmd-fan" >"$work/pk.sample"
+assert_eq "pikvm kept instead of its replacement" "wiringpi-pikvm " "$(pikvm_kept_instead "$work/pk.sample")"
 rm -f "$work/pk.log"
 pout=$(PK_SIG=1 PK_PLAN="$work/pk.plan" pk_up)
 assert_contains "pikvm signature failure said" "$pout" "is unknown trust"

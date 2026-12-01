@@ -375,7 +375,10 @@ LBU_COMMIT="auto"
 # replace it (kvmd and wpa_supplicant-pikvm, wiringpi for wiringpi-pikvm).
 # ask: pacman keeps the installed one and the run stops with what to do
 # by hand; remove: pacman removes it (--ask=4), as answering yes by hand
-# would
+# would. With remove, a new package that pacman drops because the new
+# version of an installed one stands in for it, while something needs
+# the new one itself, gets a second try without upgrading the installed
+# one, so that it is replaced
 PIKVM_CONFLICTS="ask"
 
 # ===========================================================================
