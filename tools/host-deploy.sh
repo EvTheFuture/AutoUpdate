@@ -189,7 +189,7 @@ if [ "$run_now" = 1 ] && [ "$uninstall" = 0 ]; then
     echo '#phase running autoupgrade'
     echo "#bootid $(cat "$staged_root/proc/sys/kernel/random/boot_id" 2>/dev/null)"
     echo
-    echo "autoupgrade ${HD_RUN_FLAGS:-}"
+    echo "Running: autoupgrade${HD_RUN_FLAGS:+ $HD_RUN_FLAGS}"
     set +e
     # shellcheck disable=SC2086
     $as_root ${HD_RUN_CMD:-/usr/local/sbin/autoupgrade} ${HD_RUN_FLAGS:-}

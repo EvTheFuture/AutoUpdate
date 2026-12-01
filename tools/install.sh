@@ -74,6 +74,13 @@ if [ "$sched_given" = 0 ] && [ -x "$DESTDIR$PREFIX/sbin/autoupgrade" ]; then
     fi
 fi
 
+# sched_zone - the host's time zone, with a space before it, for the
+# time the daily run is said to be at (the host's own clock)
+sched_zone() {
+    _sz=$(date +%Z 2>/dev/null | tr -d ' ')
+    printf '%s' "${_sz:+ $_sz}"
+}
+
 sched_hour=${sched_time%:*}
 sched_min=${sched_time#*:}
 
@@ -272,7 +279,7 @@ systemd)
             touch /var/lib/systemd/timers/stamp-autoupgrade.timer
             systemctl enable autoupgrade.timer
             systemctl restart autoupgrade.timer
-            echo "scheduled daily at $sched_time (autoupgrade.timer)"
+            echo "scheduled daily at $sched_time$(sched_zone) (autoupgrade.timer)"
         else
             systemctl disable --now autoupgrade.timer >/dev/null 2>&1 || true
             echo "not scheduled (--no-schedule)"
@@ -307,7 +314,7 @@ openrc)
         mkdir -p "${crontab%/*}"
         touch "$crontab"
         printf '%s\n' "$cron_line" >>"$crontab"
-        echo "scheduled daily at $sched_time (root crontab)"
+        echo "scheduled daily at $sched_time$(sched_zone) (root crontab)"
 
         if [ -z "$DESTDIR" ]; then
             rc-update add crond default >/dev/null 2>&1 || true

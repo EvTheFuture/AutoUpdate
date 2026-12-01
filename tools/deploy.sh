@@ -904,7 +904,9 @@ elif grep -q '^[0-9][0-9]*\.[0-9]' "$ROOT/etc/debian_version" 2>/dev/null; then
     i_osver=$(head -n 1 "$ROOT/etc/debian_version")
 fi
 i_osver=$(printf '%s' "$i_osver" | tr -c 'A-Za-z0-9._~+-' '_')
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -)"
+# The restricted way in (the gate), when it is set up: its user
+i_gate=$(head -n 1 "$ROOT/etc/autoupgrade/gate-user" 2>/dev/null | tr -c -d 'a-z0-9_-')
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--}"
 SCRIPT
 }
 
@@ -7470,6 +7472,11 @@ center_info() {
         set -- "$@" "$(center_line "Guest of" "$_ci_on")"
     fi
 
+    case "$(center_info_v gate)" in
+    '' | -) ;;
+    *) set -- "$@" "$(center_line Gate "set up, user $(center_info_v gate)")" ;;
+    esac
+
     _ci_os=$(center_os_line)
     set -- "$@" "$(center_line System "$(printf '%s\n' "$_ci_row" | cut -f 5)")" \
         ${_ci_os:+"$(center_line Release "$_ci_os")"} \
@@ -8610,11 +8617,70 @@ center_act() {
     # shellcheck disable=SC2086
     set -- $_ca_hosts
 
-    if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*" ${_ca_note:+"$_ca_note"}; then
-        : >"$stage/c.reboots"
-        # shellcheck disable=SC2086
-        center_bg "$top/tools/deploy.sh" $_ca_opt "$@"
+    # The gate along with it, where this machine has root on the hosts:
+    # ticked when one of these hosts does not have it yet and this
+    # machine has what it takes, g changes it
+    _ca_gate=""
+    _ca_lack=""
+
+    if [ "$access" = root ]; then
+        _ca_gate=0
+        _ca_lack=$(center_gate_lacking "$@" | sed 's/ $//')
+
+        if [ -n "$_ca_lack" ] && (gate_setup_env) >/dev/null 2>&1; then
+            _ca_gate=1
+        fi
     fi
+
+    _ca_n=$#
+
+    while :; do
+        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_note:+"$_ca_note"}
+        _ca_foot="y to confirm, n or Esc to cancel"
+
+        if [ -n "$_ca_gate" ]; then
+            _ca_box="[ ]"
+
+            if [ "$_ca_gate" = 1 ]; then
+                _ca_box="[x]"
+            fi
+
+            if [ -n "$_ca_lack" ]; then
+                _ca_has="not there yet on: $(ui_cut "$_ca_lack" 36)"
+            else
+                _ca_has="there already on all of these"
+            fi
+
+            set -- "$@" "" "$_ca_box Set up the gate on the host: the restricted" \
+                "    user and its keys, for a control center" "    ($_ca_has)"
+            _ca_foot="y to confirm, g the gate on or off, n or Esc to cancel"
+        fi
+
+        ui_term_raw
+        ui_measure
+        ui_box_draw "$_ca_title" "$_ca_foot" "$@"
+
+        case "$(tui_key)" in
+        y | Y) break ;;
+        n | N | q | esc | eof) return 0 ;;
+        g | G | ' ')
+            case "$_ca_gate" in
+            0) _ca_gate=1 ;;
+            1) _ca_gate=0 ;;
+            esac
+            ;;
+        esac
+    done
+
+    # What this machine lacks for the gate is gone through first
+    if [ "$_ca_gate" = 1 ]; then
+        center_gate_ready || return 0
+        _ca_opt="$_ca_opt --gate"
+    fi
+
+    : >"$stage/c.reboots"
+    # shellcheck disable=SC2086
+    center_bg "$top/tools/deploy.sh" $_ca_opt $_ca_hosts
 }
 
 # center_preflight - what would stop a deploy right at its start, said in
@@ -8655,11 +8721,67 @@ center_preflight() {
     return 0
 }
 
+# center_gate_lacking NAME... - those of the hosts that do not have the
+# gate, as the cache has it; with spaces
+center_gate_lacking() {
+    for _cgl_h in "$@"; do
+
+        if ! awk -F '\t' -v n="$_cgl_h" '$1 == n && (" " $8 " ") ~ / gate=[a-z_][a-z0-9_-]* / { f = 1 } END { exit !f }' "$stage/c.rows"; then
+            printf '%s ' "$_cgl_h"
+        fi
+    done
+}
+
+# center_gate_ready - true when this machine has what a deploy with --gate
+# needs; the keys that get in are in _cg_keys then. What it lacks is said,
+# and on a yes gone through step by step on the plain terminal
+# (--gate-setup), where keys are made when wanted
+center_gate_ready() {
+    _cg_ok=1
+    _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
+
+    if [ "$_cg_ok" = 1 ]; then
+        return 0
+    fi
+
+    {
+        printf '%s\n' "${S_WARN}Not possible yet:$S_OFF"
+        printf '%s\n' "$_cg_keys" | sed 's/^deploy.sh: //' | fold -s -w 58 | sed 's/ *$//'
+
+        if [ "$access" = root ]; then
+            printf '%s\n' "" "Go through what is missing now, step by step on the" \
+                "plain terminal? A key is made only when you say yes" \
+                "there. (docs/gate.md, Setting it up, has it all.)"
+        fi
+    } >"$stage/c.gatetext"
+
+    set --
+
+    while IFS= read -r _cg_l; do
+        set -- "$@" "$_cg_l"
+    done <"$stage/c.gatetext"
+
+    if [ "$access" != root ]; then
+        ui_modal "The gate" "$@"
+        return 1
+    fi
+
+    ui_modal_confirm "The gate" "$@" || return 1
+    center_shell wait "$top/tools/deploy.sh" --gate-setup
+    _cg_ok=1
+    _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
+
+    if [ "$_cg_ok" = 0 ]; then
+        c_msg="the gate: $(printf '%s\n' "$_cg_keys" | tail -n 1 | sed 's/^deploy.sh: //; s/^--gate: //')"
+        return 1
+    fi
+
+    return 0
+}
+
 # center_gate - A: a deploy that also sets up the gate (--gate) on the
-# marked hosts, or the row's. The keys that get in are named first. What
-# this machine lacks for it is said, and on a yes gone through step by
-# step on the plain terminal (--gate-setup), where keys are made when
-# wanted
+# marked hosts, or the row's. The keys that get in are named first; what
+# this machine lacks for it is gone through before (center_gate_ready)
 center_gate() {
     # shellcheck disable=SC2046
     set -- $(center_hosts)
@@ -8671,43 +8793,7 @@ center_gate() {
 
     _cg_hosts=$*
     _cg_n=$#
-    _cg_ok=1
-    _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
-
-    if [ "$_cg_ok" = 0 ]; then
-        {
-            printf '%s\n' "${S_WARN}Not possible yet:$S_OFF"
-            printf '%s\n' "$_cg_keys" | sed 's/^deploy.sh: //' | fold -s -w 58 | sed 's/ *$//'
-
-            if [ "$access" = root ]; then
-                printf '%s\n' "" "Go through what is missing now, step by step on the" \
-                    "plain terminal? A key is made only when you say yes" \
-                    "there. (docs/gate.md, Setting it up, has it all.)"
-            fi
-        } >"$stage/c.gatetext"
-
-        set --
-
-        while IFS= read -r _cg_l; do
-            set -- "$@" "$_cg_l"
-        done <"$stage/c.gatetext"
-
-        if [ "$access" != root ]; then
-            ui_modal "The gate" "$@"
-            return 0
-        fi
-
-        ui_modal_confirm "The gate" "$@" || return 0
-        center_shell wait "$top/tools/deploy.sh" --gate-setup
-        _cg_ok=1
-        _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
-
-        if [ "$_cg_ok" = 0 ]; then
-            c_msg="the gate: $(printf '%s\n' "$_cg_keys" | tail -n 1 | sed 's/^deploy.sh: //; s/^--gate: //')"
-            return 0
-        fi
-    fi
-
+    center_gate_ready || return 0
     center_preflight || return 0
 
     {
@@ -10603,7 +10689,9 @@ center_main() {
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
                 "A            deploy and set up the gate: the restricted" \
-                "             way in for a control center without root" \
+                "             way in for a control center without root;" \
+                "             the question of d, u, b, U and B has it as" \
+                "             a box to tick (g), ticked where it is missing" \
                 "A run with a dom0 and its guests: the guests first," \
                 "the dom0 only when they are done and back." \
                 "" \

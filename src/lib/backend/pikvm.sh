@@ -99,6 +99,30 @@ pikvm_upgrade() {
         _pu_sync=-Su
     fi
 
+    # The keyrings first: a package signed with a key that is newer than
+    # the installed keyring is refused, as after months without an
+    # upgrade. Not fatal: the upgrade itself says what is wrong
+    _pu_keys=""
+
+    if [ -n "${2:-}" ] && [ -f "$2" ]; then
+        _pu_keys=$(awk -F '\t' '$2 ~ /^(archlinux|archlinuxarm)-keyring$/ { printf "%s ", $2 }' "$2")
+    fi
+
+    if [ -n "$_pu_keys" ]; then
+        _pu_ksync=-S
+
+        if [ "$_pu_sync" = -Syu ]; then
+            _pu_ksync=-Sy
+        fi
+
+        # shellcheck disable=SC2086
+        if LC_ALL=C pacman "$_pu_ksync" --needed --noconfirm $_pu_keys >>"$AU_LOG_FILE" 2>&1; then
+            log INFO "the keyrings first: $_pu_keys"
+        else
+            log WARN "the keyrings could not be upgraded first ($_pu_keys), going on"
+        fi
+    fi
+
     # A package the database lists can still be missing on the mirror a
     # download is sent to (404). The redirector picks a mirror per file and
     # what was fetched stays in the cache, so each try with the same
@@ -142,6 +166,20 @@ pikvm_upgrade() {
         sed -n 's/^:: \(.*\) and \(.*\) are in conflict.*/\1 and \2 are in conflict/p' "$AU_TMP/pacman.out" |
             sort -u | head -n 3 >"$AU_TMP/upgrade-why"
         echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes" >>"$AU_TMP/upgrade-why"
+    fi
+
+    # Anything else: pacman's own words, so the report says why
+    if [ "$_pu_rc" != 0 ] && [ ! -s "$AU_TMP/upgrade-why" ]; then
+        grep -E '^error: |breaks dependency|exists in filesystem|unknown trust|could not satisfy' "$AU_TMP/pacman.out" |
+            awk '!seen[$0]++' | head -n 6 | cut -c 1-200 >"$AU_TMP/upgrade-why"
+
+        if grep -q 'breaks dependency' "$AU_TMP/pacman.out" && [ -n "$1" ]; then
+            echo "held back in this run: $1. pacman does not upgrade around a package that is held when another one depends on it: the run in the ${REBOOT_WINDOW:-reboot} window holds nothing" >>"$AU_TMP/upgrade-why"
+        fi
+
+        if grep -q -e 'PGP signature' -e 'unknown trust' "$AU_TMP/pacman.out"; then
+            echo "the keyring here does not know the key a package is signed with; by hand: rw; pacman -Sy archlinux-keyring archlinuxarm-keyring; pacman-key --populate archlinux archlinuxarm; ro" >>"$AU_TMP/upgrade-why"
+        fi
     fi
 
     pikvm_ro

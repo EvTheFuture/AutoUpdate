@@ -2540,6 +2540,7 @@ fdeploy() {
 assert_contains "defaults schedule off" "$(fdeploy)" "not scheduled (--no-schedule)"
 assert_eq "defaults with the schedule" 'MAIL_TO="all@example.org"' "$(grep '^MAIL_TO=' "$froot/etc/autoupgrade/autoupgrade.conf")"
 assert_contains "command line schedule wins" "$(fdeploy --schedule-time 04:00)" "scheduled daily at 04:00"
+assert_contains "schedule said with the host's time zone" "$(TZ=ICT-7 fdeploy --schedule-time 04:00)" "scheduled daily at 04:00 ICT ("
 assert_contains "defaults schedule only new" "$(fdeploy)" "scheduled daily at 04:00"
 printf 'SCHEDULE="25:00"\n' >"$work/sched-defaults.conf"
 assert_contains "defaults bad schedule" "$(fdeploy)" "SCHEDULE takes HH:MM or off"
@@ -5308,6 +5309,22 @@ pk_up() {
                 return 1
             fi
 
+            if [ -n "${PK_DEPS:-}" ]; then
+                echo "error: failed to prepare transaction (could not satisfy dependencies)"
+                echo ":: installing python-dateutil (4.0.0-1) breaks dependency 'python-dateutil<3' required by kvmd"
+                return 1
+            fi
+
+            if [ -n "${PK_SIG:-}" ]; then
+                case "$*" in
+                *keyring*) return 0 ;;
+                esac
+
+                echo "error: glibc: signature from \"Some Packager <p@archlinux.org>\" is unknown trust"
+                echo "error: failed to commit transaction (invalid or corrupted package (PGP signature))"
+                return 1
+            fi
+
             if [ "$pk_n" -le "${PK_FAILS:-0}" ]; then
                 echo "error: failed retrieving file 'cryptsetup-2.8.9-1-aarch64.pkg.tar.xz' from mirror.archlinuxarm.org : The requested URL returned error: 404"
                 echo "warning: failed to retrieve some files"
@@ -5322,7 +5339,7 @@ pk_up() {
         AU_RW_CMD=true
         AU_RO_CMD=true
         AU_PIKVM_RETRY_SLEEP=0
-        pikvm_upgrade "kvmd kvmd-platform" 2>/dev/null
+        pikvm_upgrade "kvmd kvmd-platform" "${PK_PLAN:-}" 2>/dev/null
         echo "rc=$?"
         cat "$AU_TMP/upgrade-why"
     )
@@ -5356,6 +5373,26 @@ assert_eq "pikvm conflict tried once" 1 "$(wc -l <"$work/pk.log" | tr -d ' ')"
 rm -f "$work/pk.log"
 PIKVM_CONFLICTS=remove PK_FAILS=0 pk_up >/dev/null
 assert_eq "pikvm conflicts removed" "pacman -Su --noconfirm --ask=4 --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
+
+# The keyrings go first when the plan has them; any other failure is
+# said in pacman's own words, with what a held package or an old keyring
+# means
+rm -f "$work/pk.log"
+printf 'upgrade\tacl\t1\t2\nupgrade\tarchlinux-keyring\t1\t2\nupgrade\tarchlinuxarm-keyring\t1\t2\n' >"$work/pk.plan"
+PK_PLAN="$work/pk.plan" PK_FAILS=0 pk_up >/dev/null
+assert_eq "pikvm keyrings first" "pacman -S --needed --noconfirm archlinux-keyring archlinuxarm-keyring
+pacman -Su --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
+rm -f "$work/pk.log"
+pout=$(PK_DEPS=1 pk_up)
+assert_contains "pikvm other failure in pacman's words" "$pout" "rc=1
+error: failed to prepare transaction (could not satisfy dependencies)
+:: installing python-dateutil (4.0.0-1) breaks dependency 'python-dateutil<3' required by kvmd
+held back in this run: kvmd kvmd-platform. pacman does not upgrade around a package that is held"
+rm -f "$work/pk.log"
+pout=$(PK_SIG=1 PK_PLAN="$work/pk.plan" pk_up)
+assert_contains "pikvm signature failure said" "$pout" "is unknown trust"
+assert_contains "pikvm signature failure what to do" "$pout" "pacman-key --populate archlinux archlinuxarm"
+rm -f "$work/pk.log"
 
 # ro busy right after the upgrade: tried again; when it stays busy, a note
 # and a reboot flagged
@@ -6064,7 +6101,7 @@ printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half2.conf"
 rm -f "$work/gc.bg" "$work/gc.bg1"
 # shellcheck disable=SC2317,SC2329
 (
-    eval "$(sed -n '/^center_gate() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+    eval "$(sed -n '/^center_gate() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
     stage=$work
     access=root
     S_WARN=""
@@ -6104,6 +6141,75 @@ assert_contains "center gate still missing after it" "$(cat "$work/gc.msg" 2>/de
 assert_eq "center gate no set-up through the gate" no "$([ -e "$work/gc.shell" ] && echo yes || echo no)"
 assert_contains "center gate not through the gate" "$(cat "$work/gc.box" 2>/dev/null)" "--gate is not possible through the gate"
 assert_eq "center gate nothing started then" no "$([ -e "$work/gc.bg" ] && echo yes || echo no)"
+# The question before d, u, b, U and B has the gate as a box to tick:
+# ticked when a host of these does not have it and this machine has what
+# it takes, g changes it, and no box through the gate
+mkdir -p "$work/gact"
+{
+    printf 'web\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 tz=UTC tzoff=+0000 gate=-\n'
+    printf 'db\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 tz=UTC tzoff=+0000 gate=autoupgrade\n'
+    printf 'old\tt\tok\t0.7.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 tz=UTC tzoff=+0000\n'
+} >"$work/gact/c.rows"
+# gact KEYS HOSTS ACT ACCESS CONF - center_act for ACT on HOSTS with the
+# keys pressed (a line each); the box in gact/box, the run in gact/bg
+# shellcheck disable=SC2317,SC2329
+gact() {
+    rm -f "$work/gact/box" "$work/gact/bg"
+    printf '%s\n' "$1" | tr ' ' '\n' >"$work/gact/keys"
+    (
+        eval "$(sed -n '/^center_act() {/,/^}/p;/^center_gate_lacking() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^ui_cut() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+        stage=$work/gact
+        me=deploy.sh
+        access=$4
+        c_act=$3
+        c_msg=""
+        S_WARN=""
+        S_OFF=""
+        conf_dir=$work/nohome
+        deploy_conf=$5
+        gact_hosts=$2
+        center_hosts() { echo "$gact_hosts"; }
+        center_preflight() { :; }
+        ui_term_raw() { :; }
+        ui_measure() { :; }
+        ui_box_draw() { printf '%s\n' "$@" >"$work/gact/box"; }
+        ui_modal() { printf '%s\n' "$@" >"$work/gact/modal"; }
+        ui_modal_confirm() { return 1; }
+        tui_key() {
+            head -n 1 "$work/gact/keys"
+            sed 1d "$work/gact/keys" >"$work/gact/keys.new"
+            mv "$work/gact/keys.new" "$work/gact/keys"
+        }
+        center_bg() { printf '%s\n' "$*" >"$work/gact/bg"; }
+        center_act
+    ) >/dev/null 2>&1
+}
+gact y "web db" d root "$ghome/conf/laptop4.conf"
+assert_contains "gate box ticked where a host lacks it" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
+assert_contains "gate box names the hosts without it" "$(cat "$work/gact/box" 2>/dev/null)" "(not there yet on: web)"
+assert_eq "gate box ticked: the deploy sets it up" "$top/tools/deploy.sh --gate web db" "$(cat "$work/gact/bg" 2>/dev/null)"
+gact "g y" "web db" u root "$ghome/conf/laptop4.conf"
+assert_contains "gate box unticked with g" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
+assert_eq "gate box unticked: a plain run" "$top/tools/deploy.sh --run web db" "$(cat "$work/gact/bg" 2>/dev/null)"
+gact y db d root "$ghome/conf/laptop4.conf"
+assert_contains "gate box not ticked where it is there" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
+assert_contains "gate box says it is there" "$(cat "$work/gact/box" 2>/dev/null)" "(there already on all of these)"
+assert_eq "gate box not ticked: a plain deploy" "$top/tools/deploy.sh db" "$(cat "$work/gact/bg" 2>/dev/null)"
+gact "g y" db b root "$ghome/conf/laptop4.conf"
+assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
+gact y old d root "$ghome/conf/laptop4.conf"
+assert_contains "gate box ticked for a host that never said" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
+gact y web d root "$ghome/conf/half2.conf"
+assert_contains "gate box not ticked when this machine is not set up" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
+assert_eq "gate box then: a plain deploy" "$top/tools/deploy.sh web" "$(cat "$work/gact/bg" 2>/dev/null)"
+gact "g y" web d root "$ghome/conf/half2.conf"
+assert_contains "gate box ticked without the set-up: what is missing" "$(cat "$work/gact/modal" 2>/dev/null)$(cat "$work/gact/box" 2>/dev/null)" "Set up the gate"
+assert_eq "gate box ticked without the set-up: nothing started" no "$([ -e "$work/gact/bg" ] && echo yes || echo no)"
+gact y web d gate "$ghome/conf/laptop4.conf"
+assert_not_contains "no gate box through the gate" "$(cat "$work/gact/box" 2>/dev/null)" "Set up the gate"
+assert_eq "through the gate: a plain deploy" "$top/tools/deploy.sh web" "$(cat "$work/gact/bg" 2>/dev/null)"
+gact n web d root "$ghome/conf/laptop4.conf"
+assert_eq "gate box: n starts nothing" no "$([ -e "$work/gact/bg" ] && echo yes || echo no)"
 # --gate-setup: what is missing is asked for step by step, a key is made
 # only on a yes. This machine as the control center: the signing key
 # without a passphrase, its own key, its addresses

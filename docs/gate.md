@@ -171,6 +171,13 @@ names the keys that get in and from where; what `deploy.conf` still
 lacks is said instead. The run goes on in the background like `d`, and
 `v` shows its output again.
 
+The question before an ordinary deploy or run there (`d`, `u`, `b`, `U`,
+`B`) has the same as a box to tick, `[x] Set up the gate on the host`:
+ticked when one of the hosts does not have it yet (a refresh tells) and
+this machine has what it takes, not ticked when all of them have it;
+`g` changes it. The details of a host (`i`) say when it has the gate.
+After a change of the keys that get in, tick it by hand or use `A`.
+
 Either way it ends with one line per host:
 
 ```
