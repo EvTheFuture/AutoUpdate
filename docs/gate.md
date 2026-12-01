@@ -228,6 +228,21 @@ and root keeps working as before on every one of them.
 A host behind a jump host (`via=`) cannot be reached through the gate
 yet; it stays with the machine that has root.
 
+## Testing it, and which way is used
+
+`tools/deploy.sh --gate-test [HOST...]` (`T` in the overview) tries the
+restricted way in with this machine's key for the gate, whatever
+`ACCESS` says: the key and the user half (`caps`), then the root half
+(`info`). It says per host what answers and what does not, and changes
+nothing.
+
+The overview's title says how the hosts are reached (`as root`, or
+`through the gate as autoupgrade`), the details of a host (`i`) say it
+for that host, and so does the `==>` line of a deploy or run. Under `S`,
+Hosts are reached, switches the way for the rest of the session without
+changing `ACCESS` in `deploy.conf`; `--access gate` does the same for one
+call.
+
 ## More than one client
 
 The laptop still reaches every host as root, with the keys it has: that
@@ -242,6 +257,14 @@ let that key in from those only.
 # the laptop
 ssh-ed25519 AAAA... me@laptop
 ```
+
+In the overview: `S`, Keys of the gate. It lists them, adds one (paste
+the web UI's public key; a key without a name gets one), removes one,
+and puts them on the hosts: a deploy with `--gate` to every host that
+has the gate as the status cache knows it, `g` adds those without it.
+On the command line: `--gate-keys`, `--gate-key-add 'ssh-ed25519 AAAA...
+web@vm'`, `--gate-key-remove web@vm`; after a change they print the
+deploy that puts the keys on the hosts with the gate.
 
 `--gate` installs `GATE_PUBKEY` and then these. The
 file is written whole on the host: a key that is no longer named is

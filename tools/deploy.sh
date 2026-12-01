@@ -119,6 +119,16 @@
 #                          or on the control center over ssh) only on a
 #                          yes. --gate on a terminal offers it, and so
 #                          does A in --center
+#   --gate-test            the restricted way in to the hosts named (or
+#                          all), tried: this machine's key for the gate
+#                          as the restricted user, then the root half of
+#                          the gate; what fails is said. Changes nothing
+#   --gate-keys            the keys a deploy with --gate lets in
+#   --gate-key-add KEY     one more of them (a public key, the web UI's
+#                          say), kept in gate_clients next to
+#                          deploy.conf; the next deploy with --gate puts
+#                          it on a host
+#   --gate-key-remove NAME that one out of gate_clients again
 #   --access root|gate     how the hosts are reached in this call (and
 #                          in what --center starts), whatever ACCESS in
 #                          deploy.conf says: gate is the restricted
@@ -383,6 +393,10 @@ cancel_reboot=0
 reboot_soon=0
 gate_setup=0
 gate_guide=0
+gate_test=0
+gate_keys_list=0
+gate_key_add=""
+gate_key_remove=""
 sign_only=0
 publish_to=""
 activate_text=""
@@ -6834,8 +6848,8 @@ center_view() {
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
-    if [ "$_cv_nw" -gt $((_cv_w - 90)) ]; then
-        _cv_nw=$((_cv_w - 90))
+    if [ "$_cv_nw" -gt $((_cv_w - 85)) ]; then
+        _cv_nw=$((_cv_w - 85))
     fi
 
     # The local time of day of a run: seconds east of UTC here
@@ -6855,7 +6869,7 @@ center_view() {
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 79))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" '
         function cell(s, n) {
             if (length(s) > n)
@@ -6973,7 +6987,7 @@ center_view() {
                 worst = sev
         }
         BEGIN {
-            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("OS", 11) "  " cell("VERSION", 13) " " cell("NEXT", 7) " " \
+            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("OS", 11) "  " cell("VERSION", 8) " " cell("NEXT", 7) " " \
                 cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
@@ -7027,8 +7041,10 @@ center_view() {
             os = osrel()
             if (ossev == 2 || ossev == 1)
                 note(oswhy, ossev)
+            # The version alone: every delivery has a version of its own,
+            # the commit is in the details (i)
             ver = f[4]
-            gsub(/[()]/, "", ver)
+            sub(/ *\(.*$/, "", ver)
             vsev = 0
             if (f[3] == "unreachable") {
                 note("unreachable" (f[9] ~ /^host key not known/ ? ": host key not known, s accepts it" : (f[9] != "" ? ": " f[9] : "")), 2)
@@ -7135,7 +7151,7 @@ center_view() {
             reason[n] = why
             name[n] = $4
             vis[n] = nvis
-            pre[n] = paint(cell(os, 11), ossev) "  " paint(cell(ver, 13), vsev) " " paint(cell(nxt, 7), nsev)
+            pre[n] = paint(cell(os, 11), ossev) "  " paint(cell(ver, 8), vsev) " " paint(cell(nxt, 7), nsev)
             asev[n] = nsev
             post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) " " notes
             idx[$3] = n
@@ -7473,7 +7489,7 @@ center_info() {
 
     # The host
     set -- "${S_ID}${S_BOLD}Host$S_OFF" \
-        "$(center_line Address "$h_dest${h_port:+ port $h_port}${h_via:+ via $h_via}")"
+        "$(center_line Address "$(label_dest "$h_dest")${h_port:+ port $h_port}${h_via:+ via $h_via}$([ "$access" = gate ] && echo ", through the gate")")"
 
     if [ -n "$h_dest2" ]; then
         set -- "$@" "$(center_line Also "$h_dest2${h_via2:+ via $h_via2}")"
@@ -8734,6 +8750,390 @@ center_preflight() {
     return 0
 }
 
+# gate_keys - the keys a deploy with --gate lets in, a line each:
+# own|file, the addresses (- for any), type, key, name. This machine's
+# own (GATE_PUBKEY, or the .pub of GATE_KEY) first, then gate_clients
+gate_keys() {
+    _gk_own=$(deploy_conf_str GATE_PUBKEY)
+
+    if [ -z "$_gk_own" ] && [ -f "$(gate_key).pub" ]; then
+        _gk_own=$(head -n 1 "$(gate_key).pub")
+    fi
+
+    {
+        if [ -n "$_gk_own" ]; then
+            printf 'own %s %s\n' "$(deploy_conf_str GATE_FROM | grep . || echo -)" "$_gk_own"
+        fi
+
+        gate_clients_more | sed 's/^/file /'
+    } | awk '
+        $2 ~ /^(ssh|ecdsa|sk)-/ { $0 = $1 " - " substr($0, length($1) + 2) }
+        NF >= 4 { print $1 "\t" $2 "\t" $3 "\t" $4 "\t" (NF > 4 ? $5 : "") }'
+}
+
+# gate_key_line_ok LINE - true when LINE is one public ssh key: its type,
+# the key, perhaps a name of letters, digits and ._@:+-
+gate_key_line_ok() {
+    printf '%s\n' "$1" | awk '
+        NR > 1 || NF < 2 || NF > 3 { bad = 1 }
+        $1 !~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/ { bad = 1 }
+        $2 !~ /^[A-Za-z0-9+\/]+=*$/ || length($2) < 60 { bad = 1 }
+        NF == 3 && $3 !~ /^[A-Za-z0-9._@:+-]+$/ { bad = 1 }
+        END { exit (bad || NR != 1) }'
+}
+
+# gate_keys_add LINE [NAME] - one more key in gate_clients (NAME when the
+# key has none); says what was done
+gate_keys_add() {
+    _gka=$(printf '%s' "$1" | tr -s ' \t\r\n' ' ' | sed 's/^ //; s/ $//')
+
+    # A key without a name gets one: NAME, or what is asked for
+    case "$_gka" in
+    *" "*" "*) ;;
+    *)
+        if [ -n "${2:-}" ]; then
+            _gka="$_gka $2"
+        fi
+        ;;
+    esac
+
+    gate_key_line_ok "$_gka" || fail "not one public ssh key: its type, the key and perhaps a name (ssh-ed25519 AAAA... web@vm); a name has letters, digits and ._@:+- only"
+    _gka_key=$(printf '%s\n' "$_gka" | awk '{ print $2 }')
+
+    if gate_keys | awk -F '\t' -v k="$_gka_key" '$4 == k { f = 1 } END { exit !f }'; then
+        fail "that key is among the keys of the gate already"
+    fi
+
+    _gka_file=$(gate_clients_file)
+    mkdir -p "${_gka_file%/*}"
+
+    if [ ! -f "$_gka_file" ]; then
+        printf '%s\n' "# Keys a deploy with --gate lets in as the restricted user, next to this" \
+            "# machine's own: a line each, a public key. Addresses before it let it in" \
+            "# from those only" >"$_gka_file"
+    fi
+
+    printf '%s\n' "$_gka" >>"$_gka_file"
+    chmod 644 "$_gka_file" 2>/dev/null || true
+    echo "added to $_gka_file: $(printf '%s\n' "$_gka" | awk '{ print ($3 != "" ? $3 : $1) }')"
+}
+
+# gate_keys_remove NAME - the keys of that name (or that key) out of
+# gate_clients; says what was done
+gate_keys_remove() {
+    _gkr_file=$(gate_clients_file)
+    [ -f "$_gkr_file" ] || fail "no $_gkr_file: no key of the gate is kept there"
+    awk -v n="$1" '
+        /^[ \t]*(#|$)/ { print; next }
+        {
+            k = ($1 ~ /^(ssh|ecdsa|sk)-/) ? 2 : 3
+            if ($k == n || $(k + 1) == n) { gone++; next }
+            print
+        }
+        END { exit (gone == 0) }' "$_gkr_file" >"$stage/gate_clients.new" ||
+        fail "no key named $1 in $_gkr_file (--gate-keys lists them; this machine's own is not kept there)"
+    cat "$stage/gate_clients.new" >"$_gkr_file"
+    echo "removed from $_gkr_file: $1"
+}
+
+# gate_keys_show - the keys of the gate, for a terminal
+gate_keys_show() {
+    _gks_user=$(gate_user_default)
+    gate_keys >"$stage/gate.keys"
+
+    if [ ! -s "$stage/gate.keys" ]; then
+        echo "No key for the gate yet: $me --gate-setup makes this machine's, $me --gate-key-add adds another."
+        return 0
+    fi
+
+    echo "A deploy with --gate lets these keys in as $_gks_user (each runs the gate only):"
+
+    while IFS='	' read -r _gks_w _gks_from _gks_type _gks_key _gks_name; do
+        _gks_whose="$(gate_clients_file)"
+
+        if [ "$_gks_w" = own ]; then
+            _gks_whose="this machine's own"
+        fi
+
+        printf '  %-28s %s %s...%s, %s\n' "${_gks_name:--}" "$_gks_type" "$(printf '%s' "$_gks_key" | cut -c 1-12)" \
+            "$([ "$_gks_from" = - ] || printf ', from %s only' "$_gks_from")" "$_gks_whose"
+    done <"$stage/gate.keys"
+}
+
+# gate_hosts_with - the hosts that have the gate as the status cache knows
+# it (gate=USER in their info), a name a line
+gate_hosts_with() {
+    if [ -f "$(status_file)" ]; then
+        awk -F '\t' '(" " $7 " ") ~ / gate=[a-z_][a-z0-9_-]* / { print $1 }' "$(status_file)"
+    fi
+}
+
+# gate_test_host NAME DIR - the restricted way in to one host, tried: the
+# key and the user half of the gate (caps), then the root half (info)
+# shellcheck disable=SC2317,SC2329
+gate_test_host() {
+    _gt_dir=$2
+    host_resolve "$1"
+    phase_set "$_gt_dir" connecting
+    _gt_as=$(label_dest "$h_dest")
+    _gt_ok=0
+
+    # shellcheck disable=SC2086
+    if host_connect 2>"$_gt_dir/err" && limited $ssh_cmd $h_opts "$h_target" caps >"$_gt_dir/caps" 2>>"$_gt_dir/err" &&
+        grep -q '^gate=1 ' "$_gt_dir/caps"; then
+        _gt_ok=1
+    fi
+
+    if [ "$_gt_ok" = 0 ]; then
+        tunnel_report 2>>"$_gt_dir/err"
+        _gt_why=$(tr -d '\r' <"$_gt_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
+
+        case "$_gt_why" in
+        *"Permission denied"*)
+            _gt_why="${_gt_why%.}: the key $(gate_key) is not let in as ${_gt_as%@*} there: no gate on it yet (A, or the box of d), or the keys changed and were not deployed since"
+            ;;
+        '')
+            _gt_why=$(head -n 1 "$_gt_dir/caps" 2>/dev/null)
+            _gt_why=${_gt_why:-no answer}
+            ;;
+        *) _gt_why=$(ssh_why "$_gt_why") ;;
+        esac
+
+        echo "==> $h_name ($_gt_as): ${o_red}the gate does not answer${o_off} ($_gt_why)"
+        phase_set "$_gt_dir" "no gate"
+        tunnel_close "$h_name"
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    if limited $ssh_cmd $h_opts "$h_target" info >"$_gt_dir/reply" 2>"$_gt_dir/err" && grep -q '^#installed ' "$_gt_dir/reply"; then
+        echo "==> $h_name ($_gt_as): ${o_green}the gate works${o_off}: the key, the user half and the root half answer ($(head -n 1 "$_gt_dir/caps"))"
+        phase_set "$_gt_dir" "done"
+    else
+        _gt_why=$(cat "$_gt_dir/reply" "$_gt_dir/err" 2>/dev/null | tr -d '\r' | grep -v '^$' | tail -n 1)
+        echo "==> $h_name ($_gt_as): ${o_red}the key and the user half answer, the root half does not${o_off} (${_gt_why:-no answer}; the doas or sudo rule of the gate there?)"
+        phase_set "$_gt_dir" "no root half"
+    fi
+
+    tunnel_close "$h_name"
+}
+
+# gate_test_run NAME... - the gate of every host tried, in parallel
+gate_test_run() {
+    [ -f "$(gate_key)" ] || fail "no key for the gate here ($(gate_key)): $me --gate-setup makes it"
+    job_limit=${job_timeout:-30}
+    ssh_extra=$ssh_batch
+    echo "Trying the restricted way in to $# host(s) with $(gate_key), $jobs at a time ..."
+    jobs_run "$stage/gatetest" gate_test_host "$@"
+    echo
+    job_limit=0
+    ssh_extra=$ssh_interactive
+    _gtr_bad=$(grep -L '^done$' "$stage"/gatetest/*/phase 2>/dev/null | wc -l | tr -d ' ')
+
+    if [ "$_gtr_bad" = 0 ]; then
+        echo "The gate works on all $# host(s)."
+        return 0
+    fi
+
+    echo "The gate does not work on $_gtr_bad of $# host(s), see above."
+    return 1
+}
+
+# center_gate_test - T: the gate of the marked hosts (or the row's), tried
+center_gate_test() {
+    # shellcheck disable=SC2046
+    set -- $(center_hosts)
+
+    if [ $# = 0 ]; then
+        c_msg="no host there: move to a host, or mark some with Space"
+        return 0
+    fi
+
+    center_shell wait "$top/tools/deploy.sh" --gate-test "$@"
+}
+
+# center_gate_keys - the keys the gate lets in: added, removed, put on the
+# hosts that have the gate
+center_gate_keys() {
+    _cgk_changed=0
+
+    while :; do
+        gate_keys >"$stage/gate.keys"
+        printf '%s\n' "Keys a deploy with --gate lets in as $(gate_user_default); each runs the gate only" >"$stage/header"
+        : >"$stage/items"
+        _cgk_i=0
+
+        while IFS='	' read -r _cgk_w _cgk_from _cgk_type _cgk_key _cgk_name; do
+            _cgk_i=$((_cgk_i + 1))
+            _cgk_whose="gate_clients"
+
+            if [ "$_cgk_w" = own ]; then
+                _cgk_whose="this machine's own"
+            fi
+
+            printf '@%s\t%s\t%s %s..., %s%s\n' "$_cgk_i" "${_cgk_name:--}" "$_cgk_type" "$(printf '%s' "$_cgk_key" | cut -c 1-12)" \
+                "$_cgk_whose" "$([ "$_cgk_from" = - ] || printf ', from %s only' "$_cgk_from")" >>"$stage/items"
+        done <"$stage/gate.keys"
+
+        _cgk_with=$(gate_hosts_with | wc -l | tr -d ' ')
+        printf '%s\n' "-		" "add	Add a key	paste a public key (the web UI's, say)" \
+            "push	Put them on the hosts	$_cgk_with host(s) have the gate as the cache knows (R asks again)" \
+            "-		" "q	Back	" >>"$stage/items"
+        mkdir -p "$stage/pos"
+        tui=1
+        menu_free=0
+        answer=""
+        choice=""
+        ui_menu "Keys of the gate"
+        ui_invalidate
+        : >"$stage/header"
+
+        case "$choice" in
+        @*)
+            _cgk_l=$(sed -n "${choice#@}p" "$stage/gate.keys")
+            _cgk_name=$(printf '%s\n' "$_cgk_l" | cut -f 5)
+
+            if [ "$(printf '%s\n' "$_cgk_l" | cut -f 1)" = own ]; then
+                ui_modal "This machine's key" "This machine's own key for the gate:" "  $(gate_key).pub" "" \
+                    "It is let in as long as it is there (or GATE_PUBKEY" "in $deploy_conf names another one)."
+            elif [ -z "$_cgk_name" ]; then
+                ui_modal "A key without a name" "Remove it from $(gate_clients_file)" "with an editor (S, Program settings file is next to it)."
+            elif ui_modal_confirm "Remove a key" "Remove $_cgk_name from the keys of the gate?" "" \
+                "The hosts keep letting it in until a deploy with" "the gate is done again (Put them on the hosts)."; then
+                c_msg=$(gate_keys_remove "$_cgk_name" 2>&1 | tail -n 1 | sed 's/^deploy.sh: //')
+                _cgk_changed=1
+            fi
+            ;;
+        add)
+            ui_prompt "Public key (ssh-ed25519 AAAA... name)" "" || continue
+            _cgk_new=$answer
+            _cgk_nm=""
+
+            case "$(printf '%s' "$_cgk_new" | awk '{ print NF }')" in
+            2)
+                ui_prompt "A name for it, shown in lists (web, say)" "web" || continue
+                _cgk_nm=$answer
+                ;;
+            esac
+
+            if _cgk_out=$( (gate_keys_add "$_cgk_new" "$_cgk_nm") 2>&1); then
+                _cgk_changed=1
+                c_msg=$_cgk_out
+            else
+                ui_modal "Not added" "$(printf '%s\n' "$_cgk_out" | tail -n 1 | sed 's/^deploy.sh: //' | cut -c 1-70)"
+            fi
+            ;;
+        push)
+            center_gate_push && _cgk_changed=0
+            ;;
+        *)
+            # Changed and not put on the hosts yet: asked once
+            if [ "$_cgk_changed" = 1 ] && [ -n "$(gate_hosts_with)" ] &&
+                ui_modal_confirm "Keys of the gate" "The keys changed. Put them on the hosts with the gate now?"; then
+                center_gate_push
+            fi
+
+            return 0
+            ;;
+        esac
+    done
+}
+
+# center_gate_push - a deploy with --gate to the hosts that have the gate
+# as the cache knows (g: also to those without it), so they let in the
+# keys of now; true when it was started
+center_gate_push() {
+    _cgp_with=$(gate_hosts_with | tr '\n' ' ' | sed 's/ $//')
+    _cgp_without=$(all_targets | grep -vxF -f "$(printf '%s\n' "$_cgp_with" | tr ' ' '\n' | grep . >"$stage/gate.with"; echo "$stage/gate.with")" | tr '\n' ' ' | sed 's/ $//')
+    _cgp_also=0
+
+    if [ -z "$_cgp_with" ] && [ -z "$_cgp_without" ]; then
+        c_msg="no hosts"
+        return 1
+    fi
+
+    while :; do
+        set -- "Deploy and put the keys of the gate on these host(s):"
+
+        if [ -n "$_cgp_with" ]; then
+            set -- "$@" "  $(ui_cut "$_cgp_with" 58)"
+        else
+            set -- "$@" "  none has the gate as the cache knows (R asks again)"
+        fi
+
+        _cgp_foot="y to confirm, n or Esc to cancel"
+
+        if [ -n "$_cgp_without" ]; then
+            _cgp_box="[ ]"
+
+            if [ "$_cgp_also" = 1 ]; then
+                _cgp_box="[x]"
+            fi
+
+            set -- "$@" "" "$_cgp_box Also set the gate up on those without it:" "    $(ui_cut "$_cgp_without" 54)"
+            _cgp_foot="y to confirm, g also those without it, n or Esc to cancel"
+        fi
+
+        set -- "$@" "" "It is a deploy of $(cat "$top/VERSION" 2>/dev/null) as root (without the check)."
+        ui_term_raw
+        ui_measure
+        ui_box_draw "Keys of the gate" "$_cgp_foot" "$@"
+
+        case "$(tui_key)" in
+        y | Y) break ;;
+        n | N | q | esc | eof) return 1 ;;
+        g | G | ' ')
+            if [ -n "$_cgp_without" ]; then
+                _cgp_also=$((1 - _cgp_also))
+            fi
+            ;;
+        esac
+    done
+
+    _cgp_to=$_cgp_with
+
+    if [ "$_cgp_also" = 1 ]; then
+        _cgp_to="$_cgp_with $_cgp_without"
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $_cgp_to
+
+    if [ $# = 0 ]; then
+        c_msg="no host chosen"
+        return 1
+    fi
+
+    center_gate_ready || return 1
+    center_preflight || return 1
+    : >"$stage/c.reboots"
+    center_bg "$top/tools/deploy.sh" --gate --no-check "$@"
+    return 0
+}
+
+# center_access_toggle - the way to the hosts for this session: root or
+# through the gate (deploy.conf stays as it is)
+center_access_toggle() {
+    if [ "$access" = gate ]; then
+        _cat_to=root
+    else
+        _cat_to=gate
+        [ -f "$(gate_key)" ] || {
+            ui_modal "The gate" "No key for the gate here ($(gate_key))." "--gate-setup makes it (A goes through it)."
+            return 0
+        }
+    fi
+
+    if ui_modal_confirm "Reaching the hosts" "Reach the hosts $([ "$_cat_to" = gate ] && echo "through the gate, as $(gate_user_default) with $(gate_key)" || echo "as root, as the hosts file says") for the rest of this session?" "" \
+        "What the gate cannot do yet (logs, backups, configure," "a shell) says so. ACCESS in deploy.conf stays $(deploy_conf_str ACCESS | grep . || echo root)."; then
+        access=$_cat_to
+        access_opt=$_cat_to
+        DEPLOY_ACCESS=$_cat_to
+        export DEPLOY_ACCESS
+        c_msg="the hosts are reached $([ "$access" = gate ] && echo "through the gate" || echo "as root") now; r asks them that way"
+    fi
+}
+
 # center_gate_lacking NAME... - those of the hosts that do not have the
 # gate, as the cache has it; with spaces
 center_gate_lacking() {
@@ -9168,6 +9568,8 @@ center_menu() {
         printf '%s\n' "gate	Deploy, set up the gate	(A) the restricted way in, for a control center" >>"$stage/items"
     fi
 
+    printf '%s\n' "gtest	Test the gate	(T) this machine's key, as $(gate_user_default), changes nothing" >>"$stage/items"
+
     if [ $# = 1 ]; then
         printf '%s\n' "-		" \
             "reboot	Reboot now	(O) names what goes down with it first" \
@@ -9221,6 +9623,7 @@ center_menu() {
     addr) center_address "$1" ;;
     copy) center_copy "$@" ;;
     gate) center_gate ;;
+    gtest) center_gate_test ;;
     cancel) center_cancel "$@" ;;
     reboot) center_reboot "$1" ;;
     startw) center_start_waiting ;;
@@ -9308,6 +9711,9 @@ center_settings() {
             "bwarn	A backup is old after	$(backup_warn) days (BACKUP_WARN_DAYS, 0 never)" \
             "near	A guest's run is near its dom0's	within $(run_near) min (RUN_NEAR_MIN, 0 never)" \
             "conf	Program settings file	$deploy_conf" \
+            "-		" \
+            "access	Hosts are reached	$([ "$access" = gate ] && echo "through the gate, this session" || echo "as root") (ACCESS: $(deploy_conf_str ACCESS | grep . || echo root))" \
+            "gkeys	Keys of the gate	$(gate_keys | wc -l | tr -d ' ') key(s): add, remove, put on the hosts" \
             "-		" \
             "q	Back	" >"$stage/items"
         mkdir -p "$stage/pos"
@@ -9444,6 +9850,8 @@ center_settings() {
                 ;;
             esac
             ;;
+        access) center_access_toggle ;;
+        gkeys) center_gate_keys ;;
         conf) center_edit "$deploy_conf" "# autoupgrade-deploy: defaults of -j (JOBS), --timeout (TIMEOUT)
 # and --reboot-wait (REBOOT_WAIT); the options still win
 JOBS=$jobs
@@ -10545,10 +10953,17 @@ center_main() {
         c_msg=""
         # shellcheck disable=SC2086
         set -- $c_marks
-        _cm_title="autoupgrade hosts"
+        # Which way the hosts are reached, always in sight
+        if [ "$access" = gate ]; then
+            _cm_way="through the gate as $(gate_user_default)"
+        else
+            _cm_way="as root"
+        fi
+
+        _cm_title="autoupgrade hosts, $_cm_way"
 
         if [ $# -gt 0 ]; then
-            _cm_title="autoupgrade hosts, $# marked"
+            _cm_title="$_cm_title, $# marked"
         fi
 
         center_runs_count
@@ -10614,6 +11029,7 @@ center_main() {
         x) center_menu ;;
         S) center_settings ;;
         A) center_gate ;;
+        T) center_gate_test ;;
         C)
             # shellcheck disable=SC2046
             set -- $(center_hosts)
@@ -10702,6 +11118,8 @@ center_main() {
                 "             again after a driver domain's reboot" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
+                "T            test the gate: this machine's key as the" \
+                "             restricted user, then the gate's root half" \
                 "A            deploy and set up the gate: the restricted" \
                 "             way in for a control center without root;" \
                 "             the question of d, u, b, U and B has it as" \
@@ -10865,6 +11283,21 @@ while [ $# -gt 0 ]; do
     --reboot-now) reboot_soon=1 ;;
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
+    --gate-test)
+        gate_test=1
+        access_opt=gate
+        ;;
+    --gate-keys) gate_keys_list=1 ;;
+    --gate-key-add)
+        [ $# -ge 2 ] || fail "--gate-key-add needs a public key (ssh-ed25519 AAAA... name)"
+        gate_key_add=$2
+        shift
+        ;;
+    --gate-key-remove)
+        [ $# -ge 2 ] || fail "--gate-key-remove needs the name of a key (--gate-keys lists them)"
+        gate_key_remove=$2
+        shift
+        ;;
     --access)
         [ $# -ge 2 ] || fail "--access needs root or gate"
         access_opt=$2
@@ -11305,6 +11738,34 @@ gate_setup_guide() {
 }
 
 # --gate-setup: what is missing for --gate, asked for and made step by step
+# --gate-keys, --gate-key-add, --gate-key-remove: the keys of the gate
+if [ "$gate_keys_list" = 1 ] || [ -n "$gate_key_add" ] || [ -n "$gate_key_remove" ]; then
+    if [ -n "$gate_key_add" ]; then
+        gate_keys_add "$gate_key_add"
+    fi
+
+    if [ -n "$gate_key_remove" ]; then
+        gate_keys_remove "$gate_key_remove"
+    fi
+
+    gate_keys_show
+
+    # After a change: the hosts that let in the keys of before
+    if [ -n "$gate_key_add$gate_key_remove" ]; then
+        _gk_with=$(gate_hosts_with | tr '\n' ' ' | sed 's/ $//')
+        echo
+
+        if [ -n "$_gk_with" ]; then
+            echo "The hosts let the keys of before in until a deploy with --gate. To those that have the gate:"
+            echo "  $me --gate --no-check $_gk_with"
+        else
+            echo "A deploy with --gate puts them on a host (the box of d, A or Keys of the gate under S in --center)."
+        fi
+    fi
+
+    exit 0
+fi
+
 if [ "$gate_guide" = 1 ]; then
     if gate_setup_guide; then
         exit 0
@@ -11549,6 +12010,24 @@ if [ "$log_mode" = 1 ]; then
     # shellcheck disable=SC2086
     log_show $hosts
     exit $?
+fi
+
+# --gate-test: the restricted way in to the hosts named, or all of them,
+# tried; nothing changes
+if [ "$gate_test" = 1 ]; then
+    if [ -z "$hosts" ]; then
+        hosts=$(all_targets | tr '\n' ' ')
+    fi
+
+    # shellcheck disable=SC2046,SC2086
+    set -- $(exclude_hosts $hosts)
+    [ $# -gt 0 ] || fail "no hosts in $(hosts_file)"
+
+    if gate_test_run "$@"; then
+        exit 0
+    fi
+
+    exit 1
 fi
 
 # --status and --refresh: the hosts named, or all of them

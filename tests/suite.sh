@@ -4418,6 +4418,26 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_contains "center arrow key and details" "$cplain" "Address      root@10.1.0.3"
     assert_not_contains "center unknown key sequence is no key" "$cplain" "Cancel the reboot"
     assert_not_contains "center no shell error" "$cplain" "syntax error"
+    # The way in is in the title; T tries the gate (here without a key for
+    # it, which is said), Enter goes back
+    (
+        sleep 4
+        printf 'T'
+        sleep 3
+        printf '\r'
+        sleep 2
+        printf 'q'
+    ) | DEPLOY_HOSTS="$work/d-hosts.conf" DEPLOY_STATUS="$work/c-status.cache" DEPLOY_LOG="$work/c.log" \
+        DEPLOY_ROUTES="$work/c-routes" DEPLOY_BACKUPS="$work/c-store" DEPLOY_CONF="$work/c-deploy.conf" \
+        XDG_STATE_HOME="$work/c-state" EOL_CHECK=no TERM=xterm \
+        timeout 60 script -qec "stty rows 30 cols 150; $AU_TEST_SHELL $top/tools/deploy.sh --center" \
+        /dev/null >"$work/center-t.out" 2>&1
+    cplain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]/\n/g' "$work/center-t.out")
+    assert_contains "center title says the way in" "$cplain" "autoupgrade hosts, as root"
+    assert_contains "center version without the commit" "$cplain" "0.5.3   "
+    assert_not_contains "center no commit in the rows" "$cplain" "0.5.3 abc"
+    assert_contains "center T tries the gate" "$cplain" "no key for the gate here"
+    assert_not_contains "center T no shell error" "$cplain" "syntax error"
 fi
 # The details box: a host's times in its own zone too, when it is another
 eval "$(sed -n '/^tz_min() {/,/^}/p;/^ep_there() {/,/^}/p;/^sched_here() {/,/^}/p;/^ep_date() {/,/^}/p' "$top/tools/deploy.sh")"
@@ -6461,6 +6481,41 @@ printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf"
 gout=$(gate_server --refresh gw)
 assert_contains "gate refresh" "$gout" "==> gw: "
 assert_contains "gate refresh status" "$(cut -f 1,3 "$ghome/server-status")" "gw	ok"
+# The host says it has the gate (gate=USER), as the overview needs it
+assert_contains "gate: the host says it has the gate" "$(cut -f 7 "$ghome/server-status")" " gate=autoupgrade"
+# --gate-test: the key, the user half and the root half tried, nothing
+# changed; also from a machine that reaches the hosts as root, and what
+# fails is said
+gout=$(gate_server --gate-test gw)
+assert_contains "gate test works" "$gout" "==> gw (autoupgrade@10.0.0.7): the gate works: the key, the user half and the root half answer (gate=1 caps="
+assert_contains "gate test sum" "$gout" "The gate works on all 1 host(s)."
+printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/rootish.conf"
+gout=$(GATE_CONF="$ghome/conf/rootish.conf" gate_server --gate-test gw)
+assert_contains "gate test from a root machine" "$gout" "the gate works"
+assert_contains "gate test needs this machine's key" "$(GATE_CONF="$ghome/conf/half2.conf" gate_server --gate-test gw)" "no key for the gate here"
+printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"
+gout=$(gate_server --gate-test gw)
+printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf"
+assert_contains "gate test failure said" "$gout" "==> gw (autoupgrade@10.0.0.7): the gate does not answer (gw: a jump host (via=) is not possible through the gate yet)"
+assert_contains "gate test failure sum" "$gout" "The gate does not work on 1 of 1 host(s)"
+# The keys of the gate: listed, one added (a name asked for when it has
+# none), one removed, and what to do next is said
+printf 'SIGN_KEY="%s"\nGATE_KEY="%s"\nGATE_CLIENTS="%s"\n' "$ghome/sign_key" "$ghome/conf/gate_key" "$work/gk-clients" >"$ghome/conf/keys.conf"
+rm -f "$work/gk-clients"
+gout=$(GATE_CONF="$ghome/conf/keys.conf" gate_laptop --gate-keys)
+assert_contains "gate keys: this machine's own" "$gout" "this machine's own"
+gkweb="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWebUiKeyWebUiKeyWebUiKeyWebUiKeyWebUiKey0123 web@vm"
+gout=$(GATE_CONF="$ghome/conf/keys.conf" gate_laptop --gate-key-add "$gkweb")
+assert_contains "gate key added" "$gout" "added to $work/gk-clients: web@vm"
+assert_contains "gate key listed" "$gout" "web@vm"
+assert_contains "gate key next step" "$gout" "--gate"
+assert_eq "gate key kept in the file" "$gkweb" "$(grep -v '^#' "$work/gk-clients")"
+assert_contains "gate key twice refused" "$(GATE_CONF="$ghome/conf/keys.conf" gate_laptop --gate-key-add "$gkweb")" "among the keys of the gate already"
+assert_contains "gate key not a key" "$(GATE_CONF="$ghome/conf/keys.conf" gate_laptop --gate-key-add "hello world")" "not one public ssh key"
+gout=$(GATE_CONF="$ghome/conf/keys.conf" gate_laptop --gate-key-remove web@vm)
+assert_contains "gate key removed" "$gout" "removed from $work/gk-clients: web@vm"
+assert_eq "gate key gone from the file" "" "$(grep -v '^#' "$work/gk-clients")"
+assert_contains "gate key remove unknown" "$(GATE_CONF="$ghome/conf/keys.conf" gate_laptop --gate-key-remove nobody)" "no key named nobody"
 gout=$(gate_server --cancel-reboot gw)
 assert_contains "gate cancel reboot reaches autoupgrade" "$gout" "stub autoupgrade --cancel-reboot env=none"
 assert_contains "gate cancel reboot failure said" "$gout" "--> FAILED (exit 7)"
