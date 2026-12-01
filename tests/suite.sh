@@ -5858,5 +5858,279 @@ e2e debian debian --check
 assert_rc "world writable config exit" 1
 assert_contains "world writable config message" "$out" "not group/world writable"
 
+# The gate: a host is set up by a root deploy (--gate) and reached after
+# it as a restricted user that can only run autoupgrade-gate. The test
+# ssh runs the gate as command= of authorized_keys would (FAKESSH_GATE).
+# Signatures: the real ssh-keygen when it is installed, else a stand-in
+# that fits a signature to the data and the key
+groot="$work/groot"
+ghome="$work/ghome"
+mkdir -p "$groot/etc/ssh" "$groot/gate-test-bin" "$ghome/conf" "$ghome/data" "$work/gbin"
+echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHostHostKeyOfTheTestHost01 root@host" >"$groot/etc/ssh/ssh_host_ed25519_key.pub"
+gate_real=0
+
+if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -q -t ed25519 -N '' -f "$ghome/sign_key" >/dev/null 2>&1 &&
+    ssh-keygen -q -t ed25519 -N '' -f "$ghome/other_key" >/dev/null 2>&1 &&
+    ssh-keygen -q -t ed25519 -N '' -f "$ghome/conf/gate_key" >/dev/null 2>&1; then
+    gate_real=1
+else
+    echo "== ssh-keygen not installed: build signatures are tested with a stand-in"
+
+    for gk in sign_key other_key conf/gate_key; do
+        echo "private $gk" >"$ghome/$gk"
+        echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI$(printf '%s' "$gk" | cksum | tr -d ' ')StandInKeyStandInKeyStandInKey0123456789 ${gk##*/}@test" >"$ghome/$gk.pub"
+    done
+
+    cat >"$work/gbin/ssh-keygen" <<'STUB'
+#!/bin/sh
+# Stand-in: a signature is the checksum of the data and the public key
+mode="" key="" signers="" sig=""
+
+while [ $# -gt 0 ]; do
+
+    case "$1" in
+    -Y) mode=$2; shift ;;
+    -f) key=$2; signers=$2; shift ;;
+    -s) sig=$2; shift ;;
+    -n | -I) shift ;;
+    esac
+
+    shift
+done
+
+case "$mode" in
+sign)
+    echo "STANDIN $(awk '{ print $2 }' "$key.pub") $(cksum | tr -d ' ')"
+    ;;
+verify)
+    sum=$(cksum | tr -d ' ')
+    read -r tag pub want <"$sig" || exit 255
+    [ "$tag" = STANDIN ] && [ "$want" = "$sum" ] && grep -q " $pub" "$signers"
+    ;;
+*) exit 1 ;;
+esac
+STUB
+    chmod +x "$work/gbin/ssh-keygen"
+    cp "$work/gbin/ssh-keygen" "$groot/gate-test-bin/ssh-keygen"
+fi
+
+cat >"$ghome/conf/laptop.conf" <<CONF
+SIGN_KEY="$ghome/sign_key"
+GATE_PUBKEY="$(cat "$ghome/conf/gate_key.pub")"
+GATE_FROM="10.0.0.5,10.99.90.0/24"
+CONF
+printf 'ACCESS=gate\nGATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/server.conf"
+# gate_laptop ARGS - deploy.sh as the laptop has it: root on the hosts,
+# the signing key
+gate_laptop() {
+    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="$ghome/conf/laptop.conf" \
+        DEPLOY_HOSTS="$ghome/laptop-hosts.conf" DEPLOY_STATUS="$ghome/laptop-status" DEPLOY_LOG="$ghome/laptop.log" \
+        SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$groot" DESTDIR="$groot" INIT=openrc AU_GATE_STAGED=1 \
+        HD_GATE_HOW="${GATE_HOW:-doas}" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+# gate_server ARGS - deploy.sh as the control center has it: the
+# restricted key only, every ssh ends in the gate
+gate_server() {
+    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="$ghome/conf/server.conf" \
+        DEPLOY_HOSTS="$ghome/server-hosts.conf" DEPLOY_STATUS="$ghome/server-status" DEPLOY_LOG="$ghome/server.log" \
+        SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_GATE="$groot/usr/local/libexec/autoupgrade-gate" \
+        FAKESSH_LOG="$work/gate-ssh.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+# gate_ask REQUEST - the gate, asked as sshd would
+gate_ask() {
+    out=$(SSH_ORIGINAL_COMMAND="$1" "$groot/usr/local/libexec/autoupgrade-gate" 2>&1 </dev/null)
+    rc=$?
+}
+
+# The first deploy, as root: the gate's files, the key, the rule, the
+# signing key, and a text for the control center
+gout=$(gate_laptop --no-check --gate root@10.0.0.7)
+assert_contains "gate setup key" "$gout" "gate: the key of the control center, from 10.0.0.5,10.99.90.0/24, runs the gate only"
+assert_contains "gate setup rule" "$gout" "gate: doas lets autoupgrade run the gate as root, nothing else"
+assert_eq "gate setup authorized_keys" \
+    "restrict,from=\"10.0.0.5,10.99.90.0/24\",command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")" \
+    "$(cat "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+assert_eq "gate setup doas rule" "permit nopass autoupgrade as root cmd /usr/local/libexec/autoupgrade-gate-root" "$(cat "$groot/etc/doas.conf")"
+assert_eq "gate setup signers" "autoupgrade namespaces=\"autoupgrade-build\" $(cat "$ghome/sign_key.pub")" "$(cat "$groot/etc/autoupgrade/allowed_signers")"
+assert_eq "gate setup marker" autoupgrade "$(cat "$groot/etc/autoupgrade/gate-user")"
+assert_eq "gate files installed" yes "$([ -x "$groot/usr/local/libexec/autoupgrade-gate" ] && [ -x "$groot/usr/local/libexec/autoupgrade-gate-root" ] && [ -f "$groot/usr/local/libexec/autoupgrade-host-info" ] && echo yes || echo no)"
+gtext=$(printf '%s\n' "$gout" | grep '^au-host v=1 ')
+assert_contains "gate activation text" "$gtext" "au-host v=1 name=10.0.0.7 addr=10.0.0.7 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHostHostKeyOfTheTestHost01 sum="
+# The rule is kept whole when doas.conf has other lines, and a second
+# set-up does not double it; sudo gets a file of its own
+printf 'permit persist :wheel\n' >"$groot/etc/doas.conf"
+gate_laptop --no-check --gate root@10.0.0.7 >/dev/null
+gate_laptop --no-check --gate root@10.0.0.7 >/dev/null
+assert_eq "gate setup doas rule kept with others" "permit persist :wheel|permit nopass autoupgrade as root cmd /usr/local/libexec/autoupgrade-gate-root" "$(paste -s -d '|' "$groot/etc/doas.conf")"
+gout=$(GATE_HOW=sudo gate_laptop --no-check --gate root@10.0.0.7)
+assert_eq "gate setup sudo rule" "autoupgrade ALL=(root) NOPASSWD: /usr/local/libexec/autoupgrade-gate-root" "$(cat "$groot/etc/sudoers.d/autoupgrade-gate")"
+assert_eq "gate setup sudo takes the doas rule away" "permit persist :wheel" "$(cat "$groot/etc/doas.conf")"
+# Another user name: per host, and one the gate did not make is refused
+printf 'web root@10.0.0.7 gate-user=aupg\n' >"$ghome/laptop-hosts.conf"
+gout=$(gate_laptop --no-check --gate web)
+assert_contains "gate setup user per host" "$(cat "$groot/etc/autoupgrade/gate-user")" "aupg"
+assert_contains "gate setup old user said" "$gout" "gate: the user autoupgrade of before is removed"
+assert_contains "gate activation other user" "$gout" "name=web addr=10.0.0.7 port=22 user=aupg "
+printf 'daemon:x:2:2::/:/sbin/nologin\n' >"$groot/etc/passwd"
+printf 'web root@10.0.0.7 gate-user=daemon\n' >"$ghome/laptop-hosts.conf"
+assert_contains "gate setup foreign user refused" "$(gate_laptop --no-check --gate web)" "the user daemon exists here and is not the gate's"
+rm -f "$groot/etc/passwd" "$ghome/laptop-hosts.conf"
+gout=$(gate_laptop --no-check --gate root@10.0.0.7)
+gtext=$(printf '%s\n' "$gout" | grep '^au-host v=1 ')
+# What --gate needs is said when it is missing
+printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half.conf"
+assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf" HOME="$work/nohome" SSH="$AU_FIXTURES/bin/tools/fakessh" $AU_TEST_SHELL "$top/tools/deploy.sh" --gate root@10.0.0.7 2>&1)" \
+    "--gate: GATE_PUBKEY is not set"
+
+# The gate itself: a few words from a list, nothing else
+gate_ask caps
+assert_rc "gate caps exit" 0
+assert_eq "gate caps" "gate=1 caps=caps,info,au,install" "$out"
+gate_ask info
+assert_rc "gate info exit" 0
+assert_contains "gate info installed" "$out" "#installed $AU_VERSION"
+assert_contains "gate info line" "$out" "#info next="
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "stub autoupgrade $* env=${AU_REBOOT_NOW_CMD:-none}"\nexit 7\n' >"$groot/usr/local/sbin/autoupgrade"
+AU_REBOOT_NOW_CMD=true
+export AU_REBOOT_NOW_CMD
+gate_ask "au --cancel-reboot"
+unset AU_REBOOT_NOW_CMD
+assert_rc "gate au exit is autoupgrade's" 7
+assert_eq "gate au runs the mode with a clean environment" "stub autoupgrade --cancel-reboot env=none" "$out"
+
+# shellcheck disable=SC2016
+for greq in "" "id" "sh -c id" "au" "au --run" "au --config=/tmp/x" "au --cancel-reboot --config /tmp/x" "au --cancel-reboot; id" \
+    'au $(id)' 'au `id`' "au --check | cat" "info x" "info > /tmp/x" "au '--check'" "install ../x" "caps && id" "au --snapshot"; do
+    rm -f "$work/gate-pwned"
+    gate_ask "$greq"
+    assert_rc "gate refuses: $greq" 64
+    assert_contains "gate refuses and says so: $greq" "$out" "gate: refused: "
+done
+
+assert_not_contains "gate refusal does not run anything" "$out" "stub autoupgrade"
+# The control center: the text adds the host, with its ssh host key
+gout=$(gate_server --activate "$gtext")
+assert_contains "gate activate" "$gout" "10.0.0.7 (10.0.0.7, user autoupgrade) added to $ghome/server-hosts.conf"
+assert_eq "gate activate hosts line" "10.0.0.7 10.0.0.7" "$(awk '{ $1 = $1; print }' "$ghome/server-hosts.conf")"
+assert_eq "gate activate known_hosts" "10.0.0.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHostHostKeyOfTheTestHost01" "$(cat "$ghome/.ssh/known_hosts")"
+assert_contains "gate activate twice" "$(gate_server --activate "$gtext")" "is in $ghome/server-hosts.conf already"
+assert_contains "gate activate damaged" "$(gate_server --activate "$(printf '%s' "$gtext" | sed 's/addr=10.0.0.7/addr=10.0.0.8/')")" "the text is damaged"
+assert_contains "gate activate no text" "$(gate_server --activate "hello")" "not a text of --gate"
+printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf"
+
+# Through the gate: a refresh, a single mode, as the restricted user with
+# the control center's key
+: >"$work/gate-ssh.log"
+gout=$(gate_server --refresh gw)
+assert_contains "gate refresh" "$gout" "==> gw: "
+assert_contains "gate refresh status" "$(cut -f 1,3 "$ghome/server-status")" "gw	ok"
+gout=$(gate_server --cancel-reboot gw)
+assert_contains "gate cancel reboot reaches autoupgrade" "$gout" "stub autoupgrade --cancel-reboot env=none"
+assert_contains "gate cancel reboot failure said" "$gout" "--> FAILED (exit 7)"
+assert_contains "gate with a jump host" "$(printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"; gate_server --cancel-reboot gw; printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf")" \
+    "not reached"
+
+# What the gate cannot do says so before anything is tried
+for gmode in "--log gw" "--backup gw" "--restore gw" "--configure gw" "--uninstall gw" "--config-from gw gw" "--gate gw"; do
+    # shellcheck disable=SC2086
+    assert_contains "gate cannot: $gmode" "$(gate_server $gmode)" "is not possible through the gate"
+done
+
+# A deploy through the gate needs a signed build: none here yet
+assert_contains "gate deploy without a build" "$(gate_server --no-check gw)" "no signed build in $ghome/data/autoupgrade/builds"
+gout=$(gate_laptop --sign)
+assert_contains "gate sign" "$gout" "signed $ghome/data/autoupgrade/builds/autoupgrade-$AU_VERSION-"
+gbuild="$ghome/data/autoupgrade/builds/$(cat "$ghome/data/autoupgrade/builds/current")"
+assert_eq "gate sign files" yes "$([ -s "$gbuild" ] && [ -s "$gbuild.sig" ] && echo yes || echo no)"
+assert_contains "gate sign stamp" "$(tar -xOf "$gbuild" BUILD)" "stamp="
+assert_contains "gate sign without a key" "$(DEPLOY_CONF="$ghome/conf/server.conf" HOME="$ghome" $AU_TEST_SHELL "$top/tools/deploy.sh" --sign 2>&1)" "SIGN_KEY is not set"
+# --publish into a directory (the control center's builds directory)
+mkdir -p "$work/gpub"
+assert_contains "gate publish" "$(gate_laptop --publish "$work/gpub")" "published to $work/gpub"
+assert_eq "gate publish files" yes "$([ -s "$work/gpub/${gbuild##*/}" ] && [ -s "$work/gpub/${gbuild##*/}.sig" ] && [ -s "$work/gpub/current" ] && echo yes || echo no)"
+
+# The deploy: the build is verified on the host, a setting is written by
+# the host, and a value that tries to be a command stays a value
+rm -f "$work/gate-pwned"
+gout=$(gate_server --no-check --set MAIL_TO=ops@example.org --set "MAIL_FROM=x\$(touch $work/gate-pwned)\`touch $work/gate-pwned\`\";touch $work/gate-pwned;\"" gw)
+assert_contains "gate deploy uses the signed build" "$gout" "the signed build ${gbuild##*/}"
+assert_contains "gate deploy done" "$gout" "==> gw: done"
+assert_contains "gate deploy installed" "$gout" "installed autoupgrade $AU_VERSION"
+assert_contains "gate deploy setting" "$(cat "$groot/etc/autoupgrade/autoupgrade.conf")" 'MAIL_TO="ops@example.org"'
+gconf=$(sh -c ". '$groot/etc/autoupgrade/autoupgrade.conf'; printf '%s' \"\$MAIL_FROM\"")
+assert_eq "gate deploy a value stays a value" "x\$(touch $work/gate-pwned)\`touch $work/gate-pwned\`\";touch $work/gate-pwned;\"" "$gconf"
+assert_eq "gate deploy no command ran" no "$([ -e "$work/gate-pwned" ] && echo yes || echo no)"
+assert_eq "gate deploy keeps the gate staged" yes "$(grep -c "^GATE_ROOT=\"$groot\"" "$groot/usr/local/libexec/autoupgrade-gate-root" | sed 's/1/yes/')"
+assert_eq "gate deploy stamp kept" "$(tar -xOf "$gbuild" BUILD | grep '^stamp=')" "$(grep '^stamp=' "$groot/etc/autoupgrade/gate-build")"
+# With a run: its flags as words, the stand-in of the staged gate
+printf '#!/bin/sh\necho "stand-in run $*"\necho "Result: OK - nothing to do"\nexit 0\n' >"$groot/gate-test-bin/autoupgrade-run"
+chmod +x "$groot/gate-test-bin/autoupgrade-run"
+gout=$(gate_server --no-check --run=dry-run,no-notify gw)
+assert_contains "gate run flags" "$gout" "stand-in run --dry-run --no-notify"
+assert_contains "gate run done" "$gout" "==> gw: done, autoupgrade: "
+# Settings the gate does not take, asked for directly
+# gate_install SETTINGS WORDS - an install with these settings and words
+gate_install() {
+    mkdir -p "$work/gin"
+    cp "$gbuild" "$work/gin/build.tar"
+    cp "$gbuild.sig" "$work/gin/build.tar.sig"
+    printf '%s\n' "$1" >"$work/gin/settings"
+    out=$( (cd "$work/gin" && tar -cf - build.tar build.tar.sig settings) | SSH_ORIGINAL_COMMAND="install $2" "$groot/usr/local/libexec/autoupgrade-gate" 2>&1)
+    rc=$?
+}
+gate_install "setting BACKUP_PATHS /etc/shadow" ""
+assert_rc "gate install root only setting exit" 64
+assert_contains "gate install root only setting" "$out" "BACKUP_PATHS is set by a root deploy only"
+gate_install "setting NO_SUCH_KEY 1" ""
+assert_contains "gate install unknown setting" "$out" "NO_SUCH_KEY is not a setting of this build"
+gate_install "setting lower 1" ""
+assert_contains "gate install bad setting name" "$out" "not the name of a setting"
+gate_install "weird MAIL_TO x" ""
+assert_contains "gate install bad kind" "$out" "not a kind of setting"
+gate_install "" "uninstall=1"
+assert_contains "gate install no uninstall" "$out" "not a word of an install"
+gate_install "" "run=dry-run,config=/tmp/x"
+assert_contains "gate install bad run flag" "$out" "not a flag of a run"
+gate_install "" "sched=25:00"
+assert_contains "gate install bad time" "$out" "sched takes HH:MM, on or off"
+gate_install "" "sched=04:30"
+assert_rc "gate install schedule exit" 0
+assert_contains "gate install schedule" "$out" "scheduled daily at 04:30"
+# A build that was changed after it was signed, one signed with another
+# key, and an older one are refused before anything is unpacked
+cp "$gbuild" "$work/gbuild.keep"
+cp "$gbuild.sig" "$work/gbuild.sig.keep"
+printf 'x' >>"$gbuild"
+gout=$(gate_server --no-check gw)
+assert_contains "gate changed build refused" "$gout" "gate: refused: the signature of the build does not verify"
+assert_contains "gate changed build failed" "$gout" "==> gw: FAILED"
+cp "$work/gbuild.keep" "$gbuild"
+PATH="$work/gbin:$PATH" ssh-keygen -Y sign -f "$ghome/other_key" -n autoupgrade-build <"$gbuild" >"$gbuild.sig" 2>/dev/null
+assert_contains "gate build of another key refused" "$(gate_server --no-check gw)" "gate: refused: the signature of the build does not verify"
+cp "$work/gbuild.sig.keep" "$gbuild.sig"
+printf 'version=9\nrev=x\nstamp=99999999999\n' >"$groot/etc/autoupgrade/gate-build"
+assert_contains "gate older build refused" "$(gate_server --no-check gw)" "gate: refused: the build is older than the one this host has"
+rm -f "$groot/etc/autoupgrade/gate-build"
+mv "$groot/etc/autoupgrade/allowed_signers" "$groot/etc/autoupgrade/allowed_signers.keep"
+assert_contains "gate without a signing key refused" "$(gate_server --no-check gw)" "this host accepts no build through the gate"
+mv "$groot/etc/autoupgrade/allowed_signers.keep" "$groot/etc/autoupgrade/allowed_signers"
+gate_ask "install"
+assert_contains "gate install without a build" "$out" "not a build for the gate"
+# Removing autoupgrade as root takes the gate along
+gout=$(gate_laptop --no-check --uninstall root@10.0.0.7)
+assert_contains "gate removed with autoupgrade" "$gout" "gate: removed (the user autoupgrade, its key, its rule)"
+gleft=""
+
+for gf in usr/local/libexec/autoupgrade-gate usr/local/libexec/autoupgrade-gate-root usr/local/libexec/autoupgrade-host-info \
+    etc/autoupgrade/gate etc/sudoers.d/autoupgrade-gate etc/autoupgrade/allowed_signers etc/autoupgrade/gate-user; do
+
+    if [ -e "$groot/$gf" ]; then
+        gleft="$gleft $gf"
+    fi
+done
+
+assert_eq "gate removed files" "" "$gleft"
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

@@ -110,6 +110,15 @@ if [ -n "${FAKESSH_SLEEP:-}" ]; then
     sleep "$FAKESSH_SLEEP"
 fi
 
+# FAKESSH_GATE: the key is tied to that command, as command= in
+# authorized_keys does it: it runs whatever was asked for, and what was
+# asked for is in SSH_ORIGINAL_COMMAND
+if [ -n "${FAKESSH_GATE:-}" ]; then
+    SSH_ORIGINAL_COMMAND=$1
+    export SSH_ORIGINAL_COMMAND
+    exec "$FAKESSH_GATE"
+fi
+
 if [ -z "${FAKESSH_LOCK:-}" ]; then
     exec sh -c "$1"
 fi

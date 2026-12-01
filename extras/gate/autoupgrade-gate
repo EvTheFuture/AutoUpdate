@@ -1,0 +1,73 @@
+#!/bin/sh
+# autoupgrade-gate - the only thing the control center's ssh key can run
+#
+# The key is in the restricted user's authorized_keys with
+#   restrict,from="...",command="/usr/local/libexec/autoupgrade-gate"
+# so sshd runs this whatever the client asked for; what it asked for is in
+# SSH_ORIGINAL_COMMAND. A request is a few words from a fixed list:
+#
+#   caps                   what this gate knows (answered here, no root)
+#   info                   what a refresh asks: version, schedule, state
+#   au MODE                one mode of autoupgrade from a list
+#   install WORD...        a signed build on stdin, installed when its
+#                          signature verifies
+#
+# Everything but caps is handed to autoupgrade-gate-root through doas or
+# sudo (one rule allows exactly that), which checks the request again.
+# Nothing of the request is ever evaluated: no shell, no eval, no path.
+
+set -eu
+LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+
+# Empty on a host; a staged install for tests (AU_GATE_STAGED) writes its
+# root here
+GATE_ROOT=""
+GATE_VERSION=1
+GATE_CAPS="caps,info,au,install"
+root_half="$GATE_ROOT/usr/local/libexec/autoupgrade-gate-root"
+request=${SSH_ORIGINAL_COMMAND:-}
+
+# refuse TEXT - say why and end; nothing was done
+refuse() {
+    echo "gate: refused: $1" >&2
+    exit 64
+}
+
+case "$request" in
+'') refuse "no request (this key reaches the autoupgrade gate only)" ;;
+*[!A-Za-z0-9._:=,@/+\ -]*) refuse "a character no request has" ;;
+esac
+
+# The words of the request; nothing in them is a pattern (see above)
+set -f
+# shellcheck disable=SC2086
+set -- $request
+
+case "${1:-}" in
+caps)
+    echo "gate=$GATE_VERSION caps=$GATE_CAPS"
+    exit 0
+    ;;
+info | au | install) ;;
+*) refuse "unknown request" ;;
+esac
+
+# Root already, or a staged gate (tests): no change of user
+if [ "$(id -u)" = 0 ] || [ -n "$GATE_ROOT" ]; then
+    exec "$root_half" "$@"
+fi
+
+# doas or sudo, as the first deploy found or installed it
+how=""
+
+if [ -r "$GATE_ROOT/etc/autoupgrade/gate-root" ]; then
+    read -r how <"$GATE_ROOT/etc/autoupgrade/gate-root" || true
+fi
+
+case "$how" in
+doas) exec doas -n "$root_half" "$@" ;;
+sudo) exec sudo -n "$root_half" "$@" ;;
+*) refuse "this host is not set up for the gate (a root deploy does that)" ;;
+esac

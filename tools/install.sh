@@ -118,6 +118,11 @@ if [ "$pikvm" = 1 ] && [ "${AU_PIKVM_RW:-}" != held ]; then
 fi
 
 bin="$DESTDIR$PREFIX/sbin/autoupgrade"
+# The gate (extras/gate): what the control center's restricted ssh key
+# runs, and what a refresh asks. Harmless until a root deploy sets the
+# gate up (tools/gate-setup.sh)
+libexec="$DESTDIR$PREFIX/libexec"
+gate_files="autoupgrade-gate autoupgrade-gate-root autoupgrade-host-info"
 # Bash completion: where bash-completion always looks; the copy versions
 # before 0.4.43 put under PREFIX (not searched everywhere) is removed
 completion="$DESTDIR/usr/share/bash-completion/completions/autoupgrade"
@@ -156,6 +161,14 @@ if [ "$action" = uninstall ]; then
         lbu exclude "$PREFIX/share/bash-completion/completions/autoupgrade" 2>/dev/null || true
     fi
 
+    for gate_file in $gate_files; do
+        rm -f "$libexec/$gate_file"
+
+        if [ "$diskless" = 1 ]; then
+            lbu exclude "$PREFIX/libexec/$gate_file" 2>/dev/null || true
+        fi
+    done
+
     echo "removed autoupgrade; config and state kept in /etc/autoupgrade and /var/lib/autoupgrade"
     exit 0
 fi
@@ -165,6 +178,30 @@ install -D -m 755 "$top/dist/autoupgrade" "$bin" 2>/dev/null || {
     cp "$top/dist/autoupgrade" "$bin"
     chmod 755 "$bin"
 }
+
+# The gate, when the build has it (see above)
+if [ -f "$top/extras/gate/autoupgrade-gate" ]; then
+    mkdir -p "$libexec"
+
+    for gate_file in autoupgrade-gate autoupgrade-gate-root; do
+        cp "$top/extras/gate/$gate_file" "$libexec/$gate_file.new"
+
+        # A staged install for tests: the gate works on that root
+        if [ -n "${AU_GATE_STAGED:-}" ] && [ -n "$DESTDIR" ]; then
+            sed -e "s|^GATE_ROOT=\"\"\$|GATE_ROOT=\"$DESTDIR\"|" -e "s|^GATE_INIT=\"\"\$|GATE_INIT=\"$init\"|" \
+                "$top/extras/gate/$gate_file" >"$libexec/$gate_file.new"
+        fi
+
+        chmod 755 "$libexec/$gate_file.new"
+        mv -f "$libexec/$gate_file.new" "$libexec/$gate_file"
+    done
+
+    if [ -f "$top/tools/host-info.sh" ]; then
+        cp "$top/tools/host-info.sh" "$libexec/autoupgrade-host-info.new"
+        chmod 755 "$libexec/autoupgrade-host-info.new"
+        mv -f "$libexec/autoupgrade-host-info.new" "$libexec/autoupgrade-host-info"
+    fi
+fi
 
 # Bash completion, loaded by bash-completion when autoupgrade is completed
 mkdir -p "${completion%/*}"
@@ -299,6 +336,14 @@ fi
 # Diskless Alpine: keep the script in the apkovl (/etc is kept already)
 if [ "$diskless" = 1 ]; then
     lbu include "$PREFIX/sbin/autoupgrade"
+
+    for gate_file in $gate_files; do
+
+        if [ -f "$libexec/$gate_file" ]; then
+            lbu include "$PREFIX/libexec/$gate_file"
+        fi
+    done
+
     lbu include /usr/share/bash-completion/completions/autoupgrade
     echo "diskless: added to lbu, run 'lbu commit' to keep it after a reboot"
 fi

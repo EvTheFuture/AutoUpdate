@@ -106,6 +106,7 @@ REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
 BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
+ACCESS=root      # gate: reach the hosts as a restricted user, see gate.md
 RUN_NEAR_MIN=30  # a guest's daily run this near its dom0's is yellow (0: never)
 EOL_CHECK=yes    # no: the overview does not fetch the release support data
 ```

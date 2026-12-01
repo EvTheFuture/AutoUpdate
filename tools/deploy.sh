@@ -101,6 +101,26 @@
 #                          named, cancelled (autoupgrade --cancel-reboot
 #                          over ssh); nothing deployed. A deploy whose run
 #                          left such a reboot offers it on a terminal
+#   --gate                 with a deploy as root: also set up the restricted
+#                          way in to the host (the gate): a user that can
+#                          only run /usr/local/libexec/autoupgrade-gate,
+#                          the control center's key (GATE_PUBKEY, from the
+#                          addresses GATE_FROM) tied to it, one doas or
+#                          sudo rule, and the key builds must be signed
+#                          with (SIGN_KEY). Ends with a text for each
+#                          host that --activate takes on the control
+#                          center. See docs/gate.md
+#   --activate TEXT        on a control center with ACCESS=gate: add the
+#                          host of that text (from --gate) to the hosts
+#                          file and its ssh host key to known_hosts
+#   --sign                 build, and sign the build with SIGN_KEY
+#                          (ssh-keygen -Y sign) into the builds directory:
+#                          what a control center with ACCESS=gate deploys
+#   --publish DEST         --sign, then copy the signed build to the builds
+#                          directory of the control center DEST
+#                          ([user@]host over ssh, or a directory); its
+#                          public key and GATE_FROM are shown for
+#                          deploy.conf here
 #   --reboot-now           the reboot autoupgrade waits to do on the hosts
 #                          named, now instead of after REBOOT_DELAY_MIN
 #                          (autoupgrade --reboot-now over ssh)
@@ -287,6 +307,9 @@ job_limit=0
 # DEPLOY_CONF): JOBS, TIMEOUT and REBOOT_WAIT as defaults for -j,
 # --timeout and --reboot-wait, which still win
 deploy_conf=${DEPLOY_CONF:-$conf_dir/deploy.conf}
+# How the hosts are reached: root or gate (ACCESS in deploy.conf, read
+# once the options are)
+access=root
 
 # deploy_conf_get KEY - a number from deploy.conf, quotes or not
 deploy_conf_get() {
@@ -341,6 +364,10 @@ rename=0
 tidy_hosts=0
 cancel_reboot=0
 reboot_soon=0
+gate_setup=0
+sign_only=0
+publish_to=""
+activate_text=""
 reboot_now=0
 start_waiting=0
 backup_mode=0
@@ -396,6 +423,9 @@ stage_key() {
     fi
 
     printf '%s="%s"\n' "$2" "$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')" >"$stage/deploy/$1/$2"
+    # As it is, for a host reached through the gate: it does the quoting
+    mkdir -p "$stage/raw/$1"
+    printf '%s\n' "$value" >"$stage/raw/$1/$2"
     configure=1
 }
 
@@ -3742,6 +3772,7 @@ host_resolve() {
     h_named=0
     _hr_alt=""
     _hr_altvia=""
+    h_gate_user=""
     # In a variable, not a file: hosts are looked up in parallel jobs
     _hr_all=$(hosts_lines)
     _hr_line=$(printf '%s\n' "$_hr_all" | awk -v n="$1" '$1 == n { print; exit }')
@@ -3818,6 +3849,13 @@ host_resolve() {
         alt=*) _hr_alt=${_hr_opt#alt=} ;;
         as=*)
             # The name in the file of a host on several lines (hosts_scan)
+            ;;
+        gate-user=*)
+            h_gate_user=${_hr_opt#gate-user=}
+
+            case "$h_gate_user" in
+            '' | *[!a-z0-9_-]* | [!a-z_]*) fail "$(hosts_file): $1: gate-user= takes a user name" ;;
+            esac
             ;;
         snap=*)
             # Where its disks are, for the snapshot before a release upgrade
@@ -4394,7 +4432,7 @@ route_probe() {
     fi
 
     # shellcheck disable=SC2086
-    if $_rp_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=${h_wait:-5} $h_opts "$h_target" true \
+    if $_rp_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=${h_wait:-5} $h_opts "$h_target" "${h_probe:-true}" \
         </dev/null >/dev/null 2>"$_rp_err"; then
         return 0
     fi
@@ -4516,6 +4554,21 @@ host_connect() {
 route_connect() {
     h_opts=$ssh_extra
     h_target=$h_dest
+    h_probe=true
+
+    # Through the gate: as the restricted user, with this control
+    # center's key and no other; "caps" is what it answers a probe with
+    if [ "$access" = gate ]; then
+
+        if [ -n "$h_via" ]; then
+            echo "$h_name: a jump host (via=) is not possible through the gate yet" >&2
+            return 1
+        fi
+
+        h_target="${h_gate_user:-$(gate_user_default)}@${h_dest#*@}"
+        h_opts="$h_opts -i $(gate_key) -o IdentitiesOnly=yes"
+        h_probe=caps
+    fi
 
     if [ -n "$h_port" ]; then
         h_opts="$h_opts -p $h_port"
@@ -4964,6 +5017,13 @@ snapshot_elsewhere() {
 # for it. Without a snapshot the host decides (SNAPSHOT_REQUIRED)
 # shellcheck disable=SC2317,SC2329
 snapshot_before() {
+    # Not through the gate yet: the host's own SNAPSHOT_REQUIRED decides
+    # what a release upgrade does without the snapshot
+    if [ "$access" = gate ]; then
+        echo "snapshot: not asked for through the gate; the host's SNAPSHOT settings decide"
+        return 0
+    fi
+
     # shellcheck disable=SC2086
     _sb_conf=$(limited $ssh_cmd $h_opts "$h_target" "grep '^SNAPSHOT' '${DEPLOY_REMOTE_ROOT:-}/etc/autoupgrade/autoupgrade.conf' 2>/dev/null || true" </dev/null 2>/dev/null) || _sb_conf=""
 
@@ -5019,13 +5079,29 @@ deploy_host() {
     esac
 
     _dh_start=$(date +%s)
+    # --gate: the restricted user of this host
+    _dh_gate_user=""
+
+    if [ -n "${gate_env:-}" ]; then
+        _dh_gate_user=" HD_GATE_USER='${h_gate_user:-$(gate_user_default)}'"
+    fi
 
     # The output is shown as it comes, the "#host" and "#phase" lines kept
     # aside; the exit status of ssh is kept in a file, a pipe would lose it
     {
         # shellcheck disable=SC2086
-        if (cd "$stage" && tar -cf - dist etc tools deploy extras) |
-            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "$(tag_host "$h_name")")' AU_TAG_FQDN='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'
+        if [ "$access" = gate ]; then
+            # The signed build as it came, the settings as text, and
+            # what to do in words: the host checks all three
+            if (cd "$stage/gate" && tar -cf - build.tar build.tar.sig settings) |
+                limited $ssh_cmd $h_opts "$h_target" "install $gate_words host=$(tag_safe "$(tag_host "$h_name")") fqdn=$(tag_safe "${h_name#*@}") address=$(tag_safe "${h_dest#*@}")" 2>"$_dh_dir/gate.err"; then
+                echo 0 >"$_dh_dir/ssh.rc"
+            else
+                echo "$?" >"$_dh_dir/ssh.rc"
+                cat "$_dh_dir/gate.err"
+            fi
+        elif (cd "$stage" && tar -cf - dist etc tools deploy extras) |
+            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "$(tag_host "$h_name")")' AU_TAG_FQDN='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'$_dh_gate_user
 $remote_script"; then
             echo 0 >"$_dh_dir/ssh.rc"
         else
@@ -5034,6 +5110,7 @@ $remote_script"; then
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v rb="$_dh_dir/run.rebooting" -v rd="$_dh_dir/run.delayed" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
         -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" -v inf="$_dh_dir/info" -v nr="$_dh_dir/notify.rc" \
+        -v gt="$_dh_dir/gate" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -5043,6 +5120,7 @@ $remote_script"; then
         }
 
         /^#host / { print > f; next }
+        /^#gate / { sub(/^#gate /, ""); print > gt; close(gt); next }
         /^#sched / { sub(/^#sched /, ""); print > sc; close(sc); next }
         /^#info / { sub(/^#info /, ""); gsub(/\t/, ""); print > inf; close(inf); next }
         /^#phase running autoupgrade/ { inrun = 1 }
@@ -5202,6 +5280,17 @@ $remote_script"; then
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$host" "$(utc_now)" "$_dh_state" "$_dh_ver" \
             "$(host_describe "$(head -n 1 "$_dh_dir/hostline")")" "$(cat "$_dh_dir/sched" 2>/dev/null || echo -)" \
             "$(cat "$_dh_dir/info" 2>/dev/null || echo -)" >"$_dh_dir/status"
+    fi
+
+    # --gate: the text that adds this host on the control center
+    if [ "$_dh_rc" = 0 ] && [ -s "$_dh_dir/gate" ]; then
+        _dh_gate=$(cat "$_dh_dir/gate")
+        _dh_hk=$(printf '%s\n' "$_dh_gate" | sed -n 's/.* hostkey=\([^ ]*\).*/\1/p')
+
+        if [ -n "$_dh_hk" ] && [ "$_dh_hk" != - ]; then
+            activation_text "${host#*@}" "${h_dest1#*@}" "$h_port" \
+                "$(printf '%s\n' "$_dh_gate" | sed -n 's/^user=\([^ ]*\).*/\1/p')" "$_dh_hk" >"$_dh_dir/activation"
+        fi
     fi
 
     tunnel_close "$host"
@@ -5894,7 +5983,14 @@ refresh_host() {
     phase_set "$_rh_dir" connecting
 
     # shellcheck disable=SC2086
-    if host_connect 2>"$_rh_dir/err" && limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" \
+    _rh_ask=$(refresh_script)
+
+    if [ "$access" = gate ]; then
+        _rh_ask=info
+    fi
+
+    # shellcheck disable=SC2086
+    if host_connect 2>"$_rh_dir/err" && limited $ssh_cmd $h_opts "$h_target" "$_rh_ask" \
         >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed ' "$_rh_dir/reply"; then
         status_of_reply "$_rh_dir/reply" >"$_rh_dir/status"
         _rh_ver=$(cut -f 4 "$_rh_dir/status")
@@ -6218,6 +6314,35 @@ run_meaning() {
 # the host answers with another boot id (a firmware that takes long is
 # waited for, up to --reboot-wait minutes), then until its post-boot report
 # is written; show it. Only key logins work here (BatchMode)
+# run_wait_gate_reply OLD SINCE - from what the gate's "info" answers
+# (stdin), the lines run_wait_host reads: "#bootid" (OLD until the host
+# has booted after SINCE) and, once its post-boot check said so, "#report"
+# with its result
+run_wait_gate_reply() {
+    awk -v old="$1" -v since="$2" '
+        /^#info / {
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^boot=/)
+                    boot = substr($i, 6)
+                if ($i ~ /^run=/)
+                    run = substr($i, 5)
+            }
+        }
+        END {
+            back = (boot + 0 > since + 0)
+            print "#bootid " (back ? boot : old)
+            e = run
+            sub(/:.*/, "", e)
+            r = run
+            sub(/^[^:]*:/, "", r)
+            gsub(/_/, " ", r)
+            if (back && e + 0 > since + 0 && r ~ /^BOOT /) {
+                print "#report"
+                print "Result: " r " - the report is in the log on the host"
+            }
+        }'
+}
+
 run_wait_host() {
     _rw_dir=$1
     _rw_old=$(cat "$_rw_dir/bootid" 2>/dev/null)
@@ -6277,7 +6402,14 @@ done"
 
         # At most 40 s per try
         # shellcheck disable=SC2086
-        if ! _rw_reply=$(
+        if [ "$access" = gate ]; then
+            # What "info" says: booted since the run, and its post-boot result
+            # shellcheck disable=SC2086
+            _rw_reply=$(
+                job_limit=40
+                limited $ssh_cmd $h_opts "$h_target" info </dev/null 2>/dev/null | run_wait_gate_reply "$_rw_old" "${_dh_start:-0}"
+            )
+        elif ! _rw_reply=$(
             job_limit=40
             limited $ssh_cmd $h_opts "$h_target" "$_rw_script" </dev/null 2>/dev/null
         ); then
@@ -7884,6 +8016,11 @@ center_reboot_ask() {
 # center_ssh NAME - a shell on the host
 # shellcheck disable=SC2317,SC2329
 center_ssh() {
+    if [ "$access" = gate ]; then
+        echo "A shell is not possible through the gate: a control center with root on the hosts opens one."
+        return 0
+    fi
+
     host_resolve "$1"
 
     # shellcheck disable=SC2086
@@ -7910,9 +8047,14 @@ center_notify() {
 
             # shellcheck disable=SC2086,SC2016
             if host_connect; then
-                $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
-                    if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
-                    if [ "$(id -u)" = 0 ]; then "$p" --test-notify; else sudo -n "$p" --test-notify; fi' </dev/null 2>"$stage/cn.err" && _cn_rc=0 || _cn_rc=$?
+
+                if [ "$access" = gate ]; then
+                    $ssh_cmd $h_opts "$h_target" "au --test-notify" </dev/null 2>"$stage/cn.err" && _cn_rc=0 || _cn_rc=$?
+                else
+                    $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
+                        if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
+                        if [ "$(id -u)" = 0 ]; then "$p" --test-notify; else sudo -n "$p" --test-notify; fi' </dev/null 2>"$stage/cn.err" && _cn_rc=0 || _cn_rc=$?
+                fi
 
                 if [ "$_cn_rc" = 0 ]; then
                     echo "--> sent"
@@ -9021,7 +9163,18 @@ remote_au() {
     ssh_extra="$ssh_extra -o BatchMode=yes -o ConnectTimeout=15"
 
     # shellcheck disable=SC2016,SC2086
-    if host_connect 2>"$stage/ra.err"; then
+    if [ "$access" = gate ] && host_connect 2>"$stage/ra.err"; then
+        {
+            $ssh_cmd $h_opts "$h_target" "au $*" </dev/null 2>"$stage/ra.err" &&
+                echo 0 >"$stage/ra.rc" || echo "$?" >"$stage/ra.rc"
+        } | tee "$stage/ra.out"
+        _ra_rc=$(cat "$stage/ra.rc" 2>/dev/null || echo 255)
+
+        # What the gate refused, in its words
+        if [ "$_ra_rc" = 64 ]; then
+            cat "$stage/ra.err"
+        fi
+    elif [ "$access" != gate ] && host_connect 2>"$stage/ra.err"; then
         {
             $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
                 if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
@@ -9062,6 +9215,7 @@ remote_au() {
 # config_fetch NAME - NAME's autoupgrade.conf and secrets into
 # $stage/from/ (only for this run), for --config-from
 config_fetch() {
+    gate_only_root "--config-from"
     mkdir -p "$stage/from"
     chmod 700 "$stage/from"
     host_resolve "$1"
@@ -9114,6 +9268,229 @@ backup_keep() {
 run_near() {
     _rn_n=$(deploy_conf_get RUN_NEAR_MIN)
     printf '%s' "${_rn_n:-30}"
+}
+
+# access_mode - how this control center reaches the hosts: root (as root
+# or a user with sudo, the way of a first deploy) or gate (as a restricted
+# user that can only run the gate; ACCESS in deploy.conf)
+access_mode() {
+    case "$(deploy_conf_str ACCESS)" in
+    gate) echo gate ;;
+    '' | root) echo root ;;
+    *) fail "ACCESS in $deploy_conf is root or gate" ;;
+    esac
+}
+
+# gate_user_default - the restricted user of the hosts (GATE_USER)
+gate_user_default() {
+    _gu=$(deploy_conf_str GATE_USER)
+    printf '%s' "${_gu:-autoupgrade}"
+}
+
+# gate_key - this control center's private key for the gate (GATE_KEY)
+gate_key() {
+    _gk=$(deploy_conf_str GATE_KEY)
+    printf '%s' "${_gk:-$conf_dir/gate_key}"
+}
+
+# builds_dir - where signed builds are kept
+builds_dir() {
+    printf '%s' "$data_dir/builds"
+}
+
+# build_stage - the files of a build in $stage: the program, the examples,
+# the scripts that run on the host, the helpers
+build_stage() {
+    mkdir -p "$stage/dist" "$stage/tools" "$stage/extras"
+    cp "$top/dist/autoupgrade" "$stage/dist/"
+    cp -R "$top/etc" "$stage/"
+    cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" \
+        "$top/tools/host-deploy.sh" "$top/tools/gate-install.sh" "$top/tools/gate-setup.sh" "$stage/tools/"
+    host_info_file >"$stage/tools/host-info.sh"
+    cp -R "$top/extras/xen-net" "$top/extras/gate" "$stage/extras/"
+}
+
+# build_sign - the build of this checkout, signed, in the builds
+# directory: NAME.tar and NAME.tar.sig, "current" names it. The archive
+# has BUILD with its version and a stamp; the gate takes no older one
+build_sign() {
+    _bs_key=$(deploy_conf_str SIGN_KEY)
+
+    if [ -z "$_bs_key" ]; then
+        fail "SIGN_KEY is not set in $deploy_conf: the private ssh key builds are signed with (ssh-keygen -t ed25519 -f FILE makes one)"
+    fi
+
+    if [ ! -f "$_bs_key" ]; then
+        fail "SIGN_KEY: no file $_bs_key"
+    fi
+
+    command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to sign a build"
+
+    if [ -f "$top/src/autoupgrade.sh" ]; then
+        "$top/tools/build.sh" >/dev/null
+    fi
+
+    build_stage
+    _bs_ver=$(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
+    _bs_rev=$(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$stage/dist/autoupgrade" | head -n 1)
+    printf 'version=%s\nrev=%s\nstamp=%s\n' "$_bs_ver" "$_bs_rev" "$(date +%s)" >"$stage/BUILD"
+    _bs_dir=$(builds_dir)
+    _bs_name="autoupgrade-$_bs_ver-${_bs_rev:-nogit}.tar"
+    mkdir -p "$_bs_dir"
+    (cd "$stage" && tar -cf - BUILD dist etc tools extras) >"$_bs_dir/$_bs_name.new"
+
+    if ! ssh-keygen -Y sign -f "$_bs_key" -n autoupgrade-build <"$_bs_dir/$_bs_name.new" >"$_bs_dir/$_bs_name.sig.new" 2>"$stage/sign.err"; then
+        rm -f "$_bs_dir/$_bs_name.new" "$_bs_dir/$_bs_name.sig.new"
+        fail "the build could not be signed: $(tail -n 1 "$stage/sign.err")"
+    fi
+
+    mv -f "$_bs_dir/$_bs_name.new" "$_bs_dir/$_bs_name"
+    mv -f "$_bs_dir/$_bs_name.sig.new" "$_bs_dir/$_bs_name.sig"
+    printf '%s\n' "$_bs_name" >"$_bs_dir/current"
+    signed_build="$_bs_dir/$_bs_name"
+    echo "signed $signed_build ($_bs_ver${_bs_rev:+, $_bs_rev})"
+}
+
+# build_current - the newest signed build here, in signed_build; fails
+# when there is none
+build_current() {
+    _bc_dir=$(builds_dir)
+    signed_build=""
+
+    if [ -s "$_bc_dir/current" ]; then
+        read -r _bc_name <"$_bc_dir/current" || true
+
+        case "$_bc_name" in
+        autoupgrade-*.tar)
+            if [ -f "$_bc_dir/$_bc_name" ] && [ -f "$_bc_dir/$_bc_name.sig" ]; then
+                signed_build="$_bc_dir/$_bc_name"
+            fi
+            ;;
+        esac
+    fi
+
+    if [ -z "$signed_build" ]; then
+        fail "no signed build in $_bc_dir: --publish from where builds are signed puts one there"
+    fi
+}
+
+# pubkey_of FILE-OR-TEXT - one public key line: of a private key's .pub
+# file, of a .pub file, or the text itself
+pubkey_of() {
+    if [ -f "$1.pub" ]; then
+        head -n 1 "$1.pub"
+    elif [ -f "$1" ]; then
+        head -n 1 "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+# activation_text NAME ADDRESS PORT USER HOSTKEY - the line a control
+# center takes with --activate: what it needs to reach a host that was
+# set up with --gate. Its last word is a checksum of the rest
+activation_text() {
+    _at="au-host v=1 name=$1 addr=$2 port=${3:-22} user=$4 hostkey=$5"
+    printf '%s sum=%s\n' "$_at" "$(printf '%s' "$_at" | cksum | cut -d ' ' -f 1)"
+}
+
+# activate TEXT - add the host of an activation text to the hosts file,
+# its ssh host key to known_hosts
+activate() {
+    _ac=$(printf '%s' "$1" | tr -s ' \t\r\n' ' ' | sed 's/^ //; s/ $//')
+
+    case "$_ac" in
+    "au-host v=1 "*" sum="*) ;;
+    *) fail "--activate: not a text of --gate (it starts with au-host v=1)" ;;
+    esac
+
+    _ac_body=${_ac% sum=*}
+    _ac_sum=${_ac##* sum=}
+
+    if [ "$(printf '%s' "$_ac_body" | cksum | cut -d ' ' -f 1)" != "$_ac_sum" ]; then
+        fail "--activate: the text is damaged (its checksum does not fit): copy it again"
+    fi
+
+    _ac_name=""
+    _ac_addr=""
+    _ac_port=22
+    _ac_user=""
+    _ac_hostkey=""
+
+    for _ac_w in $_ac_body; do
+
+        case "$_ac_w" in
+        name=*) _ac_name=${_ac_w#name=} ;;
+        addr=*) _ac_addr=${_ac_w#addr=} ;;
+        port=*) _ac_port=${_ac_w#port=} ;;
+        user=*) _ac_user=${_ac_w#user=} ;;
+        hostkey=*) _ac_hostkey=${_ac_w#hostkey=} ;;
+        esac
+    done
+
+    case "$_ac_name" in
+    '' | *[!A-Za-z0-9._-]*) fail "--activate: no usable name in the text" ;;
+    esac
+
+    case "$_ac_addr" in
+    '' | *[!A-Za-z0-9.:_-]*) fail "--activate: no usable address in the text" ;;
+    esac
+
+    case "$_ac_port" in
+    '' | *[!0-9]*) fail "--activate: no usable port in the text" ;;
+    esac
+
+    case "$_ac_user" in
+    '' | *[!a-z0-9_-]*) fail "--activate: no usable user in the text" ;;
+    esac
+
+    case "$_ac_hostkey" in
+    ssh-*:* | ecdsa-*:*) ;;
+    *) fail "--activate: no ssh host key in the text" ;;
+    esac
+
+    case "${_ac_hostkey#*:}" in
+    *[!A-Za-z0-9+/=]*) fail "--activate: the ssh host key in the text is damaged" ;;
+    esac
+
+    _ac_file=$(hosts_file)
+    mkdir -p "${_ac_file%/*}"
+
+    if [ -n "$(hosts_scan keys | awk -F '\t' -v n="$_ac_name" '$2 == n || $3 == n')" ]; then
+        fail "$_ac_name is in $_ac_file already (--rename gives it another name)"
+    fi
+
+    _ac_line="$_ac_name $_ac_addr"
+
+    if [ "$_ac_port" != 22 ]; then
+        _ac_line="$_ac_line port=$_ac_port"
+    fi
+
+    if [ "$_ac_user" != "$(gate_user_default)" ]; then
+        _ac_line="$_ac_line gate-user=$_ac_user"
+    fi
+
+    printf '%s\n' "$_ac_line" >>"$_ac_file"
+    hosts_tidy_file >/dev/null 2>&1 || true
+
+    # The host key, under the address as ssh looks it up
+    _ac_kh=${HOME:-.}/.ssh/known_hosts
+    _ac_at=$_ac_addr
+
+    if [ "$_ac_port" != 22 ]; then
+        _ac_at="[$_ac_addr]:$_ac_port"
+    fi
+
+    _ac_entry="$_ac_at ${_ac_hostkey%%:*} ${_ac_hostkey#*:}"
+    mkdir -p "${_ac_kh%/*}"
+    chmod 700 "${_ac_kh%/*}" 2>/dev/null || true
+
+    if ! grep -qxF "$_ac_entry" "$_ac_kh" 2>/dev/null; then
+        printf '%s\n' "$_ac_entry" >>"$_ac_kh"
+    fi
+
+    echo "$_ac_name ($_ac_addr, user $_ac_user) added to $_ac_file, its ssh host key to $_ac_kh"
+    echo "$me --refresh $_ac_name asks it now"
 }
 
 # backup_warn - days after which a host's last backup shows yellow in the
@@ -10130,6 +10507,18 @@ while [ $# -gt 0 ]; do
     --tidy-hosts) tidy_hosts=1 ;;
     --cancel-reboot) cancel_reboot=1 ;;
     --reboot-now) reboot_soon=1 ;;
+    --gate) gate_setup=1 ;;
+    --sign) sign_only=1 ;;
+    --publish)
+        [ $# -ge 2 ] || fail "--publish needs the control center ([user@]host or a directory)"
+        publish_to=$2
+        shift
+        ;;
+    --activate)
+        [ $# -ge 2 ] || fail "--activate needs the text a deploy with --gate printed"
+        activate_text=$2
+        shift
+        ;;
     --reboot) reboot_now=1 ;;
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
@@ -10240,6 +10629,101 @@ case "$route_mode" in
 auto | primary | alt) ;;
 *) fail "--route takes auto, primary or alt" ;;
 esac
+
+access=$(access_mode)
+
+# gate_only_root WHAT - WHAT needs a control center with root on the
+# hosts: not through the gate, or not through it yet
+gate_only_root() {
+    if [ "$access" = gate ]; then
+        fail "$1 is not possible through the gate (ACCESS=gate in $deploy_conf): a control center with root on the hosts does it"
+    fi
+}
+
+# --sign, --publish DEST: the build of this checkout, signed
+if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
+    build_sign
+
+    if [ -n "$publish_to" ]; then
+        _pb_dir=${signed_build%/*}
+        _pb_name=${signed_build##*/}
+
+        if [ -d "$publish_to" ]; then
+            cp "$signed_build" "$signed_build.sig" "$_pb_dir/current" "$publish_to/"
+            echo "published to $publish_to"
+        else
+            # The control center keeps it in its builds directory and says
+            # which key and addresses its hosts shall let in
+            # shellcheck disable=SC2016,SC2086
+            if ! (cd "$_pb_dir" && tar -cf - "$_pb_name" "$_pb_name.sig" current) |
+                $ssh_cmd $ssh_extra "$publish_to" 'd=${XDG_DATA_HOME:-$HOME/.local/share}/autoupgrade/builds
+                    c=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
+                    mkdir -p "$d" && tar -xf - -C "$d" || exit 1
+                    echo "#published $d"
+                    if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi
+                    sed -n "s/^[ \t]*GATE_FROM=/#from /p" "$c/deploy.conf" 2>/dev/null | tail -n 1' >"$stage/publish.out"; then
+                fail "--publish: $publish_to did not take the build"
+            fi
+
+            echo "published to $publish_to: $(sed -n 's/^#published //p' "$stage/publish.out")"
+            _pb_key=$(sed -n 's/^#pubkey //p' "$stage/publish.out" | head -n 1)
+            _pb_from=$(sed -n 's/^#from //p' "$stage/publish.out" | head -n 1 | tr -d "\"'")
+
+            if [ -n "$_pb_key" ]; then
+                echo "its key, for GATE_PUBKEY in $deploy_conf here:"
+                echo "  $_pb_key"
+            else
+                echo "it has no key for the gate yet: ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key there makes it"
+            fi
+
+            if [ -n "$_pb_from" ]; then
+                echo "the addresses it reaches its hosts from, for GATE_FROM here: $_pb_from"
+            fi
+        fi
+    fi
+
+    exit 0
+fi
+
+# --activate TEXT: a host that was set up with --gate, added here
+if [ -n "$activate_text" ]; then
+    activate "$activate_text"
+    exit 0
+fi
+
+# --gate: what the first deploy needs to set the gate up
+gate_env=""
+
+if [ "$gate_setup" = 1 ]; then
+    gate_only_root "--gate"
+    _gs_pub=$(deploy_conf_str GATE_PUBKEY)
+
+    if [ -z "$_gs_pub" ] && [ -f "$(gate_key).pub" ]; then
+        _gs_pub=$(head -n 1 "$(gate_key).pub")
+    fi
+
+    _gs_from=$(deploy_conf_str GATE_FROM)
+    _gs_sign=$(deploy_conf_str SIGN_PUBKEY)
+
+    if [ -z "$_gs_sign" ] && [ -n "$(deploy_conf_str SIGN_KEY)" ]; then
+        _gs_sign=$(pubkey_of "$(deploy_conf_str SIGN_KEY)")
+    fi
+
+    [ -n "$_gs_pub" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts"
+    [ -n "$_gs_from" ] || fail "--gate: GATE_FROM is not set in $deploy_conf: the addresses that control center comes from (10.0.0.5 or 10.0.0.0/24, with commas)"
+    [ -n "$_gs_sign" ] || fail "--gate: SIGN_KEY is not set in $deploy_conf: the ssh key builds are signed with (its .pub is given to the hosts)"
+
+    case "$_gs_pub$_gs_from$_gs_sign" in
+    *"'"*) fail "--gate: a quote in GATE_PUBKEY, GATE_FROM or the signing key" ;;
+    esac
+
+    gate_env=" HD_GATE=1 HD_GATE_KEY='$_gs_pub' HD_GATE_FROM='$_gs_from' HD_GATE_SIGNER='$_gs_sign'"
+
+    # A stand-in for doas or sudo, in tests
+    if [ -n "${HD_GATE_HOW:-}" ]; then
+        gate_env="$gate_env HD_GATE_HOW='$HD_GATE_HOW'"
+    fi
+fi
 
 # --config-from NAME: its settings and secrets, as --config and --secrets
 if [ -n "$config_from" ]; then
@@ -10423,6 +10907,7 @@ if [ "$restore" = 1 ]; then
         fail "--restore takes one host"
     fi
 
+    gate_only_root "--restore"
     backup_restore "$1" "$restore_which"
     exit 0
 fi
@@ -10458,6 +10943,7 @@ if [ "$log_mode" = 1 ]; then
         fail "--log needs the hosts by name"
     fi
 
+    gate_only_root "reading a host's log"
     # shellcheck disable=SC2086
     log_show $hosts
     exit $?
@@ -10539,6 +11025,7 @@ if [ "$backup_mode" = 1 ]; then
         fail "no hosts in $(hosts_file) or $(deploy_log_file)"
     fi
 
+    gate_only_root "--backup"
     backup_run "$@" && _bk_rc=0 || _bk_rc=1
     exit "$_bk_rc"
 fi
@@ -10559,6 +11046,8 @@ if [ "$interactive" = 1 ]; then
         fail "--configure works on one host at a time"
     fi
 
+    gate_only_root "--configure"
+
     if [ -f "$top/src/autoupgrade.sh" ]; then
         "$top/tools/build.sh" >/dev/null
     fi
@@ -10566,19 +11055,31 @@ if [ "$interactive" = 1 ]; then
     interactive_configure "$1"
 fi
 
-# Build once for all hosts; an installed copy comes built
-if [ -f "$top/src/autoupgrade.sh" ]; then
-    "$top/tools/build.sh"
-fi
+if [ "$access" = gate ]; then
+    # Through the gate: the signed build that was published here, as it
+    # is. Nothing is built: a host takes only what was signed
+    if [ "$uninstall" = 1 ]; then
+        gate_only_root "--uninstall"
+    fi
 
-mkdir -p "$stage/dist" "$stage/tools"
-cp "$top/dist/autoupgrade" "$stage/dist/"
-cp -R "$top/etc" "$stage/"
-cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" \
-    "$top/tools/host-deploy.sh" "$stage/tools/"
-host_info_file >"$stage/tools/host-info.sh"
-mkdir -p "$stage/extras"
-cp -R "$top/extras/xen-net" "$stage/extras/"
+    if [ -f "$stage/deploy/autoupgrade.conf" ] || [ -f "$stage/deploy/secrets" ]; then
+        gate_only_root "a whole configuration or secrets file (--config, --secrets, --config-from)"
+    fi
+
+    build_current
+    mkdir -p "$stage/gate"
+    cp "$signed_build" "$stage/gate/build.tar"
+    cp "$signed_build.sig" "$stage/gate/build.tar.sig"
+    (cd "$stage" && tar -xf "$stage/gate/build.tar" dist/autoupgrade) || fail "$signed_build is no build"
+    echo "the signed build ${signed_build##*/}"
+else
+    # Build once for all hosts; an installed copy comes built
+    if [ -f "$top/src/autoupgrade.sh" ]; then
+        "$top/tools/build.sh"
+    fi
+
+    build_stage
+fi
 
 # The common settings go along for a host without a configuration yet (the
 # full screen configure shows them as changes instead); the host fills in
@@ -10598,6 +11099,8 @@ if [ "$interactive" = 0 ] && [ "$uninstall" = 0 ] && [ -n "$(defaults_list)" ]; 
         fi
 
         printf '%s="%s"\n' "$_dd_k" "$(printf '%s' "$_dd_v" | sed 's/[\\"$`]/\\&/g')" >"$stage/deploy/defaults/$_dd_k"
+        mkdir -p "$stage/raw/defaults"
+        printf '%s\n' "$_dd_v" >"$stage/raw/defaults/$_dd_k"
         defaults=1
     done <"$stage/defaults.list"
 
@@ -10625,6 +11128,53 @@ if [ "$run_now" = 1 ]; then
     esac
 fi
 
+# Through the gate: what to do in words, the settings as plain text; the
+# host checks both and does the quoting itself
+gate_words=""
+
+if [ "$access" = gate ]; then
+
+    case "$install_args" in
+    *--no-schedule*) gate_words="$gate_words sched=off" ;;
+    *"--schedule-time "*) gate_words="$gate_words sched=$(printf '%s\n' "$install_args" | sed 's/.*--schedule-time \([0-9:]*\).*/\1/')" ;;
+    *--schedule*) gate_words="$gate_words sched=on" ;;
+    esac
+
+    case "$sched_default" in
+    --no-schedule) gate_words="$gate_words sched-default=off" ;;
+    "--schedule-time "*) gate_words="$gate_words sched-default=${sched_default#--schedule-time }" ;;
+    esac
+
+    for _gw in "defaults:$defaults" "deps:$install_deps" "xennet:$xen_net" "lbu:$lbu_commit" "notify:$test_notify"; do
+
+        if [ "${_gw#*:}" = 1 ]; then
+            gate_words="$gate_words ${_gw%%:*}=1"
+        fi
+    done
+
+    if [ "$run_check" != 0 ]; then
+        gate_words="$gate_words check=$run_check"
+    fi
+
+    if [ "$run_now" = 1 ]; then
+        _gw=$(printf '%s' "$run_flags" | sed 's/--//g; s/  */,/g')
+        gate_words="$gate_words run=${_gw:-now}"
+    fi
+
+    gate_words=${gate_words# }
+    : >"$stage/gate/settings"
+
+    for _gw in settings:setting secret:secret defaults:default; do
+
+        for _gw_f in "$stage/raw/${_gw%%:*}"/*; do
+
+            if [ -f "$_gw_f" ]; then
+                printf '%s %s %s\n' "${_gw#*:}" "${_gw_f##*/}" "$(cat "$_gw_f")" >>"$stage/gate/settings"
+            fi
+        done
+    done
+fi
+
 # sq TEXT - TEXT in single quotes for the shell on the host
 sq() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -10639,13 +11189,18 @@ host_deploy_env() {
         "$install_deps" "$xen_net" "$lbu_commit" "$run_check" "$test_notify" "$run_now" "$(sq "${run_flags:-}")"
 
     # A staged install and stand-ins for autoupgrade, in tests
-    for _he_v in DESTDIR INIT; do
+    for _he_v in DESTDIR INIT AU_GATE_STAGED; do
         eval "_he_val=\${$_he_v:-}"
 
         if [ -n "$_he_val" ]; then
             printf ' %s=%s' "$_he_v" "$(sq "$_he_val")"
         fi
     done
+
+    # --gate, per host: the restricted user
+    if [ -n "${gate_env:-}" ]; then
+        printf '%s' "$gate_env"
+    fi
 
     for _he_v in REMOTE_ROOT:HD_ROOT DEPS_CMD:HD_DEPS_CMD ENTRY_CMD:HD_ENTRY_CMD CHECK_CMD:HD_CHECK_CMD NOTIFY_CMD:HD_NOTIFY_CMD RUN_CMD:HD_RUN_CMD; do
         eval "_he_val=\${DEPLOY_${_he_v%%:*}:-}"
@@ -10666,7 +11221,7 @@ tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
 cd \"\$tmp\"
-export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS
+export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS HD_GATE_USER
 $(host_deploy_env) sh tools/host-deploy.sh"
 
 rc=0
@@ -10802,6 +11357,16 @@ if [ "$all_parallel" = 1 ]; then
 fi
 
 status_merge "$stage/deploy-jobs"
+
+# --gate: the hosts that have the gate now, for the control center
+if [ "$gate_setup" = 1 ] && cat "$stage"/deploy-jobs/*/activation >"$stage/activations" 2>/dev/null && [ -s "$stage/activations" ]; then
+    echo
+    echo "The gate is set up. On the control center, for each host:"
+    echo "  autoupgrade-deploy --activate 'TEXT'"
+    echo
+    cat "$stage/activations"
+fi
+
 _dj_i=1
 
 # The items were only on the hosts' one-line view when the deploys ran in

@@ -122,9 +122,9 @@ cp "$top/VERSION" "$top/README.md" "$s/"
 printf '%s\n' "$rev" >"$s/REVISION"
 cp "$top/dist/autoupgrade" "$s/dist/"
 cp -R "$top/etc" "$s/"
-cp -R "$top/extras/xen-net" "$s/extras/"
+cp -R "$top/extras/xen-net" "$top/extras/gate" "$s/extras/"
 
-for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh host-deploy.sh deploy-completion.bash; do
+for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh host-deploy.sh gate-install.sh gate-setup.sh deploy-completion.bash; do
     cp "$top/tools/$_t" "$s/tools/"
 done
 

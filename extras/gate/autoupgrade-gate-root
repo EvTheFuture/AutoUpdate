@@ -1,0 +1,174 @@
+#!/bin/sh
+# autoupgrade-gate-root - the half of the gate that runs as root
+#
+# Run by autoupgrade-gate through doas or sudo, with the words of the
+# request as its arguments. Checks every word again and does one of:
+#
+#   info            sh autoupgrade-host-info (what a refresh asks)
+#   au MODE         autoupgrade MODE, MODE from the list below
+#   install WORD... stdin is a tar with build.tar, build.tar.sig and
+#                   settings. build.tar is unpacked only when its
+#                   signature verifies against
+#                   /etc/autoupgrade/allowed_signers (ssh-keygen -Y) and
+#                   it is not older than the build this host has; then
+#                   tools/gate-install.sh of that build takes the words
+#                   and the settings
+#
+# Nothing of a request is evaluated, and no file of the request is used
+# before the signature is checked. What it starts gets an environment of
+# its own (env -i): nothing the caller had set reaches autoupgrade.
+
+set -eu
+LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+umask 077
+
+# Empty on a host; a staged install for tests (AU_GATE_STAGED) writes its
+# root and init system here
+GATE_ROOT=""
+GATE_INIT=""
+prog="$GATE_ROOT/usr/local/sbin/autoupgrade"
+libexec="$GATE_ROOT/usr/local/libexec"
+conf_dir="$GATE_ROOT/etc/autoupgrade"
+signers="$conf_dir/allowed_signers"
+stamp_file="$conf_dir/gate-build"
+
+# A staged gate (tests) finds stand-ins first
+if [ -n "$GATE_ROOT" ]; then
+    PATH="$GATE_ROOT/gate-test-bin:$PATH"
+fi
+
+# refuse TEXT - say why and end; nothing was done
+refuse() {
+    echo "gate: refused: $1" >&2
+    exit 64
+}
+
+# clean COMMAND... - COMMAND with nothing in its environment but what is
+# given here
+clean() {
+    exec env -i PATH="$PATH" LC_ALL=C HOME=/root "$@"
+}
+
+if [ "$(id -u)" != 0 ] && [ -z "$GATE_ROOT" ]; then
+    refuse "not root"
+fi
+
+for word in "$@"; do
+
+    case "$word" in
+    '' | *[!A-Za-z0-9._:=,@/+-]*) refuse "a character no request has" ;;
+    esac
+done
+
+verb=${1:-}
+
+if [ $# -gt 0 ]; then
+    shift
+fi
+
+case "$verb" in
+info)
+    if [ $# != 0 ]; then
+        refuse "info takes nothing"
+    fi
+
+    if [ ! -f "$libexec/autoupgrade-host-info" ]; then
+        refuse "this host's build has no info yet"
+    fi
+
+    clean ROOT="$GATE_ROOT" PROG="$prog" sh "$libexec/autoupgrade-host-info"
+    ;;
+au)
+    # One mode of autoupgrade and nothing with it
+    if [ $# != 1 ]; then
+        refuse "au takes one mode"
+    fi
+
+    case "$1" in
+    --check | --status | --test-notify | --install-deps | --fallback-entry) ;;
+    --reboot | --cancel-reboot | --reboot-now | --xen-start-waiting) ;;
+    *) refuse "not a mode the gate runs" ;;
+    esac
+
+    if [ ! -x "$prog" ]; then
+        echo "autoupgrade is not installed"
+        exit 3
+    fi
+
+    clean "$prog" "$1"
+    ;;
+install) ;;
+*) refuse "unknown request" ;;
+esac
+
+# install: stdin is the container. Nothing in it is trusted before the
+# signature of build.tar is checked
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+    refuse "ssh-keygen is missing here: a build cannot be verified"
+fi
+
+if [ ! -f "$signers" ] || [ -L "$signers" ]; then
+    refuse "no $signers: this host accepts no build through the gate (a root deploy sets the key)"
+fi
+
+# The key file is root's and nobody else can write it
+if [ -z "$GATE_ROOT" ] && [ -n "$(find "$signers" \( ! -user 0 -o -perm -020 -o -perm -002 \) 2>/dev/null)" ]; then
+    refuse "$signers must be owned by root and writable by root only"
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/in" "$tmp/build"
+
+# At most 64 MB are read: a build is under one
+if ! head -c 67108864 | tar -xf - -C "$tmp/in" build.tar build.tar.sig settings 2>/dev/null; then
+    refuse "not a build for the gate (build.tar, build.tar.sig and settings)"
+fi
+
+for part in build.tar build.tar.sig settings; do
+
+    if [ ! -f "$tmp/in/$part" ] || [ -L "$tmp/in/$part" ]; then
+        refuse "not a build for the gate ($part)"
+    fi
+done
+
+if ! ssh-keygen -Y verify -f "$signers" -I autoupgrade -n autoupgrade-build \
+    -s "$tmp/in/build.tar.sig" <"$tmp/in/build.tar" >/dev/null 2>&1; then
+    refuse "the signature of the build does not verify against $signers"
+fi
+
+# Signed: its files can be used from here on
+tar -xf "$tmp/in/build.tar" -C "$tmp/build"
+
+if [ ! -f "$tmp/build/BUILD" ] || [ ! -f "$tmp/build/tools/gate-install.sh" ]; then
+    refuse "the build is signed but is not one for the gate"
+fi
+
+# Not an older build than this host has: an old one, signed once, may
+# have faults that were mended since. A root deploy installs any
+new_stamp=$(sed -n 's/^stamp=\([0-9][0-9]*\)$/\1/p' "$tmp/build/BUILD" | head -n 1)
+old_stamp=0
+
+if [ -f "$stamp_file" ]; then
+    old_stamp=$(sed -n 's/^stamp=\([0-9][0-9]*\)$/\1/p' "$stamp_file" | head -n 1)
+fi
+
+if [ -z "$new_stamp" ]; then
+    refuse "the build has no stamp"
+fi
+
+if [ "$new_stamp" -lt "${old_stamp:-0}" ]; then
+    refuse "the build is older than the one this host has (a root deploy can install it)"
+fi
+
+cd "$tmp/build"
+
+# Not exec: the unpacked build is removed when it is done
+if [ -n "$GATE_ROOT" ]; then
+    env -i PATH="$PATH" LC_ALL=C HOME=/root DESTDIR="$GATE_ROOT" HD_ROOT="$GATE_ROOT" INIT="$GATE_INIT" AU_GATE_STAGED=1 \
+        sh tools/gate-install.sh "$tmp/in/settings" "$@"
+else
+    env -i PATH="$PATH" LC_ALL=C HOME=/root sh tools/gate-install.sh "$tmp/in/settings" "$@"
+fi

@@ -22,6 +22,9 @@
 #   HD_RUN_CHECK=0|1|2     the check (2: the whole report)
 #   HD_TEST_NOTIFY=1       autoupgrade --test-notify
 #   HD_RUN_NOW=1           a run, with HD_RUN_FLAGS
+#   HD_GATE=1              set the gate up (tools/gate-setup.sh, with
+#                          HD_GATE_USER, HD_GATE_KEY, HD_GATE_FROM and
+#                          HD_GATE_SIGNER): a root deploy only
 #   AU_TAG_HOST, AU_TAG_FQDN, AU_TAG_ADDRESS   for the common settings
 #
 # For tests: DESTDIR and INIT (a staged install), HD_ROOT (the root the
@@ -57,7 +60,7 @@ env_root() {
     fi
 
     if [ -n "$DESTDIR" ]; then
-        set -- "DESTDIR=$DESTDIR" "$@"
+        set -- "DESTDIR=$DESTDIR" "AU_GATE_STAGED=${AU_GATE_STAGED:-}" "$@"
     fi
 
     $as_root env "$@"
@@ -105,6 +108,22 @@ if [ "${HD_CONFIGURE:-0}" = 1 ] || { [ "${HD_DEFAULTS:-0}" = 1 ] && [ "$fresh" =
     echo '#phase configuring'
     env_root "AU_FRESH=$fresh" "AU_TAG_HOST=${AU_TAG_HOST:-}" "AU_TAG_FQDN=${AU_TAG_FQDN:-}" "AU_TAG_ADDRESS=${AU_TAG_ADDRESS:-}" \
         sh tools/configure.sh "$top/deploy"
+fi
+
+# The restricted way in: set up by a root deploy that asks for it, gone
+# with autoupgrade
+if [ "$uninstall" = 1 ]; then
+    env_root sh tools/gate-setup.sh --remove
+elif [ "${HD_GATE:-0}" = 1 ]; then
+    echo '#phase setting up the gate'
+    env_root "HD_GATE_USER=${HD_GATE_USER:-}" "HD_GATE_KEY=${HD_GATE_KEY:-}" "HD_GATE_FROM=${HD_GATE_FROM:-}" \
+        "HD_GATE_SIGNER=${HD_GATE_SIGNER:-}" "HD_GATE_HOW=${HD_GATE_HOW:-}" sh tools/gate-setup.sh
+fi
+
+# A signed build: its stamp is kept, the gate takes no older one after it
+if [ -f BUILD ] && [ "$uninstall" = 0 ]; then
+    $as_root cp BUILD "$DESTDIR/etc/autoupgrade/gate-build"
+    $as_root chmod 644 "$DESTDIR/etc/autoupgrade/gate-build"
 fi
 
 if [ "${HD_INSTALL_DEPS:-0}" = 1 ] && [ "$uninstall" = 0 ] && { [ -z "$DESTDIR" ] || [ -n "${HD_DEPS_CMD:-}" ]; }; then

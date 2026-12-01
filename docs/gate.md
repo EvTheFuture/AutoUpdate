@@ -1,0 +1,201 @@
+# The gate: reaching hosts without root
+
+By default `tools/deploy.sh` reaches a host as root (or as a user with
+sudo without a password), and whoever holds that ssh key can do anything
+there. The gate is the other way: after one deploy as root, a control
+center reaches the host as a user that can do nothing but run
+`/usr/local/libexec/autoupgrade-gate`, which takes a few requests from a
+fixed list. Such a control center can refresh, run, reboot and update
+autoupgrade, but it gets no shell and cannot install code of its own.
+
+It is meant for two machines:
+
+| Machine | Holds | Does |
+|---|---|---|
+| where you build (a laptop) | root ssh keys to the hosts, the key builds are signed with | the first deploy of a host, repairs, a shell; signs builds |
+| the control center (a server) | only its own key, which the hosts tie to the gate | everything else |
+
+Both can be the same machine while trying it out.
+
+Status: the gate carries a refresh, the single actions (reboot, cancel a
+reboot, reboot now, start waiting Xen guests, test notification) and a
+deploy with settings and a run. Not through the gate yet: logs, backups
+and restore, the full screen configure, the snapshot before a release
+upgrade, jump hosts (`via=`). Never through it: a shell, removing
+autoupgrade, whole configuration files. `deploy.sh` says so when asked
+for one of these with `ACCESS=gate`.
+
+## What is on a host
+
+The first deploy with `--gate` makes, and a deploy with `--uninstall`
+removes:
+
+- A user, `autoupgrade` unless named otherwise, without a password. Its
+  home is `/etc/autoupgrade/gate`, owned by root: the user cannot change
+  its own `authorized_keys`. `/etc` is kept on diskless Alpine (the deploy
+  ends with `lbu commit`) and on PiKVM.
+- One line in that `authorized_keys`:
+
+  ```
+  restrict,from="10.0.0.5",command="/usr/local/libexec/autoupgrade-gate" ssh-ed25519 AAAA... cc
+  ```
+
+  `command=` makes sshd run the gate whatever the client asks for,
+  `restrict` turns off forwarding, a terminal and the agent, `from=` makes
+  the key useless from any other address.
+- One rule for doas or sudo, whichever the host has (doas is installed on
+  Alpine, sudo on Debian, Proxmox VE and PiKVM when neither is there). It
+  is checked (`doas -C`, `visudo -c`) before it is put in place:
+
+  ```
+  permit nopass autoupgrade as root cmd /usr/local/libexec/autoupgrade-gate-root
+  autoupgrade ALL=(root) NOPASSWD: /usr/local/libexec/autoupgrade-gate-root
+  ```
+
+  A setuid script is not possible: Linux ignores the setuid bit on
+  scripts.
+- `/etc/autoupgrade/allowed_signers`: the public key builds must be signed
+  with.
+
+There is no new service and no new port: sshd is the listener.
+
+## What the gate takes
+
+A request is the command of the ssh call, a few words:
+
+| Request | Does |
+|---|---|
+| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install`); needs no root |
+| `info` | what a refresh asks: the version, the kind of host, the schedule, the `#info` line |
+| `au MODE` | one mode of autoupgrade: `--check`, `--status`, `--test-notify`, `--install-deps`, `--fallback-entry`, `--reboot`, `--cancel-reboot`, `--reboot-now`, `--xen-start-waiting` |
+| `install WORD...` | a signed build on stdin, installed when its signature verifies |
+
+The gate has two halves. `autoupgrade-gate` runs as the restricted user,
+refuses a request with any character outside letters, digits and
+`. _ : = , @ / + -`, and hands the rest to `autoupgrade-gate-root`
+through doas or sudo. That half runs as root, checks every word again and
+starts what was asked for with an environment of its own. Nothing of a
+request is evaluated by a shell. A refusal ends with exit code 64 and a
+line that starts with `gate: refused:`.
+
+### An install
+
+Whoever can replace a program that runs as root is root. So an update
+through the gate is only possible with a build you signed:
+
+1. `deploy.sh --sign` (where you build) makes an archive of the build
+   with a `BUILD` file (version, a time stamp) and signs it with
+   `ssh-keygen -Y sign`, namespace `autoupgrade-build`.
+2. The control center sends that archive as it is, its signature, the
+   settings as plain text and what to do as words (`check=1`,
+   `run=dry-run`, `sched=04:30` ...).
+3. On the host the root half checks the signature against
+   `allowed_signers` (`ssh-keygen -Y verify`) before anything is
+   unpacked, and refuses a build that is older than the one the host has
+   (an old build, signed once, may have faults that were mended since).
+4. `tools/gate-install.sh` of the verified build checks the words and the
+   settings and starts the normal install.
+
+Settings: only names the build knows, and the host writes them itself as
+`KEY="value"` with everything a shell would act on quoted. This matters
+because `autoupgrade.conf` is read by a shell, as root: a value like
+`$(command)` stays a value. `BACKUP_PATHS` (which files a backup reads)
+is changed by a root deploy only.
+
+The host needs `ssh-keygen` for the check (`openssh-keygen` on Alpine,
+`openssh-client` on Debian); it is there wherever the OpenSSH server is.
+
+## Setting it up
+
+On the control center, once: its key, and the addresses it reaches the
+hosts from.
+
+```
+ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key
+```
+
+`~/.config/autoupgrade/deploy.conf` there:
+
+```
+ACCESS=gate
+GATE_FROM="10.0.0.5"
+```
+
+Where you build, once: a key to sign with (it can have a passphrase or be
+a hardware key), and `deploy.conf`:
+
+```
+ssh-keygen -t ed25519 -f ~/.config/autoupgrade/sign_key
+```
+
+```
+SIGN_KEY="/home/you/.config/autoupgrade/sign_key"
+GATE_PUBKEY="ssh-ed25519 AAAA... you@cc"
+GATE_FROM="10.0.0.5"
+```
+
+`GATE_PUBKEY` is the content of `gate_key.pub` of the control center.
+`deploy.sh --publish you@cc` shows both values when the control center has
+them: it signs the build, copies it to the control center's builds
+directory (`~/.local/share/autoupgrade/builds`) and prints that key and
+`GATE_FROM`.
+
+Then, for each host, where you build (this is the deploy as root):
+
+```
+tools/deploy.sh --gate root@192.168.30.10
+```
+
+It ends with one line per host:
+
+```
+au-host v=1 name=192.168.30.10 addr=192.168.30.10 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAA... sum=1243403577
+```
+
+On the control center:
+
+```
+autoupgrade-deploy --activate 'au-host v=1 name=...'
+```
+
+adds the host to its hosts file and the host's ssh host key to
+`known_hosts`, so the first connection asks nothing. The line holds
+nothing secret; its last word is a checksum against copy errors. A host
+already in the laptop's hosts file keeps its name in the text; `--rename`
+on the control center gives it another.
+
+From then on, on the control center:
+
+```
+autoupgrade-deploy --refresh
+autoupgrade-deploy --center
+```
+
+and after each `--publish` of a new build, `d` or `D` there updates the
+hosts with it.
+
+## Settings
+
+In `deploy.conf` of a control center:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ACCESS` | `root` | `gate`: reach the hosts through the gate, with `GATE_KEY` and no other key |
+| `GATE_KEY` | `~/.config/autoupgrade/gate_key` | this control center's private key |
+| `GATE_USER` | `autoupgrade` | the restricted user on the hosts; `gate-user=NAME` on a host's line of the hosts file for one host |
+| `GATE_PUBKEY` | the `.pub` of `GATE_KEY` | for `--gate`: the public key of the control center that shall reach the hosts |
+| `GATE_FROM` | none | for `--gate`: the addresses that key may come from, with commas (`10.0.0.5,10.99.90.0/24`) |
+| `SIGN_KEY` | none | the private key builds are signed with; its `.pub` goes to the hosts with `--gate` |
+
+Another user name later is a `--gate` deploy again: it needs root, and
+removes the user of before. A name that exists on the host and is not the
+gate's is refused.
+
+## What a control center with the gate can still do
+
+It can upgrade and reboot the hosts, change autoupgrade's settings, send
+test notifications, and install any build you ever signed that is not
+older than the one a host has. It cannot get a shell, run a command of
+its own, or read and write files outside what autoupgrade does.
+
+Keep the signing key off the control center: with it, the limit is gone.
