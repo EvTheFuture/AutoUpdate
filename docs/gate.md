@@ -147,7 +147,13 @@ Then, for each host, where you build (this is the deploy as root):
 tools/deploy.sh --gate root@192.168.30.10
 ```
 
-It ends with one line per host:
+Or in the overview (`tools/deploy.sh --center`): `A` on the row's host,
+or on the marked ones (also in the menu, Enter or `x`). The question
+names the keys that get in and from where; what `deploy.conf` still
+lacks is said instead. The run goes on in the background like `d`, and
+`v` shows its output again.
+
+Either way it ends with one line per host:
 
 ```
 au-host v=1 name=192.168.30.10 addr=192.168.30.10 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAA... sum=1243403577

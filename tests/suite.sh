@@ -6014,6 +6014,48 @@ assert_contains "gate setup a line that is no client" "$(GATE_CONF="$ghome/conf/
     "--gate: a client is 'ADDRESSES KEYTYPE KEY [NAME]'"
 gout=$(gate_laptop --no-check --gate root@10.0.0.7)
 assert_eq "gate setup a key no longer named is gone" 1 "$(grep -c . "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+# The same from the overview (A): the question names the keys, a yes
+# starts the deploy with --gate, and what is missing is said in a box
+printf '192.168.1.20,10.8.0.0/24 %s\n' "$gkey2" >"$ghome/conf/clients2"
+{
+    cat "$ghome/conf/laptop.conf"
+    printf 'GATE_CLIENTS="%s"\n' "$ghome/conf/clients2"
+} >"$ghome/conf/laptop4.conf"
+printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half2.conf"
+rm -f "$work/gc.bg" "$work/gc.bg1"
+# shellcheck disable=SC2317,SC2329
+(
+    eval "$(sed -n '/^center_gate() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+    stage=$work
+    access=root
+    S_WARN=""
+    S_OFF=""
+    center_hosts() { echo "web db"; }
+    ui_modal_confirm() { printf '%s\n' "$@" >"$work/gc.box"; }
+    ui_modal() { printf '%s\n' "$@" >"$work/gc.box"; }
+    center_bg() { printf '%s\n' "$*" >"$work/gc.bg"; }
+    conf_dir=$ghome/conf
+    deploy_conf=$ghome/conf/laptop4.conf
+    center_gate
+    mv "$work/gc.box" "$work/gc.box1"
+    mv "$work/gc.bg" "$work/gc.bg1"
+    conf_dir=$work/nohome
+    deploy_conf=$ghome/conf/half2.conf
+    center_gate
+    access=gate
+    deploy_conf=$ghome/conf/laptop4.conf
+    mv "$work/gc.box" "$work/gc.box2"
+    center_gate
+) >/dev/null 2>&1
+gbox=$(cat "$work/gc.box1" 2>/dev/null)
+assert_contains "center gate question" "$gbox" "Deploy $(cat "$top/VERSION") and set up the gate on 2 host(s)?"
+assert_contains "center gate hosts" "$gbox" "  web db"
+assert_contains "center gate first key" "$gbox" " from 10.0.0.5,10.99.90.0/24"
+assert_contains "center gate second key" "$gbox" "  me@laptop from 192.168.1.20,10.8.0.0/24"
+assert_eq "center gate starts the deploy" "$top/tools/deploy.sh --gate web db" "$(cat "$work/gc.bg1" 2>/dev/null)"
+assert_contains "center gate what is missing" "$(cat "$work/gc.box2" 2>/dev/null)" "GATE_PUBKEY is not set"
+assert_contains "center gate not through the gate" "$(cat "$work/gc.box" 2>/dev/null)" "--gate is not possible through the gate"
+assert_eq "center gate nothing started then" no "$([ -e "$work/gc.bg" ] && echo yes || echo no)"
 # What --gate needs is said when it is missing
 printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half.conf"
 assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf" HOME="$work/nohome" SSH="$AU_FIXTURES/bin/tools/fakessh" $AU_TEST_SHELL "$top/tools/deploy.sh" --gate root@10.0.0.7 2>&1)" \

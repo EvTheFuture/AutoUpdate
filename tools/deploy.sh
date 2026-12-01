@@ -112,9 +112,10 @@
 #                          must be signed with (SIGN_KEY). Ends with a
 #                          text for each host that --activate takes on
 #                          the control center. See docs/gate.md
-#   --access root|gate     how the hosts are reached in this call,
-#                          whatever ACCESS in deploy.conf says: gate
-#                          is the restricted way, with GATE_KEY
+#   --access root|gate     how the hosts are reached in this call (and
+#                          in what --center starts), whatever ACCESS in
+#                          deploy.conf says: gate is the restricted
+#                          way, with GATE_KEY
 #   --activate TEXT        on a control center with ACCESS=gate: add the
 #                          host of that text (from --gate) to the hosts
 #                          file and its ssh host key to known_hosts
@@ -8540,6 +8541,54 @@ center_act() {
     fi
 }
 
+# center_gate - A: a deploy that also sets up the gate (--gate) on the
+# marked hosts, or the row's. The keys that get in are named first; what
+# deploy.conf lacks for it is said instead
+center_gate() {
+    # shellcheck disable=SC2046
+    set -- $(center_hosts)
+
+    if [ $# = 0 ]; then
+        c_msg="no host there: move to a host, or mark some with Space"
+        return 0
+    fi
+
+    _cg_hosts=$*
+    _cg_ok=1
+    _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
+
+    {
+        if [ "$_cg_ok" = 1 ]; then
+            printf '%s\n' "Deploy $(cat "$top/VERSION" 2>/dev/null) and set up the gate on $# host(s)?"
+            printf '%s\n' "$_cg_hosts" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
+            printf '%s\n' "" "It makes the restricted user, one doas or sudo rule," \
+                "and installs the key builds must be signed with." \
+                "These keys get in, each from its addresses only:"
+            printf '%s\n' "$_cg_keys" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
+            printf '%s\n' "" "The run ends with a text per host for the control" \
+                "center (--activate there); v shows the run again."
+        else
+            printf '%s\n' "${S_WARN}Not possible yet:$S_OFF"
+            printf '%s\n' "$_cg_keys" | sed 's/^deploy.sh: //' | fold -s -w 58 | sed 's/ *$//'
+            printf '%s\n' "" "docs/gate.md, Setting it up, has the steps."
+        fi
+    } >"$stage/c.gatetext"
+
+    set --
+
+    while IFS= read -r _cg_l; do
+        set -- "$@" "$_cg_l"
+    done <"$stage/c.gatetext"
+
+    if [ "$_cg_ok" = 0 ]; then
+        ui_modal "The gate" "$@"
+    elif ui_modal_confirm "Deploy, set up the gate" "$@"; then
+        : >"$stage/c.reboots"
+        # shellcheck disable=SC2086
+        center_bg "$top/tools/deploy.sh" --gate $_cg_hosts
+    fi
+}
+
 # center_reboot_down NAME - what a reboot of NAME takes down, as the
 # cache has it: "dom0<TAB>guests" for a host with guests of its own,
 # "driver<TAB>guests<TAB>its dom0" for a Xen guest with other guests on
@@ -8867,6 +8916,11 @@ center_menu() {
         "copy	Copy settings from	another host, then deploy" \
         "cancel	Cancel the reboot	(C) autoupgrade waits to do" >>"$stage/items"
 
+    # The first deploy of a host for a control center without root
+    if [ "$access" = root ]; then
+        printf '%s\n' "gate	Deploy, set up the gate	(A) the restricted way in, for a control center" >>"$stage/items"
+    fi
+
     if [ $# = 1 ]; then
         printf '%s\n' "-		" \
             "reboot	Reboot now	(O) names what goes down with it first" \
@@ -8919,6 +8973,7 @@ center_menu() {
     ren) center_rename_of "$1" ;;
     addr) center_address "$1" ;;
     copy) center_copy "$@" ;;
+    gate) center_gate ;;
     cancel) center_cancel "$@" ;;
     reboot) center_reboot "$1" ;;
     startw) center_start_waiting ;;
@@ -9280,7 +9335,7 @@ run_near() {
 # or a user with sudo, the way of a first deploy) or gate (as a restricted
 # user that can only run the gate; ACCESS in deploy.conf)
 access_mode() {
-    case "$access_opt" in
+    case "${access_opt:=${DEPLOY_ACCESS:-}}" in
     gate | root)
         echo "$access_opt"
         return 0
@@ -10296,6 +10351,7 @@ center_main() {
             ;;
         x) center_menu ;;
         S) center_settings ;;
+        A) center_gate ;;
         C)
             # shellcheck disable=SC2046
             set -- $(center_hosts)
@@ -10384,6 +10440,8 @@ center_main() {
                 "             again after a driver domain's reboot" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
+                "A            deploy and set up the gate: the restricted" \
+                "             way in for a control center without root" \
                 "A run with a dom0 and its guests: the guests first," \
                 "the dom0 only when they are done and back." \
                 "" \
@@ -10666,6 +10724,12 @@ esac
 
 access=$(access_mode)
 
+# What --center starts reaches the hosts the same way
+if [ -n "$access_opt" ]; then
+    DEPLOY_ACCESS=$access_opt
+    export DEPLOY_ACCESS
+fi
+
 # gate_only_root WHAT - WHAT needs a control center with root on the
 # hosts: not through the gate, or not through it yet
 gate_only_root() {
@@ -10725,10 +10789,13 @@ if [ -n "$activate_text" ]; then
     exit 0
 fi
 
-# --gate: what the first deploy needs to set the gate up
+# gate_setup_env - what a deploy with --gate needs to set the gate up:
+# gate_env, for the host part, and gate_note, the keys that get in (a
+# line each: whose, from where). What deploy.conf lacks for it is said
 gate_env=""
+gate_note=""
 
-if [ "$gate_setup" = 1 ]; then
+gate_setup_env() {
     gate_only_root "--gate"
     _gs_pub=$(deploy_conf_str GATE_PUBKEY)
 
@@ -10793,6 +10860,12 @@ if [ "$gate_setup" = 1 ]; then
     if [ -n "${HD_GATE_HOW:-}" ]; then
         gate_env="$gate_env HD_GATE_HOW='$HD_GATE_HOW'"
     fi
+
+    gate_note=$(printf '%s\n' "$_gs_keys" | tr ';' '\n' | awk '{ print (NF > 3 ? $4 : $2) " from " $1 }')
+}
+
+if [ "$gate_setup" = 1 ]; then
+    gate_setup_env
 fi
 
 # --config-from NAME: its settings and secrets, as --config and --secrets
