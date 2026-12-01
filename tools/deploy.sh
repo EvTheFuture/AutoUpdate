@@ -129,6 +129,13 @@
 #                          deploy.conf; the next deploy with --gate puts
 #                          it on a host
 #   --gate-key-remove NAME that one out of gate_clients again
+#   --export               the overview as data (lines of fields with
+#                          tabs between them), what the web control
+#                          center shows: the tree, each host's cells
+#                          with their colours, notes and times
+#   --bg ARGS...           first of all: this program with ARGS in the
+#                          background, as a run of the overview (v
+#                          there shows it); prints the run's ID
 #   --access root|gate     how the hosts are reached in this call (and
 #                          in what --center starts), whatever ACCESS in
 #                          deploy.conf says: gate is the restricted
@@ -6870,7 +6877,7 @@ center_view() {
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
-        -v hosts="$(hosts_file)" '
+        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" '
         function cell(s, n) {
             if (length(s) > n)
                 s = substr(s, 1, n - 2) ".."
@@ -6981,6 +6988,7 @@ center_view() {
         }
         # note TEXT SEV - a reason of the host in hand
         function note(s, sev) {
+            nl = nl (nl == "" ? "" : " || ") sev ":" s
             notes = fit(notes, nvis, s, sev)
             why = why (why == "" ? "" : ", ") s
             if (sev > worst)
@@ -7021,6 +7029,8 @@ center_view() {
                 sign = (index(open, " " $3 " ") ? "- " : "+ ")
             label[n] = ($1 == "host" && index(marks, " " $3 " ") ? "*" : " ") ind sign ($1 == "group" ? "[" $4 "]" : ($1 == "host" && $8 != "" ? $8 : $4))
             sev[n] = 0
+            depth[n] = $2
+            disp[n] = ($1 == "host" && $8 != "" ? $8 : $4)
             if ($1 != "host")
                 next
 
@@ -7031,6 +7041,8 @@ center_view() {
                 if ((e = index(kv[i], "=")) > 0)
                     inf[substr(kv[i], 1, e - 1)] = substr(kv[i], e + 1)
             notes = ""
+            nl = ""
+            res = ""
             nvis = 0
             why = ""
             worst = 0
@@ -7147,6 +7159,23 @@ center_view() {
                 }
             }
 
+            # The same as data (--export): what the cells are made of
+            if (raw) {
+                rune = ""
+                rres = (run == "-" ? "" : run)
+                if (inf["run"] ~ /^[0-9]+:/) {
+                    rune = substr(inf["run"], 1, index(inf["run"], ":") - 1)
+                    rres = res
+                }
+                bke = ""
+                if (($4 in bk) && b[2] ~ /^[0-9]+$/)
+                    bke = b[2]
+                rawr[n] = f[3] OFS os OFS ossev + 0 OFS ver OFS vsev OFS (n in nxe ? nxe[n] : "") OFS nsev OFS sched OFS runat[n] OFS \
+                    rune OFS rres OFS rsev OFS inf["boot"] OFS inf["pkgs"] OFS bke OFS (bkp == "-" ? "" : bkp) OFS bsev
+                rawz[n] = f[8] OFS f[5] OFS f[4] OFS f[2] OFS $7
+                nlist[n] = nl
+            }
+
             sev[n] = worst
             reason[n] = why
             name[n] = $4
@@ -7178,9 +7207,23 @@ center_view() {
                 if (d < near_min * 60) {
                     near[i] = name[j]
                     reason[i] = reason[i] (reason[i] == "" ? "" : ", ") "runs within " near_min " min of " name[j] " (" runat[j] ")"
+                    nlist[i] = nlist[i] (nlist[i] == "" ? "" : " || ") "1:runs within " near_min " min of " name[j] " (" runat[j] ")"
                     if (sev[i] < 1)
                         sev[i] = 1
                 }
+            }
+
+            if (raw) {
+                print "fields", "key", "kind", "depth", "name", "path", "sub", "state", "os", "ossev", "ver", "vsev", "next", "nsev", \
+                    "sched", "runat", "run_at", "run_res", "rsev", "boot", "pkgs", "bk_at", "bk_txt", "bsev", "sev", "notes", "info", \
+                    "system", "version", "asof", "groups"
+                for (i = 1; i <= n; i++) {
+                    if (kind[i] == "host")
+                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i]
+                    else
+                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i]
+                }
+                exit
             }
 
             for (i = 1; i <= n; i++) {
@@ -7259,6 +7302,11 @@ center_view() {
                 }
             }
         }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.eol" "$stage/c.tree" >"$stage/c.view"
+
+    if [ "${c_raw:-0}" = 1 ]; then
+        grep -v '^-' "$stage/c.view" || true
+        return 0
+    fi
 
     c_lines=$(($(wc -l <"$stage/c.view") - 1))
 
@@ -7986,6 +8034,13 @@ center_runs_count() {
 # on when the view of it is left (Ctrl-C), the overview is quit or the
 # terminal goes; then the view of it
 center_bg() {
+    bg_start "$@"
+    center_view_run "$_cbg_id"
+}
+
+# bg_start COMMAND... - COMMAND started in the background as a run of the
+# overview (its files in the runs directory); its ID in _cbg_id
+bg_start() {
     _cbg_dir=$(center_runs_dir)
     _cbg_id=$(date +%Y%m%d-%H%M%S)-$$
     _cbg_f=$_cbg_dir/$_cbg_id
@@ -8013,8 +8068,28 @@ center_bg() {
             rm -f "$_cbg_o.log" "$_cbg_o.rc" "$_cbg_o.pid" "$_cbg_o.cmd" "$_cbg_o.reboots" "$_cbg_o.seen"
         fi
     done
+}
 
-    center_view_run "$_cbg_id"
+# export_overview - --export: the overview as data, lines of fields with
+# tabs between them, for the web control center. meta NAME VALUE, then
+# fields with the names of what a row has, a row per group, host and
+# guest in the order of the tree, and the lines of the hosts file
+export_overview() {
+    C_INFO=""
+    C_WARN=""
+    C_BAD=""
+    C_GOOD=""
+    C_END=""
+    c_open=""
+    c_marks=""
+    c_raw=1
+    TERM_COLS=200
+    center_load
+    printf 'meta\t%s\t%s\n' version "$c_build" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
+        hosts_file "$(hosts_file)" status_file "$(status_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
+        near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
+    center_view
+    hosts_scan lines | awk '{ print "hostline\t" $0 }'
 }
 
 # center_view_run ID - the output of the run ID as it comes, from its
@@ -11229,8 +11304,19 @@ exclude_hosts() {
     done
 }
 
+# --bg ARGS...: this program with ARGS started in the background, as a
+# run of the overview (v there shows it, --export lists it); prints its ID
+if [ "${1:-}" = --bg ]; then
+    shift
+    [ $# -gt 0 ] || fail "--bg needs what to run in the background (--bg --run HOST)"
+    bg_start "$top/tools/deploy.sh" "$@"
+    echo "$_cbg_id"
+    exit 0
+fi
+
 argc=$#
 center=0
+export_mode=0
 
 while [ $# -gt 0 ]; do
 
@@ -11286,6 +11372,7 @@ while [ $# -gt 0 ]; do
     --reboot-now) reboot_soon=1 ;;
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
+    --export) export_mode=1 ;;
     --gate-test)
         gate_test=1
         access_opt=gate
@@ -12013,6 +12100,12 @@ if [ "$log_mode" = 1 ]; then
     # shellcheck disable=SC2086
     log_show $hosts
     exit $?
+fi
+
+# --export: the overview as data
+if [ "$export_mode" = 1 ]; then
+    export_overview
+    exit 0
 fi
 
 # --gate-test: the restricted way in to the hosts named, or all of them,

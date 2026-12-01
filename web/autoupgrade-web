@@ -1,0 +1,1025 @@
+#!/usr/bin/env python3
+"""autoupgrade-web - the control center of autoupgrade as a web page.
+
+A small daemon of the standard library alone. It shows what
+"deploy.sh --export" says, starts deploy.sh modes from a fixed list as
+background runs (the ones the overview's v shows), and follows their logs.
+It never builds an ssh command itself.
+
+    autoupgrade-web --add-user NAME     an account (asks for the password)
+    autoupgrade-web                     serve on http://127.0.0.1:8480
+
+Until TLS with client certificates is built it binds to this machine only.
+See docs/web.md.
+"""
+import argparse
+import codecs
+import getpass
+import hashlib
+import hmac
+import http.cookies
+import http.server
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATIC = os.path.join(HERE, "static")
+
+# What the page consists of: nothing else is served from the disk
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+}
+
+# The actions of the page: the deploy.sh options of each, whether it asks
+# for the password again, and how many hosts it takes (0: any number)
+ACTIONS = {
+    "refresh": {"args": ["--refresh"], "heavy": False, "hosts": 0, "all": True},
+    "deploy": {"args": [], "heavy": True, "hosts": 0},
+    "run": {"args": ["--run"], "heavy": True, "hosts": 0},
+    "run_reboot": {"args": ["--run=reboot-if-needed"], "heavy": True, "hosts": 0},
+    "reboot": {"args": ["--reboot"], "heavy": True, "hosts": 1},
+    "cancel_reboot": {"args": ["--cancel-reboot"], "heavy": False, "hosts": 0},
+    "start_waiting": {"args": ["--start-waiting"], "heavy": True, "hosts": 0},
+    "backup": {"args": ["--backup"], "heavy": False, "hosts": 0},
+}
+
+USER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,31}$")
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$")
+RUN_RE = re.compile(r"^\d{8}-\d{6}-\d+$")
+
+# Words of the overview's notes that name a key of the terminal
+HINTS = re.compile(
+    r"(, | \(|: )?\b[A-Za-z] (asks again|asks for the times|starts them|fetches one|adds it|accepts it)\)?"
+)
+
+SCRYPT_N = 15
+SCRYPT_R = 8
+SCRYPT_P = 1
+
+SESSION_IDLE = 30 * 60
+SESSION_MAX = 12 * 3600
+STEPUP_FOR = 120
+BODY_MAX = 65536
+
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+
+def config_dir():
+    """The directory of the settings, as deploy.sh has it."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "autoupgrade")
+
+
+def state_dir():
+    """The directory of what is kept between runs, as deploy.sh has it."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "autoupgrade")
+
+
+def scrypt(password, salt, n_log2=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P):
+    """The hash of a password."""
+    n = 2 ** n_log2
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=n * r * 256, dklen=32)
+
+
+class Users:
+    """The accounts: a file of lines NAME:scrypt:N:R:P:SALT:HASH."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def load(self):
+        """The accounts of the file, by name."""
+        users = {}
+
+        try:
+            with open(self.path, encoding="utf-8") as handle:
+                lines = handle.read().split("\n")
+        except FileNotFoundError:
+            return users
+
+        for line in lines:
+            part = line.strip().split(":")
+
+            if len(part) == 7 and part[1] == "scrypt" and USER_RE.match(part[0]):
+                users[part[0]] = part
+
+        return users
+
+    def save(self, users):
+        """Write the file anew, for its owner alone."""
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        new = self.path + ".new"
+        handle = os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8")
+
+        with handle:
+            for name in sorted(users):
+                handle.write(":".join(users[name]) + "\n")
+
+        os.replace(new, self.path)
+
+    def add(self, name, password):
+        """A new account, or a new password for one."""
+        users = self.load()
+        salt = secrets.token_bytes(16)
+        users[name] = [
+            name, "scrypt", str(SCRYPT_N), str(SCRYPT_R), str(SCRYPT_P), salt.hex(), scrypt(password, salt).hex(),
+        ]
+        self.save(users)
+
+    def remove(self, name):
+        """True when the account was there."""
+        users = self.load()
+
+        if name not in users:
+            return False
+
+        del users[name]
+        self.save(users)
+        return True
+
+    def verify(self, name, password):
+        """True when the password is that of the account. A name without
+        an account costs the same time."""
+        part = self.load().get(name)
+
+        if part is None:
+            scrypt(password, b"0123456789abcdef")
+            return False
+
+        try:
+            want = bytes.fromhex(part[6])
+            got = scrypt(password, bytes.fromhex(part[5]), int(part[2]), int(part[3]), int(part[4]))
+        except (ValueError, MemoryError):
+            return False
+
+        return hmac.compare_digest(want, got)
+
+
+class Limiter:
+    """Failed logins: after five in a row for a name or an address, none
+    for five minutes, then twice as long each time, up to an hour."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seen = {}
+
+    def blocked(self, key):
+        """Seconds until a login is tried again for the key, 0 for now."""
+        with self.lock:
+            until = self.seen.get(key, [0, 0])[1]
+            return max(0, int(until - time.time()))
+
+    def fail(self, key):
+        """One more failure."""
+        with self.lock:
+            entry = self.seen.setdefault(key, [0, 0])
+            entry[0] += 1
+
+            if entry[0] >= 5:
+                entry[1] = time.time() + min(300 * 2 ** (entry[0] - 5), 3600)
+
+    def good(self, key):
+        """A login that worked."""
+        with self.lock:
+            self.seen.pop(key, None)
+
+
+class Sessions:
+    """Who is logged in: a random token in a cookie, kept in memory."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.live = {}
+
+    def create(self, user):
+        """A new session; its token."""
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+
+        with self.lock:
+            self.live[token] = {"user": user, "csrf": secrets.token_urlsafe(24), "made": now, "seen": now, "stepup": 0}
+
+        return token
+
+    def get(self, token, touch=True):
+        """The session of a token, or None when there is none any more."""
+        now = time.time()
+
+        with self.lock:
+            session = self.live.get(token or "")
+
+            if session is None:
+                return None
+
+            if now - session["seen"] > SESSION_IDLE or now - session["made"] > SESSION_MAX:
+                del self.live[token]
+                return None
+
+            if touch:
+                session["seen"] = now
+
+            return session
+
+    def drop(self, token):
+        """Log out."""
+        with self.lock:
+            self.live.pop(token or "", None)
+
+
+def number(text):
+    """A whole number of the export, or None."""
+    return int(text) if re.fullmatch(r"-?\d+", text or "") else None
+
+
+def shape_row(row):
+    """A row of the export as the page gets it."""
+    out = {
+        "key": row.get("key", ""),
+        "kind": row.get("kind", ""),
+        "depth": number(row.get("depth")) or 0,
+        "name": row.get("name", ""),
+        "path": row.get("path", "").split(),
+        "sub": number(row.get("sub")) or 0,
+    }
+
+    if out["kind"] != "host":
+        return out
+
+    for name in ("state", "os", "ver", "sched", "runat", "run_res", "bk_txt", "system", "version", "asof", "groups"):
+        out[name] = row.get(name, "")
+
+    for name in ("ossev", "vsev", "nsev", "rsev", "bsev", "sev"):
+        out[name] = number(row.get(name)) or 0
+
+    for name in ("next", "run_at", "boot", "pkgs", "bk_at"):
+        out[name] = number(row.get(name))
+
+    out["notes"] = []
+
+    for note in row.get("notes", "").split(" || "):
+        sev, colon, text = note.partition(":")
+        text = HINTS.sub("", text).strip(" ,:")
+
+        if colon and text:
+            out["notes"].append({"sev": number(sev) or 0, "text": text})
+
+    out["info"] = {}
+
+    for word in row.get("info", "").split():
+        key, equals, value = word.partition("=")
+
+        if equals:
+            out["info"][key] = value
+
+    return out
+
+
+def parse_export(text):
+    """What deploy.sh --export printed: meta, the rows, the hosts file."""
+    meta = {}
+    fields = []
+    rows = []
+    lines = {}
+
+    for line in text.split("\n"):
+        part = line.split("\t")
+
+        if part[0] == "meta" and len(part) >= 3:
+            meta[part[1]] = part[2]
+        elif part[0] == "fields":
+            fields = part[1:]
+        elif part[0] == "row":
+            rows.append(shape_row(dict(zip(fields, part[1:]))))
+        elif part[0] == "hostline" and len(part) > 1:
+            words = part[1].split()
+
+            if words:
+                lines[words[0]] = words[1:]
+
+    # Where a host is: its line of the hosts file
+    for row in rows:
+        words = lines.get(row["key"])
+
+        if row["kind"] != "host" or not words:
+            continue
+
+        row["dest"] = words[0]
+        row["opts"] = {}
+
+        for word in words[1:]:
+            key, equals, value = word.partition("=")
+
+            if equals:
+                row["opts"][key] = value
+
+    return {"meta": meta, "rows": rows}
+
+
+class Fleet:
+    """The hosts as deploy.sh --export says, and the background runs."""
+
+    def __init__(self, deploy, shell="/bin/sh"):
+        self.deploy = deploy
+        self.shell = shell
+        self.changed = threading.Condition()
+        self.gen = 0
+        self.state = {"meta": {}, "rows": [], "runs": [], "error": "not asked yet"}
+        self.stamp = None
+        self.asked = 0
+
+    def command(self, *args):
+        """deploy.sh with these arguments, as a list for subprocess."""
+        return [self.shell, self.deploy, *args]
+
+    def export(self):
+        """Ask deploy.sh for the overview."""
+        env = dict(os.environ, DEPLOY_BATCH="1", EOL_CHECK=os.environ.get("EOL_CHECK", "no"))
+
+        try:
+            done = subprocess.run(
+                self.command("--export"), capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return {"meta": {}, "rows": [], "error": str(error)}
+
+        if done.returncode != 0:
+            words = (done.stderr or done.stdout).strip().split("\n")[-1]
+            return {"meta": {}, "rows": [], "error": words or f"deploy.sh --export: exit {done.returncode}"}
+
+        data = parse_export(done.stdout)
+        data["error"] = ""
+        return data
+
+    def runs(self, runs_dir):
+        """The background runs, the newest first."""
+        runs = []
+
+        try:
+            names = sorted(os.listdir(runs_dir), reverse=True)
+        except OSError:
+            return runs
+
+        for name in names:
+            run_id = name[:-4]
+
+            if not name.endswith(".cmd") or not RUN_RE.match(run_id):
+                continue
+
+            base = os.path.join(runs_dir, run_id)
+            code = read_line(base + ".rc")
+            pid = number(read_line(base + ".pid") or "")
+            alive = False
+
+            if code is None and pid:
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    alive = True
+            elif code is None:
+                # Just started, its pid not written yet
+                try:
+                    alive = time.time() - os.path.getmtime(base + ".log") < 10
+                except OSError:
+                    alive = False
+
+            try:
+                started = int(time.mktime(time.strptime(run_id[:15], "%Y%m%d-%H%M%S")))
+            except ValueError:
+                started = None
+
+            runs.append({
+                "id": run_id, "cmd": read_line(base + ".cmd") or "", "alive": alive, "started": started,
+                "rc": code if code is not None else (None if alive else "?"),
+            })
+
+        return runs[:20]
+
+    def watch(self):
+        """What a change of the overview shows in: the files deploy.sh
+        keeps, and the runs with their state."""
+        meta = self.state["meta"]
+        stamp = []
+
+        for name in ("hosts_file", "status_file", "conf"):
+            try:
+                stamp.append(os.stat(meta.get(name, "")).st_mtime_ns)
+            except OSError:
+                stamp.append(0)
+
+        return stamp
+
+    def poll(self):
+        """One look: ask again when something changed or half a minute has
+        passed, and say so to who waits when the answer is another one."""
+        now = time.time()
+        stamp = self.watch()
+
+        if stamp != self.stamp or now - self.asked >= 30:
+            data = self.export()
+            self.asked = now
+        else:
+            data = {key: self.state[key] for key in ("meta", "rows", "error")}
+
+        data["runs"] = self.runs(data["meta"].get("runs_dir", ""))
+
+        # The time alone is no change
+        old = dict(self.state, meta=dict(self.state["meta"], now=""))
+        new = dict(data, meta=dict(data["meta"], now=""))
+
+        with self.changed:
+            self.state = data
+
+            if old != new:
+                self.gen += 1
+                self.changed.notify_all()
+
+        self.stamp = self.watch()
+
+    def loop(self):
+        """Look once a second, for as long as the daemon runs."""
+        while True:
+            try:
+                self.poll()
+            except Exception as error:
+                sys.stderr.write(f"autoupgrade-web: {error}\n")
+
+            time.sleep(1)
+
+    def snapshot(self):
+        """The state of now, with its number."""
+        with self.changed:
+            return self.gen, self.state
+
+    def wait(self, gen, timeout):
+        """Wait until the state is another one than number gen, or the
+        time is up; the state of then."""
+        with self.changed:
+            if self.gen == gen:
+                self.changed.wait(timeout)
+
+            return self.gen, self.state
+
+    def hosts(self):
+        """The names an action may be asked for."""
+        return {row["key"] for row in self.state["rows"] if row["kind"] == "host"}
+
+    def start(self, action, hosts):
+        """Start an action of the list as a background run; its ID."""
+        args = ACTIONS[action]["args"]
+        done = subprocess.run(
+            self.command("--bg", *args, *hosts), capture_output=True, text=True, timeout=30,
+            env=dict(os.environ, DEPLOY_BATCH="1"), stdin=subprocess.DEVNULL, check=False,
+        )
+        run_id = done.stdout.strip().split("\n")[-1] if done.stdout.strip() else ""
+
+        if done.returncode != 0 or not RUN_RE.match(run_id):
+            words = (done.stderr or done.stdout).strip().split("\n")[-1]
+            raise RuntimeError(words or "deploy.sh did not start the run")
+
+        self.stamp = None
+        return run_id
+
+    def log_file(self, run_id):
+        """The log of a run, or None when there is no such run."""
+        runs_dir = self.state["meta"].get("runs_dir", "")
+        path = os.path.join(runs_dir, run_id + ".log")
+
+        if not RUN_RE.match(run_id) or not runs_dir or not os.path.isfile(path):
+            return None
+
+        return path
+
+    def run_state(self, run_id):
+        """The run as the list of runs has it, or None."""
+        for run in self.runs(self.state["meta"].get("runs_dir", "")):
+            if run["id"] == run_id:
+                return run
+
+        return None
+
+
+def read_line(path):
+    """The first line of a file, or None when it is not there."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.readline().strip()
+    except OSError:
+        return None
+
+
+class App:
+    """What the handlers share."""
+
+    def __init__(self, fleet, users, port, verbose=False):
+        self.fleet = fleet
+        self.users = users
+        self.sessions = Sessions()
+        self.limiter = Limiter()
+        self.verbose = verbose
+        self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+        self.origins = {"http://" + host for host in self.hosts}
+        self.audit_lock = threading.Lock()
+        self.audit_file = os.path.join(state_dir(), "web-audit.log")
+
+    def audit(self, who, address, what):
+        """One line of who did what."""
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} user={who or '-'} from={address} {what}\n"
+
+        with self.audit_lock:
+            try:
+                os.makedirs(os.path.dirname(self.audit_file), mode=0o700, exist_ok=True)
+                handle = os.fdopen(
+                    os.open(self.audit_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8",
+                )
+
+                with handle:
+                    handle.write(line)
+            except OSError as error:
+                sys.stderr.write(f"autoupgrade-web: audit log: {error}\n")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """One request."""
+
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    app = None
+
+    def version_string(self):
+        return "autoupgrade-web"
+
+    def log_message(self, format, *args):
+        if self.app.verbose:
+            sys.stderr.write(f"{self.address_string()} {format % args}\n")
+
+    # --- answers ----------------------------------------------------------
+
+    def reply(self, code, body=b"", ctype="application/json", extra=()):
+        """A whole answer."""
+        self.send_response(code)
+
+        for name, value in HEADERS.items():
+            self.send_header(name, value)
+
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+
+        for name, value in extra:
+            self.send_header(name, value)
+
+        self.end_headers()
+
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def say(self, code, data, extra=()):
+        """An answer as JSON."""
+        self.reply(code, json.dumps(data, separators=(",", ":")).encode("utf-8"), extra=extra)
+
+    def refuse(self, code, words):
+        """An error, in words for the page."""
+        self.say(code, {"error": words})
+
+    # --- who asks -----------------------------------------------------------
+
+    def token(self):
+        """The session token of the cookie."""
+        try:
+            jar = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            return ""
+
+        return jar["au_session"].value if "au_session" in jar else ""
+
+    def session(self, touch=True):
+        """The session of who asks, or None."""
+        return self.app.sessions.get(self.token(), touch)
+
+    def right_host(self):
+        """True when the request names this daemon (no other name that
+        resolves to this machine)."""
+        if self.headers.get("Host", "") in self.app.hosts:
+            return True
+
+        self.refuse(421, "this name is not served here")
+        return False
+
+    def own_page(self):
+        """True when a changing request comes from the page itself."""
+        origin = self.headers.get("Origin")
+        site = self.headers.get("Sec-Fetch-Site")
+
+        if origin not in self.app.origins or site not in (None, "same-origin"):
+            self.refuse(403, "not from this page")
+            return False
+
+        return True
+
+    def body(self):
+        """The JSON object of a POST, or None after an error was sent."""
+        length = number(self.headers.get("Content-Length", ""))
+
+        if length is None or length < 0 or length > BODY_MAX:
+            self.close_connection = True
+            self.refuse(413, "no body, or too much of it")
+            return None
+
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            self.rfile.read(length)
+            self.refuse(415, "JSON only")
+            return None
+
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            data = None
+
+        if not isinstance(data, dict):
+            self.refuse(400, "not a JSON object")
+            return None
+
+        return data
+
+    # --- GET ------------------------------------------------------------------
+
+    def do_GET(self):
+        if not self.right_host():
+            return
+
+        path = urllib.parse.urlsplit(self.path).path
+
+        if path in FILES:
+            self.page(*FILES[path])
+            return
+
+        if not path.startswith("/api/"):
+            self.refuse(404, "nothing here")
+            return
+
+        session = self.session(touch=path not in ("/api/events",))
+
+        if session is None:
+            self.refuse(401, "log in first")
+            return
+
+        part = path.split("/")
+
+        if path == "/api/session":
+            self.say(200, {"user": session["user"], "csrf": session["csrf"]})
+        elif path == "/api/state":
+            gen, state = self.app.fleet.snapshot()
+            self.say(200, dict(state, gen=gen, actions=actions_list()))
+        elif path == "/api/events":
+            self.events()
+        elif len(part) == 5 and part[2] == "runs" and part[4] == "stream":
+            self.follow(part[3])
+        else:
+            self.refuse(404, "nothing here")
+
+    do_HEAD = do_GET
+
+    def page(self, name, ctype):
+        """A file of the page."""
+        try:
+            with open(os.path.join(STATIC, name), "rb") as handle:
+                body = handle.read()
+        except OSError:
+            self.refuse(404, "nothing here")
+            return
+
+        self.reply(200, body, ctype)
+
+    def stream(self):
+        """The head of an event stream."""
+        self.send_response(200)
+
+        for name, value in HEADERS.items():
+            self.send_header(name, value)
+
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def event(self, name, data, event_id=None):
+        """One event of a stream."""
+        text = f"event: {name}\n"
+
+        if event_id is not None:
+            text += f"id: {event_id}\n"
+
+        text += f"data: {json.dumps(data, separators=(',', ':'))}\n\n"
+        self.wfile.write(text.encode("utf-8"))
+        self.wfile.flush()
+
+    def events(self):
+        """The overview, sent anew whenever it changes."""
+        self.stream()
+        gen = -1
+
+        try:
+            while True:
+                if self.session(touch=False) is None:
+                    self.event("auth", {})
+                    return
+
+                new, state = self.app.fleet.wait(gen, 15)
+
+                if new != gen:
+                    gen = new
+                    self.event("state", dict(state, gen=gen, actions=actions_list()))
+                else:
+                    self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+        except OSError:
+            return
+
+    def follow(self, run_id):
+        """The log of a run as it grows, until the run has ended."""
+        path = self.app.fleet.log_file(run_id)
+
+        if path is None:
+            self.refuse(404, "no such run")
+            return
+
+        offset = number(self.headers.get("Last-Event-ID", "")) or 0
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.stream()
+
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(offset)
+
+                while True:
+                    chunk = handle.read(65536)
+
+                    if chunk:
+                        offset += len(chunk)
+                        self.event("chunk", {"text": decoder.decode(chunk)}, offset)
+                        continue
+
+                    run = self.app.fleet.run_state(run_id)
+
+                    if run is None or not run["alive"]:
+                        # What it wrote while it was looked up
+                        chunk = handle.read()
+
+                        if chunk:
+                            offset += len(chunk)
+                            self.event("chunk", {"text": decoder.decode(chunk)}, offset)
+
+                        self.event("end", {"rc": run["rc"] if run else "?"}, offset)
+                        return
+
+                    if self.session(touch=False) is None:
+                        self.event("auth", {})
+                        return
+
+                    time.sleep(0.5)
+        except OSError:
+            return
+
+    # --- POST -----------------------------------------------------------------
+
+    def do_POST(self):
+        if not self.right_host() or not self.own_page():
+            return
+
+        path = urllib.parse.urlsplit(self.path).path
+        data = self.body()
+
+        if data is None:
+            return
+
+        if path == "/api/login":
+            self.login(data)
+            return
+
+        session = self.session()
+
+        if session is None:
+            self.refuse(401, "log in first")
+            return
+
+        if not hmac.compare_digest(self.headers.get("X-AU-Token", ""), session["csrf"]):
+            self.refuse(403, "the page is out of date: load it again")
+            return
+
+        if path == "/api/logout":
+            self.app.sessions.drop(self.token())
+            self.app.audit(session["user"], self.client_address[0], "logout")
+            self.say(200, {}, extra=[("Set-Cookie", "au_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
+        elif path == "/api/action":
+            self.action(session, data)
+        else:
+            self.refuse(404, "nothing here")
+
+    def login(self, data):
+        """User and password for a session."""
+        user = data.get("user")
+        password = data.get("password")
+        address = self.client_address[0]
+
+        if not isinstance(user, str) or not isinstance(password, str) or len(password) > 1024:
+            self.refuse(400, "user and password")
+            return
+
+        wait = max(self.app.limiter.blocked("user:" + user), self.app.limiter.blocked("from:" + address))
+
+        if wait:
+            self.app.audit(user if USER_RE.match(user) else "?", address, "login refused, locked")
+            self.refuse(429, f"too many failed logins: try again in {wait // 60 + 1} minute(s)")
+            return
+
+        if not USER_RE.match(user) or not self.app.users.verify(user, password):
+            self.app.limiter.fail("user:" + user)
+            self.app.limiter.fail("from:" + address)
+            self.app.audit(user if USER_RE.match(user) else "?", address, "login failed")
+            time.sleep(0.5)
+            self.refuse(401, "wrong user or password")
+            return
+
+        self.app.limiter.good("user:" + user)
+        self.app.limiter.good("from:" + address)
+        token = self.app.sessions.create(user)
+        session = self.app.sessions.get(token)
+        self.app.audit(user, address, "login")
+        self.say(
+            200, {"user": user, "csrf": session["csrf"]},
+            extra=[("Set-Cookie", f"au_session={token}; Path=/; HttpOnly; SameSite=Strict")],
+        )
+
+    def action(self, session, data):
+        """Start an action of the list on hosts of the overview."""
+        name = data.get("action")
+        hosts = data.get("hosts", [])
+        address = self.client_address[0]
+
+        if name not in ACTIONS or not isinstance(hosts, list) or len(hosts) > 500:
+            self.refuse(400, "no such action")
+            return
+
+        rule = ACTIONS[name]
+        known = self.app.fleet.hosts()
+
+        for host in hosts:
+            if not isinstance(host, str) or not HOST_RE.match(host) or host not in known:
+                self.refuse(400, "a host that is not in the overview")
+                return
+
+        if rule["hosts"] and len(hosts) != rule["hosts"]:
+            self.refuse(400, "this takes one host at a time")
+            return
+
+        if not hosts and not rule.get("all"):
+            self.refuse(400, "no host chosen")
+            return
+
+        # The password again for what changes a host, unless it was just given
+        if rule["heavy"] and time.time() > session["stepup"]:
+            password = data.get("password")
+
+            if not isinstance(password, str) or not password:
+                self.say(403, {"error": "the password again, to confirm", "stepup": True})
+                return
+
+            if self.app.limiter.blocked("user:" + session["user"]) or not self.app.users.verify(
+                session["user"], password
+            ):
+                self.app.limiter.fail("user:" + session["user"])
+                self.app.audit(session["user"], address, f"action={name} refused, wrong password")
+                time.sleep(0.5)
+                self.say(403, {"error": "wrong password", "stepup": True})
+                return
+
+            self.app.limiter.good("user:" + session["user"])
+            session["stepup"] = time.time() + STEPUP_FOR
+
+        try:
+            run_id = self.app.fleet.start(name, hosts)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            self.app.audit(session["user"], address, f"action={name} hosts={','.join(hosts) or 'all'} not started")
+            self.refuse(500, str(error))
+            return
+
+        self.app.audit(session["user"], address, f"action={name} hosts={','.join(hosts) or 'all'} run={run_id}")
+        self.say(200, {"run": run_id})
+
+
+def actions_list():
+    """The actions as the page needs to know them."""
+    return {name: {"heavy": rule["heavy"], "hosts": rule["hosts"]} for name, rule in ACTIONS.items()}
+
+
+def ask_password(name):
+    """A new password, typed twice."""
+    first = getpass.getpass(f"Password for {name}: ")
+
+    if len(first) < 10:
+        sys.exit("autoupgrade-web: at least 10 characters")
+
+    if getpass.getpass("Once more: ") != first:
+        sys.exit("autoupgrade-web: not the same twice")
+
+    return first
+
+
+def main():
+    """The command line."""
+    parser = argparse.ArgumentParser(
+        prog="autoupgrade-web", description="The control center of autoupgrade as a web page (docs/web.md).",
+    )
+    parser.add_argument("--add-user", metavar="NAME", help="an account, or a new password for one")
+    parser.add_argument("--remove-user", metavar="NAME", help="that account away")
+    parser.add_argument("--users", action="store_true", help="the accounts there are")
+    parser.add_argument("--listen", default="127.0.0.1", help="the address to serve on (this machine only for now)")
+    parser.add_argument("--port", type=int, default=8480, help="the port (8480)")
+    parser.add_argument(
+        "--deploy", default=os.path.join(os.path.dirname(HERE), "tools", "deploy.sh"), help="deploy.sh to use",
+    )
+    parser.add_argument("--verbose", action="store_true", help="a line per request")
+    args = parser.parse_args()
+    users = Users(os.environ.get("AU_WEB_USERS") or os.path.join(config_dir(), "web-users"))
+
+    if args.users:
+        print("\n".join(sorted(users.load())) or "no accounts yet: autoupgrade-web --add-user NAME")
+        return 0
+
+    for name in (args.add_user, args.remove_user):
+        if name is not None and not USER_RE.match(name):
+            sys.exit("autoupgrade-web: a name is lower case letters, digits and ._- (it starts with a letter)")
+
+    if args.add_user:
+        users.add(args.add_user, os.environ.get("AU_WEB_PASSWORD") or ask_password(args.add_user))
+        print(f"{args.add_user} can log in now ({users.path})")
+        return 0
+
+    if args.remove_user:
+        if not users.remove(args.remove_user):
+            sys.exit(f"autoupgrade-web: no account {args.remove_user}")
+
+        print(f"{args.remove_user} removed")
+        return 0
+
+    if args.listen not in ("127.0.0.1", "::1", "localhost"):
+        sys.exit(
+            "autoupgrade-web: this machine only for now (127.0.0.1): another address needs TLS with client "
+            "certificates, which is not built yet. From elsewhere: ssh -L 8480:127.0.0.1:8480 THIS-MACHINE"
+        )
+
+    if not os.path.isfile(args.deploy):
+        sys.exit(f"autoupgrade-web: no {args.deploy} (--deploy says where deploy.sh is)")
+
+    if not users.load():
+        sys.exit("autoupgrade-web: no account yet: autoupgrade-web --add-user NAME makes one")
+
+    fleet = Fleet(args.deploy, os.environ.get("AU_WEB_SH", "/bin/sh"))
+    Handler.app = App(fleet, users, args.port, args.verbose)
+    threading.Thread(target=fleet.loop, daemon=True).start()
+    address = "::1" if args.listen == "::1" else "127.0.0.1"
+
+    if address == "::1":
+        http.server.ThreadingHTTPServer.address_family = socket.AF_INET6
+
+    server = http.server.ThreadingHTTPServer((address, args.port), Handler)
+    server.daemon_threads = True
+    shown = f"[{address}]" if ":" in address else address
+    print(f"autoupgrade-web: http://{shown}:{args.port}/ (Ctrl-C ends it)", flush=True)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

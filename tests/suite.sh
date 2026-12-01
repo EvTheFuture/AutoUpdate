@@ -6633,5 +6633,52 @@ done
 
 assert_eq "gate removed files" "" "$gleft"
 
+# --export: the overview as data, for the web control center. The tree,
+# each host's cells with their colours as numbers, its notes with theirs,
+# what the host said, and the lines of the hosts file
+mkdir -p "$work/ex"
+printf 'dom0 root@10.0.0.1 group=rack\nweb root@10.0.0.2 on=dom0 port=2222\ndb root@10.0.0.3\n' >"$work/ex/hosts.conf"
+ex_now=$(date +%s)
+{
+    printf 'dom0\t2026-12-01 10:00 UTC\tok\t%s\tAlpine Linux 3.24.1\tdaily 03:15 UTC\tnext=%s run=%s:OK boot=%s gate=autoupgrade pending=1\n' \
+        "$(cat "$top/VERSION") ($(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit))" "$((ex_now + 3600))" "$((ex_now - 7200))" "$((ex_now - 90000))"
+    printf 'web\t2026-12-01 10:00 UTC\tok\t0.1.0 (0000000)\tDebian GNU/Linux 13\tdaily 03:20 UTC\tnext=%s run=%s:FAILED\n' "$((ex_now + 3900))" "$((ex_now - 7000))"
+} >"$work/ex/status"
+ex() {
+    DEPLOY_HOSTS="$work/ex/hosts.conf" DEPLOY_STATUS="$work/ex/status" DEPLOY_CONF="$work/ex/deploy.conf" \
+        XDG_STATE_HOME="$work/ex/state" DEPLOY_BACKUPS="$work/ex/store" EOL_CHECK=no \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+eout=$(ex --export)
+assert_contains "export meta" "$eout" "meta	access	root"
+assert_contains "export runs directory" "$eout" "meta	runs_dir	$work/ex/state/autoupgrade/runs"
+assert_contains "export names its fields" "$eout" "fields	key	kind	depth	name	path	sub	state	os	ossev	ver	vsev	next"
+assert_eq "export the tree" "group:rack group 0|dom0 host 1|web host 2|db host 0" \
+    "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" { print $2, $3, $4 }' | paste -s -d '|')"
+assert_eq "export a host's path" "group:rack dom0" "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $2 == "web" { print $6 }')"
+assert_eq "export next run and last run" "$((ex_now + 3600)) $((ex_now - 7200)) ok 0" \
+    "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $13, $17, $18, $19 }')"
+assert_eq "export severity and notes" "2|1:older version || 2:last run failed" \
+    "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $2 == "web" { print $25 "|" $26 }' | sed 's/ || 1:runs within.*//')"
+assert_contains "export what the host said" "$(printf '%s\n' "$eout" | awk -F '\t' '$2 == "dom0" { print $27 }')" "gate=autoupgrade pending=1"
+assert_contains "export a host never asked" "$eout" "1:never asked"
+assert_contains "export the hosts file" "$eout" "hostline	web root@10.0.0.2 on=dom0 port=2222"
+assert_not_contains "export without colours of a terminal" "$eout" "$(printf '\033')"
+# --bg: a run in the background as the overview starts them; its ID is
+# printed, its files are in the runs directory, and the list is kept
+eid=$(ex --bg --export)
+assert_eq "bg prints the run's id" yes "$(printf '%s' "$eid" | grep -Eq '^[0-9]{8}-[0-9]{6}-[0-9]+$' && echo yes || echo "no: $eid")"
+ex_n=0
+
+while [ ! -f "$work/ex/state/autoupgrade/runs/$eid.rc" ] && [ "$ex_n" -lt 50 ]; do
+    sleep 0.2
+    ex_n=$((ex_n + 1))
+done
+
+assert_eq "bg run ended well" 0 "$(cat "$work/ex/state/autoupgrade/runs/$eid.rc" 2>/dev/null)"
+assert_contains "bg run command kept" "$(cat "$work/ex/state/autoupgrade/runs/$eid.cmd" 2>/dev/null)" "--export"
+assert_contains "bg run log" "$(cat "$work/ex/state/autoupgrade/runs/$eid.log" 2>/dev/null)" "hostline"
+assert_contains "bg needs something to run" "$(ex --bg)" "--bg needs what to run"
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

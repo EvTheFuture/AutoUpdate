@@ -34,6 +34,17 @@ for shell in dash "busybox ash" "bash --posix"; do
     fi
 done
 
+# The web control center, where there is a Python for it
+if command -v python3 >/dev/null 2>&1; then
+    echo "== web (python3)"
+
+    if ! python3 -B "$top/tests/web_test.py"; then
+        rc=1
+    fi
+else
+    echo "== web: no python3, skipped"
+fi
+
 if [ "$ran" = 0 ]; then
     echo "no shell to test with" >&2
     exit 1

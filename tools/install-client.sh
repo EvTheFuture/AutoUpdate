@@ -8,6 +8,7 @@
 # Builds autoupgrade here and installs, under PREFIX (/usr/local):
 #   share/autoupgrade/     deploy.sh with all it sends to the hosts, built
 #   bin/autoupgrade-deploy the command (tools/deploy.sh of the copy)
+#   bin/autoupgrade-web    the control center as a web page (docs/web.md)
 #   share/bash-completion/completions/autoupgrade-deploy
 #
 # Each user keeps the hosts file in ~/.config/autoupgrade/hosts.conf and
@@ -100,7 +101,7 @@ fi
 
 if [ "$uninstall" = 1 ]; then
     $as_root rm -rf "$share" "$share.new"
-    $as_root rm -f "$bin" "$comp"
+    $as_root rm -f "$bin" "${bin%-deploy}-web" "$comp"
     echo "Removed autoupgrade-deploy from $root."
     echo "Your hosts file and caches stay in ~/.config/autoupgrade and ~/.local/state/autoupgrade."
     exit 0
@@ -128,7 +129,9 @@ for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh hos
     cp "$top/tools/$_t" "$s/tools/"
 done
 
-chmod 755 "$s/tools/deploy.sh" "$s/dist/autoupgrade"
+cp -R "$top/web" "$s/"
+rm -rf "$s/web/__pycache__"
+chmod 755 "$s/tools/deploy.sh" "$s/dist/autoupgrade" "$s/web/autoupgrade-web"
 
 cat >"$work/bin/autoupgrade-deploy" <<WRAPPER
 #!/bin/sh
@@ -140,12 +143,23 @@ exec /bin/sh '$prefix/share/autoupgrade/tools/deploy.sh' "\$@"
 WRAPPER
 chmod 755 "$work/bin/autoupgrade-deploy"
 
+cat >"$work/bin/autoupgrade-web" <<WRAPPER
+#!/bin/sh
+# autoupgrade-web - the web control center of autoupgrade $version ($rev),
+# installed by tools/install-client.sh
+DEPLOY_NAME=autoupgrade-deploy
+export DEPLOY_NAME
+exec python3 '$prefix/share/autoupgrade/web/autoupgrade-web' "\$@"
+WRAPPER
+chmod 755 "$work/bin/autoupgrade-web"
+
 $as_root mkdir -p "$root/share" "$root/bin" "$(dirname "$comp")"
 $as_root rm -rf "$share.new"
 $as_root cp -R "$s" "$share.new"
 $as_root rm -rf "$share"
 $as_root mv "$share.new" "$share"
 $as_root cp "$work/bin/autoupgrade-deploy" "$bin"
+$as_root cp "$work/bin/autoupgrade-web" "${bin%-deploy}-web"
 $as_root cp "$top/tools/deploy-completion.bash" "$comp"
 echo "Installed autoupgrade-deploy $version ($rev) in $root."
 

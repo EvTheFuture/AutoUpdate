@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Tests of web/autoupgrade-web against a stand-in for deploy.sh.
+
+    python3 tests/web_test.py
+"""
+import http.client
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+TOP = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+WEB = os.path.join(TOP, "web", "autoupgrade-web")
+PASSWORD = "a long enough password"
+
+# deploy.sh as far as the daemon uses it: --export and --bg
+STUB = r"""#!/bin/sh
+case "$1" in
+--export)
+    printf 'meta\t%s\t%s\n' version "0.9.0 (abc1234)" now "$(date +%s)" access gate gate_user autoupgrade \
+        hosts_file "$AU_T/hosts" status_file "$AU_T/status" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc
+    printf 'fields\tkey\tkind\tdepth\tname\tpath\tsub\tstate\tos\tossev\tver\tvsev\tnext\tnsev\tsched\trunat\trun_at\trun_res\trsev\tboot\tpkgs\tbk_at\tbk_txt\tbsev\tsev\tnotes\tinfo\tsystem\tversion\tasof\tgroups\n'
+    printf 'row\tgroup:lab\tgroup\t0\tlab\t\t1\n'
+    printf 'row\tweb\thost\t1\tweb\tgroup:lab\t0\tok\t-\t0\t0.9.0\t-1\t1900000000\t0\tdaily 03:15 UTC\t03:15\t1796000000\tok\t0\t1795000000\t1796000000\t\t\t0\t1\t1:reboot due, r asks again || 0:running now\tnext=1900000000 gate=autoupgrade running=1\tAlpine Linux 3.24.1\t0.9.0 (abc1234)\t2026-12-01 10:00 UTC\tlab\n'
+    printf 'row\tdb\thost\t0\tdb\t\t0\tunknown\t-\t0\t?\t1\t\t0\t-\t-\t\t\t0\t\t\t\t\t0\t1\t1:never asked\t-\t-\t-\t-\t\n'
+    printf 'hostline\tweb root@10.0.0.2 port=2222 group=lab\n'
+    printf 'hostline\tdb root@10.0.0.3\n'
+    ;;
+--bg)
+    shift
+    id=20261201-100000-$$
+    echo "stub $*" >"$AU_T/runs/$id.cmd"
+    printf 'first line\n\033[32mok\033[0m second\n' >"$AU_T/runs/$id.log"
+    echo 0 >"$AU_T/runs/$id.rc"
+    echo "$*" >>"$AU_T/started"
+    echo "$id"
+    ;;
+*)
+    echo "stub: $*" >&2
+    exit 2
+    ;;
+esac
+"""
+
+
+def free_port():
+    """A port nothing listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class WebTest(unittest.TestCase):
+    """The daemon, started once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        os.mkdir(os.path.join(cls.dir, "runs"))
+        cls.stub = os.path.join(cls.dir, "deploy.sh")
+
+        with open(cls.stub, "w", encoding="utf-8") as handle:
+            handle.write(STUB)
+
+        cls.env = dict(
+            os.environ, AU_T=cls.dir, XDG_CONFIG_HOME=os.path.join(cls.dir, "config"),
+            XDG_STATE_HOME=os.path.join(cls.dir, "state"), AU_WEB_PASSWORD=PASSWORD,
+        )
+        subprocess.run([sys.executable, WEB, "--add-user", "ann"], env=cls.env, check=True, capture_output=True)
+        cls.port = free_port()
+        cls.daemon = subprocess.Popen(
+            [sys.executable, WEB, "--port", str(cls.port), "--deploy", cls.stub], env=cls.env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", cls.port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        # The first look at the hosts
+        time.sleep(1.5)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.daemon.terminate()
+        cls.daemon.wait(10)
+        cls.daemon.stdout.close()
+        shutil.rmtree(cls.dir)
+
+    def ask(self, method, path, body=None, headers=None, raw=False):
+        """A request; its status, headers and body (parsed unless raw)."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        send = {"Host": f"127.0.0.1:{self.port}"}
+
+        if body is not None:
+            send["Content-Type"] = "application/json"
+            send["Origin"] = f"http://127.0.0.1:{self.port}"
+            body = json.dumps(body)
+
+        send.update(headers or {})
+        connection.request(method, path, body=body, headers=send)
+        response = connection.getresponse()
+        data = response.read() if not raw else response
+        heads = dict(response.getheaders())
+
+        if raw:
+            return response.status, heads, (connection, response)
+
+        connection.close()
+
+        try:
+            return response.status, heads, json.loads(data)
+        except ValueError:
+            return response.status, heads, data
+
+    def login(self):
+        """A session: the headers to send with it, and its token."""
+        status, heads, data = self.ask("POST", "/api/login", {"user": "ann", "password": PASSWORD})
+        self.assertEqual(status, 200)
+        cookie = heads["Set-Cookie"].split(";")[0]
+        self.assertIn("HttpOnly", heads["Set-Cookie"])
+        self.assertIn("SameSite=Strict", heads["Set-Cookie"])
+        return {"Cookie": cookie, "X-AU-Token": data["csrf"]}
+
+    def test_page_and_headers(self):
+        status, heads, body = self.ask("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"autoupgrade", body)
+        self.assertIn("default-src 'none'", heads["Content-Security-Policy"])
+        self.assertEqual(heads["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(heads["Server"].split()[0], "autoupgrade-web")
+
+        for path in ("/app.js", "/app.css", "/icon.svg"):
+            self.assertEqual(self.ask("GET", path)[0], 200)
+
+        self.assertEqual(self.ask("GET", "/../web-users")[0], 404)
+        self.assertEqual(self.ask("GET", "/autoupgrade-web")[0], 404)
+
+    def test_other_host_name_refused(self):
+        self.assertEqual(self.ask("GET", "/", headers={"Host": "evil.example"})[0], 421)
+
+    def test_needs_a_session(self):
+        for path in ("/api/state", "/api/session", "/api/events", "/api/runs/20261201-100000-1/stream"):
+            self.assertEqual(self.ask("GET", path)[0], 401)
+
+        self.assertEqual(self.ask("POST", "/api/action", {"action": "refresh", "hosts": []})[0], 401)
+
+    def test_login_and_state(self):
+        self.assertEqual(self.ask("POST", "/api/login", {"user": "ann", "password": "wrong"})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/login", {"user": "nobody", "password": PASSWORD})[0], 401)
+        session = self.login()
+        status, _, state = self.ask("GET", "/api/state", headers=session)
+        self.assertEqual(status, 200)
+        self.assertEqual(state["meta"]["access"], "gate")
+        self.assertEqual([row["key"] for row in state["rows"]], ["group:lab", "web", "db"])
+        web = state["rows"][1]
+        self.assertEqual(web["dest"], "root@10.0.0.2")
+        self.assertEqual(web["opts"], {"port": "2222", "group": "lab"})
+        self.assertEqual(web["next"], 1900000000)
+        self.assertEqual(web["path"], ["group:lab"])
+        self.assertEqual(web["info"]["gate"], "autoupgrade")
+        # A key of the terminal is no part of a note here
+        self.assertEqual(web["notes"], [{"sev": 1, "text": "reboot due"}, {"sev": 0, "text": "running now"}])
+        self.assertIn("run_reboot", state["actions"])
+
+    def test_changing_requests_are_guarded(self):
+        session = self.login()
+        body = {"action": "refresh", "hosts": []}
+        # Not from the page
+        self.assertEqual(self.ask("POST", "/api/action", body, dict(session, Origin="http://evil.example"))[0], 403)
+        self.assertEqual(self.ask("POST", "/api/action", body, dict(session, **{"Sec-Fetch-Site": "cross-site"}))[0], 403)
+        # Without the token of the page
+        self.assertEqual(self.ask("POST", "/api/action", body, {"Cookie": session["Cookie"]})[0], 403)
+        # Not JSON
+        status = self.ask("POST", "/api/action", body, dict(session, **{"Content-Type": "text/plain"}))[0]
+        self.assertEqual(status, 415)
+
+    def test_actions(self):
+        session = self.login()
+        post = lambda body: self.ask("POST", "/api/action", body, session)
+        self.assertEqual(post({"action": "shell", "hosts": ["web"]})[0], 400)
+        self.assertEqual(post({"action": "refresh", "hosts": ["nothere"]})[0], 400)
+        self.assertEqual(post({"action": "refresh", "hosts": ["--all"]})[0], 400)
+        self.assertEqual(post({"action": "run", "hosts": []})[0], 400)
+        self.assertEqual(post({"action": "reboot", "hosts": ["web", "db"]})[0], 400)
+
+        # What changes a host asks for the password again
+        status, _, data = post({"action": "run", "hosts": ["web"]})
+        self.assertEqual((status, data.get("stepup")), (403, True))
+        status, _, data = post({"action": "run", "hosts": ["web"], "password": "wrong"})
+        self.assertEqual((status, data.get("stepup")), (403, True))
+        status, _, data = post({"action": "run", "hosts": ["web"], "password": PASSWORD})
+        self.assertEqual(status, 200)
+        run = data["run"]
+        # For a short while it is not asked again
+        self.assertEqual(post({"action": "run_reboot", "hosts": ["web", "db"]})[0], 200)
+        self.assertEqual(post({"action": "refresh", "hosts": []})[0], 200)
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            started = handle.read().split("\n")
+
+        self.assertEqual(started[:3], ["--run web", "--run=reboot-if-needed web db", "--refresh"])
+
+        # The run is in the list, and its log is followed to its end
+        time.sleep(1.5)
+        state = self.ask("GET", "/api/state", headers=session)[2]
+        self.assertIn(run, [item["id"] for item in state["runs"]])
+        status, heads, (connection, response) = self.ask("GET", f"/api/runs/{run}/stream", headers=session, raw=True)
+        self.assertEqual(status, 200)
+        self.assertTrue(heads["Content-Type"].startswith("text/event-stream"))
+        text = response.read().decode("utf-8")
+        connection.close()
+        self.assertIn("event: chunk", text)
+        self.assertIn("first line", text)
+        self.assertIn('event: end\nid: ', text)
+        self.assertIn('"rc":"0"', text)
+        self.assertEqual(self.ask("GET", "/api/runs/../../etc/stream", headers=session)[0], 404)
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            audit = handle.read()
+
+        self.assertIn(f"user=ann from=127.0.0.1 action=run hosts=web run={run}", audit)
+        self.assertIn("action=run refused, wrong password", audit)
+
+    def test_events(self):
+        session = self.login()
+        _, heads, (connection, response) = self.ask("GET", "/api/events", headers=session, raw=True)
+        self.assertTrue(heads["Content-Type"].startswith("text/event-stream"))
+        self.assertEqual(response.fp.readline(), b"event: state\n")
+        data = json.loads(response.fp.readline()[len(b"data: "):])
+        self.assertEqual(len(data["rows"]), 3)
+        connection.close()
+
+    def test_logout(self):
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/logout", {}, session)[0], 200)
+        self.assertEqual(self.ask("GET", "/api/state", headers=session)[0], 401)
+
+    def test_users_file_and_listen(self):
+        path = os.path.join(self.dir, "config", "autoupgrade", "web-users")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+        with open(path, encoding="utf-8") as handle:
+            line = handle.read()
+
+        self.assertTrue(line.startswith("ann:scrypt:"))
+        self.assertNotIn(PASSWORD, line)
+        done = subprocess.run(
+            [sys.executable, WEB, "--listen", "0.0.0.0", "--deploy", self.stub], env=self.env, capture_output=True,
+            text=True, check=False,
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("this machine only for now", done.stderr)
+
+    def test_z_lockout(self):
+        # Last: it locks the address of the tests out
+        for _ in range(5):
+            self.assertEqual(self.ask("POST", "/api/login", {"user": "bob", "password": "x"})[0], 401)
+
+        status, _, data = self.ask("POST", "/api/login", {"user": "bob", "password": "x"})
+        self.assertEqual(status, 429)
+        self.assertIn("too many failed logins", data["error"])
+        self.assertEqual(self.ask("POST", "/api/login", {"user": "ann", "password": PASSWORD})[0], 429)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

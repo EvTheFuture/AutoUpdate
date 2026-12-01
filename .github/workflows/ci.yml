@@ -42,6 +42,6 @@ jobs:
       # actions/checkout v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Install build tools
-        run: apk add --no-cache make openssh-keygen
+        run: apk add --no-cache make openssh-keygen python3
       - name: Test under busybox ash
         run: make test

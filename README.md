@@ -49,6 +49,7 @@ autoupgrade --dry-run           # a full run without the upgrade
 | [docs/notifications.md](docs/notifications.md) | statuses and levels, email transports, webhook payload, Home Assistant example, spool |
 | [docs/reference.md](docs/reference.md) | command line, exit codes, files, state, hooks, troubleshooting |
 | [docs/gate.md](docs/gate.md) | reaching hosts without root: a restricted user, a fixed list of requests, signed builds |
+| [docs/web.md](docs/web.md) | the control center as a web page, for a phone and a computer: live overview, runs with their logs, actions |
 | [docs/xen-network.md](docs/xen-network.md) | Xen: guests get their network back after a network driver domain restarts (set up by the deploy) |
 | [etc/autoupgrade.conf.example](etc/autoupgrade.conf.example) | every setting with its default |
 
