@@ -181,6 +181,31 @@ autoupgrade-deploy --center
 and after each `--publish` of a new build, `d` or `D` there updates the
 hosts with it.
 
+## Hosts that are deployed already
+
+The same steps: a `--gate` deploy is an ordinary deploy (the settings of
+a host stay) that also sets the gate up, so it can be done host by host,
+and root keeps working as before on every one of them.
+
+1. The control center: its key and `deploy.conf` as above, and a copy of
+   your hosts file (`~/.config/autoupgrade/hosts.conf`), so groups, `on=`
+   and the other options come along. A user in an address (`root@`) does
+   not matter there: through the gate it is the restricted user.
+2. Where you build: `--publish`, then `--gate` on the hosts (`A` in the
+   overview on the marked ones). Try one first.
+3. The control center: the texts, all at once. A host that is in its
+   hosts file already keeps its line and gets its ssh host key:
+
+   ```
+   autoupgrade-deploy --activate -
+   ```
+
+   (paste the end of the deploy, then Ctrl-D), and `autoupgrade-deploy
+   --refresh` asks them all through the gate.
+
+A host behind a jump host (`via=`) cannot be reached through the gate
+yet; it stays with the machine that has root.
+
 ## More than one client
 
 The laptop still reaches every host as root, with the keys it has: that

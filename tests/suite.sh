@@ -6096,6 +6096,23 @@ assert_eq "gate activate known_hosts" "10.0.0.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5
 assert_contains "gate activate twice" "$(gate_server --activate "$gtext")" "is in $ghome/server-hosts.conf already"
 assert_contains "gate activate damaged" "$(gate_server --activate "$(printf '%s' "$gtext" | sed 's/addr=10.0.0.7/addr=10.0.0.8/')")" "the text is damaged"
 assert_contains "gate activate no text" "$(gate_server --activate "hello")" "not a text of --gate"
+# A host that is in the hosts file already (a copy of the laptop's) keeps
+# its line and gets its ssh host key; another address under that name is
+# refused; several texts at once, also from standard input
+printf '10.0.0.7 root@10.0.0.7 group=dmz\n' >"$ghome/server-hosts.conf"
+: >"$ghome/.ssh/known_hosts"
+gout=$(gate_server --activate "$gtext")
+assert_contains "gate activate a host that is there" "$gout" "10.0.0.7 is in $ghome/server-hosts.conf already: its line stays"
+assert_eq "gate activate keeps its line" "10.0.0.7 root@10.0.0.7 group=dmz" "$(awk '{ $1 = $1; print }' "$ghome/server-hosts.conf")"
+assert_contains "gate activate its host key all the same" "$(cat "$ghome/.ssh/known_hosts")" "10.0.0.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHost"
+printf '10.0.0.7 root@10.0.0.9\n' >"$ghome/server-hosts.conf"
+assert_contains "gate activate another address refused" "$(gate_server --activate "$gtext")" "already, with another address (10.0.0.9 22)"
+: >"$ghome/server-hosts.conf"
+gtext2="au-host v=1 name=db addr=10.0.0.8 port=2222 user=autoupgrade hostkey=ssh-ed25519:AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHostHostKeyOfTheTestHost02"
+gtext2="$gtext2 sum=$(printf '%s' "$gtext2" | cksum | cut -d ' ' -f 1)"
+gout=$(printf 'The gate is set up. On the control center, for each host:\n\n%s\n%s\n' "$gtext" "$gtext2" | gate_server --activate -)
+assert_eq "gate activate several" "10.0.0.7 10.0.0.7|db 10.0.0.8 port=2222" "$(awk '{ $1 = $1; print }' "$ghome/server-hosts.conf" | paste -s -d '|')"
+assert_contains "gate activate several, port in known_hosts" "$(cat "$ghome/.ssh/known_hosts")" "[10.0.0.8]:2222 ssh-ed25519 "
 printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf"
 
 # Through the gate: a refresh, a single mode, as the restricted user with

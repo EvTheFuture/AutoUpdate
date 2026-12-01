@@ -118,7 +118,10 @@
 #                          way, with GATE_KEY
 #   --activate TEXT        on a control center with ACCESS=gate: add the
 #                          host of that text (from --gate) to the hosts
-#                          file and its ssh host key to known_hosts
+#                          file and its ssh host key to known_hosts.
+#                          Several texts at once are fine, and - reads
+#                          them from standard input. A host that is in
+#                          the hosts file already keeps its line
 #   --sign                 build, and sign the build with SIGN_KEY
 #                          (ssh-keygen -Y sign) into the builds directory:
 #                          what a control center with ACCESS=gate deploys
@@ -9479,7 +9482,9 @@ activation_text() {
 }
 
 # activate TEXT - add the host of an activation text to the hosts file,
-# its ssh host key to known_hosts
+# its ssh host key to known_hosts. A host that is in the hosts file
+# already (a copy of the hosts file of where it was deployed from) keeps
+# its line when the address is the same
 activate() {
     _ac=$(printf '%s' "$1" | tr -s ' \t\r\n' ' ' | sed 's/^ //; s/ $//')
 
@@ -9540,22 +9545,30 @@ activate() {
     _ac_file=$(hosts_file)
     mkdir -p "${_ac_file%/*}"
 
+    _ac_known=0
+
     if [ -n "$(hosts_scan keys | awk -F '\t' -v n="$_ac_name" '$2 == n || $3 == n')" ]; then
-        fail "$_ac_name is in $_ac_file already (--rename gives it another name)"
+        _ac_has=$( (host_resolve "$_ac_name" && printf '%s %s' "${h_dest#*@}" "${h_port:-22}") 2>/dev/null) || _ac_has=""
+
+        if [ "$_ac_has" != "$_ac_addr $_ac_port" ]; then
+            fail "$_ac_name is in $_ac_file already, with another address (${_ac_has:-none of its own}): --rename gives it another name there"
+        fi
+
+        _ac_known=1
+    else
+        _ac_line="$_ac_name $_ac_addr"
+
+        if [ "$_ac_port" != 22 ]; then
+            _ac_line="$_ac_line port=$_ac_port"
+        fi
+
+        if [ "$_ac_user" != "$(gate_user_default)" ]; then
+            _ac_line="$_ac_line gate-user=$_ac_user"
+        fi
+
+        printf '%s\n' "$_ac_line" >>"$_ac_file"
+        hosts_tidy_file >/dev/null 2>&1 || true
     fi
-
-    _ac_line="$_ac_name $_ac_addr"
-
-    if [ "$_ac_port" != 22 ]; then
-        _ac_line="$_ac_line port=$_ac_port"
-    fi
-
-    if [ "$_ac_user" != "$(gate_user_default)" ]; then
-        _ac_line="$_ac_line gate-user=$_ac_user"
-    fi
-
-    printf '%s\n' "$_ac_line" >>"$_ac_file"
-    hosts_tidy_file >/dev/null 2>&1 || true
 
     # The host key, under the address as ssh looks it up
     _ac_kh=${HOME:-.}/.ssh/known_hosts
@@ -9573,8 +9586,12 @@ activate() {
         printf '%s\n' "$_ac_entry" >>"$_ac_kh"
     fi
 
-    echo "$_ac_name ($_ac_addr, user $_ac_user) added to $_ac_file, its ssh host key to $_ac_kh"
-    echo "$me --refresh $_ac_name asks it now"
+    if [ "$_ac_known" = 1 ]; then
+        echo "$_ac_name is in $_ac_file already: its line stays, its ssh host key is in $_ac_kh"
+    else
+        echo "$_ac_name ($_ac_addr, user $_ac_user) added to $_ac_file, its ssh host key to $_ac_kh"
+        echo "$me --refresh $_ac_name asks it now"
+    fi
 }
 
 # backup_warn - days after which a host's last backup shows yellow in the
@@ -10785,7 +10802,25 @@ fi
 
 # --activate TEXT: a host that was set up with --gate, added here
 if [ -n "$activate_text" ]; then
-    activate "$activate_text"
+    if [ "$activate_text" = - ]; then
+        activate_text=$(cat)
+    fi
+
+    # One text or several (the end of a deploy with --gate, pasted
+    # whole): each starts with au-host, what is around them is left out
+    printf '%s\n' "$activate_text" | tr -s ' \t\r\n' ' ' |
+        awk '{ gsub(/ *au-host v=1 /, "\nau-host v=1 "); print }' | sed -n '/^au-host v=1 /p' >"$stage/activate.texts"
+    _at_bad=0
+
+    while IFS= read -r _at_l; do
+        (activate "$_at_l") || _at_bad=$((_at_bad + 1))
+    done <"$stage/activate.texts"
+
+    if [ ! -s "$stage/activate.texts" ]; then
+        fail "--activate: not a text of --gate (it starts with au-host v=1)"
+    fi
+
+    [ "$_at_bad" = 0 ] || exit 1
     exit 0
 fi
 
