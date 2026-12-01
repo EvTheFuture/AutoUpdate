@@ -120,9 +120,14 @@ pikvm_update_guard() {
     _pu_opt=""
     _pg_file=$(command -v "${AU_PIKVM_UPDATE_CMD:-pikvm-update}" 2>/dev/null || true)
 
+    # The version that powers off with it ends in: if [ -z "$_opt_no_reboot" ]
+    # ... reboot, elif [ -z "$_opt_power_off" ] ... poweroff. Later ones
+    # (0.45: no reboot asked first, then reboot unless power off) have
+    # the second line too, with another meaning
     # shellcheck disable=SC2016
-    if [ -f "$_pg_file" ] && grep -q -e '--no-reboot' "$_pg_file" &&
-        ! grep -q 'elif \[ -z "\$_opt_power_off" \]' "$_pg_file"; then
+    if [ -f "$_pg_file" ] && grep -q -e '--no-reboot)' "$_pg_file" &&
+        ! { grep -q '^[[:space:]]*if \[ -z "\$_opt_no_reboot" \]' "$_pg_file" &&
+            grep -q 'elif \[ -z "\$_opt_power_off" \]' "$_pg_file"; }; then
         _pu_opt=--no-reboot
     fi
 }

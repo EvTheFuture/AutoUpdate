@@ -5436,11 +5436,26 @@ assert_eq "pikvm kept instead of its replacement" "wiringpi-pikvm " "$(pikvm_kep
 # from happening; PIKVM_UPDATER=pacman is the way of before
 PKU_LOG="$work/pku.log"
 export PKU_LOG
-cat >"$work/pkupd" <<'STUB'
+# pkupd_make FILE END - a stand-in for pikvm-update [--no-reboot]
+# [--power-off] whose end is END: as 0.45 has it (new: nothing with
+# --no-reboot, else a reboot unless a power off is asked) or as the
+# version that powers off with --no-reboot (old)
+pkupd_make() {
+    cat >"$1" <<'STUB'
 #!/bin/sh
-# Stand-in for pikvm-update [--no-reboot] [--power-off]: asks for a reboot
-# at its end, as the real one does
 echo "pikvm-update $*" >>"$PKU_LOG"
+_opt_no_reboot=""
+_opt_power_off=""
+
+while test "$#" != 0; do
+
+    case "$1" in
+    --no-reboot) _opt_no_reboot=1 ;;
+    --power-off) _opt_power_off=1 ;;
+    esac
+
+    shift
+done
 
 if [ -e "$PKU_LOG.fail" ]; then
     echo "error: failed to commit transaction (conflicting files)"
@@ -5448,27 +5463,51 @@ if [ -e "$PKU_LOG.fail" ]; then
     exit 1
 fi
 
-case "$(command -v reboot)" in
-*/pikvm-bin/reboot) reboot ;;
-*) echo "REBOOT NOT KEPT" ;;
-esac
+# The real commands only where autoupgrade's stand first in the PATH
+guarded() {
+    case "$(command -v "$1")" in
+    */pikvm-bin/"$1") "$1" ;;
+    *) echo "$1 NOT KEPT" ;;
+    esac
+}
+
 STUB
-{
-    cat "$work/pkupd"
-    # shellcheck disable=SC2016
-    echo '# elif [ -z "$_opt_power_off" ]; then'
-} >"$work/pkupd-old"
-chmod +x "$work/pkupd" "$work/pkupd-old"
+
+    if [ "$2" = new ]; then
+        cat >>"$1" <<'STUB'
+if [ -n "$_opt_no_reboot" ]; then
+    echo "no reboot asked"
+elif [ -z "$_opt_power_off" ]; then
+    guarded reboot
+else
+    guarded poweroff
+fi
+STUB
+    else
+        cat >>"$1" <<'STUB'
+if [ -z "$_opt_no_reboot" ]; then
+    guarded reboot
+elif [ -z "$_opt_power_off" ]; then
+    guarded poweroff
+fi
+STUB
+    fi
+
+    chmod +x "$1"
+}
+pkupd_make "$work/pkupd" new
+pkupd_make "$work/pkupd-old" old
 rm -f "$work/pk.log" "$work/pk.out" "$PKU_LOG" "$PKU_LOG.fail"
 pout=$(AU_PIKVM_UPDATE_CMD="$work/pkupd" pk_up)
 assert_contains "pikvm-update does the upgrade" "$pout" "rc=0"
 assert_eq "pikvm-update without its own reboot" "pikvm-update --no-reboot" "$(cat "$PKU_LOG")"
 assert_eq "pikvm-update: no pacman upgrade next to it" no "$([ -e "$work/pk.log" ] && echo yes || echo no)"
-assert_contains "pikvm-update: its reboot is kept from happening" "$(cat "$work/pk.out")" "autoupgrade: reboot asked for, left to autoupgrade's reboot rules"
-assert_not_contains "pikvm-update: the real reboot is not reached" "$(cat "$work/pk.out")" "REBOOT NOT KEPT"
-rm -f "$PKU_LOG"
+assert_contains "pikvm-update: no reboot asked for then" "$(cat "$work/pk.out")" "no reboot asked"
+rm -f "$PKU_LOG" "$work/pk.out"
 AU_PIKVM_UPDATE_CMD="$work/pkupd-old" pk_up >/dev/null
 assert_eq "pikvm-update that powers off with --no-reboot: run without it" "pikvm-update " "$(cat "$PKU_LOG")"
+assert_contains "pikvm-update: its reboot is kept from happening" "$(cat "$work/pk.out")" "autoupgrade: reboot asked for, left to autoupgrade's reboot rules"
+assert_not_contains "pikvm-update: the real reboot is not reached" "$(cat "$work/pk.out")" "NOT KEPT"
 rm -f "$PKU_LOG" "$work/pk.log"
 PIKVM_UPDATER=pacman AU_PIKVM_UPDATE_CMD="$work/pkupd" PK_FAILS=0 pk_up >/dev/null
 assert_eq "pikvm updater pacman: as before" "pacman -Su --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
