@@ -27,6 +27,10 @@ a daemon.
 
 ## Quick start
 
+New here? [docs/getting-started.md](docs/getting-started.md) goes from
+nothing to every host upgrading itself, with the overview, the gate and
+the web page, step by step.
+
 ```sh
 make dist                       # build dist/autoupgrade
 make install                    # as root: script, config, timer or cron
@@ -43,6 +47,7 @@ autoupgrade --dry-run           # a full run without the upgrade
 
 | Page | Content |
 |---|---|
+| [docs/getting-started.md](docs/getting-started.md) | step by step: the laptop, the first hosts, the overview, the gate, the web page, a control center of its own |
 | [docs/installation.md](docs/installation.md) | requirements, install, scheduling, PiKVM and diskless notes, first steps |
 | [docs/configuration.md](docs/configuration.md) | settings by topic, secrets, example configurations |
 | [docs/how-it-works.md](docs/how-it-works.md) | the run, boot verification, fallback kernel, diskless kernel sets, reboots, restarts, release upgrades |

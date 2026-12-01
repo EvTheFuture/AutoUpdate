@@ -99,7 +99,8 @@ The machine with the page does not need root on the hosts:
    `ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key`.
 2. Where you deploy as root (the laptop): add that key (`S`, Keys of the
    gate, in the overview, or `--gate-key-add`), put the keys on the hosts,
-   and `tools/deploy.sh --publish you@controlcenter` for a signed build.
+   and `tools/deploy.sh --publish you@controlcenter` for a signed build
+   (it adds the control center's key to the keys of the gate too).
 3. On the control center: `autoupgrade-deploy --activate -` with the texts
    the deploy ended with (or a copy of the hosts file), then
    `autoupgrade-deploy --gate-test`.

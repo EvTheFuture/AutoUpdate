@@ -6461,10 +6461,11 @@ assert_contains "gate setup guide again shows what is there" "$(gsetup gs1 </dev
 # Another machine as the control center: asked over ssh, a key made there
 # on a yes
 gout=$(printf '%s\n' y n 'cc@10.0.0.5' y | gsetup gs2)
-assert_contains "gate setup guide key made there" "$gout" "its key is GATE_PUBKEY now: ssh-ed25519 "
+assert_contains "gate setup guide key made there" "$gout" "cc@10.0.0.5: its key is "
 assert_contains "gate setup guide remote ready" "$gout" "Ready. A deploy with --gate"
 assert_not_contains "gate setup guide sets no addresses" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_FROM"
-assert_contains "gate setup guide remote key kept" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_PUBKEY=\"$(cat "$work/gs2/autoupgrade/gate_key.pub")\""
+assert_not_contains "gate setup guide leaves GATE_PUBKEY alone" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_PUBKEY"
+assert_contains "gate setup guide remote key among the keys" "$(printf '\n' | gsetup gs2)" "$(awk '{ print $3 }' "$work/gs2/autoupgrade/gate_key.pub")"
 assert_contains "gate setup guide no host name" "$(printf '%s\n' n 'a b' | gsetup gs3)" "'a b' is no [user@]host"
 # What --gate needs is said when it is missing
 printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half.conf"

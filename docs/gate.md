@@ -122,8 +122,9 @@ without a passphrase) and the control center (asked over ssh for its
 key; one is made there on a yes, or this machine's own to try it out).
 Nothing is made without a yes, and running it again goes on where it
 stopped. `--gate` on a terminal offers it when something is missing, and
-so does `A` in the overview. `--publish` keeps the control center's key
-in `deploy.conf` when none is there yet.
+so does `A` in the overview. A control center's key it fetches joins the
+keys of the gate (`gate_clients`), next to this machine's own; so does the
+one `--publish` finds there.
 
 The same by hand:
 
@@ -151,10 +152,13 @@ SIGN_KEY="/home/you/.config/autoupgrade/sign_key"
 GATE_PUBKEY="ssh-ed25519 AAAA... you@cc"
 ```
 
-`GATE_PUBKEY` is the content of `gate_key.pub` of the control center.
-`deploy.sh --publish you@cc` sets it when none is set: it signs the
-build, copies it to the control center's builds directory
-(`~/.local/share/autoupgrade/builds`) and takes that key along.
+`GATE_PUBKEY` is the content of `gate_key.pub` of the control center;
+without it, this machine's own `gate_key.pub` is let in. Other keys go
+in `gate_clients` (see [More than one client](#more-than-one-client)).
+`deploy.sh --publish you@cc` signs the build, copies it to the control
+center's builds directory (`~/.local/share/autoupgrade/builds`) and
+adds the control center's key to `gate_clients` when it is not among
+the keys yet.
 
 Then, for each host, where you build (this is the deploy as root):
 

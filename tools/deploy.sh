@@ -8935,6 +8935,21 @@ gate_keys_remove() {
     echo "removed from $_gkr_file: $1"
 }
 
+# gate_keys_take KEY WHOSE - a control center's key among the keys of
+# the gate (gate_clients), next to this machine's own, unless it is
+# there already; says which
+gate_keys_take() {
+    _gkt_key=$(printf '%s\n' "$1" | awk '{ print $2 }')
+
+    if gate_keys | awk -F '\t' -v k="$_gkt_key" '$4 == k { f = 1 } END { exit !f }'; then
+        echo "$2: its key is among the keys of the gate already"
+    elif _gkt_out=$( (gate_keys_add "$1") 2>&1); then
+        echo "$2: its key is one of the keys of the gate now ($(gate_clients_file)); a deploy with the gate puts it on the hosts (S, Keys of the gate, in --center)"
+    else
+        echo "$2: its key was not taken: $(printf '%s\n' "$_gkt_out" | tail -n 1 | sed 's/^deploy.sh: //')"
+    fi
+}
+
 # gate_keys_show - the keys of the gate, for a terminal
 gate_keys_show() {
     _gks_user=$(gate_user_default)
@@ -11606,15 +11621,11 @@ if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
             echo "published to $publish_to: $(sed -n 's/^#published //p' "$stage/publish.out")"
             _pb_key=$(sed -n 's/^#pubkey //p' "$stage/publish.out" | head -n 1)
 
-            # Its key and addresses are kept here when none are yet
+            # Its key joins the keys of the gate, next to this machine's
             if [ -z "$_pb_key" ]; then
-                echo "it has no key for the gate yet: $me --gate-setup offers to make it there"
-            elif [ -z "$(deploy_conf_str GATE_PUBKEY)" ]; then
-                deploy_conf_set GATE_PUBKEY "\"$_pb_key\""
-                echo "its key is GATE_PUBKEY in $deploy_conf now: $_pb_key"
-            elif [ "$(deploy_conf_str GATE_PUBKEY)" != "$_pb_key" ]; then
-                echo "its key is another one than GATE_PUBKEY in $deploy_conf:"
-                echo "  $_pb_key"
+                echo "it has no key for the gate yet: ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key there makes it"
+            else
+                gate_keys_take "$_pb_key" "$publish_to"
             fi
         fi
     fi
@@ -11799,7 +11810,7 @@ gate_setup_guide() {
     fi
 
     echo
-    echo "2. The control center that shall reach the hosts (GATE_PUBKEY)"
+    echo "2. The control center that shall reach the hosts"
     _gg_pub=$(deploy_conf_str GATE_PUBKEY)
     _gg_from=$(deploy_conf_str GATE_FROM)
 
@@ -11839,8 +11850,7 @@ gate_setup_guide() {
                 fi
 
                 if [ -n "$cc_key" ]; then
-                    deploy_conf_set GATE_PUBKEY "\"$cc_key\""
-                    echo "   its key is GATE_PUBKEY now: $(printf '%s\n' "$cc_key" | awk '{ print $1, substr($2, 1, 24) "...", $3 }')"
+                    echo "   $(gate_keys_take "$cc_key" "$_gg_cc")"
                 fi
             fi
             ;;
