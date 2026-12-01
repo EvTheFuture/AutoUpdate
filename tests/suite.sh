@@ -6816,6 +6816,27 @@ hout=$(printf '%s\n' "$hout" | KH_HOME="$work/kh/home2" KH_HOSTS="$work/kh/hosts
 assert_contains "host keys taken on a control center" "$hout" "kh3 is in $work/kh/hosts2.conf already: its line stays"
 assert_eq "host keys under the same names there" "10.9.0.1|[10.9.0.2]:2222|kh3" "$(cut -d ' ' -f 1 "$work/kh/home2/.ssh/known_hosts" | paste -s -d '|')"
 assert_eq "host keys there: the hosts file as it was" "$(cat "$work/kh/hosts.conf")" "$(cat "$work/kh/hosts2.conf")"
+# --host-key-check: every host at once, for the page; --host-key-trust -
+# takes pairs from standard input, never a changed key
+mkdir -p "$work/kh/home4"
+hout=$(KH_HOME="$work/kh/home4" hk --host-key-check)
+assert_eq "host key check: all of them" "host kh1 unknown 10.9.0.1|key kh1 ssh-ed25519 $kh_fp scan|host kh2 unknown [10.9.0.2]:2222" \
+    "$(printf '%s\n' "$hout" | sed -n '1,3p' | tr '\t' ' ' | sed 's/ *$//' | paste -s -d '|')"
+assert_contains "host key check: behind a jump host" "$hout" "host	kh4	none	kh4	kh4 is behind a jump host"
+hout=$(printf 'kh1 %s\nkh3 %s\nkh2 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$kh_fp" "$kh_fp" | KH_HOME="$work/kh/home4" hk --host-key-trust -; echo "rc=$?")
+assert_contains "host keys trusted from a list" "$hout" "kh3: its key $kh_fp is trusted here now"
+assert_contains "host keys from a list: a wrong one fails" "$hout" "kh2 does not show a key with the fingerprint"
+assert_contains "host keys from a list: exit" "$hout" "rc=1"
+assert_eq "host keys from a list in known_hosts" "10.9.0.1|kh3" "$(cut -d ' ' -f 1 "$work/kh/home4/.ssh/known_hosts" | paste -s -d '|')"
+printf '%s' "$kh_b" >"$work/kh/shown"
+assert_contains "host key check: changed" "$(KH_HOME="$work/kh/home4" hk --host-key-check kh1)" "host	kh1	changed	10.9.0.1"
+assert_contains "host keys from a list: not a changed one" "$(printf 'kh1 %s\n' "$(KH_HOME="$work/kh/home4" hk --host-key-scan kh1 | awk -F '\t' '$1 == "key" && $4 == "scan" { print $3 }')" | KH_HOME="$work/kh/home4" hk --host-key-trust -)" "shows another key than the one known here"
+printf '%s' "$kh_a" >"$work/kh/shown"
+# A host new there gets a line of its own (no alt=): its key under the
+# address that line makes ssh use, and under the name of the text too
+mkdir -p "$work/kh/home3"
+hk --host-keys kh3 2>/dev/null | KH_HOME="$work/kh/home3" KH_HOSTS="$work/kh/hosts3.conf" hk --activate - >/dev/null
+assert_eq "host key of a new host under its address there" "10.9.0.3|kh3" "$(cut -d ' ' -f 1 "$work/kh/home3/.ssh/known_hosts" | paste -s -d '|')"
 
 # --bg: a run in the background as the overview starts them; its ID is
 # printed, its files are in the runs directory, and the list is kept

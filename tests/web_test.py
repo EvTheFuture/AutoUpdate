@@ -36,7 +36,16 @@ case "$1" in
     printf 'as\t10.0.0.2\nstate\tunknown\naddress\t10.0.0.2\nport\t22\n'
     printf 'key\tssh-ed25519\tSHA256:Ve8WzEMcaipBnS23DyLegoA4XF7OpbXrIQqI1owVhYo\tscan\n'
     ;;
+--host-key-check)
+    printf 'host\tweb\tunknown\t10.0.0.2\t\nkey\tweb\tssh-ed25519\tSHA256:Ve8WzEMcaipBnS23DyLegoA4XF7OpbXrIQqI1owVhYo\tscan\n'
+    printf 'host\tdb\tnone\t10.0.0.3\tdb (10.0.0.3 port 22) shows no host key\n'
+    ;;
 --host-key-trust)
+    if [ "$2" = - ]; then
+        cat >"$AU_T/trusted"
+        echo "web: its key SHA256:Ve8WzEMcaipBnS23DyLegoA4XF7OpbXrIQqI1owVhYo is trusted here now, kept under 10.0.0.2 in /x/known_hosts"
+        exit 0
+    fi
     echo "trust $2 $3" >>"$AU_T/started"
     echo "$2: its key $3 is trusted here now, kept under 10.0.0.2 in /x/known_hosts"
     ;;
@@ -265,6 +274,34 @@ class WebTest(unittest.TestCase):
 
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
             self.assertIn(f"hostkey host=web key={fp} trusted", handle.read())
+
+    def test_all_host_keys(self):
+        session = self.login()
+        post = lambda path, body: self.ask("POST", path, body, session)
+        status, _, data = post("/api/hostkeys", {})
+        self.assertEqual(status, 200)
+        self.assertEqual([(h["host"], h["state"]) for h in data["hosts"]], [("web", "unknown"), ("db", "none")])
+        self.assertEqual(data["hosts"][0]["keys"][0]["where"], "scan")
+        self.assertIn("shows no host key", data["hosts"][1]["why"])
+        fp = data["hosts"][0]["keys"][0]["fingerprint"]
+        self.assertEqual(post("/api/hostkeys/trust", {"keys": []})[0], 400)
+        self.assertEqual(post("/api/hostkeys/trust", {"keys": [{"host": "nothere", "fingerprint": fp}]})[0], 400)
+        self.assertEqual(post("/api/hostkeys/trust", {"keys": [{"host": "web", "fingerprint": "x"}]})[0], 400)
+        keys = [{"host": "web", "fingerprint": fp}]
+        status, _, data = post("/api/hostkeys/trust", {"keys": keys})
+        self.assertEqual((status, data.get("stepup")), (403, True))
+        status, _, data = post("/api/hostkeys/trust", {"keys": keys, "password": PASSWORD})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+
+        with open(os.path.join(self.dir, "trusted"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), f"web {fp}\n")
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            log = handle.read()
+
+        self.assertIn(f"hostkey host=web key={fp} trusted", log)
+        self.assertIn("hostkeys asked=1 exit=0", log)
 
     def test_add_hosts(self):
         session = self.login()

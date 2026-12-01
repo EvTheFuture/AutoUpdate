@@ -120,12 +120,23 @@ The machine with the page does not need root on the hosts:
   The boxes pick several; the bar at the bottom acts on those picked.
 - Runs lists the background runs; one of them opens its log, which is
   followed while the run goes on.
-- Add hosts takes the `au-host` texts a deploy with the gate or
-  `--host-keys` ends with, pasted whole (`--activate -`).
-- A host's details have Check host key: the keys the host shows now, with
-  their SHA256 fingerprints, and whether one is known here. An unknown key
-  can be trusted there after comparing it on the host; a key that differs
-  from the known one cannot (see [gate.md](gate.md#host-keys)).
+- Host keys asks every host for its ssh host key at once
+  (`--host-key-check`): which are known here, not known yet, changed, or
+  could not be asked and why. The keys not known yet are picked; Trust the
+  picked keys takes them (password again), each host asked once more and
+  only the key with the same fingerprint taken. A changed key is never
+  taken from the page (see [gate.md](gate.md#host-keys)). Below it, Add
+  hosts by their texts takes the `au-host` texts of a deploy with the gate
+  or of `--host-keys`, pasted whole (`--activate -`).
+- A host's details have Check host key, the same for that host alone.
+- The box in the head of the table picks every host shown (with the
+  filter, the search and the folds), or none of them when all are; on a
+  phone the button under the search does it.
+- `?` shows the keyboard shortcuts: arrows to move, Enter for the details,
+  Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
+  `d` `u` `b` `p` `C` `W` `O` for the actions as in the overview of the
+  terminal (on the picked hosts, else the one with the focus), `k` host
+  keys, `v` runs.
 - On a phone every host is a card.
 
 | Action | What is started | Asks for the password |
@@ -138,8 +149,8 @@ The machine with the page does not need root on the hosts:
 | Cancel reboot | `--cancel-reboot` | no |
 | Start waiting guests | `--start-waiting` | yes |
 | Back up settings | `--backup` | no |
-| Add hosts | `--activate -` | yes |
-| Trust a host key | `--host-key-trust` | yes |
+| Add hosts by their texts | `--activate -` | yes |
+| Trust host keys | `--host-key-trust` | yes |
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked

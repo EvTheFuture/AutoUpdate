@@ -54,6 +54,58 @@
         ["old", "Older version", (r) => r.vsev === 1, "warn"],
     ];
 
+    // The keyboard shortcuts as the help shows them: a group, then
+    // [keys, what they do]
+    const KEYS = [
+        ["Moving", [
+            [["↑", "↓"], "the host above, below"],
+            [["Home", "End"], "the first host, the last"],
+            [["→", "+"], "open what is under the row"],
+            [["←", "-"], "close it"],
+            [["*"], "open every row"],
+            [["Enter", "i"], "the details of the host"],
+            [["Esc"], "close the details, leave the search"],
+        ]],
+        ["Showing", [
+            [["/"], "find a host"],
+            [["1"], "all hosts"],
+            [["2"], "need attention"],
+            [["3"], "problems"],
+            [["4"], "reboot waiting"],
+            [["5"], "older version"],
+            [["v"], "the runs"],
+            [["k"], "the host keys"],
+            [["?"], "these keys"],
+        ]],
+        ["Picking", [
+            [["Space"], "pick the host, then the next"],
+            [["a"], "pick all shown, or none of them"],
+            [["c"], "no host picked"],
+        ]],
+        ["Acting", [
+            [["r"], "refresh"],
+            [["R"], "refresh all hosts"],
+            [["d"], "deploy"],
+            [["u"], "run now"],
+            [["b"], "run, reboot if needed"],
+            [["p"], "back up settings"],
+            [["C"], "cancel reboot"],
+            [["W"], "start waiting guests"],
+            [["O"], "reboot the host (only it, never the picked ones)"],
+        ]],
+    ];
+
+    const KEY_ACTIONS = {
+        r: "refresh",
+        d: "deploy",
+        u: "run",
+        b: "run_reboot",
+        p: "backup",
+        C: "cancel_reboot",
+        W: "start_waiting",
+        O: "reboot",
+    };
+
     const COLUMNS = [
         ["os", "OS", false],
         ["ver", "Version", false],
@@ -325,6 +377,28 @@
         return rows.filter((r) => r.path.every((key) => !state.closed.has(key))).map((r) => ({ row: r, flat: false }));
     }
 
+    // The hosts the filter, the search and the folds show now
+    function shownHosts() {
+        return shownRows().filter((item) => item.row.kind === "host").map((item) => item.row.key);
+    }
+
+    // All the hosts shown picked, or none of them: picks them all, or
+    // leaves them all when every one of them is picked already
+    function pickShown() {
+        const keys = shownHosts();
+        const all = keys.length > 0 && keys.every((key) => state.picked.has(key));
+
+        for (const key of keys) {
+            if (all) {
+                state.picked.delete(key);
+            } else {
+                state.picked.add(key);
+            }
+        }
+
+        render();
+    }
+
     // What is under a row: how many hosts need you, how many want a look
     function inside(key) {
         let bad = 0;
@@ -505,7 +579,21 @@
         const list = shownRows();
         const head = el("div", "row head");
         head.setAttribute("role", "row");
-        head.appendChild(el("div", "pick"));
+
+        // Picks every host shown, or none of them when all are picked
+        const keys = list.filter((item) => item.row.kind === "host").map((item) => item.row.key);
+        const some = keys.filter((key) => state.picked.has(key)).length;
+        const pickAll = el("label", "pick");
+        const box = el("input");
+        box.type = "checkbox";
+        box.dataset.pickAll = "1";
+        box.dataset.fid = "head:pick";
+        box.checked = keys.length > 0 && some === keys.length;
+        box.indeterminate = some > 0 && some < keys.length;
+        box.disabled = keys.length === 0;
+        box.setAttribute("aria-label", "Pick all hosts shown");
+        pickAll.appendChild(box);
+        head.appendChild(pickAll);
         head.appendChild(el("div", "who", "Host"));
         const labels = el("div", "cells");
 
@@ -516,6 +604,10 @@
         head.appendChild(labels);
         head.appendChild(el("div", "notes", "Notes"));
         fleet.replaceChildren(head, ...list.map((item) => buildRow(item.row, item.flat)));
+
+        const shownButton = $("pick-shown");
+        shownButton.textContent = keys.length > 0 && some === keys.length ? "Unpick all shown" : `Pick all shown (${keys.length})`;
+        shownButton.disabled = keys.length === 0;
 
         const none = list.length === 0;
         fleet.hidden = none;
@@ -603,10 +695,8 @@
 
         if (panel.type === "host") {
             renderHost(panel.key);
-        } else if (panel.type === "add") {
-            if (changed) {
-                renderAdd();
-            }
+        } else if (panel.type === "keys") {
+            renderKeys(changed);
         } else if (panel.type === "runs") {
             renderRuns();
         } else if (changed) {
@@ -825,12 +915,190 @@
         });
     }
 
+    // --- the host keys of all hosts -------------------------------------------------------
+
+    // The last look at every host's key: busy, error, or hosts; and the
+    // keys picked to be trusted, by host
+    const check = { busy: false, error: "", hosts: null, picked: new Map() };
+
+    // The key of a host to offer: ed25519 when it shows one
+    function offered(keys) {
+        const shown = keys.filter((k) => k.where === "scan");
+        return shown.find((k) => k.type === "ssh-ed25519") || shown[0] || null;
+    }
+
+    async function checkAll() {
+        check.busy = true;
+        check.error = "";
+        renderPanel(false);
+        const answer = await api("/api/hostkeys", {});
+        check.busy = false;
+
+        if (answer.status === 401) {
+            return;
+        }
+
+        if (answer.ok) {
+            check.hosts = answer.data.hosts;
+            check.picked = new Map();
+
+            // Every key not known yet is picked to start with
+            for (const host of check.hosts) {
+                const key = host.state === "unknown" ? offered(host.keys) : null;
+
+                if (key) {
+                    check.picked.set(host.host, key.fingerprint);
+                }
+            }
+        } else {
+            check.error = answer.data.error || "the host keys could not be fetched";
+        }
+
+        renderPanel(false);
+    }
+
+    function hostLine(host, extra) {
+        const line = el("div", "key");
+        line.appendChild(el("span", "key-host", (rowOf(host.host) || {}).name || host.host));
+
+        if (extra) {
+            line.appendChild(extra);
+        }
+
+        return line;
+    }
+
+    function renderKeys(changed) {
+        const body = $("panel-body");
+        $("panel-title").textContent = "Host keys";
+
+        // Typing in the paste box is not undone by news of the hosts
+        if (!changed && body.contains(document.activeElement) && document.activeElement.id === "add-text") {
+            return;
+        }
+
+        const pasted = $("add-text") ? $("add-text").value : "";
+        body.replaceChildren();
+
+        if (changed && !check.busy) {
+            checkAll();
+            return;
+        }
+
+        const part = el("section", "hostkeys");
+        part.appendChild(el("p", "dim", "ssh here talks only to hosts whose key it knows. "
+            + "Here every host is asked for its key and the keys not known yet can be trusted at once."));
+
+        if (check.busy) {
+            part.appendChild(el("p", "dim", "Asking every host for its key..."));
+        } else if (check.error) {
+            part.appendChild(el("p", "t-2", check.error));
+        } else if (check.hosts) {
+            const by = (state) => check.hosts.filter((h) => h.state === state);
+            const unknown = by("unknown");
+            const changedKeys = by("changed");
+            const none = by("none");
+            const known = by("known");
+            part.appendChild(el("p", "", `${known.length} known, ${unknown.length} not known yet, `
+                + `${changedKeys.length} changed, ${none.length} could not be asked.`));
+
+            if (unknown.length) {
+                const list = el("div", "keys");
+                list.appendChild(el("h3", "", "Not known yet"));
+
+                for (const host of unknown) {
+                    const key = offered(host.keys);
+                    const pick = el("label", "key-pick");
+                    const box = el("input");
+                    box.type = "checkbox";
+                    box.dataset.keyPick = host.host;
+                    box.dataset.fp = key.fingerprint;
+                    box.checked = check.picked.has(host.host);
+                    pick.appendChild(box);
+                    pick.appendChild(el("span", "key-host", (rowOf(host.host) || {}).name || host.host));
+                    pick.appendChild(el("span", "key-type", key.type));
+                    pick.appendChild(el("code", "key-fp", key.fingerprint));
+                    list.appendChild(pick);
+                }
+
+                const go = el("button", "btn primary", `Trust the ${check.picked.size} picked key${check.picked.size === 1 ? "" : "s"}`);
+                go.type = "button";
+                go.id = "keys-trust";
+                go.disabled = check.picked.size === 0;
+                list.appendChild(go);
+                list.appendChild(el("p", "dim", "Trust them when this network is yours and nothing stands between: "
+                    + "the first key a host shows is taken as its key. To be sure of one, compare it with "
+                    + "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on the host."));
+                part.appendChild(list);
+            }
+
+            if (changedKeys.length) {
+                const list = el("div", "keys");
+                list.appendChild(el("h3", "t-2", "Changed: never taken from here"));
+
+                for (const host of changedKeys) {
+                    list.appendChild(hostLine(host, el("code", "key-fp", `ssh-keygen -R '${host.as}'`)));
+                }
+
+                list.appendChild(el("p", "dim", "A host installed anew shows a new key, and so does one that someone stands in for. "
+                    + "When the change is expected: run the command shown on this control center, as the user it runs as, then check again."));
+                part.appendChild(list);
+            }
+
+            if (none.length) {
+                const list = el("div", "keys");
+                list.appendChild(el("h3", "", "Could not be asked"));
+
+                for (const host of none) {
+                    list.appendChild(hostLine(host, el("span", "dim", host.why || "no answer")));
+                }
+
+                part.appendChild(list);
+            }
+        }
+
+        const again = el("button", "btn", "Check again");
+        again.type = "button";
+        again.id = "keys-check";
+        again.disabled = check.busy;
+        part.appendChild(again);
+        body.appendChild(part);
+
+        // Hosts by their texts, from the laptop or a deploy with the gate
+        const add = el("details", "add-hosts");
+        add.open = Boolean(pasted);
+        add.appendChild(el("summary", "", "Add hosts by their texts"));
+        renderAdd(add);
+        body.appendChild(add);
+        $("add-text").value = pasted;
+    }
+
+    function trustPicked() {
+        const keys = [...check.picked].map(([host, fingerprint]) => ({ host, fingerprint }));
+
+        if (!keys.length) {
+            return;
+        }
+
+        ask({
+            title: "Trust host keys",
+            text: `Trust the key ${keys.length === 1 ? "this host shows" : "these " + keys.length + " hosts show"} now?`,
+            items: keys.map((k) => `${(rowOf(k.host) || {}).name || k.host}  ${k.fingerprint}`),
+            note: "Each host is asked again, and only the key with the same fingerprint is taken.",
+            ok: "Trust them",
+            run: (password) => api("/api/hostkeys/trust", password ? { keys, password } : { keys }),
+            done: (answer) => {
+                const hosts = keys.map((k) => k.host);
+                toast(answer.data.ok ? "Trusted" : (answer.data.output || "Not all of them were taken").split("\n").pop(),
+                    !answer.data.ok, "Refresh them", () => send("refresh", hosts, ""));
+                checkAll();
+            },
+        });
+    }
+
     // --- adding hosts ----------------------------------------------------------------------
 
-    function renderAdd() {
-        const body = $("panel-body");
-        $("panel-title").textContent = "Add hosts";
-        body.replaceChildren();
+    function renderAdd(body) {
         body.appendChild(el("p", "", "Paste the texts of the hosts (au-host v=1 ...), one or many. "
             + "A deploy with the gate ends with one per host; on the laptop, autoupgrade-deploy --host-keys gives one for every host it knows."));
         body.appendChild(el("p", "dim", "Each adds the host to the hosts file here (a host that is there keeps its line) and trusts the key in its text."));
@@ -840,7 +1108,7 @@
         area.spellcheck = false;
         area.setAttribute("aria-label", "The texts of the hosts");
         body.appendChild(area);
-        const go = el("button", "btn primary", "Add them");
+        const go = el("button", "btn", "Add them");
         go.type = "button";
         go.id = "add-go";
         body.appendChild(go);
@@ -848,7 +1116,6 @@
         out.id = "add-out";
         out.hidden = true;
         body.appendChild(out);
-        area.focus();
     }
 
     function addHosts() {
@@ -1196,7 +1463,7 @@
             }
         });
         $("btn-runs").addEventListener("click", () => openPanel({ type: "runs" }));
-        $("btn-add").addEventListener("click", () => openPanel({ type: "add" }));
+        $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("panel-close").addEventListener("click", closePanel);
         $("panel-back").addEventListener("click", () => openPanel({ type: "runs" }));
         $("tray-clear").addEventListener("click", () => {
@@ -1222,7 +1489,31 @@
             }
         });
 
+        $("pick-shown").addEventListener("click", pickShown);
+        $("btn-keys").addEventListener("click", showKeys);
+        $("panel-body").addEventListener("change", (event) => {
+            const host = event.target.dataset.keyPick;
+
+            if (!host) {
+                return;
+            }
+
+            if (event.target.checked) {
+                check.picked.set(host, event.target.dataset.fp);
+            } else {
+                check.picked.delete(host);
+            }
+
+            const go = $("keys-trust");
+            go.textContent = `Trust the ${check.picked.size} picked key${check.picked.size === 1 ? "" : "s"}`;
+            go.disabled = check.picked.size === 0;
+        });
         $("fleet").addEventListener("change", (event) => {
+            if (event.target.dataset.pickAll) {
+                pickShown();
+                return;
+            }
+
             const key = event.target.dataset.pick;
 
             if (!key) {
@@ -1309,6 +1600,16 @@
                 return;
             }
 
+            if (event.target.closest("#keys-check")) {
+                checkAll();
+                return;
+            }
+
+            if (event.target.closest("#keys-trust")) {
+                trustPicked();
+                return;
+            }
+
             const run = event.target.closest("[data-run]");
 
             if (run) {
@@ -1319,11 +1620,7 @@
             act(event);
         });
 
-        document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && state.panel && !$("confirm").open) {
-                closePanel();
-            }
-        });
+        document.addEventListener("keydown", onKey);
 
         // The ages and countdowns move on without news from the hosts
         setInterval(() => {
@@ -1335,6 +1632,219 @@
                 }
             }
         }, 20000);
+    }
+
+    // --- the keyboard ----------------------------------------------------------------------
+
+    function showKeys() {
+        const list = $("keys-list");
+
+        if (!list.childElementCount) {
+            for (const [title, keys] of KEYS) {
+                const part = el("section");
+                part.appendChild(el("h3", "", title));
+                const dl = el("dl");
+
+                for (const [names, what] of keys) {
+                    const dt = el("dt");
+
+                    for (const name of names) {
+                        dt.appendChild(el("kbd", "", name));
+                    }
+
+                    dl.appendChild(dt);
+                    dl.appendChild(el("dd", "", what));
+                }
+
+                part.appendChild(dl);
+                list.appendChild(part);
+            }
+        }
+
+        $("keys").showModal();
+    }
+
+    // The rows the keys move between: a host, or a row that opens and
+    // closes, each by its button
+    function stops() {
+        return [...$("fleet").querySelectorAll(".row.host .name, .row:not(.host) .fold:not(.none)")];
+    }
+
+    function rowWithFocus() {
+        const active = document.activeElement;
+        return active && active.closest ? active.closest("#fleet .row") : null;
+    }
+
+    // The host of the keys: the one with the focus, else the one of the
+    // details
+    function cursorHost() {
+        const row = rowWithFocus();
+
+        if (row) {
+            return row.dataset.key || "";
+        }
+
+        return state.panel && state.panel.type === "host" ? state.panel.key : "";
+    }
+
+    function moveTo(index) {
+        const list = stops();
+
+        if (list.length) {
+            const button = list[Math.max(0, Math.min(index, list.length - 1))];
+            button.focus();
+            button.scrollIntoView({ block: "nearest" });
+        }
+    }
+
+    function moveBy(step) {
+        const list = stops();
+        const row = rowWithFocus();
+        const at = row ? list.findIndex((button) => row.contains(button)) : -1;
+        moveTo(at < 0 ? (step > 0 ? 0 : list.length - 1) : at + step);
+    }
+
+    // Opens or closes the row with the focus; closing a host that is
+    // closed, or one without anything under it, goes to the row above
+    function fold(open) {
+        const row = rowWithFocus();
+        const button = row ? row.querySelector(".fold:not(.none)") : null;
+
+        if (button) {
+            const key = button.dataset.fold;
+
+            if (open === state.closed.has(key)) {
+                button.click();
+                return;
+            }
+        }
+
+        if (!open) {
+            moveBy(-1);
+        }
+    }
+
+    function keyAction(action) {
+        const one = cursorHost();
+        let keys = action === "reboot" ? [one] : (state.picked.size ? [...state.picked] : [one]);
+        keys = keys.filter(Boolean);
+
+        if (!keys.length) {
+            toast("Pick a host, or move to one, first", true);
+            return;
+        }
+
+        if (QUESTIONS[action]) {
+            start(action, keys);
+            return;
+        }
+
+        send(action, keys, "").then((answer) => {
+            if (!answer.ok && answer.status !== 401) {
+                toast(answer.data.error || "that did not start", true);
+            }
+        });
+    }
+
+    function onKey(event) {
+        // Only Esc in a dialog; dialogs close themselves with it
+        if ($("app").hidden || $("confirm").open || $("keys").open) {
+            return;
+        }
+
+        const target = event.target;
+        const typing = target.closest && target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]");
+
+        if (event.key === "Escape") {
+            if (typing) {
+                target.blur();
+            } else if (state.panel) {
+                closePanel();
+            }
+
+            return;
+        }
+
+        if (typing || event.ctrlKey || event.metaKey || event.altKey) {
+            return;
+        }
+
+        const key = event.key;
+        const filters = { 1: "all", 2: "look", 3: "bad", 4: "reboot", 5: "old" };
+        let done = true;
+
+        if (key === "?") {
+            showKeys();
+        } else if (key === "/") {
+            $("search").focus();
+            $("search").select();
+        } else if (key === "ArrowDown") {
+            moveBy(1);
+        } else if (key === "ArrowUp") {
+            moveBy(-1);
+        } else if (key === "Home") {
+            moveTo(0);
+        } else if (key === "End") {
+            moveTo(Infinity);
+        } else if (key === "ArrowRight" || key === "+") {
+            fold(true);
+        } else if (key === "ArrowLeft" || key === "-") {
+            fold(false);
+        } else if (key === "*") {
+            state.closed.clear();
+            saveClosed();
+            renderFleet();
+        } else if (key === "Enter" && rowWithFocus() && !rowWithFocus().dataset.key) {
+            const row = rowWithFocus();
+            const button = row.querySelector(".fold:not(.none)");
+
+            if (button) {
+                button.click();
+            }
+        } else if (key === "i" || (key === "Enter" && rowWithFocus())) {
+            const host = cursorHost();
+
+            if (host) {
+                openPanel({ type: "host", key: host });
+            }
+        } else if (key === " " && rowWithFocus()) {
+            const host = cursorHost();
+
+            if (host) {
+                if (state.picked.has(host)) {
+                    state.picked.delete(host);
+                } else {
+                    state.picked.add(host);
+                }
+
+                render();
+            }
+
+            moveBy(1);
+        } else if (filters[key]) {
+            state.filter = filters[key];
+            renderChips();
+            renderFleet();
+        } else if (key === "a") {
+            pickShown();
+        } else if (key === "c") {
+            state.picked.clear();
+            render();
+        } else if (key === "v") {
+            openPanel({ type: "runs" });
+        } else if (key === "k") {
+            openPanel({ type: "keys" });
+        } else if (key === "R") {
+            $("btn-refresh-all").click();
+        } else if (KEY_ACTIONS[key]) {
+            keyAction(KEY_ACTIONS[key]);
+        } else {
+            done = false;
+        }
+
+        if (done) {
+            event.preventDefault();
+        }
     }
 
     async function boot() {

@@ -39,8 +39,9 @@
         <div class="bar-tools">
             <span id="live" class="live" title="Live updates">live</span>
             <button id="btn-refresh-all" class="btn quiet" type="button">Refresh all</button>
-            <button id="btn-add" class="btn quiet" type="button">Add hosts</button>
+            <button id="btn-keys-panel" class="btn quiet" type="button">Host keys</button>
             <button id="btn-runs" class="btn quiet" type="button">Runs<span id="runs-count" class="count" hidden></span></button>
+            <button id="btn-keys" class="btn quiet keys-button" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
             <button id="btn-logout" class="btn quiet" type="button">Log out</button>
         </div>
     </header>
@@ -49,6 +50,7 @@
         <div id="chips" class="chips"></div>
         <input id="search" class="search" type="search" placeholder="Find a host" aria-label="Find a host"
             autocomplete="off" spellcheck="false">
+        <button id="pick-shown" class="btn quiet pick-shown" type="button">Pick all shown</button>
     </section>
 
     <p id="notice" class="notice" role="status" hidden></p>
@@ -87,6 +89,17 @@
         <div class="confirm-buttons">
             <button id="confirm-cancel" class="btn quiet" type="button">Cancel</button>
             <button id="confirm-ok" class="btn primary" type="submit"></button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="keys" class="confirm keys-help">
+    <form method="dialog">
+        <h2>Keyboard shortcuts</h2>
+        <p class="dim">Host actions take the picked hosts, else the host with the focus or the one whose details are open.</p>
+        <div id="keys-list" class="keys-list"></div>
+        <div class="confirm-buttons">
+            <button class="btn primary" type="submit">Close</button>
         </div>
     </form>
 </dialog>

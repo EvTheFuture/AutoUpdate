@@ -379,6 +379,12 @@ ul {
     padding-right: 0;
 }
 
+/* Pick all shown: the box in the head of the table; on a phone, where
+   the head is not shown, a button next to the search */
+.pick-shown {
+    display: none;
+}
+
 .pick input {
     width: 1.05rem;
     height: 1.05rem;
@@ -800,6 +806,60 @@ ul {
     overflow-wrap: anywhere;
 }
 
+/* Host keys: every host's key at once, the ones to trust picked */
+.hostkeys {
+    display: grid;
+    gap: 0.9rem;
+}
+
+.hostkeys h3 {
+    font-size: 0.95rem;
+}
+
+.key-pick {
+    display: grid;
+    grid-template-columns: auto minmax(7rem, auto) auto 1fr;
+    align-items: center;
+    gap: 0.3rem 0.7rem;
+    padding: 0.5rem 0.6rem;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    cursor: pointer;
+}
+
+.key-pick input {
+    width: 1.05rem;
+    height: 1.05rem;
+    accent-color: var(--ice);
+}
+
+.key-pick .key-type {
+    min-width: 0;
+}
+
+.key-host {
+    font: 600 0.9rem/1.2 var(--mono);
+    overflow-wrap: anywhere;
+}
+
+.add-hosts {
+    display: grid;
+    gap: 0.7rem;
+    margin-top: 1.4rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--seam);
+}
+
+.add-hosts summary {
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.add-hosts[open] {
+    gap: 0.7rem;
+}
+
 .paste {
     width: 100%;
     padding: 0.6rem;
@@ -840,6 +900,60 @@ ul {
 
 .confirm h2 {
     font-size: 1.15rem;
+}
+
+/* The keyboard shortcuts: a key, what it does */
+.keys-help {
+    width: min(40rem, calc(100vw - 2rem));
+}
+
+.keys-help form {
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
+}
+
+.keys-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.2rem 2rem;
+}
+
+.keys-list h3 {
+    margin-bottom: 0.4rem;
+    color: var(--fog);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.keys-list dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.35rem 0.8rem;
+    align-items: baseline;
+    font-size: 0.9rem;
+}
+
+.keys-list dt {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+}
+
+kbd {
+    min-width: 1.5rem;
+    padding: 0.15rem 0.4rem;
+    font: 600 0.8rem/1.2 var(--mono);
+    color: var(--foam);
+    text-align: center;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-bottom-width: 2px;
+    border-radius: 0.35rem;
+}
+
+.keys-button {
+    font-family: var(--mono);
+    font-weight: 600;
 }
 
 .confirm-hosts {
@@ -931,6 +1045,34 @@ ul {
 
     .row.head {
         display: none;
+    }
+
+    .pick-shown {
+        display: inline-flex;
+    }
+
+    /* A phone has no keyboard to speak of; the bar wraps instead of
+       overlapping the name */
+    .keys-button {
+        display: none;
+    }
+
+    .bar {
+        flex-wrap: wrap;
+        row-gap: 0;
+    }
+
+    .keys-list {
+        grid-template-columns: 1fr;
+    }
+
+    .key-pick {
+        grid-template-columns: auto 1fr;
+    }
+
+    .key-pick .key-type,
+    .key-pick .key-fp {
+        grid-column: 2;
     }
 
     .row {

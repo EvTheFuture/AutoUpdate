@@ -248,8 +248,13 @@ ask it anything (it never accepts one by itself). Two ways:
   (`as=` when that is not the address: a host with `alt=`, a host behind
   a jump host). The output can as well be pasted into Add hosts on the
   page, or into `--activate -`.
-- On the control center itself: `--host-key-scan HOST` shows the keys the
-  host shows now with their fingerprints (SHA256) and whether one is
+- On the control center's page: Host keys asks every host at once and
+  trusts the keys not known yet that you leave picked (the first key a
+  host shows is taken: on a network that is yours). `--host-key-check`
+  is the same in the terminal, `--host-key-trust -` takes `HOST SHA256:...`
+  lines.
+- On the control center itself, host by host: `--host-key-scan HOST`
+  shows the keys the host shows now with their fingerprints (SHA256) and whether one is
   known; `--host-key-trust HOST SHA256:...` takes the one with that
   fingerprint after you compared it on the host
   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). The page has the

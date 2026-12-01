@@ -853,6 +853,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hostkey(session, data)
         elif path == "/api/hostkey/trust":
             self.hostkey_trust(session, data)
+        elif path == "/api/hostkeys":
+            self.hostkeys(session, data)
+        elif path == "/api/hostkeys/trust":
+            self.hostkeys_trust(session, data)
         elif path == "/api/activate":
             self.activate(session, data)
         else:
@@ -942,6 +946,62 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"hostkey host={host} key={fingerprint} trusted")
         self.say(200, {"message": last_words(out)})
+
+    def hostkeys(self, session, data):
+        """The keys every host shows now, and whether they are known here."""
+        try:
+            code, out, err = self.app.fleet.call(["--host-key-check"], timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        if code != 0:
+            self.refuse(502, last_words(err, out) or "the host keys could not be fetched")
+            return
+
+        self.say(200, {"hosts": parse_check(out)})
+
+    def hostkeys_trust(self, session, data):
+        """Keys of several hosts, picked on the page, into known_hosts here."""
+        keys = data.get("keys")
+
+        if not isinstance(keys, list) or not keys or len(keys) > 500:
+            self.refuse(400, "no keys picked")
+            return
+
+        hosts = self.app.fleet.hosts()
+        lines = []
+
+        for key in keys:
+            host = key.get("host") if isinstance(key, dict) else None
+            fingerprint = key.get("fingerprint") if isinstance(key, dict) else None
+
+            if not isinstance(host, str) or not HOST_RE.match(host) or host not in hosts:
+                self.refuse(400, "a host that is not in the overview")
+                return
+
+            if not isinstance(fingerprint, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
+                self.refuse(400, f"no fingerprint (SHA256:...) for {host}")
+                return
+
+            lines.append(f"{host} {fingerprint}\n")
+
+        if not self.stepped(session, data, f"hostkeys {len(lines)}"):
+            return
+
+        try:
+            code, out, err = self.app.fleet.call(["--host-key-trust", "-"], stdin="".join(lines), timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        address = self.client_address[0]
+
+        for host, fingerprint in re.findall(r"^(\S+): its key (SHA256:\S+) is trusted here now", out, re.M):
+            self.app.audit(session["user"], address, f"hostkey host={host} key={fingerprint} trusted")
+
+        self.app.audit(session["user"], address, f"hostkeys asked={len(lines)} exit={code}")
+        self.say(200, {"ok": code == 0, "output": (out + err).strip()})
 
     def activate(self, session, data):
         """Hosts added by their texts (au-host ...), with their host keys."""
@@ -1053,6 +1113,25 @@ def parse_scan(output):
             out["keys"].append({"type": part[1], "fingerprint": part[2], "where": part[3]})
 
     return out
+
+
+def parse_check(output):
+    """What deploy.sh --host-key-check printed, for the page: a host
+    each, with its keys."""
+    hosts = []
+    by_name = {}
+
+    for line in output.split("\n"):
+        part = line.split("\t")
+
+        if part[0] == "host" and len(part) == 5:
+            entry = {"host": part[1], "state": part[2], "as": part[3], "why": part[4], "keys": []}
+            hosts.append(entry)
+            by_name[part[1]] = entry
+        elif part[0] == "key" and len(part) == 5 and part[1] in by_name:
+            by_name[part[1]]["keys"].append({"type": part[2], "fingerprint": part[3], "where": part[4]})
+
+    return hosts
 
 
 def last_words(*texts):

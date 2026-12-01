@@ -205,6 +205,11 @@ exec python3 '$prefix/share/autoupgrade/web/autoupgrade-web' "\$@"
 WRAPPER
 chmod 755 "$work/bin/autoupgrade-web"
 
+# Whether this user may become root at all, before anything is changed
+if [ -n "$as_root" ] && ! $as_root true; then
+    fail "installing in $root needs root, and $(id -un) may not use $as_root: run it as a user who may (it installs for every user, the service account included), or with --prefix \$HOME/.local for $(id -un) alone"
+fi
+
 $as_root mkdir -p "$root/share" "$root/bin" "$(dirname "$comp")"
 $as_root rm -rf "$share.new"
 $as_root cp -R "$s" "$share.new"

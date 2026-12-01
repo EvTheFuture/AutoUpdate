@@ -148,11 +148,15 @@
 #   --host-key-scan HOST   the host keys HOST shows now (ssh-keyscan),
 #                          with their fingerprints, and whether they are
 #                          known here, not known yet, or changed
+#   --host-key-check [HOST...]
+#                          --host-key-scan of every host at once, a
+#                          line per host and per key (for the web page)
 #   --host-key-trust HOST SHA256:FP
 #                          the key of HOST with that fingerprint into
 #                          known_hosts, after it was compared with one
 #                          from a place you trust; never a key that
-#                          replaces a known one
+#                          replaces a known one. With - for HOST: such
+#                          pairs from standard input, a line each
 #   --activate TEXT        on a control center with ACCESS=gate: add the
 #                          host of that text (from --gate) to the hosts
 #                          file and its ssh host key to known_hosts.
@@ -423,6 +427,7 @@ activate_text=""
 host_keys_list=0
 host_key_scan=""
 host_key_trust=""
+host_keys_check=0
 host_key_fp=""
 reboot_now=0
 start_waiting=0
@@ -10420,6 +10425,75 @@ trust_host_key() {
     echo "$h_name: its key $2 is trusted here now, kept under $hk_as in $_ht_file"
 }
 
+# host_keys_check NAME... - --host-key-check: every host looked at at
+# once; per host a line "host NAME STATE AS WHY" (STATE known, unknown,
+# changed or none, WHY what kept it from being looked at), then its keys
+# as "key NAME TYPE FINGERPRINT scan|known"; tabs between the fields
+host_keys_check() {
+    _hc_i=0
+    _hc_top=$stage
+
+    for _hc_h in "$@"; do
+        _hc_i=$((_hc_i + 1))
+        mkdir -p "$_hc_top/hc.$_hc_i"
+        host_key_check_one "$_hc_top/hc.$_hc_i" "$_hc_h" >"$_hc_top/hc.$_hc_i.out" &
+    done
+
+    wait
+    _hc_n=1
+
+    while [ "$_hc_n" -le "$_hc_i" ]; do
+        cat "$_hc_top/hc.$_hc_n.out"
+        _hc_n=$((_hc_n + 1))
+    done
+}
+
+# host_key_check_one DIR NAME - the lines of host_keys_check for one
+# host, with DIR as its stage (run in the background)
+# shellcheck disable=SC2317,SC2329
+host_key_check_one() {
+    stage=$1
+
+    # What the host shows; what stopped it is in why
+    if ! (
+        host_key_look "$2"
+        printf 'host\t%s\t%s\t%s\t\n' "$h_name" "$hk_state" "$hk_as"
+        host_keys_lines "$h_name"
+    ) 2>"$stage/why"; then
+        host_resolve "$2" 2>/dev/null || h_name=$2
+        _ho_as=$(host_key_name 2>/dev/null)
+        printf 'host\t%s\tnone\t%s\t%s\n' "$h_name" "$_ho_as" "$(sed 's/^[a-z.-]*: //' "$stage/why" | tail -n 1)"
+        : >"$stage/hk.scan"
+        known_host_keys "$_ho_as" >"$stage/hk.known" 2>/dev/null || true
+        host_keys_lines "$h_name"
+    fi
+}
+
+# host_keys_lines NAME - the keys in $stage/hk.scan and hk.known as
+# lines "key NAME TYPE FINGERPRINT scan|known"
+host_keys_lines() {
+    for _hl_f in scan known; do
+
+        while read -r _hl_type _hl_key; do
+            printf 'key\t%s\t%s\t%s\t%s\n' "$1" "$_hl_type" "$(key_fingerprint "$_hl_key")" "$_hl_f"
+        done <"$stage/hk.$_hl_f"
+    done
+}
+
+# trust_host_keys - --host-key-trust -: pairs of a host and a fingerprint
+# from standard input, a line each, every one taken as trust_host_key
+# takes it; fails when one is not taken
+trust_host_keys() {
+    _th_bad=0
+
+    while read -r _th_h _th_fp _; do
+        [ -n "$_th_h" ] || continue
+        (trust_host_key "$_th_h" "$_th_fp") 2>&1 || _th_bad=$((_th_bad + 1))
+    done
+
+    [ "$_th_bad" = 0 ]
+}
+
 # host_keys_export NAME... - --host-keys: a text for --activate per host,
 # with the key known_hosts here has for it (ed25519 first); a comment
 # line for a host without one
@@ -10546,23 +10620,30 @@ activate() {
         hosts_tidy_file >/dev/null 2>&1 || true
     fi
 
-    # The host key, under the address as ssh looks it up
+    # The host key, under the name ssh looks it up by with the line of
+    # the host here (which may differ from the line where the text was
+    # made), and under the name it was kept by there (as=) as well
     _ac_kh=${HOME:-.}/.ssh/known_hosts
-    _ac_at=$_ac_addr
+    _ac_at=$( (host_resolve "$_ac_name" && host_key_name) 2>/dev/null) || _ac_at=""
 
-    if [ -n "$_ac_as" ]; then
-        _ac_at=$_ac_as
-    elif [ "$_ac_port" != 22 ]; then
-        _ac_at="[$_ac_addr]:$_ac_port"
+    if [ -z "$_ac_at" ]; then
+        _ac_at=$_ac_addr
+
+        if [ "$_ac_port" != 22 ]; then
+            _ac_at="[$_ac_addr]:$_ac_port"
+        fi
     fi
 
-    _ac_entry="$_ac_at ${_ac_hostkey%%:*} ${_ac_hostkey#*:}"
     mkdir -p "${_ac_kh%/*}"
     chmod 700 "${_ac_kh%/*}" 2>/dev/null || true
 
-    if ! grep -qxF "$_ac_entry" "$_ac_kh" 2>/dev/null; then
-        printf '%s\n' "$_ac_entry" >>"$_ac_kh"
-    fi
+    for _ac_n in "$_ac_at" ${_ac_as:+"$_ac_as"}; do
+        _ac_entry="$_ac_n ${_ac_hostkey%%:*} ${_ac_hostkey#*:}"
+
+        if ! grep -qxF "$_ac_entry" "$_ac_kh" 2>/dev/null; then
+            printf '%s\n' "$_ac_entry" >>"$_ac_kh"
+        fi
+    done
 
     if [ "$_ac_known" = 1 ]; then
         echo "$_ac_name is in $_ac_file already: its line stays, its ssh host key is in $_ac_kh"
@@ -11652,16 +11733,23 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --host-keys) host_keys_list=1 ;;
+    --host-key-check) host_keys_check=1 ;;
     --host-key-scan)
         [ $# -ge 2 ] || fail "--host-key-scan needs the name of a host"
         host_key_scan=$2
         shift
         ;;
     --host-key-trust)
-        [ $# -ge 3 ] || fail "--host-key-trust needs the name of a host and the fingerprint of its key (SHA256:...)"
+        [ $# -ge 2 ] || fail "--host-key-trust needs the name of a host and the fingerprint of its key (SHA256:...), or - for such pairs on standard input"
         host_key_trust=$2
-        host_key_fp=$3
-        shift 2
+
+        if [ "$2" != - ]; then
+            [ $# -ge 3 ] || fail "--host-key-trust needs the name of a host and the fingerprint of its key (SHA256:...)"
+            host_key_fp=$3
+            shift
+        fi
+
+        shift
         ;;
     --reboot) reboot_now=1 ;;
     --start-waiting) start_waiting=1 ;;
@@ -11843,9 +11931,26 @@ if [ "$host_keys_list" = 1 ]; then
     exit 0
 fi
 
+if [ "$host_keys_check" = 1 ]; then
+    if [ -z "$hosts" ]; then
+        hosts=$(all_targets | tr '\n' ' ')
+    fi
+
+    # shellcheck disable=SC2046,SC2086
+    set -- $(exclude_hosts $hosts)
+    [ $# -gt 0 ] || fail "no hosts in $(hosts_file)"
+    host_keys_check "$@"
+    exit 0
+fi
+
 if [ -n "$host_key_scan" ]; then
     host_key_scan_show "$host_key_scan"
     exit 0
+fi
+
+if [ "$host_key_trust" = - ]; then
+    trust_host_keys
+    exit
 fi
 
 if [ -n "$host_key_trust" ]; then

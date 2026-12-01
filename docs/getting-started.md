@@ -254,7 +254,8 @@ go through jump hosts yet.
 | `unreachable` | the host is down, or ssh to it does not work from this machine: `ssh root@ADDRESS` |
 | a deploy stops at once with a setting | the box says which and offers to move a setting of the tool out of `defaults.conf` |
 | `fail` in GATE | `T` says why: the key is not let in (deploy with the box ticked), or the gate cannot start (deploy this version) |
-| "host key not known yet" on the VM | `autoupgrade-deploy --host-keys HOST` on the laptop into `--activate -` on the VM (or Add hosts), or Check host key in the host's details on the page |
+| "host key not known yet" on the VM | Host keys on the page: trust the keys it lists, then Refresh. Or from the laptop: `autoupgrade-deploy --host-keys \| ssh auweb@vm autoupgrade-deploy --activate -` (the VM's autoupgrade-deploy must be this version) |
+| `install-client.sh`: may not use sudo | run it as your admin user: it installs for every user, the service account included |
 | "changed" host key | the host was reinstalled, or it is not the host: compare on the host itself, then `ssh-keygen -R NAME` where it was known; the page never replaces a key |
 | the page says "the control center does not answer" | `autoupgrade-web` is not running, or the ssh tunnel is closed |
 | the page asks for the password again | for anything that changes a host; for two minutes after it is not asked again |
