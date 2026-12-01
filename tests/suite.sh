@@ -6205,6 +6205,9 @@ assert_eq "gate setup doas rule" "permit nopass autoupgrade as root cmd /usr/loc
 assert_eq "gate setup signers" "autoupgrade namespaces=\"autoupgrade-build\" $(cat "$ghome/sign_key.pub")" "$(cat "$groot/etc/autoupgrade/allowed_signers")"
 assert_eq "gate setup marker" autoupgrade "$(cat "$groot/etc/autoupgrade/gate-user")"
 assert_eq "gate files installed" yes "$([ -x "$groot/usr/local/libexec/autoupgrade-gate" ] && [ -x "$groot/usr/local/libexec/autoupgrade-gate-root" ] && [ -f "$groot/usr/local/libexec/autoupgrade-host-info" ] && echo yes || echo no)"
+# The restricted user can reach the gate: its directory is not root's
+# alone, though the deploy runs with umask 077
+assert_eq "gate directory readable by all" 755 "$(stat -c %a "$groot/usr/local/libexec" 2>/dev/null || echo none)"
 gtext=$(printf '%s\n' "$gout" | grep '^au-host v=1 ')
 assert_contains "gate activation text" "$gtext" "au-host v=1 name=10.0.0.7 addr=10.0.0.7 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHostHostKeyOfTheTestHost01 sum="
 # The rule is kept whole when doas.conf has other lines, and a second

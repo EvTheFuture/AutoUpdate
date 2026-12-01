@@ -8889,6 +8889,9 @@ gate_test_host() {
         _gt_why=$(tr -d '\r' <"$_gt_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)
 
         case "$_gt_why" in
+        *"autoupgrade-gate: Permission denied"* | *"autoupgrade-gate: not found"* | *"autoupgrade-gate: No such file"*)
+            _gt_why="${_gt_why%.}: the key is let in, but ${_gt_as%@*} cannot start the gate there; a deploy of this version puts that right (d)"
+            ;;
         *"Permission denied"*)
             _gt_why="${_gt_why%.}: the key $(gate_key) is not let in as ${_gt_as%@*} there: no gate on it yet (A, or the box of d), or the keys changed and were not deployed since"
             ;;

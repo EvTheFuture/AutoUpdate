@@ -190,6 +190,11 @@ install -D -m 755 "$top/dist/autoupgrade" "$bin" 2>/dev/null || {
 if [ -f "$top/extras/gate/autoupgrade-gate" ]; then
     mkdir -p "$libexec"
 
+    # The restricted user runs the gate from there: a directory made
+    # under the deploy's umask (077) was root's alone, and sshd could
+    # not start the gate ("autoupgrade-gate: Permission denied")
+    chmod a+rx "$libexec"
+
     for gate_file in autoupgrade-gate autoupgrade-gate-root; do
         cp "$top/extras/gate/$gate_file" "$libexec/$gate_file.new"
 
