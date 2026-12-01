@@ -5931,7 +5931,7 @@ gate_own() {
 # gate_laptop ARGS - deploy.sh as the laptop has it: root on the hosts,
 # the signing key
 gate_laptop() {
-    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="$ghome/conf/laptop.conf" \
+    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="${GATE_CONF:-$ghome/conf/laptop.conf}" \
         DEPLOY_HOSTS="$ghome/laptop-hosts.conf" DEPLOY_STATUS="$ghome/laptop-status" DEPLOY_LOG="$ghome/laptop.log" \
         SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$groot" DESTDIR="$groot" INIT=openrc AU_GATE_STAGED=1 \
         HD_GATE_HOW="${GATE_HOW:-doas}" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
@@ -5940,7 +5940,7 @@ gate_laptop() {
 # gate_server ARGS - deploy.sh as the control center has it: the
 # restricted key only, every ssh ends in the gate
 gate_server() {
-    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="$ghome/conf/server.conf" \
+    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="${GATE_CONF:-$ghome/conf/server.conf}" \
         DEPLOY_HOSTS="$ghome/server-hosts.conf" DEPLOY_STATUS="$ghome/server-status" DEPLOY_LOG="$ghome/server.log" \
         SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_GATE="$groot/usr/local/libexec/autoupgrade-gate" \
         FAKESSH_LOG="$work/gate-ssh.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
@@ -5955,7 +5955,7 @@ gate_ask() {
 # The first deploy, as root: the gate's files, the key, the rule, the
 # signing key, and a text for the control center
 gout=$(gate_laptop --no-check --gate root@10.0.0.7)
-assert_contains "gate setup key" "$gout" "gate: the key of the control center, from 10.0.0.5,10.99.90.0/24, runs the gate only"
+assert_contains "gate setup key" "$gout" "gate: a key from 10.0.0.5,10.99.90.0/24 runs the gate only"
 assert_contains "gate setup rule" "$gout" "gate: doas lets autoupgrade run the gate as root, nothing else"
 assert_eq "gate setup authorized_keys" \
     "restrict,from=\"10.0.0.5,10.99.90.0/24\",command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")" \
@@ -5987,6 +5987,33 @@ assert_contains "gate setup foreign user refused" "$(gate_laptop --no-check --ga
 rm -f "$groot/etc/passwd" "$ghome/laptop-hosts.conf"
 gout=$(gate_laptop --no-check --gate root@10.0.0.7)
 gtext=$(printf '%s\n' "$gout" | grep '^au-host v=1 ')
+# More clients: a line each in a file, each key with its own addresses.
+# The same key again is no second line, the file alone is enough, and a
+# line that is no client is said
+gkey2="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecondClientKeySecondClientKeySecondClient01 me@laptop"
+{
+    printf '# the laptop\n\n'
+    printf '  192.168.1.20,10.8.0.0/24   %s\n' "$gkey2"
+    printf '10.0.0.6 %s\n' "$(cat "$ghome/conf/gate_key.pub")"
+} >"$ghome/conf/clients"
+{
+    cat "$ghome/conf/laptop.conf"
+    printf 'GATE_CLIENTS="%s"\n' "$ghome/conf/clients"
+} >"$ghome/conf/laptop2.conf"
+gout=$(GATE_CONF="$ghome/conf/laptop2.conf" gate_laptop --no-check --gate root@10.0.0.7)
+assert_contains "gate setup second key" "$gout" "gate: a key from 192.168.1.20,10.8.0.0/24 runs the gate only (me@laptop)"
+assert_eq "gate setup two keys" \
+    "restrict,from=\"10.0.0.5,10.99.90.0/24\",command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,from=\"192.168.1.20,10.8.0.0/24\",command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
+    "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+printf 'SIGN_KEY="%s"\nGATE_CLIENTS="%s"\n' "$ghome/sign_key" "$ghome/conf/clients" >"$ghome/conf/laptop3.conf"
+GATE_CONF="$ghome/conf/laptop3.conf" gate_laptop --no-check --gate root@10.0.0.7 >/dev/null
+assert_eq "gate setup clients of the file alone" "192.168.1.20,10.8.0.0/24|10.0.0.6" \
+    "$(sed 's/^restrict,from="\([^"]*\)".*/\1/' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys" | paste -s -d '|')"
+printf 'ssh-ed25519 AAAA\n' >>"$ghome/conf/clients"
+assert_contains "gate setup a line that is no client" "$(GATE_CONF="$ghome/conf/laptop2.conf" gate_laptop --no-check --gate root@10.0.0.7)" \
+    "--gate: a client is 'ADDRESSES KEYTYPE KEY [NAME]'"
+gout=$(gate_laptop --no-check --gate root@10.0.0.7)
+assert_eq "gate setup a key no longer named is gone" 1 "$(grep -c . "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
 # What --gate needs is said when it is missing
 printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half.conf"
 assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf" HOME="$work/nohome" SSH="$AU_FIXTURES/bin/tools/fakessh" $AU_TEST_SHELL "$top/tools/deploy.sh" --gate root@10.0.0.7 2>&1)" \
@@ -6038,6 +6065,11 @@ assert_contains "gate refresh status" "$(cut -f 1,3 "$ghome/server-status")" "gw
 gout=$(gate_server --cancel-reboot gw)
 assert_contains "gate cancel reboot reaches autoupgrade" "$gout" "stub autoupgrade --cancel-reboot env=none"
 assert_contains "gate cancel reboot failure said" "$gout" "--> FAILED (exit 7)"
+# For one call: --access, whatever deploy.conf says
+printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/both.conf"
+assert_contains "gate for one call" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --cancel-reboot gw)" "stub autoupgrade --cancel-reboot env=none"
+assert_contains "gate for one call said" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --log gw)" "is not possible through the gate"
+assert_contains "access takes two words" "$(gate_server --access maybe --refresh gw)" "--access takes root or gate"
 assert_contains "gate with a jump host" "$(printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"; gate_server --cancel-reboot gw; printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf")" \
     "not reached"
 

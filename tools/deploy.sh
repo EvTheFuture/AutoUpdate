@@ -105,11 +105,16 @@
 #                          way in to the host (the gate): a user that can
 #                          only run /usr/local/libexec/autoupgrade-gate,
 #                          the control center's key (GATE_PUBKEY, from the
-#                          addresses GATE_FROM) tied to it, one doas or
-#                          sudo rule, and the key builds must be signed
-#                          with (SIGN_KEY). Ends with a text for each
-#                          host that --activate takes on the control
-#                          center. See docs/gate.md
+#                          addresses GATE_FROM) tied to it, more keys
+#                          from the file gate_clients next to
+#                          deploy.conf (a line each: addresses, key),
+#                          one doas or sudo rule, and the key builds
+#                          must be signed with (SIGN_KEY). Ends with a
+#                          text for each host that --activate takes on
+#                          the control center. See docs/gate.md
+#   --access root|gate     how the hosts are reached in this call,
+#                          whatever ACCESS in deploy.conf says: gate
+#                          is the restricted way, with GATE_KEY
 #   --activate TEXT        on a control center with ACCESS=gate: add the
 #                          host of that text (from --gate) to the hosts
 #                          file and its ssh host key to known_hosts
@@ -308,8 +313,9 @@ job_limit=0
 # --timeout and --reboot-wait, which still win
 deploy_conf=${DEPLOY_CONF:-$conf_dir/deploy.conf}
 # How the hosts are reached: root or gate (ACCESS in deploy.conf, read
-# once the options are)
+# once the options are; --access for one call)
 access=root
+access_opt=""
 
 # deploy_conf_get KEY - a number from deploy.conf, quotes or not
 deploy_conf_get() {
@@ -9274,11 +9280,34 @@ run_near() {
 # or a user with sudo, the way of a first deploy) or gate (as a restricted
 # user that can only run the gate; ACCESS in deploy.conf)
 access_mode() {
+    case "$access_opt" in
+    gate | root)
+        echo "$access_opt"
+        return 0
+        ;;
+    '') ;;
+    *) fail "--access takes root or gate" ;;
+    esac
+
     case "$(deploy_conf_str ACCESS)" in
     gate) echo gate ;;
     '' | root) echo root ;;
     *) fail "ACCESS in $deploy_conf is root or gate" ;;
     esac
+}
+
+# gate_clients_file - more clients of the gate for --gate, a line each:
+# the addresses a key may come from, then the key (GATE_CLIENTS)
+gate_clients_file() {
+    _gc=$(deploy_conf_str GATE_CLIENTS)
+    printf '%s' "${_gc:-$conf_dir/gate_clients}"
+}
+
+# gate_clients_more - the lines of that file, without comments
+gate_clients_more() {
+    if [ -f "$(gate_clients_file)" ]; then
+        sed 's/^[ \t]*//; s/[ \t]*$//; /^#/d; /^$/d' "$(gate_clients_file)" | tr -s ' \t' ' '
+    fi
 }
 
 # gate_user_default - the restricted user of the hosts (GATE_USER)
@@ -10508,6 +10537,11 @@ while [ $# -gt 0 ]; do
     --cancel-reboot) cancel_reboot=1 ;;
     --reboot-now) reboot_soon=1 ;;
     --gate) gate_setup=1 ;;
+    --access)
+        [ $# -ge 2 ] || fail "--access needs root or gate"
+        access_opt=$2
+        shift
+        ;;
     --sign) sign_only=1 ;;
     --publish)
         [ $# -ge 2 ] || fail "--publish needs the control center ([user@]host or a directory)"
@@ -10636,7 +10670,7 @@ access=$(access_mode)
 # hosts: not through the gate, or not through it yet
 gate_only_root() {
     if [ "$access" = gate ]; then
-        fail "$1 is not possible through the gate (ACCESS=gate in $deploy_conf): a control center with root on the hosts does it"
+        fail "$1 is not possible through the gate (ACCESS=gate in $deploy_conf, or --access gate): a control center with root on the hosts does it"
     fi
 }
 
@@ -10709,15 +10743,51 @@ if [ "$gate_setup" = 1 ]; then
         _gs_sign=$(pubkey_of "$(deploy_conf_str SIGN_KEY)")
     fi
 
-    [ -n "$_gs_pub" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts"
-    [ -n "$_gs_from" ] || fail "--gate: GATE_FROM is not set in $deploy_conf: the addresses that control center comes from (10.0.0.5 or 10.0.0.0/24, with commas)"
-    [ -n "$_gs_sign" ] || fail "--gate: SIGN_KEY is not set in $deploy_conf: the ssh key builds are signed with (its .pub is given to the hosts)"
+    _gs_more=$(gate_clients_more)
 
-    case "$_gs_pub$_gs_from$_gs_sign" in
-    *"'"*) fail "--gate: a quote in GATE_PUBKEY, GATE_FROM or the signing key" ;;
+    # This control center's own key is no client without its addresses
+    # when the file names the clients
+    if [ -z "$_gs_from" ] && [ -n "$_gs_more" ] && [ -z "$(deploy_conf_str GATE_PUBKEY)" ]; then
+        _gs_pub=""
+    fi
+
+    [ -n "$_gs_pub$_gs_more" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts (more of them: a line each in $(gate_clients_file), the addresses and the key)"
+
+    if [ -n "$_gs_pub" ] && [ -z "$_gs_from" ]; then
+        fail "--gate: GATE_FROM is not set in $deploy_conf: the addresses that control center comes from (10.0.0.5 or 10.0.0.0/24, with commas)"
+    fi
+
+    [ -n "$_gs_sign" ] || fail "--gate: SIGN_KEY is not set in $deploy_conf: the ssh key builds are signed with (its .pub is given to the hosts)"
+    _gs_keys=$(
+        {
+            if [ -n "$_gs_pub" ]; then
+                printf '%s %s\n' "$_gs_from" "$_gs_pub"
+            fi
+
+            printf '%s\n' "$_gs_more"
+        } | sed '/^$/d' | awk '
+            # A line: the addresses, the type of the key, the key
+            NF < 3 || /;/ || $1 ~ /[^A-Za-z0-9.:,*?\/-]/ || $2 !~ /^(ssh|ecdsa|sk)-/ { bad = bad " " NR }
+            !seen[$3]++ { out = out (out == "" ? "" : ";") $0 }
+            END {
+                if (bad != "") {
+                    print "bad" bad
+                    exit
+                }
+
+                print out
+            }'
+    )
+
+    case "$_gs_keys" in
+    bad*) fail "--gate: a client is 'ADDRESSES KEYTYPE KEY [NAME]' (10.0.0.5,10.0.1.0/24 ssh-ed25519 AAAA... me@laptop); not so: client${_gs_keys#bad} of GATE_PUBKEY and then $(gate_clients_file)" ;;
     esac
 
-    gate_env=" HD_GATE=1 HD_GATE_KEY='$_gs_pub' HD_GATE_FROM='$_gs_from' HD_GATE_SIGNER='$_gs_sign'"
+    case "$_gs_keys$_gs_sign" in
+    *"'"*) fail "--gate: a quote in a key, its addresses or the signing key" ;;
+    esac
+
+    gate_env=" HD_GATE=1 HD_GATE_KEYS='$_gs_keys' HD_GATE_SIGNER='$_gs_sign'"
 
     # A stand-in for doas or sudo, in tests
     if [ -n "${HD_GATE_HOW:-}" ]; then

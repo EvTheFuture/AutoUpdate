@@ -34,7 +34,7 @@ removes:
   home is `/etc/autoupgrade/gate`, owned by root: the user cannot change
   its own `authorized_keys`. `/etc` is kept on diskless Alpine (the deploy
   ends with `lbu commit`) and on PiKVM.
-- One line in that `authorized_keys`:
+- One line per client in that `authorized_keys`:
 
   ```
   restrict,from="10.0.0.5",command="/usr/local/libexec/autoupgrade-gate" ssh-ed25519 AAAA... cc
@@ -42,7 +42,8 @@ removes:
 
   `command=` makes sshd run the gate whatever the client asks for,
   `restrict` turns off forwarding, a terminal and the agent, `from=` makes
-  the key useless from any other address.
+  the key useless from any other address. Each key has its own
+  addresses.
 - One rule for doas or sudo, whichever the host has (doas is installed on
   Alpine, sudo on Debian, Proxmox VE and PiKVM when neither is there). It
   is checked (`doas -C`, `visudo -c`) before it is put in place:
@@ -174,6 +175,33 @@ autoupgrade-deploy --center
 and after each `--publish` of a new build, `d` or `D` there updates the
 hosts with it.
 
+## More than one client
+
+The laptop still reaches every host as root, with the keys it has: that
+is another user and another `authorized_keys`, which the gate does not
+touch. For more keys on the restricted user (a second control center,
+or the laptop when it shall also come in the restricted way), where you
+build, in `~/.config/autoupgrade/gate_clients`, a line each: the
+addresses, then the public key.
+
+```
+# the laptop
+192.168.1.20,10.8.0.0/24 ssh-ed25519 AAAA... me@laptop
+```
+
+`--gate` installs `GATE_PUBKEY` (from `GATE_FROM`) and then these. The
+file is written whole on the host: a key that is no longer named is
+gone after the next `--gate` deploy. That deploy needs root: keys
+cannot be changed through the gate.
+
+A machine with `ACCESS=root` uses the gate for one call with `--access
+gate` (its key is `GATE_KEY`), and the other way round with `--access
+root`:
+
+```
+tools/deploy.sh --access gate --center
+```
+
 ## Settings
 
 In `deploy.conf` of a control center:
@@ -185,6 +213,7 @@ In `deploy.conf` of a control center:
 | `GATE_USER` | `autoupgrade` | the restricted user on the hosts; `gate-user=NAME` on a host's line of the hosts file for one host |
 | `GATE_PUBKEY` | the `.pub` of `GATE_KEY` | for `--gate`: the public key of the control center that shall reach the hosts |
 | `GATE_FROM` | none | for `--gate`: the addresses that key may come from, with commas (`10.0.0.5,10.99.90.0/24`) |
+| `GATE_CLIENTS` | `gate_clients` next to `deploy.conf` | for `--gate`: a file with more clients, a line each: addresses, key |
 | `SIGN_KEY` | none | the private key builds are signed with; its `.pub` goes to the hosts with `--gate` |
 
 Another user name later is a `--gate` deploy again: it needs root, and

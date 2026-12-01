@@ -10,15 +10,16 @@
 # environment:
 #
 #   HD_GATE_USER     the restricted user (autoupgrade)
-#   HD_GATE_KEY      the control center's public ssh key, one line
-#   HD_GATE_FROM     the addresses that key may come from (from="...")
+#   HD_GATE_KEYS     the clients that may come in, with ";" between
+#                    them: the addresses a key may come from (from="..."),
+#                    then that public ssh key (type, key, comment)
 #   HD_GATE_SIGNER   the public key builds must be signed with, one line
 #
 # It makes, and says so in lines that start with "gate:":
 #   - the user, without a password, its home /etc/autoupgrade/gate owned by
 #     root (the user cannot change its own authorized_keys; /etc is kept
 #     on diskless Alpine and on PiKVM)
-#   - the key in its authorized_keys: restrict, from=, command=
+#   - one line per key in its authorized_keys: restrict, from=, command=
 #   - one doas or sudo rule: that user may run autoupgrade-gate-root as
 #     root without a password, nothing else; doas or sudo is installed
 #     when the host has neither
@@ -102,8 +103,7 @@ if [ "${1:-}" = --remove ]; then
 fi
 
 user=${HD_GATE_USER:-autoupgrade}
-key=${HD_GATE_KEY:-}
-from=${HD_GATE_FROM:-}
+keys=${HD_GATE_KEYS:-}
 signer=${HD_GATE_SIGNER:-}
 
 if [ "$(id -u)" != 0 ] && [ -z "$DESTDIR" ]; then
@@ -135,13 +135,23 @@ key_ok() {
         END { exit (bad || NR != 1) }'
 }
 
-key_ok "$key" || die "HD_GATE_KEY is not one public ssh key (type, key, comment)"
-key_ok "$signer" || die "HD_GATE_SIGNER is not one public ssh key (type, key, comment)"
+# keys_lines - the clients of HD_GATE_KEYS, one per line
+keys_lines() {
+    printf '%s\n' "$keys" | tr ';' '\n' | sed 's/^[ \t]*//; s/[ \t]*$//; /^$/d'
+}
 
-case "$from" in
-'') die "HD_GATE_FROM is empty: the addresses the control center comes from" ;;
-*[!A-Za-z0-9.:,*?/-]*) die "HD_GATE_FROM has a character no address list has" ;;
-esac
+key_ok "$signer" || die "HD_GATE_SIGNER is not one public ssh key (type, key, comment)"
+[ -n "$(keys_lines)" ] || die "HD_GATE_KEYS is empty: the keys that may come in, each after its addresses"
+
+while read -r k_from k_key; do
+    case "$k_from" in
+    *[!A-Za-z0-9.:,*?/-]*) die "HD_GATE_KEYS: '$k_from' has a character no address list has" ;;
+    esac
+
+    key_ok "$k_key" || die "HD_GATE_KEYS: no public ssh key (type, key, comment) after the addresses $k_from"
+done <<KEYS
+$(keys_lines)
+KEYS
 
 # A user of that name that the gate did not make is left alone
 owned=""
@@ -232,11 +242,19 @@ fi
 printf '%s\n' "$user" >"$marker"
 chmod 644 "$marker"
 
-# The key: nothing but the gate, and only from the control center
-printf 'restrict,from="%s",command="%s" %s\n' "$from" "$gate" "$key" >"$home/.ssh/authorized_keys.new"
+# The keys: nothing but the gate, and each only from its own addresses.
+# The file is written whole: a key that is no longer named is gone
+: >"$home/.ssh/authorized_keys.new"
+
+while read -r k_from k_type k_key k_name; do
+    printf 'restrict,from="%s",command="%s" %s\n' "$k_from" "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
+    echo "gate: a key from $k_from runs the gate only (${k_name:-$k_type})"
+done <<KEYS
+$(keys_lines)
+KEYS
+
 chmod 644 "$home/.ssh/authorized_keys.new"
 mv -f "$home/.ssh/authorized_keys.new" "$home/.ssh/authorized_keys"
-echo "gate: the key of the control center, from $from, runs the gate only"
 
 # The rule: checked before it is put in place
 rule_remove
