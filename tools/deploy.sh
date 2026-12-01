@@ -112,6 +112,14 @@
 #                          must be signed with (SIGN_KEY). Ends with a
 #                          text for each host that --activate takes on
 #                          the control center. See docs/gate.md
+#   --gate-setup           what this machine needs before --gate, step by
+#                          step on the terminal: the key builds are
+#                          signed with, the control center's key and
+#                          addresses. What is there is shown; what is
+#                          missing is asked for, and a key is made (here,
+#                          or on the control center over ssh) only on a
+#                          yes. --gate on a terminal offers it, and so
+#                          does A in --center
 #   --access root|gate     how the hosts are reached in this call (and
 #                          in what --center starts), whatever ACCESS in
 #                          deploy.conf says: gate is the restricted
@@ -375,6 +383,7 @@ tidy_hosts=0
 cancel_reboot=0
 reboot_soon=0
 gate_setup=0
+gate_guide=0
 sign_only=0
 publish_to=""
 activate_text=""
@@ -407,6 +416,22 @@ usage() {
 fail() {
     echo "deploy.sh: $*" >&2
     exit 1
+}
+
+# yes_no QUESTION - a yes or no from standard input; its end is a no
+yes_no() {
+    printf '%s [y/N] ' "$1"
+    read -r _yn_a || _yn_a=""
+
+    if [ ! -t 0 ]; then
+        echo
+    fi
+
+    case "$_yn_a" in
+    y | Y | yes) return 0 ;;
+    esac
+
+    return 1
 }
 
 # Keys the configuration knows, from the example file
@@ -3329,6 +3354,43 @@ defaults_list() {
         }' "$(defaults_file)"
 }
 
+# program_keys - the settings of this program (deploy.conf): none of them
+# is a setting of a host
+program_keys() {
+    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_WARN_DAYS EOL_CHECK GATE_CLIENTS GATE_FROM \
+        GATE_KEY GATE_PUBKEY GATE_USER JOBS REBOOT_WAIT RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT
+}
+
+# defaults_misplaced - the settings of this program that are in the
+# common settings, where a deploy stops at them; with spaces
+defaults_misplaced() {
+    defaults_list | cut -f 1 | while IFS= read -r _dmp_k; do
+
+        if program_keys | grep -qx "$_dmp_k"; then
+            printf '%s ' "$_dmp_k"
+        fi
+    done
+}
+
+# defaults_move_misplaced - each of them to deploy.conf, where it belongs
+# (a value that is there already stays), and out of the common settings
+defaults_move_misplaced() {
+    _dmm_file=$(defaults_file)
+
+    for _dmm_k in $(defaults_misplaced); do
+
+        if [ -n "$(deploy_conf_str "$_dmm_k")" ]; then
+            echo "$_dmm_k taken out of $_dmm_file: $deploy_conf has it already"
+        else
+            deploy_conf_set "$_dmm_k" "$(sed -n "s/^[ \t]*$_dmm_k=//p" "$_dmm_file" | tail -n 1)"
+            echo "$_dmm_k moved from $_dmm_file to $deploy_conf"
+        fi
+
+        grep -v "^[ 	]*$_dmm_k=" "$_dmm_file" >"$stage/defaults.moved" || true
+        cat "$stage/defaults.moved" >"$_dmm_file"
+    done
+}
+
 # defaults_check - every key of the common settings is one autoupgrade
 # knows (or SCHEDULE, the daily run: HH:MM or off), or the deploy stops
 defaults_check() {
@@ -3342,6 +3404,12 @@ defaults_check() {
             printf '%s ' "$_dc_k"
         fi
     done)
+
+    _dc_ours=$(defaults_misplaced)
+
+    if [ -n "$_dc_ours" ]; then
+        fail "$(defaults_file): ${_dc_ours}is no setting of a host but of this program: the line belongs in $deploy_conf (move it there; S in --center has these settings, and a deploy from --center or a terminal offers to move it)"
+    fi
 
     if [ -n "$_dc_bad" ]; then
         fail "$(defaults_file): unknown key(s) $_dc_bad(see etc/autoupgrade.conf.example)"
@@ -8537,6 +8605,11 @@ center_act() {
     U | B) _ca_note="A host with upgrades or a reboot pending refuses: u or b first." ;;
     esac
 
+    _ca_hosts=$*
+    center_preflight || return 0
+    # shellcheck disable=SC2086
+    set -- $_ca_hosts
+
     if ui_modal_confirm "$_ca_title" "$_ca_what $# host(s)?" "$*" ${_ca_note:+"$_ca_note"}; then
         : >"$stage/c.reboots"
         # shellcheck disable=SC2086
@@ -8544,9 +8617,49 @@ center_act() {
     fi
 }
 
+# center_preflight - what would stop a deploy right at its start, said in
+# a box with what to do, before it is started. A setting of this program
+# found in the common settings is moved to deploy.conf on a yes. False
+# when the deploy cannot start
+center_preflight() {
+    _cpf_ours=$(defaults_misplaced)
+
+    if [ -n "$_cpf_ours" ]; then
+        if ! ui_modal_confirm "Common settings" "${_cpf_ours}in" "  $(defaults_file)" \
+            "is no setting of a host but of this program, and" \
+            "every deploy stops at it. Its place is" "  $deploy_conf" "" "Move it there now?"; then
+            c_msg="not started: ${_cpf_ours}is in the common settings (S opens them)"
+            return 1
+        fi
+
+        c_msg=$(defaults_move_misplaced | tail -n 1)
+    fi
+
+    if ! _cpf_err=$( (defaults_check) 2>&1); then
+        {
+            printf '%s\n' "${S_WARN}A deploy would stop at once:$S_OFF"
+            printf '%s\n' "$_cpf_err" | sed 's/^deploy.sh: //' | fold -s -w 58 | sed 's/ *$//'
+            printf '%s\n' "" "S, Common settings, opens the file."
+        } >"$stage/c.pftext"
+
+        set --
+
+        while IFS= read -r _cpf_l; do
+            set -- "$@" "$_cpf_l"
+        done <"$stage/c.pftext"
+
+        ui_modal "Common settings" "$@"
+        return 1
+    fi
+
+    return 0
+}
+
 # center_gate - A: a deploy that also sets up the gate (--gate) on the
-# marked hosts, or the row's. The keys that get in are named first; what
-# deploy.conf lacks for it is said instead
+# marked hosts, or the row's. The keys that get in are named first. What
+# this machine lacks for it is said, and on a yes gone through step by
+# step on the plain terminal (--gate-setup), where keys are made when
+# wanted
 center_gate() {
     # shellcheck disable=SC2046
     set -- $(center_hosts)
@@ -8557,24 +8670,55 @@ center_gate() {
     fi
 
     _cg_hosts=$*
+    _cg_n=$#
     _cg_ok=1
     _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
 
-    {
-        if [ "$_cg_ok" = 1 ]; then
-            printf '%s\n' "Deploy $(cat "$top/VERSION" 2>/dev/null) and set up the gate on $# host(s)?"
-            printf '%s\n' "$_cg_hosts" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
-            printf '%s\n' "" "It makes the restricted user, one doas or sudo rule," \
-                "and installs the key builds must be signed with." \
-                "These keys get in, each from its addresses only:"
-            printf '%s\n' "$_cg_keys" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
-            printf '%s\n' "" "The run ends with a text per host for the control" \
-                "center (--activate there); v shows the run again."
-        else
+    if [ "$_cg_ok" = 0 ]; then
+        {
             printf '%s\n' "${S_WARN}Not possible yet:$S_OFF"
             printf '%s\n' "$_cg_keys" | sed 's/^deploy.sh: //' | fold -s -w 58 | sed 's/ *$//'
-            printf '%s\n' "" "docs/gate.md, Setting it up, has the steps."
+
+            if [ "$access" = root ]; then
+                printf '%s\n' "" "Go through what is missing now, step by step on the" \
+                    "plain terminal? A key is made only when you say yes" \
+                    "there. (docs/gate.md, Setting it up, has it all.)"
+            fi
+        } >"$stage/c.gatetext"
+
+        set --
+
+        while IFS= read -r _cg_l; do
+            set -- "$@" "$_cg_l"
+        done <"$stage/c.gatetext"
+
+        if [ "$access" != root ]; then
+            ui_modal "The gate" "$@"
+            return 0
         fi
+
+        ui_modal_confirm "The gate" "$@" || return 0
+        center_shell wait "$top/tools/deploy.sh" --gate-setup
+        _cg_ok=1
+        _cg_keys=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1) || _cg_ok=0
+
+        if [ "$_cg_ok" = 0 ]; then
+            c_msg="the gate: $(printf '%s\n' "$_cg_keys" | tail -n 1 | sed 's/^deploy.sh: //; s/^--gate: //')"
+            return 0
+        fi
+    fi
+
+    center_preflight || return 0
+
+    {
+        printf '%s\n' "Deploy $(cat "$top/VERSION" 2>/dev/null) and set up the gate on $_cg_n host(s)?"
+        printf '%s\n' "$_cg_hosts" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
+        printf '%s\n' "" "It makes the restricted user, one doas or sudo rule," \
+            "and installs the key builds must be signed with." \
+            "These keys get in, each from its addresses only:"
+        printf '%s\n' "$_cg_keys" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
+        printf '%s\n' "" "The run ends with a text per host for the control" \
+            "center (--activate there); v shows the run again."
     } >"$stage/c.gatetext"
 
     set --
@@ -8583,9 +8727,7 @@ center_gate() {
         set -- "$@" "$_cg_l"
     done <"$stage/c.gatetext"
 
-    if [ "$_cg_ok" = 0 ]; then
-        ui_modal "The gate" "$@"
-    elif ui_modal_confirm "Deploy, set up the gate" "$@"; then
+    if ui_modal_confirm "Deploy, set up the gate" "$@"; then
         : >"$stage/c.reboots"
         # shellcheck disable=SC2086
         center_bg "$top/tools/deploy.sh" --gate $_cg_hosts
@@ -8792,7 +8934,10 @@ center_copy() {
     if ui_modal_confirm "Copy settings" "Deploy to $# host(s) with the settings of $_cc_from?" "$*" \
         "Its whole autoupgrade.conf and secrets replace theirs; names in" \
         "them (MAIL_FROM and the like) are $_cc_from's, e to change them after."; then
-        center_bg "$top/tools/deploy.sh" --config-from "$_cc_from" "$@"
+        _cc_to=$*
+        center_preflight || return 0
+        # shellcheck disable=SC2086
+        center_bg "$top/tools/deploy.sh" --config-from "$_cc_from" $_cc_to
     fi
 }
 
@@ -9404,7 +9549,7 @@ build_sign() {
     _bs_key=$(deploy_conf_str SIGN_KEY)
 
     if [ -z "$_bs_key" ]; then
-        fail "SIGN_KEY is not set in $deploy_conf: the private ssh key builds are signed with (ssh-keygen -t ed25519 -f FILE makes one)"
+        fail "SIGN_KEY is not set in $deploy_conf: the private ssh key builds are signed with ($me --gate-setup makes one when wanted)"
     fi
 
     if [ ! -f "$_bs_key" ]; then
@@ -10493,6 +10638,11 @@ center_main() {
                 _cm_new=$(awk -F '\t' -v b="$c_build" '$3 == "ok" && $4 == b { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
                 _cm_off=$(awk -F '\t' '$3 != "ok" { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
 
+                _cm_all=$*
+                center_preflight || continue
+                # shellcheck disable=SC2086
+                set -- $_cm_all
+
                 if [ -z "$_cm_new" ]; then
                     _cm_q="Deploy $(cat "$top/VERSION") to all $# hosts?"
                 else
@@ -10612,6 +10762,7 @@ while [ $# -gt 0 ]; do
     --cancel-reboot) cancel_reboot=1 ;;
     --reboot-now) reboot_soon=1 ;;
     --gate) gate_setup=1 ;;
+    --gate-setup) gate_guide=1 ;;
     --access)
         [ $# -ge 2 ] || fail "--access needs root or gate"
         access_opt=$2
@@ -10784,15 +10935,22 @@ if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
             _pb_key=$(sed -n 's/^#pubkey //p' "$stage/publish.out" | head -n 1)
             _pb_from=$(sed -n 's/^#from //p' "$stage/publish.out" | head -n 1 | tr -d "\"'")
 
-            if [ -n "$_pb_key" ]; then
-                echo "its key, for GATE_PUBKEY in $deploy_conf here:"
+            # Its key and addresses are kept here when none are yet
+            if [ -z "$_pb_key" ]; then
+                echo "it has no key for the gate yet: $me --gate-setup offers to make it there"
+            elif [ -z "$(deploy_conf_str GATE_PUBKEY)" ]; then
+                deploy_conf_set GATE_PUBKEY "\"$_pb_key\""
+                echo "its key is GATE_PUBKEY in $deploy_conf now: $_pb_key"
+            elif [ "$(deploy_conf_str GATE_PUBKEY)" != "$_pb_key" ]; then
+                echo "its key is another one than GATE_PUBKEY in $deploy_conf:"
                 echo "  $_pb_key"
-            else
-                echo "it has no key for the gate yet: ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key there makes it"
             fi
 
-            if [ -n "$_pb_from" ]; then
-                echo "the addresses it reaches its hosts from, for GATE_FROM here: $_pb_from"
+            if [ -n "$_pb_from" ] && [ -z "$(deploy_conf_str GATE_FROM)" ]; then
+                deploy_conf_set GATE_FROM "\"$_pb_from\""
+                echo "the addresses it reaches its hosts from are GATE_FROM in $deploy_conf now: $_pb_from"
+            elif [ -n "$_pb_from" ] && [ "$(deploy_conf_str GATE_FROM)" != "$_pb_from" ]; then
+                echo "the addresses it reaches its hosts from, as it says: $_pb_from (GATE_FROM here: $(deploy_conf_str GATE_FROM))"
             fi
         fi
     fi
@@ -10841,8 +10999,14 @@ gate_setup_env() {
     _gs_from=$(deploy_conf_str GATE_FROM)
     _gs_sign=$(deploy_conf_str SIGN_PUBKEY)
 
-    if [ -z "$_gs_sign" ] && [ -n "$(deploy_conf_str SIGN_KEY)" ]; then
-        _gs_sign=$(pubkey_of "$(deploy_conf_str SIGN_KEY)")
+    _gs_sk=$(deploy_conf_str SIGN_KEY)
+
+    if [ -z "$_gs_sign" ] && [ -n "$_gs_sk" ]; then
+        if [ ! -f "$_gs_sk.pub" ]; then
+            fail "--gate: SIGN_KEY names $_gs_sk, and no $_gs_sk.pub is there: its public half, which the hosts get ($me --gate-setup goes through it; ssh-keygen -y -f KEY >KEY.pub makes it of a key)"
+        fi
+
+        _gs_sign=$(pubkey_of "$_gs_sk")
     fi
 
     _gs_more=$(gate_clients_more)
@@ -10853,13 +11017,13 @@ gate_setup_env() {
         _gs_pub=""
     fi
 
-    [ -n "$_gs_pub$_gs_more" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts (more of them: a line each in $(gate_clients_file), the addresses and the key)"
+    [ -n "$_gs_pub$_gs_more" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts (more of them: a line each in $(gate_clients_file), the addresses and the key). $me --gate-setup goes through it and makes the keys that are wanted"
 
     if [ -n "$_gs_pub" ] && [ -z "$_gs_from" ]; then
-        fail "--gate: GATE_FROM is not set in $deploy_conf: the addresses that control center comes from (10.0.0.5 or 10.0.0.0/24, with commas)"
+        fail "--gate: GATE_FROM is not set in $deploy_conf: the addresses that control center comes from (10.0.0.5 or 10.0.0.0/24, with commas). $me --gate-setup asks for them"
     fi
 
-    [ -n "$_gs_sign" ] || fail "--gate: SIGN_KEY is not set in $deploy_conf: the ssh key builds are signed with (its .pub is given to the hosts)"
+    [ -n "$_gs_sign" ] || fail "--gate: SIGN_KEY is not set in $deploy_conf: the ssh key builds are signed with (its .pub is given to the hosts). $me --gate-setup makes one when wanted"
     _gs_keys=$(
         {
             if [ -n "$_gs_pub" ]; then
@@ -10899,7 +11063,214 @@ gate_setup_env() {
     gate_note=$(printf '%s\n' "$_gs_keys" | tr ';' '\n' | awk '{ print (NF > 3 ? $4 : $2) " from " $1 }')
 }
 
+# cc_ask DEST - the control center DEST ([user@]host), asked over ssh for
+# its key for the gate and the addresses it reaches its hosts from: in
+# cc_key and cc_from, empty when it has none. False when it is not reached
+cc_ask() {
+    cc_key=""
+    cc_from=""
+
+    # shellcheck disable=SC2016,SC2086
+    if ! $ssh_cmd $ssh_extra "$1" 'c=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
+        if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi
+        sed -n "s/^[ \t]*GATE_FROM=/#from /p" "$c/deploy.conf" 2>/dev/null | tail -n 1' </dev/null >"$stage/cc.out"; then
+        return 1
+    fi
+
+    cc_key=$(sed -n 's/^#pubkey //p' "$stage/cc.out" | head -n 1)
+    cc_from=$(sed -n 's/^#from //p' "$stage/cc.out" | head -n 1 | tr -d "\"'")
+}
+
+# cc_keygen DEST - a key for the gate made on the control center DEST,
+# without a passphrase (it is used unattended there); its public half in
+# cc_key
+cc_keygen() {
+    # shellcheck disable=SC2016,SC2086
+    cc_key=$($ssh_cmd $ssh_extra "$1" 'c=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
+        mkdir -p "$c" && chmod 700 "$c" &&
+            ssh-keygen -q -t ed25519 -N "" -C "autoupgrade@$(hostname)" -f "$c/gate_key" >/dev/null &&
+            head -n 1 "$c/gate_key.pub"' </dev/null) || cc_key=""
+    [ -n "$cc_key" ]
+}
+
+# gate_setup_guide - --gate-setup: what this machine needs before a deploy
+# with --gate, one step after the other on the terminal. What is there is
+# shown, what is missing is asked for; a key is made only on a yes. True
+# when everything is there at its end
+gate_setup_guide() {
+    gate_only_root "--gate-setup"
+    command -v ssh-keygen >/dev/null 2>&1 ||
+        fail "ssh-keygen is needed here (the package openssh-keygen on Alpine, openssh-client on Debian)"
+    mkdir -p "$conf_dir"
+    echo "The gate: what this machine needs before a deploy with --gate."
+    echo "Its settings are kept in $deploy_conf"
+    echo
+    echo "1. The key builds are signed with (SIGN_KEY)"
+    _gg_sign=$(deploy_conf_str SIGN_KEY)
+    _gg_new=$conf_dir/sign_key
+
+    if [ -n "$_gg_sign" ] && [ -f "$_gg_sign" ]; then
+        echo "   there: $_gg_sign"
+    elif [ -z "$_gg_sign" ] && [ -n "$(deploy_conf_str SIGN_PUBKEY)" ]; then
+        echo "   its public half is set (SIGN_PUBKEY): builds are signed elsewhere"
+    else
+        if [ -n "$_gg_sign" ]; then
+            echo "   SIGN_KEY names $_gg_sign, and no such file is there"
+        else
+            echo "   none yet. It stays on this machine: whoever has it can make a"
+            echo "   build that the hosts install."
+        fi
+
+        if [ -f "$_gg_new" ]; then
+            if yes_no "   $_gg_new is there. Use it?"; then
+                deploy_conf_set SIGN_KEY "\"$_gg_new\""
+                echo "   SIGN_KEY is set"
+            fi
+        elif yes_no "   Make one now, $_gg_new?"; then
+            _gg_made=1
+
+            if yes_no "   With a passphrase (asked at every --sign and --publish)?"; then
+                ssh-keygen -q -t ed25519 -C "autoupgrade build signing" -f "$_gg_new" || _gg_made=0
+            else
+                ssh-keygen -q -t ed25519 -N '' -C "autoupgrade build signing" -f "$_gg_new" >/dev/null || _gg_made=0
+            fi
+
+            if [ "$_gg_made" = 1 ]; then
+                deploy_conf_set SIGN_KEY "\"$_gg_new\""
+                echo "   made, and SIGN_KEY is set"
+            else
+                echo "   ssh-keygen did not make it"
+            fi
+        fi
+    fi
+
+    echo
+    echo "2. The control center that shall reach the hosts (GATE_PUBKEY, GATE_FROM)"
+    _gg_pub=$(deploy_conf_str GATE_PUBKEY)
+    _gg_from=$(deploy_conf_str GATE_FROM)
+    _gg_guess=""
+
+    if [ -n "$_gg_pub" ]; then
+        echo "   its key: $(printf '%s\n' "$_gg_pub" | awk '{ print $1, substr($2, 1, 24) "...", $3 }')"
+    else
+        echo "   no key of one yet. It is another machine, reached over ssh, or"
+        echo "   this one (to try it out)."
+        printf '   The control center, [user@]host (empty: this machine): '
+        read -r _gg_cc || _gg_cc=""
+
+        if [ ! -t 0 ]; then
+            echo
+        fi
+
+        case "$_gg_cc" in
+        '')
+            if [ -f "$(gate_key).pub" ]; then
+                echo "   this machine's key is there: $(gate_key)"
+            elif yes_no "   Make this machine's key for the gate, $(gate_key)?"; then
+                if ssh-keygen -q -t ed25519 -N '' -C "autoupgrade@$(hostname)" -f "$(gate_key)" >/dev/null; then
+                    echo "   made (GATE_PUBKEY stays unset: its public half is taken)"
+                else
+                    echo "   ssh-keygen did not make it"
+                fi
+            fi
+            ;;
+        -* | *[!A-Za-z0-9._@:-]*) echo "   '$_gg_cc' is no [user@]host" ;;
+        *)
+            if ! cc_ask "$_gg_cc"; then
+                echo "   $_gg_cc is not reached over ssh"
+            else
+                if [ -z "$cc_key" ]; then
+                    if yes_no "   $_gg_cc has no key for the gate yet. Make one there?"; then
+                        cc_keygen "$_gg_cc" || echo "   ssh-keygen there did not make it"
+                    fi
+                fi
+
+                if [ -n "$cc_key" ]; then
+                    deploy_conf_set GATE_PUBKEY "\"$cc_key\""
+                    echo "   its key is GATE_PUBKEY now: $(printf '%s\n' "$cc_key" | awk '{ print $1, substr($2, 1, 24) "...", $3 }')"
+                fi
+
+                if [ -z "$_gg_from" ] && [ -n "$cc_from" ]; then
+                    _gg_from=$cc_from
+                    deploy_conf_set GATE_FROM "\"$_gg_from\""
+                    echo "   the addresses it says it comes from are GATE_FROM now: $_gg_from"
+                fi
+
+                # An address as its name: most likely where it comes from
+                case "${_gg_cc#*@}" in
+                *[!0-9.]* | '') ;;
+                *) _gg_guess=${_gg_cc#*@} ;;
+                esac
+            fi
+            ;;
+        esac
+    fi
+
+    if [ -n "$_gg_from" ]; then
+        echo "   it comes from: $_gg_from"
+    elif [ -n "$(deploy_conf_str GATE_PUBKEY)" ] || [ -f "$(gate_key).pub" ]; then
+        echo "   The hosts let its key in from these addresses only."
+        printf '   The addresses it reaches the hosts from (10.0.0.5 or 10.0.0.0/24, with commas)%s: ' "${_gg_guess:+ [$_gg_guess]}"
+        read -r _gg_from || _gg_from=""
+
+        if [ ! -t 0 ]; then
+            echo
+        fi
+
+        _gg_from=$(printf '%s' "${_gg_from:-$_gg_guess}" | tr -d ' ')
+
+        case "$_gg_from" in
+        '') echo "   none given" ;;
+        *[!A-Za-z0-9.:,*?/-]*) echo "   '$_gg_from' has a character no address list has" ;;
+        *)
+            deploy_conf_set GATE_FROM "\"$_gg_from\""
+            echo "   GATE_FROM is set"
+            ;;
+        esac
+    fi
+
+    echo
+    echo "3. More keys that get in (the file $(gate_clients_file), a line each: addresses, key)"
+    echo "   $(gate_clients_more | grep -c . || true) there"
+    echo
+
+    if _gg_note=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1); then
+        echo "Ready. A deploy with --gate lets these keys in, each from its addresses:"
+        printf '%s\n' "$_gg_note" | sed 's/^/  /'
+        echo
+        echo "Next:"
+        echo "  $me --publish [user@]CONTROLCENTER    the signed build, to the control center"
+        echo "  $me --gate HOST...                    (A in --center) per host; ends with a text each"
+        echo "  on the control center: ACCESS=gate in its deploy.conf, then"
+        echo "  autoupgrade-deploy --activate -       and the texts pasted"
+        return 0
+    fi
+
+    echo "Not ready yet: $(printf '%s\n' "$_gg_note" | tail -n 1 | sed 's/^deploy.sh: //; s/^--gate: //')"
+    echo "$me --gate-setup again goes on from here."
+    return 1
+}
+
+# --gate-setup: what is missing for --gate, asked for and made step by step
+if [ "$gate_guide" = 1 ]; then
+    if gate_setup_guide; then
+        exit 0
+    fi
+
+    exit 1
+fi
+
 if [ "$gate_setup" = 1 ]; then
+    # On a terminal, what is missing can be gone through right away
+    if [ "$access" = root ] && [ "${DEPLOY_BATCH:-}" != 1 ] && [ -t 0 ] && [ -t 1 ] && ! _gs_err=$( (gate_setup_env) 2>&1); then
+        printf '%s\n' "$_gs_err" | sed 's/^deploy.sh: //'
+
+        if yes_no "Go through what is missing now?"; then
+            gate_setup_guide || exit 1
+            echo
+        fi
+    fi
+
     gate_setup_env
 fi
 
@@ -11266,6 +11637,16 @@ defaults=0
 sched_default=""
 
 if [ "$interactive" = 0 ] && [ "$uninstall" = 0 ] && [ -n "$(defaults_list)" ]; then
+    _dd_ours=$(defaults_misplaced)
+
+    if [ -n "$_dd_ours" ] && [ "${DEPLOY_BATCH:-}" != 1 ] && [ -t 0 ] && [ -t 1 ]; then
+        echo "$(defaults_file): ${_dd_ours}is no setting of a host but of this program."
+
+        if yes_no "Move it to $deploy_conf now?"; then
+            defaults_move_misplaced
+        fi
+    fi
+
     defaults_check
     mkdir -p "$stage/deploy/defaults"
     defaults_list >"$stage/defaults.list"

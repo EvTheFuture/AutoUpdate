@@ -2546,6 +2546,36 @@ assert_contains "defaults bad schedule" "$(fdeploy)" "SCHEDULE takes HH:MM or of
 printf 'FOO=1\n' >"$work/bad-defaults.conf"
 assert_contains "defaults unknown key" "$(DEPLOY_DEFAULTS="$work/bad-defaults.conf" DEPLOY_HOSTS="$work/no-hosts" \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@x 2>&1)" "unknown key(s) FOO"
+# A setting of the program itself in the common settings: said with where
+# it belongs, and from the overview moved there on a yes before a deploy
+# starts; what else would stop the deploy is said in a box
+printf 'MAIL_TO="a@example.org"\nRUN_NEAR_MIN=45\n' >"$work/mis-defaults.conf"
+assert_contains "defaults program setting said" "$(DEPLOY_DEFAULTS="$work/mis-defaults.conf" DEPLOY_CONF="$work/mis-deploy.conf" DEPLOY_HOSTS="$work/no-hosts" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@x 2>&1)" "RUN_NEAR_MIN is no setting of a host but of this program: the line belongs in $work/mis-deploy.conf"
+# shellcheck disable=SC2317,SC2329
+(
+    eval "$(sed -n '/^program_keys() {/,/^}/p;/^defaults_misplaced() {/,/^}/p;/^defaults_move_misplaced() {/,/^}/p;/^defaults_check() {/,/^}/p;/^defaults_list() {/,/^}/p;/^defaults_file() {/,/^}/p;/^defaults_schedule() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^deploy_conf_set() {/,/^}/p;/^known_keys() {/,/^}/p;/^center_preflight() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+    stage=$work
+    deploy_conf=$work/mis-deploy.conf
+    DEPLOY_DEFAULTS=$work/mis-defaults.conf
+    no_defaults=0
+    S_WARN=""
+    S_OFF=""
+    c_msg=""
+    ui_modal_confirm() { printf '%s\n' "$@" >"$work/pf.box"; }
+    ui_modal() { printf '%s\n' "$@" >"$work/pf.box2"; }
+    center_preflight && pf_rc=0 || pf_rc=$?
+    printf 'rc=%s %s\n' "$pf_rc" "$c_msg" >"$work/pf.out"
+    printf 'FOO=1\n' >>"$work/mis-defaults.conf"
+    center_preflight && pf_rc=0 || pf_rc=$?
+    printf 'rc=%s\n' "$pf_rc" >"$work/pf.out2"
+) >/dev/null 2>&1
+assert_contains "preflight asks to move it" "$(cat "$work/pf.box" 2>/dev/null)" "Move it there now?"
+assert_contains "preflight moved it" "$(cat "$work/pf.out" 2>/dev/null)" "rc=0 RUN_NEAR_MIN moved from $work/mis-defaults.conf to $work/mis-deploy.conf"
+assert_eq "preflight program setting where it belongs" "RUN_NEAR_MIN=45" "$(grep -v '^#' "$work/mis-deploy.conf" 2>/dev/null)"
+assert_eq "preflight common settings without it" "MAIL_TO=\"a@example.org\"|FOO=1" "$(paste -s -d '|' "$work/mis-defaults.conf")"
+assert_contains "preflight says what stops a deploy" "$(cat "$work/pf.box2" 2>/dev/null)" "unknown key(s) FOO"
+assert_eq "preflight does not start then" "rc=1" "$(cat "$work/pf.out2" 2>/dev/null)"
 
 # --- Xen guest kernels ---------------------------------------------------
 
@@ -5884,7 +5914,7 @@ else
     cat >"$work/gbin/ssh-keygen" <<'STUB'
 #!/bin/sh
 # Stand-in: a signature is the checksum of the data and the public key
-mode="" key="" signers="" sig=""
+mode="" key="" signers="" sig="" gen=0 comment=""
 
 while [ $# -gt 0 ]; do
 
@@ -5892,11 +5922,20 @@ while [ $# -gt 0 ]; do
     -Y) mode=$2; shift ;;
     -f) key=$2; signers=$2; shift ;;
     -s) sig=$2; shift ;;
-    -n | -I) shift ;;
+    -n | -I | -N) shift ;;
+    -t) gen=1; shift ;;
+    -C) comment=$2; shift ;;
     esac
 
     shift
 done
+
+# A new key: -t, no -Y
+if [ -z "$mode" ] && [ "$gen" = 1 ]; then
+    echo "private" >"$key"
+    echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI$(printf '%s' "$key" | cksum | tr -d ' ')StandInKeyStandInKeyStandInKey0123456789 ${comment:-made@test}" >"$key.pub"
+    exit 0
+fi
 
 case "$mode" in
 sign)
@@ -6034,6 +6073,9 @@ rm -f "$work/gc.bg" "$work/gc.bg1"
     ui_modal_confirm() { printf '%s\n' "$@" >"$work/gc.box"; }
     ui_modal() { printf '%s\n' "$@" >"$work/gc.box"; }
     center_bg() { printf '%s\n' "$*" >"$work/gc.bg"; }
+    center_shell() { printf '%s\n' "$*" >"$work/gc.shell"; }
+    center_preflight() { :; }
+    c_msg=""
     conf_dir=$ghome/conf
     deploy_conf=$ghome/conf/laptop4.conf
     center_gate
@@ -6042,6 +6084,8 @@ rm -f "$work/gc.bg" "$work/gc.bg1"
     conf_dir=$work/nohome
     deploy_conf=$ghome/conf/half2.conf
     center_gate
+    printf '%s\n' "$c_msg" >"$work/gc.msg"
+    mv "$work/gc.shell" "$work/gc.shell2"
     access=gate
     deploy_conf=$ghome/conf/laptop4.conf
     mv "$work/gc.box" "$work/gc.box2"
@@ -6054,8 +6098,40 @@ assert_contains "center gate first key" "$gbox" " from 10.0.0.5,10.99.90.0/24"
 assert_contains "center gate second key" "$gbox" "  me@laptop from 192.168.1.20,10.8.0.0/24"
 assert_eq "center gate starts the deploy" "$top/tools/deploy.sh --gate web db" "$(cat "$work/gc.bg1" 2>/dev/null)"
 assert_contains "center gate what is missing" "$(cat "$work/gc.box2" 2>/dev/null)" "GATE_PUBKEY is not set"
+assert_contains "center gate offers to go through it" "$(cat "$work/gc.box2" 2>/dev/null)" "Go through what is missing now"
+assert_eq "center gate runs the set-up on the terminal" "wait $top/tools/deploy.sh --gate-setup" "$(cat "$work/gc.shell2" 2>/dev/null)"
+assert_contains "center gate still missing after it" "$(cat "$work/gc.msg" 2>/dev/null)" "the gate: GATE_PUBKEY is not set"
+assert_eq "center gate no set-up through the gate" no "$([ -e "$work/gc.shell" ] && echo yes || echo no)"
 assert_contains "center gate not through the gate" "$(cat "$work/gc.box" 2>/dev/null)" "--gate is not possible through the gate"
 assert_eq "center gate nothing started then" no "$([ -e "$work/gc.bg" ] && echo yes || echo no)"
+# --gate-setup: what is missing is asked for step by step, a key is made
+# only on a yes. This machine as the control center: the signing key
+# without a passphrase, its own key, its addresses
+gsetup() {
+    mkdir -p "$work/$1/autoupgrade"
+    : >>"$work/$1/autoupgrade/hosts.conf"
+    PATH="$work/gbin:$PATH" HOME="$work/$1" XDG_CONFIG_HOME="$work/$1" XDG_DATA_HOME="$work/$1/data" \
+        DEPLOY_CONF="$work/$1/autoupgrade/deploy.conf" SSH="$AU_FIXTURES/bin/tools/fakessh" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" --gate-setup 2>&1
+}
+gout=$(gsetup gs0 </dev/null)
+assert_contains "gate setup guide nothing answered" "$gout" "Not ready yet: GATE_PUBKEY is not set"
+assert_eq "gate setup guide makes no key unasked" no "$([ -e "$work/gs0/autoupgrade/sign_key" ] || [ -e "$work/gs0/autoupgrade/gate_key" ] && echo yes || echo no)"
+gout=$(printf '%s\n' y n '' y '10.0.0.9, 10.1.0.0/24' | gsetup gs1)
+assert_contains "gate setup guide ready" "$gout" "Ready. A deploy with --gate lets these keys in"
+assert_contains "gate setup guide names the key" "$gout" " from 10.0.0.9,10.1.0.0/24"
+assert_eq "gate setup guide made the keys" yes "$([ -s "$work/gs1/autoupgrade/sign_key.pub" ] && [ -s "$work/gs1/autoupgrade/gate_key.pub" ] && echo yes || echo no)"
+assert_eq "gate setup guide settings" "GATE_FROM=\"10.0.0.9,10.1.0.0/24\"|SIGN_KEY=\"$work/gs1/autoupgrade/sign_key\"" \
+    "$(grep -v '^#' "$work/gs1/autoupgrade/deploy.conf" | sort | paste -s -d '|')"
+assert_contains "gate setup guide again shows what is there" "$(gsetup gs1 </dev/null)" "   there: $work/gs1/autoupgrade/sign_key"
+# Another machine as the control center: asked over ssh, a key made there
+# on a yes, its address the guess for where it comes from
+gout=$(printf '%s\n' y n 'cc@10.0.0.5' y '' | gsetup gs2)
+assert_contains "gate setup guide key made there" "$gout" "its key is GATE_PUBKEY now: ssh-ed25519 "
+assert_contains "gate setup guide remote ready" "$gout" "Ready. A deploy with --gate"
+assert_contains "gate setup guide remote settings" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_FROM=\"10.0.0.5\""
+assert_contains "gate setup guide remote key kept" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_PUBKEY=\"$(cat "$work/gs2/autoupgrade/gate_key.pub")\""
+assert_contains "gate setup guide no host name" "$(printf '%s\n' n 'a b' | gsetup gs3)" "'a b' is no [user@]host"
 # What --gate needs is said when it is missing
 printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half.conf"
 assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf" HOME="$work/nohome" SSH="$AU_FIXTURES/bin/tools/fakessh" $AU_TEST_SHELL "$top/tools/deploy.sh" --gate root@10.0.0.7 2>&1)" \

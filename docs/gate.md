@@ -108,6 +108,24 @@ The host needs `ssh-keygen` for the check (`openssh-keygen` on Alpine,
 
 ## Setting it up
 
+The short way, where you build:
+
+```
+tools/deploy.sh --gate-setup
+```
+
+It shows what is there and asks for what is missing, one step after
+the other: the key builds are signed with (made on a yes, with or
+without a passphrase), the control center (asked over ssh for its key
+and addresses; a key is made there on a yes, or this machine's own to
+try it out), and the addresses the hosts let that key in from. Nothing
+is made without a yes, and running it again goes on where it stopped.
+`--gate` on a terminal offers it when something is missing, and so does
+`A` in the overview. `--publish` keeps the control center's key and
+addresses in `deploy.conf` when none are there yet.
+
+The same by hand:
+
 On the control center, once: its key, and the addresses it reaches the
 hosts from.
 
