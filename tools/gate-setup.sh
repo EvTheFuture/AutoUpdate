@@ -11,15 +11,17 @@
 #
 #   HD_GATE_USER     the restricted user (autoupgrade)
 #   HD_GATE_KEYS     the clients that may come in, with ";" between
-#                    them: the addresses a key may come from (from="..."),
-#                    then that public ssh key (type, key, comment)
+#                    them: the addresses a key may come from (from="...")
+#                    or - for any, then that public ssh key (type, key,
+#                    comment)
 #   HD_GATE_SIGNER   the public key builds must be signed with, one line
 #
 # It makes, and says so in lines that start with "gate:":
 #   - the user, without a password, its home /etc/autoupgrade/gate owned by
 #     root (the user cannot change its own authorized_keys; /etc is kept
 #     on diskless Alpine and on PiKVM)
-#   - one line per key in its authorized_keys: restrict, from=, command=
+#   - one line per key in its authorized_keys: restrict, command=, and
+#     from= where addresses are given
 #   - one doas or sudo rule: that user may run autoupgrade-gate-root as
 #     root without a password, nothing else; doas or sudo is installed
 #     when the host has neither
@@ -242,13 +244,19 @@ fi
 printf '%s\n' "$user" >"$marker"
 chmod 644 "$marker"
 
-# The keys: nothing but the gate, and each only from its own addresses.
+# The keys: nothing but the gate, and from its own addresses only where
+# some are given.
 # The file is written whole: a key that is no longer named is gone
 : >"$home/.ssh/authorized_keys.new"
 
 while read -r k_from k_type k_key k_name; do
-    printf 'restrict,from="%s",command="%s" %s\n' "$k_from" "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
-    echo "gate: a key from $k_from runs the gate only (${k_name:-$k_type})"
+    if [ "$k_from" = - ]; then
+        printf 'restrict,command="%s" %s\n' "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
+        echo "gate: a key runs the gate only (${k_name:-$k_type})"
+    else
+        printf 'restrict,from="%s",command="%s" %s\n' "$k_from" "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
+        echo "gate: a key from $k_from runs the gate only (${k_name:-$k_type})"
+    fi
 done <<KEYS
 $(keys_lines)
 KEYS

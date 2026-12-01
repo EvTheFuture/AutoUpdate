@@ -104,18 +104,17 @@
 #   --gate                 with a deploy as root: also set up the restricted
 #                          way in to the host (the gate): a user that can
 #                          only run /usr/local/libexec/autoupgrade-gate,
-#                          the control center's key (GATE_PUBKEY, from the
-#                          addresses GATE_FROM) tied to it, more keys
-#                          from the file gate_clients next to
-#                          deploy.conf (a line each: addresses, key),
+#                          the control center's key (GATE_PUBKEY) tied
+#                          to it, more keys from the file gate_clients
+#                          next to deploy.conf (a line each: a key),
 #                          one doas or sudo rule, and the key builds
 #                          must be signed with (SIGN_KEY). Ends with a
 #                          text for each host that --activate takes on
 #                          the control center. See docs/gate.md
 #   --gate-setup           what this machine needs before --gate, step by
 #                          step on the terminal: the key builds are
-#                          signed with, the control center's key and
-#                          addresses. What is there is shown; what is
+#                          signed with, the control center's key. What
+#                          is there is shown; what is
 #                          missing is asked for, and a key is made (here,
 #                          or on the control center over ssh) only on a
 #                          yes. --gate on a terminal offers it, and so
@@ -136,8 +135,8 @@
 #   --publish DEST         --sign, then copy the signed build to the builds
 #                          directory of the control center DEST
 #                          ([user@]host over ssh, or a directory); its
-#                          public key and GATE_FROM are shown for
-#                          deploy.conf here
+#                          public key is kept as GATE_PUBKEY in
+#                          deploy.conf here when none is set
 #   --reboot-now           the reboot autoupgrade waits to do on the hosts
 #                          named, now instead of after REBOOT_DELAY_MIN
 #                          (autoupgrade --reboot-now over ssh)
@@ -8801,7 +8800,7 @@ center_gate() {
         printf '%s\n' "$_cg_hosts" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
         printf '%s\n' "" "It makes the restricted user, one doas or sudo rule," \
             "and installs the key builds must be signed with." \
-            "These keys get in, each from its addresses only:"
+            "These keys get in:"
         printf '%s\n' "$_cg_keys" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
         printf '%s\n' "" "The run ends with a text per host for the control" \
             "center (--activate there); v shows the run again."
@@ -9585,8 +9584,9 @@ access_mode() {
     esac
 }
 
-# gate_clients_file - more clients of the gate for --gate, a line each:
-# the addresses a key may come from, then the key (GATE_CLIENTS)
+# gate_clients_file - more clients of the gate for --gate, a line each: a
+# public key, with the addresses it may come from before it when it
+# shall be let in from those only (GATE_CLIENTS)
 gate_clients_file() {
     _gc=$(deploy_conf_str GATE_CLIENTS)
     printf '%s' "${_gc:-$conf_dir/gate_clients}"
@@ -11014,14 +11014,12 @@ if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
                     c=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
                     mkdir -p "$d" && tar -xf - -C "$d" || exit 1
                     echo "#published $d"
-                    if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi
-                    sed -n "s/^[ \t]*GATE_FROM=/#from /p" "$c/deploy.conf" 2>/dev/null | tail -n 1' >"$stage/publish.out"; then
+                    if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi' >"$stage/publish.out"; then
                 fail "--publish: $publish_to did not take the build"
             fi
 
             echo "published to $publish_to: $(sed -n 's/^#published //p' "$stage/publish.out")"
             _pb_key=$(sed -n 's/^#pubkey //p' "$stage/publish.out" | head -n 1)
-            _pb_from=$(sed -n 's/^#from //p' "$stage/publish.out" | head -n 1 | tr -d "\"'")
 
             # Its key and addresses are kept here when none are yet
             if [ -z "$_pb_key" ]; then
@@ -11032,13 +11030,6 @@ if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
             elif [ "$(deploy_conf_str GATE_PUBKEY)" != "$_pb_key" ]; then
                 echo "its key is another one than GATE_PUBKEY in $deploy_conf:"
                 echo "  $_pb_key"
-            fi
-
-            if [ -n "$_pb_from" ] && [ -z "$(deploy_conf_str GATE_FROM)" ]; then
-                deploy_conf_set GATE_FROM "\"$_pb_from\""
-                echo "the addresses it reaches its hosts from are GATE_FROM in $deploy_conf now: $_pb_from"
-            elif [ -n "$_pb_from" ] && [ "$(deploy_conf_str GATE_FROM)" != "$_pb_from" ]; then
-                echo "the addresses it reaches its hosts from, as it says: $_pb_from (GATE_FROM here: $(deploy_conf_str GATE_FROM))"
             fi
         fi
     fi
@@ -11099,29 +11090,22 @@ gate_setup_env() {
 
     _gs_more=$(gate_clients_more)
 
-    # This control center's own key is no client without its addresses
-    # when the file names the clients
-    if [ -z "$_gs_from" ] && [ -n "$_gs_more" ] && [ -z "$(deploy_conf_str GATE_PUBKEY)" ]; then
-        _gs_pub=""
-    fi
-
-    [ -n "$_gs_pub$_gs_more" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts (more of them: a line each in $(gate_clients_file), the addresses and the key). $me --gate-setup goes through it and makes the keys that are wanted"
-
-    if [ -n "$_gs_pub" ] && [ -z "$_gs_from" ]; then
-        fail "--gate: GATE_FROM is not set in $deploy_conf: the addresses that control center comes from (10.0.0.5 or 10.0.0.0/24, with commas). $me --gate-setup asks for them"
-    fi
+    [ -n "$_gs_pub$_gs_more" ] || fail "--gate: GATE_PUBKEY is not set in $deploy_conf: the public ssh key of the control center that shall reach the hosts (more of them: a line each in $(gate_clients_file)). $me --gate-setup goes through it and makes the keys that are wanted"
 
     [ -n "$_gs_sign" ] || fail "--gate: SIGN_KEY is not set in $deploy_conf: the ssh key builds are signed with (its .pub is given to the hosts). $me --gate-setup makes one when wanted"
     _gs_keys=$(
         {
             if [ -n "$_gs_pub" ]; then
-                printf '%s %s\n' "$_gs_from" "$_gs_pub"
+                printf '%s %s\n' "${_gs_from:--}" "$_gs_pub"
             fi
 
             printf '%s\n' "$_gs_more"
         } | sed '/^$/d' | awk '
-            # A line: the addresses, the type of the key, the key
-            NF < 3 || /;/ || $1 ~ /[^A-Za-z0-9.:,*?\/-]/ || $2 !~ /^(ssh|ecdsa|sk)-/ { bad = bad " " NR }
+            # A line: the addresses (- or none: any), the type of the
+            # key, the key
+            $1 ~ /^(ssh|ecdsa|sk)-/ { $0 = "- " $0 }
+            NF < 3 || /;/ || $1 ~ /[^A-Za-z0-9.:,*?\/-]/ || $2 !~ /^(ssh|ecdsa|sk)-/ ||
+                $3 !~ /^[A-Za-z0-9+\/]+=*$/ || length($3) < 60 { bad = bad " " NR }
             !seen[$3]++ { out = out (out == "" ? "" : ";") $0 }
             END {
                 if (bad != "") {
@@ -11134,7 +11118,7 @@ gate_setup_env() {
     )
 
     case "$_gs_keys" in
-    bad*) fail "--gate: a client is 'ADDRESSES KEYTYPE KEY [NAME]' (10.0.0.5,10.0.1.0/24 ssh-ed25519 AAAA... me@laptop); not so: client${_gs_keys#bad} of GATE_PUBKEY and then $(gate_clients_file)" ;;
+    bad*) fail "--gate: a client is 'KEYTYPE KEY [NAME]' (ssh-ed25519 AAAA... me@laptop), with the addresses it may come from before it when it shall be let in from those only; not so: client${_gs_keys#bad} of GATE_PUBKEY and then $(gate_clients_file)" ;;
     esac
 
     case "$_gs_keys$_gs_sign" in
@@ -11148,25 +11132,22 @@ gate_setup_env() {
         gate_env="$gate_env HD_GATE_HOW='$HD_GATE_HOW'"
     fi
 
-    gate_note=$(printf '%s\n' "$_gs_keys" | tr ';' '\n' | awk '{ print (NF > 3 ? $4 : $2) " from " $1 }')
+    gate_note=$(printf '%s\n' "$_gs_keys" | tr ';' '\n' | awk '{ print (NF > 3 ? $4 : $2) ($1 == "-" ? "" : " from " $1 " only") }')
 }
 
 # cc_ask DEST - the control center DEST ([user@]host), asked over ssh for
-# its key for the gate and the addresses it reaches its hosts from: in
-# cc_key and cc_from, empty when it has none. False when it is not reached
+# its key for the gate: in cc_key, empty when it has none. False when it
+# is not reached
 cc_ask() {
     cc_key=""
-    cc_from=""
 
     # shellcheck disable=SC2016,SC2086
     if ! $ssh_cmd $ssh_extra "$1" 'c=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
-        if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi
-        sed -n "s/^[ \t]*GATE_FROM=/#from /p" "$c/deploy.conf" 2>/dev/null | tail -n 1' </dev/null >"$stage/cc.out"; then
+        if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi' </dev/null >"$stage/cc.out"; then
         return 1
     fi
 
     cc_key=$(sed -n 's/^#pubkey //p' "$stage/cc.out" | head -n 1)
-    cc_from=$(sed -n 's/^#from //p' "$stage/cc.out" | head -n 1 | tr -d "\"'")
 }
 
 # cc_keygen DEST - a key for the gate made on the control center DEST,
@@ -11233,10 +11214,9 @@ gate_setup_guide() {
     fi
 
     echo
-    echo "2. The control center that shall reach the hosts (GATE_PUBKEY, GATE_FROM)"
+    echo "2. The control center that shall reach the hosts (GATE_PUBKEY)"
     _gg_pub=$(deploy_conf_str GATE_PUBKEY)
     _gg_from=$(deploy_conf_str GATE_FROM)
-    _gg_guess=""
 
     if [ -n "$_gg_pub" ]; then
         echo "   its key: $(printf '%s\n' "$_gg_pub" | awk '{ print $1, substr($2, 1, 24) "...", $3 }')"
@@ -11277,53 +11257,24 @@ gate_setup_guide() {
                     deploy_conf_set GATE_PUBKEY "\"$cc_key\""
                     echo "   its key is GATE_PUBKEY now: $(printf '%s\n' "$cc_key" | awk '{ print $1, substr($2, 1, 24) "...", $3 }')"
                 fi
-
-                if [ -z "$_gg_from" ] && [ -n "$cc_from" ]; then
-                    _gg_from=$cc_from
-                    deploy_conf_set GATE_FROM "\"$_gg_from\""
-                    echo "   the addresses it says it comes from are GATE_FROM now: $_gg_from"
-                fi
-
-                # An address as its name: most likely where it comes from
-                case "${_gg_cc#*@}" in
-                *[!0-9.]* | '') ;;
-                *) _gg_guess=${_gg_cc#*@} ;;
-                esac
             fi
             ;;
         esac
     fi
 
+    # Which addresses a host lets it in from is the firewall's to say;
+    # GATE_FROM, when set by hand, adds from= to its key on the hosts
     if [ -n "$_gg_from" ]; then
-        echo "   it comes from: $_gg_from"
-    elif [ -n "$(deploy_conf_str GATE_PUBKEY)" ] || [ -f "$(gate_key).pub" ]; then
-        echo "   The hosts let its key in from these addresses only."
-        printf '   The addresses it reaches the hosts from (10.0.0.5 or 10.0.0.0/24, with commas)%s: ' "${_gg_guess:+ [$_gg_guess]}"
-        read -r _gg_from || _gg_from=""
-
-        if [ ! -t 0 ]; then
-            echo
-        fi
-
-        _gg_from=$(printf '%s' "${_gg_from:-$_gg_guess}" | tr -d ' ')
-
-        case "$_gg_from" in
-        '') echo "   none given" ;;
-        *[!A-Za-z0-9.:,*?/-]*) echo "   '$_gg_from' has a character no address list has" ;;
-        *)
-            deploy_conf_set GATE_FROM "\"$_gg_from\""
-            echo "   GATE_FROM is set"
-            ;;
-        esac
+        echo "   the hosts let it in from $_gg_from only (GATE_FROM)"
     fi
 
     echo
-    echo "3. More keys that get in (the file $(gate_clients_file), a line each: addresses, key)"
+    echo "3. More keys that get in (the file $(gate_clients_file), a line each: a public key)"
     echo "   $(gate_clients_more | grep -c . || true) there"
     echo
 
     if _gg_note=$( (gate_setup_env && printf '%s\n' "$gate_note") 2>&1); then
-        echo "Ready. A deploy with --gate lets these keys in, each from its addresses:"
+        echo "Ready. A deploy with --gate lets these keys in:"
         printf '%s\n' "$_gg_note" | sed 's/^/  /'
         echo
         echo "Next:"

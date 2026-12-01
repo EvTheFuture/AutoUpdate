@@ -6226,13 +6226,25 @@ assert_contains "gate setup second key" "$gout" "gate: a key from 192.168.1.20,1
 assert_eq "gate setup two keys" \
     "restrict,from=\"10.0.0.5,10.99.90.0/24\",command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,from=\"192.168.1.20,10.8.0.0/24\",command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
     "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+# No addresses given (GATE_FROM is not set, a line of the file is a key
+# alone): the key is let in from anywhere, which a firewall may narrow
+{
+    printf 'SIGN_KEY="%s"\nGATE_PUBKEY="%s"\n' "$ghome/sign_key" "$(cat "$ghome/conf/gate_key.pub")"
+    printf 'GATE_CLIENTS="%s"\n' "$ghome/conf/clients-any"
+} >"$ghome/conf/laptop-any.conf"
+printf '%s\n' "$gkey2" >"$ghome/conf/clients-any"
+gout=$(GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --no-check --gate root@10.0.0.7)
+assert_contains "gate setup key without addresses" "$gout" "gate: a key runs the gate only (me@laptop)"
+assert_eq "gate setup keys without from=" \
+    "restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
+    "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
 printf 'SIGN_KEY="%s"\nGATE_CLIENTS="%s"\n' "$ghome/sign_key" "$ghome/conf/clients" >"$ghome/conf/laptop3.conf"
 GATE_CONF="$ghome/conf/laptop3.conf" gate_laptop --no-check --gate root@10.0.0.7 >/dev/null
 assert_eq "gate setup clients of the file alone" "192.168.1.20,10.8.0.0/24|10.0.0.6" \
     "$(sed 's/^restrict,from="\([^"]*\)".*/\1/' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys" | paste -s -d '|')"
 printf 'ssh-ed25519 AAAA\n' >>"$ghome/conf/clients"
 assert_contains "gate setup a line that is no client" "$(GATE_CONF="$ghome/conf/laptop2.conf" gate_laptop --no-check --gate root@10.0.0.7)" \
-    "--gate: a client is 'ADDRESSES KEYTYPE KEY [NAME]'"
+    "--gate: a client is 'KEYTYPE KEY [NAME]'"
 gout=$(gate_laptop --no-check --gate root@10.0.0.7)
 assert_eq "gate setup a key no longer named is gone" 1 "$(grep -c . "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
 # The same from the overview (A): the question names the keys, a yes
@@ -6276,8 +6288,8 @@ rm -f "$work/gc.bg" "$work/gc.bg1"
 gbox=$(cat "$work/gc.box1" 2>/dev/null)
 assert_contains "center gate question" "$gbox" "Deploy $(cat "$top/VERSION") and set up the gate on 2 host(s)?"
 assert_contains "center gate hosts" "$gbox" "  web db"
-assert_contains "center gate first key" "$gbox" " from 10.0.0.5,10.99.90.0/24"
-assert_contains "center gate second key" "$gbox" "  me@laptop from 192.168.1.20,10.8.0.0/24"
+assert_contains "center gate first key" "$gbox" " from 10.0.0.5,10.99.90.0/24 only"
+assert_contains "center gate second key" "$gbox" "  me@laptop from 192.168.1.20,10.8.0.0/24 only"
 assert_eq "center gate starts the deploy" "$top/tools/deploy.sh --gate web db" "$(cat "$work/gc.bg1" 2>/dev/null)"
 assert_contains "center gate what is missing" "$(cat "$work/gc.box2" 2>/dev/null)" "GATE_PUBKEY is not set"
 assert_contains "center gate offers to go through it" "$(cat "$work/gc.box2" 2>/dev/null)" "Go through what is missing now"
@@ -6368,19 +6380,20 @@ gsetup() {
 gout=$(gsetup gs0 </dev/null)
 assert_contains "gate setup guide nothing answered" "$gout" "Not ready yet: GATE_PUBKEY is not set"
 assert_eq "gate setup guide makes no key unasked" no "$([ -e "$work/gs0/autoupgrade/sign_key" ] || [ -e "$work/gs0/autoupgrade/gate_key" ] && echo yes || echo no)"
-gout=$(printf '%s\n' y n '' y '10.0.0.9, 10.1.0.0/24' | gsetup gs1)
+gout=$(printf '%s\n' y n '' y | gsetup gs1)
 assert_contains "gate setup guide ready" "$gout" "Ready. A deploy with --gate lets these keys in"
-assert_contains "gate setup guide names the key" "$gout" " from 10.0.0.9,10.1.0.0/24"
+assert_not_contains "gate setup guide asks for no addresses" "$gout" "addresses it reaches"
+assert_contains "gate setup guide names the key" "$gout" "  autoupgrade@"
 assert_eq "gate setup guide made the keys" yes "$([ -s "$work/gs1/autoupgrade/sign_key.pub" ] && [ -s "$work/gs1/autoupgrade/gate_key.pub" ] && echo yes || echo no)"
-assert_eq "gate setup guide settings" "GATE_FROM=\"10.0.0.9,10.1.0.0/24\"|SIGN_KEY=\"$work/gs1/autoupgrade/sign_key\"" \
+assert_eq "gate setup guide settings" "SIGN_KEY=\"$work/gs1/autoupgrade/sign_key\"" \
     "$(grep -v '^#' "$work/gs1/autoupgrade/deploy.conf" | sort | paste -s -d '|')"
 assert_contains "gate setup guide again shows what is there" "$(gsetup gs1 </dev/null)" "   there: $work/gs1/autoupgrade/sign_key"
 # Another machine as the control center: asked over ssh, a key made there
-# on a yes, its address the guess for where it comes from
-gout=$(printf '%s\n' y n 'cc@10.0.0.5' y '' | gsetup gs2)
+# on a yes
+gout=$(printf '%s\n' y n 'cc@10.0.0.5' y | gsetup gs2)
 assert_contains "gate setup guide key made there" "$gout" "its key is GATE_PUBKEY now: ssh-ed25519 "
 assert_contains "gate setup guide remote ready" "$gout" "Ready. A deploy with --gate"
-assert_contains "gate setup guide remote settings" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_FROM=\"10.0.0.5\""
+assert_not_contains "gate setup guide sets no addresses" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_FROM"
 assert_contains "gate setup guide remote key kept" "$(cat "$work/gs2/autoupgrade/deploy.conf")" "GATE_PUBKEY=\"$(cat "$work/gs2/autoupgrade/gate_key.pub")\""
 assert_contains "gate setup guide no host name" "$(printf '%s\n' n 'a b' | gsetup gs3)" "'a b' is no [user@]host"
 # What --gate needs is said when it is missing

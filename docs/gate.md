@@ -37,13 +37,15 @@ removes:
 - One line per client in that `authorized_keys`:
 
   ```
-  restrict,from="10.0.0.5",command="/usr/local/libexec/autoupgrade-gate" ssh-ed25519 AAAA... cc
+  restrict,command="/usr/local/libexec/autoupgrade-gate" ssh-ed25519 AAAA... cc
   ```
 
   `command=` makes sshd run the gate whatever the client asks for,
-  `restrict` turns off forwarding, a terminal and the agent, `from=` makes
-  the key useless from any other address. Each key has its own
-  addresses.
+  `restrict` turns off forwarding, a terminal and the agent. `from=` is
+  there only when addresses are given for a key (`GATE_FROM`, or before
+  the key in `gate_clients`): which address a host sees depends on the
+  route to it, so by default nothing is set and a firewall on the host
+  says who reaches its sshd.
 - One rule for doas or sudo, whichever the host has (doas is installed on
   Alpine, sudo on Debian, Proxmox VE and PiKVM when neither is there). It
   is checked (`doas -C`, `visudo -c`) before it is put in place:
@@ -116,18 +118,16 @@ tools/deploy.sh --gate-setup
 
 It shows what is there and asks for what is missing, one step after
 the other: the key builds are signed with (made on a yes, with or
-without a passphrase), the control center (asked over ssh for its key
-and addresses; a key is made there on a yes, or this machine's own to
-try it out), and the addresses the hosts let that key in from. Nothing
-is made without a yes, and running it again goes on where it stopped.
-`--gate` on a terminal offers it when something is missing, and so does
-`A` in the overview. `--publish` keeps the control center's key and
-addresses in `deploy.conf` when none are there yet.
+without a passphrase) and the control center (asked over ssh for its
+key; one is made there on a yes, or this machine's own to try it out).
+Nothing is made without a yes, and running it again goes on where it
+stopped. `--gate` on a terminal offers it when something is missing, and
+so does `A` in the overview. `--publish` keeps the control center's key
+in `deploy.conf` when none is there yet.
 
 The same by hand:
 
-On the control center, once: its key, and the addresses it reaches the
-hosts from.
+On the control center, once: its key.
 
 ```
 ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key
@@ -137,7 +137,6 @@ ssh-keygen -t ed25519 -N '' -f ~/.config/autoupgrade/gate_key
 
 ```
 ACCESS=gate
-GATE_FROM="10.0.0.5"
 ```
 
 Where you build, once: a key to sign with (it can have a passphrase or be
@@ -150,14 +149,12 @@ ssh-keygen -t ed25519 -f ~/.config/autoupgrade/sign_key
 ```
 SIGN_KEY="/home/you/.config/autoupgrade/sign_key"
 GATE_PUBKEY="ssh-ed25519 AAAA... you@cc"
-GATE_FROM="10.0.0.5"
 ```
 
 `GATE_PUBKEY` is the content of `gate_key.pub` of the control center.
-`deploy.sh --publish you@cc` shows both values when the control center has
-them: it signs the build, copies it to the control center's builds
-directory (`~/.local/share/autoupgrade/builds`) and prints that key and
-`GATE_FROM`.
+`deploy.sh --publish you@cc` sets it when none is set: it signs the
+build, copies it to the control center's builds directory
+(`~/.local/share/autoupgrade/builds`) and takes that key along.
 
 Then, for each host, where you build (this is the deploy as root):
 
@@ -237,15 +234,16 @@ The laptop still reaches every host as root, with the keys it has: that
 is another user and another `authorized_keys`, which the gate does not
 touch. For more keys on the restricted user (a second control center,
 or the laptop when it shall also come in the restricted way), where you
-build, in `~/.config/autoupgrade/gate_clients`, a line each: the
-addresses, then the public key.
+build, in `~/.config/autoupgrade/gate_clients`, a line each: the public
+key. Addresses before it (`192.168.1.20,10.8.0.0/24 ssh-ed25519 ...`)
+let that key in from those only.
 
 ```
 # the laptop
-192.168.1.20,10.8.0.0/24 ssh-ed25519 AAAA... me@laptop
+ssh-ed25519 AAAA... me@laptop
 ```
 
-`--gate` installs `GATE_PUBKEY` (from `GATE_FROM`) and then these. The
+`--gate` installs `GATE_PUBKEY` and then these. The
 file is written whole on the host: a key that is no longer named is
 gone after the next `--gate` deploy. That deploy needs root: keys
 cannot be changed through the gate.
@@ -268,8 +266,8 @@ In `deploy.conf` of a control center:
 | `GATE_KEY` | `~/.config/autoupgrade/gate_key` | this control center's private key |
 | `GATE_USER` | `autoupgrade` | the restricted user on the hosts; `gate-user=NAME` on a host's line of the hosts file for one host |
 | `GATE_PUBKEY` | the `.pub` of `GATE_KEY` | for `--gate`: the public key of the control center that shall reach the hosts |
-| `GATE_FROM` | none | for `--gate`: the addresses that key may come from, with commas (`10.0.0.5,10.99.90.0/24`) |
-| `GATE_CLIENTS` | `gate_clients` next to `deploy.conf` | for `--gate`: a file with more clients, a line each: addresses, key |
+| `GATE_FROM` | none | for `--gate`, when wanted: the addresses that key is let in from on every host, with commas (`10.0.0.5,10.99.90.0/24`), as `from=` on its line. Not set: from anywhere, and a firewall on the host narrows it |
+| `GATE_CLIENTS` | `gate_clients` next to `deploy.conf` | for `--gate`: a file with more clients, a line each: a public key, with its addresses before it when wanted |
 | `SIGN_KEY` | none | the private key builds are signed with; its `.pub` goes to the hosts with `--gate` |
 
 Another user name later is a `--gate` deploy again: it needs root, and
