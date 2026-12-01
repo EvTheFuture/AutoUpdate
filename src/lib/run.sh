@@ -311,6 +311,12 @@ run_main() {
         _rm_held=${AU_PLAN_DISRUPTIVE_PKGS# }
     fi
 
+    # An updater that upgrades everything or nothing holds no package
+    if [ -n "$_rm_held" ] && be_has upgrade_whole && be upgrade_whole; then
+        check_item info "not held, though the $REBOOT_WINDOW window is closed: this system's updater upgrades everything or nothing: $_rm_held"
+        _rm_held=""
+    fi
+
     run_guards
     report_line ""
     report_line "Disk space for this upgrade"

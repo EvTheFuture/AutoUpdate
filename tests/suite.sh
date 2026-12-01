@@ -5430,6 +5430,57 @@ printf '%s\n' "warning: removing 'wiringpi-1:3.19-1' from target list because it
     ":: unable to satisfy dependency 'wpa_supplicant' required by kvmd" \
     ":: unable to satisfy dependency 'wiringpi>=1:3.19' required by kvmd-fan" >"$work/pk.sample"
 assert_eq "pikvm kept instead of its replacement" "wiringpi-pikvm " "$(pikvm_kept_instead "$work/pk.sample")"
+# pikvm-update, PiKVM's own updater, does the upgrade where it is
+# installed: with --no-reboot when it knows that, never with it for the
+# version that powers off then; the reboot it asks for at its end is kept
+# from happening; PIKVM_UPDATER=pacman is the way of before
+PKU_LOG="$work/pku.log"
+export PKU_LOG
+cat >"$work/pkupd" <<'STUB'
+#!/bin/sh
+# Stand-in for pikvm-update [--no-reboot] [--power-off]: asks for a reboot
+# at its end, as the real one does
+echo "pikvm-update $*" >>"$PKU_LOG"
+
+if [ -e "$PKU_LOG.fail" ]; then
+    echo "error: failed to commit transaction (conflicting files)"
+    echo "An unexpected error occurred during the update."
+    exit 1
+fi
+
+case "$(command -v reboot)" in
+*/pikvm-bin/reboot) reboot ;;
+*) echo "REBOOT NOT KEPT" ;;
+esac
+STUB
+{
+    cat "$work/pkupd"
+    # shellcheck disable=SC2016
+    echo '# elif [ -z "$_opt_power_off" ]; then'
+} >"$work/pkupd-old"
+chmod +x "$work/pkupd" "$work/pkupd-old"
+rm -f "$work/pk.log" "$work/pk.out" "$PKU_LOG" "$PKU_LOG.fail"
+pout=$(AU_PIKVM_UPDATE_CMD="$work/pkupd" pk_up)
+assert_contains "pikvm-update does the upgrade" "$pout" "rc=0"
+assert_eq "pikvm-update without its own reboot" "pikvm-update --no-reboot" "$(cat "$PKU_LOG")"
+assert_eq "pikvm-update: no pacman upgrade next to it" no "$([ -e "$work/pk.log" ] && echo yes || echo no)"
+assert_contains "pikvm-update: its reboot is kept from happening" "$(cat "$work/pk.out")" "autoupgrade: reboot asked for, left to autoupgrade's reboot rules"
+assert_not_contains "pikvm-update: the real reboot is not reached" "$(cat "$work/pk.out")" "REBOOT NOT KEPT"
+rm -f "$PKU_LOG"
+AU_PIKVM_UPDATE_CMD="$work/pkupd-old" pk_up >/dev/null
+assert_eq "pikvm-update that powers off with --no-reboot: run without it" "pikvm-update " "$(cat "$PKU_LOG")"
+rm -f "$PKU_LOG" "$work/pk.log"
+PIKVM_UPDATER=pacman AU_PIKVM_UPDATE_CMD="$work/pkupd" PK_FAILS=0 pk_up >/dev/null
+assert_eq "pikvm updater pacman: as before" "pacman -Su --noconfirm --ignore kvmd,kvmd-platform" "$(cat "$work/pk.log")"
+assert_eq "pikvm updater pacman: pikvm-update not run" no "$([ -e "$PKU_LOG" ] && echo yes || echo no)"
+: >"$PKU_LOG.fail"
+pout=$(AU_PIKVM_UPDATE_CMD="$work/pkupd" pk_up)
+assert_contains "pikvm-update failure in its words" "$pout" "rc=1
+error: failed to commit transaction (conflicting files)
+pikvm-update, PiKVM's own updater, ended with exit 1; its output is in the log"
+rm -f "$PKU_LOG" "$PKU_LOG.fail" "$work/pk.log"
+assert_eq "pikvm-update holds nothing" yes "$(AU_PIKVM_UPDATE_CMD="$work/pkupd" pikvm_upgrade_whole && echo yes || echo no)"
+assert_eq "pacman can hold" no "$(PIKVM_UPDATER=pacman AU_PIKVM_UPDATE_CMD="$work/pkupd" pikvm_upgrade_whole && echo yes || echo no)"
 rm -f "$work/pk.log"
 pout=$(PK_SIG=1 PK_PLAN="$work/pk.plan" pk_up)
 assert_contains "pikvm signature failure said" "$pout" "is unknown trust"

@@ -70,6 +70,63 @@ pikvm_install_pkgs() {
     return "$_pi_rc"
 }
 
+# pikvm_updater - what upgrades this host: pikvm-update, PiKVM's own
+# updater, where it is installed (it answers yes where a package replaces
+# another one and knows PiKVM's own transitions), or pacman
+# (PIKVM_UPDATER=pacman, or no pikvm-update there)
+pikvm_updater() {
+    if [ "${PIKVM_UPDATER:-auto}" != pacman ] && command -v "${AU_PIKVM_UPDATE_CMD:-pikvm-update}" >/dev/null 2>&1; then
+        echo pikvm-update
+    else
+        echo pacman
+    fi
+}
+
+# pikvm_upgrade_whole - true when the upgrade is everything or nothing:
+# pikvm-update holds no package back
+pikvm_upgrade_whole() {
+    [ "$(pikvm_updater)" = pikvm-update ]
+}
+
+# pikvm_update_guard - before pikvm-update runs: it reboots (or powers off)
+# by itself at its end, and when a host reboots is for autoupgrade's
+# reboot rules to say. Commands of these names in $_pu_bin, first in its
+# PATH, only note that it asked ($_pu_flag). --no-reboot in $_pu_opt where
+# the installed pikvm-update knows it and does not power off with it (a
+# version did)
+pikvm_update_guard() {
+    _pu_bin=$AU_TMP/pikvm-bin
+    _pu_flag=$AU_TMP/pikvm-reboot-asked
+    rm -rf "$_pu_bin" "$_pu_flag"
+    mkdir -p "$_pu_bin"
+
+    for _pg_w in reboot poweroff halt shutdown; do
+        printf '%s\n' '#!/bin/sh' \
+            "echo \"autoupgrade: $_pg_w asked for, left to autoupgrade's reboot rules\"" \
+            ": >'$_pu_flag'" 'exit 0' >"$_pu_bin/$_pg_w"
+    done
+
+    _pg_sc=$(command -v systemctl 2>/dev/null || true)
+
+    if [ -n "$_pg_sc" ]; then
+        # shellcheck disable=SC2016
+        printf '%s\n' '#!/bin/sh' 'for a in "$@"; do' '    case "$a" in' '    reboot | poweroff | halt | kexec)' \
+            "        echo \"autoupgrade: systemctl \$a asked for, left to autoupgrade's reboot rules\"" \
+            "        : >'$_pu_flag'" '        exit 0' '        ;;' '    esac' 'done' \
+            "exec '$_pg_sc' \"\$@\"" >"$_pu_bin/systemctl"
+    fi
+
+    chmod 755 "$_pu_bin"/*
+    _pu_opt=""
+    _pg_file=$(command -v "${AU_PIKVM_UPDATE_CMD:-pikvm-update}" 2>/dev/null || true)
+
+    # shellcheck disable=SC2016
+    if [ -f "$_pg_file" ] && grep -q -e '--no-reboot' "$_pg_file" &&
+        ! grep -q 'elif \[ -z "\$_opt_power_off" \]' "$_pg_file"; then
+        _pu_opt=--no-reboot
+    fi
+}
+
 # pikvm_kept_instead PACMANOUT - the packages pacman kept in an upgrade in
 # place of a new one it dropped ("removing 'new' from target list because
 # it conflicts with 'kept'"), where something then needs the new one
@@ -167,10 +224,25 @@ pikvm_upgrade() {
     fi
 
     _pu_swapped=""
+    _pu_how=$(pikvm_updater)
+
+    # PiKVM's own updater: everything or nothing (nothing is held, the
+    # caller knows from pikvm_upgrade_whole), and yes to every removal
+    if [ "$_pu_how" = pikvm-update ]; then
+        pikvm_update_guard
+        log INFO "upgrading with pikvm-update${_pu_opt:+ $_pu_opt}, PiKVM's own updater"
+    fi
 
     while :; do
-        LC_ALL=C pacman "$_pu_sync" --noconfirm $_pu_ask ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
-        _pu_rc=$?
+        if [ "$_pu_how" = pikvm-update ]; then
+            # shellcheck disable=SC2086
+            PATH="$_pu_bin:$PATH" LC_ALL=C "${AU_PIKVM_UPDATE_CMD:-pikvm-update}" $_pu_opt </dev/null >"$AU_TMP/pacman.out" 2>&1
+            _pu_rc=$?
+        else
+            LC_ALL=C pacman "$_pu_sync" --noconfirm $_pu_ask ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
+            _pu_rc=$?
+        fi
+
         cat "$AU_TMP/pacman.out" >>"$AU_LOG_FILE"
 
         # pacman dropped a new package because the new version of an
@@ -179,7 +251,7 @@ pikvm_upgrade() {
         # There is no question to answer. With PIKVM_CONFLICTS=remove:
         # once more without upgrading the installed one, so that the new
         # one conflicts with it and replaces it
-        if [ "$_pu_rc" != 0 ] && [ -n "$_pu_ask" ] && [ -z "$_pu_swapped" ]; then
+        if [ "$_pu_rc" != 0 ] && [ "$_pu_how" = pacman ] && [ -n "$_pu_ask" ] && [ -z "$_pu_swapped" ]; then
             _pu_swapped=$(pikvm_kept_instead "$AU_TMP/pacman.out")
 
             if [ -n "$_pu_swapped" ]; then
@@ -201,6 +273,10 @@ pikvm_upgrade() {
         _pu_sync=-Su
     done
 
+    if [ "$_pu_how" = pikvm-update ] && [ -f "$_pu_flag" ]; then
+        log INFO "pikvm-update asked for a reboot; autoupgrade's reboot rules say when"
+    fi
+
     if [ "$_pu_rc" != 0 ] && grep -q 'failed retrieving file' "$AU_TMP/pacman.out"; then
         sed -n "s/^error: failed retrieving file '\([^']*\)' from \([^ ]*\) : \(.*\)/download failed: \1 from \2 (\3)/p" \
             "$AU_TMP/pacman.out" | head -n 3 >"$AU_TMP/upgrade-why"
@@ -220,7 +296,9 @@ pikvm_upgrade() {
                 "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 3
             sed -n 's/^:: \(unable to satisfy dependency .*\)/\1/p' "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 4
 
-            if [ -n "$_pu_ask" ]; then
+            if [ "$_pu_how" = pikvm-update ]; then
+                echo "pikvm-update, PiKVM's own updater, stopped at this; by hand on the host it shows where: pikvm-update"
+            elif [ -n "$_pu_ask" ]; then
                 echo "PIKVM_CONFLICTS=remove is set, and pacman still cannot put this upgrade together; by hand: rw; pacman -Syu; ro, or PiKVM's own pikvm-update"
             else
                 echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes"
@@ -231,7 +309,7 @@ pikvm_upgrade() {
             fi
         } >"$AU_TMP/upgrade-why"
 
-        if [ -n "$1" ]; then
+        if [ -n "$1" ] && [ "$_pu_how" = pacman ]; then
             echo "held back in this run: $1. Should it fail again with a dependency of these: the run in the ${REBOOT_WINDOW:-reboot} window, or one with --reboot-if-needed, holds nothing" >>"$AU_TMP/upgrade-why"
         fi
     fi
@@ -241,7 +319,11 @@ pikvm_upgrade() {
         grep -E '^error: |breaks dependency|unable to satisfy dependency|exists in filesystem|unknown trust' "$AU_TMP/pacman.out" |
             awk '!seen[$0]++' | head -n 6 | cut -c 1-200 >"$AU_TMP/upgrade-why"
 
-        if grep -q -e 'breaks dependency' -e 'unable to satisfy dependency' "$AU_TMP/pacman.out" && [ -n "$1" ]; then
+        if [ "$_pu_how" = pikvm-update ]; then
+            echo "pikvm-update, PiKVM's own updater, ended with exit $_pu_rc; its output is in the log" >>"$AU_TMP/upgrade-why"
+        fi
+
+        if grep -q -e 'breaks dependency' -e 'unable to satisfy dependency' "$AU_TMP/pacman.out" && [ -n "$1" ] && [ "$_pu_how" = pacman ]; then
             echo "held back in this run: $1. pacman does not upgrade around a package that is held when another one depends on it: the run in the ${REBOOT_WINDOW:-reboot} window, or one with --reboot-if-needed, holds nothing" >>"$AU_TMP/upgrade-why"
         fi
 

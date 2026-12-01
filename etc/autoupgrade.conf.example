@@ -381,6 +381,15 @@ LBU_COMMIT="auto"
 # one, so that it is replaced
 PIKVM_CONFLICTS="ask"
 
+# PiKVM: what does the upgrade. auto: pikvm-update, PiKVM's own updater,
+# where it is installed. It upgrades everything or nothing (no package is
+# held until the reboot window), answers yes where a package replaces
+# another one (PIKVM_CONFLICTS does not matter then) and knows PiKVM's
+# own transitions. Its reboot at the end is left to the reboot rules
+# here. pacman: pacman -Su by autoupgrade itself, as on a host without
+# pikvm-update
+PIKVM_UPDATER="auto"
+
 # ===========================================================================
 # Release upgrades (only with autoupgrade --release-upgrade, by hand)
 # ===========================================================================

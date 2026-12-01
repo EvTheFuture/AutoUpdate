@@ -215,6 +215,7 @@ config_defaults() {
     DOCKER_PRUNE="yes"
     THIRD_PARTY_REPOS="disable"
     PIKVM_CONFLICTS="ask"
+    PIKVM_UPDATER="auto"
     BACKUP_PATHS=""
     HOLD_ALLOW=""
     SNAPSHOT="no"
@@ -348,6 +349,7 @@ config_validate() {
         esac
     done
     config_check_enum PIKVM_CONFLICTS "$PIKVM_CONFLICTS" ask remove
+    config_check_enum PIKVM_UPDATER "$PIKVM_UPDATER" auto pacman
     config_check_enum RESTART_SERVICES "$RESTART_SERVICES" yes report no
     config_check_enum RESTART_FAIL_ACTION "$RESTART_FAIL_ACTION" report reboot
 }

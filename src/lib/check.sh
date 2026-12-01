@@ -508,6 +508,8 @@ plan_report() {
 
     if time_in_window "$REBOOT_WINDOW"; then
         check_item info "disruptive (restart services), upgraded now as the window is open:$AU_PLAN_DISRUPTIVE_PKGS"
+    elif be_has upgrade_whole && be upgrade_whole; then
+        check_item info "disruptive (restart services), upgraded with the rest (this system's updater upgrades everything or nothing):$AU_PLAN_DISRUPTIVE_PKGS"
     else
         check_item info "disruptive (restart services), held until the $REBOOT_WINDOW window:$AU_PLAN_DISRUPTIVE_PKGS"
     fi
