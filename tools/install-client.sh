@@ -2,7 +2,7 @@
 # install-client.sh - install tools/deploy.sh for the users of this machine
 #
 # Usage: tools/install-client.sh [--prefix DIR] [--migrate|--no-migrate]
-#                                [--from DIR]
+#                                [--from DIR] [--service]
 #        tools/install-client.sh [--prefix DIR] --uninstall
 #
 # Builds autoupgrade here and installs, under PREFIX (/usr/local):
@@ -20,6 +20,10 @@
 #
 #   --prefix DIR   install under DIR (PREFIX does it too); DESTDIR stages
 #   --from DIR     copy the hosts file and caches from DIR, not hosts/
+#   --service      also the OpenRC service of the web control center:
+#                  /etc/init.d/autoupgrade-web, and
+#                  /etc/conf.d/autoupgrade-web (kept when it is there)
+#                  running it as you
 #   --uninstall    remove what an install put under PREFIX (your own
 #                  files stay)
 
@@ -30,6 +34,7 @@ prefix=${PREFIX:-/usr/local}
 dest=${DESTDIR:-}
 migrate=ask
 uninstall=0
+service=0
 old=$top/hosts
 
 # Print the usage and exit
@@ -61,6 +66,7 @@ while [ $# -gt 0 ]; do
         ;;
     --no-migrate) migrate=no ;;
     --uninstall) uninstall=1 ;;
+    --service) service=1 ;;
     -h | --help) usage 0 ;;
     *) fail "unknown option $1 (see --help)" ;;
     esac
@@ -78,7 +84,38 @@ if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$uninstall" = 0 ]; then
     fail "run it as yourself ($SUDO_USER), it uses sudo for $prefix by itself"
 fi
 
+# root_cmd - what makes a command root here: nothing for root, else sudo
+# or doas, whichever there is
+root_cmd() {
+    if [ "$(id -u)" = 0 ]; then
+        return 0
+    fi
+
+    if command -v sudo >/dev/null 2>&1; then
+        echo sudo
+    elif command -v doas >/dev/null 2>&1; then
+        echo doas
+    else
+        fail "root is needed for $1, and there is neither sudo nor doas"
+    fi
+}
+
+# writable DIR - true when DIR, or the nearest directory above it that
+# exists, can be written to
+writable() {
+    _wr=$1
+
+    while [ ! -d "$_wr" ]; do
+        _wr=$(dirname "$_wr")
+    done
+
+    [ -w "$_wr" ]
+}
+
 root=$dest$prefix
+etc=$dest/etc
+initd=$etc/init.d/autoupgrade-web
+confd=$etc/conf.d/autoupgrade-web
 share=$root/share/autoupgrade
 bin=$root/bin/autoupgrade-deploy
 comp=$root/share/bash-completion/completions/autoupgrade-deploy
@@ -93,9 +130,10 @@ done
 
 if [ ! -w "$_ar_dir" ] || { [ -d "$share" ] && [ ! -w "$share" ]; } || { [ -d "$root/bin" ] && [ ! -w "$root/bin" ]; }; then
 
-    if [ "$(id -u)" != 0 ]; then
-        as_root=sudo
-        echo "$root is not writable, using sudo"
+    as_root=$(root_cmd "$root")
+
+    if [ -n "$as_root" ]; then
+        echo "$root is not writable, using $as_root"
     fi
 fi
 
@@ -103,6 +141,20 @@ if [ "$uninstall" = 1 ]; then
     $as_root rm -rf "$share" "$share.new"
     $as_root rm -f "$bin" "${bin%-deploy}-web" "$comp"
     echo "Removed autoupgrade-deploy from $root."
+
+    # The service, when it is the one an install put there; its settings
+    # stay
+    if [ -f "$initd" ] && grep -q '^# autoupgrade-web - the web control center' "$initd"; then
+        _er=""
+
+        if ! writable "$etc/init.d" || [ ! -w "$initd" ]; then
+            _er=$(root_cmd "$initd")
+        fi
+
+        $_er rm -f "$initd"
+        echo "Removed $initd (stop it first: rc-service autoupgrade-web stop; rc-update del autoupgrade-web); $confd stays."
+    fi
+
     echo "Your hosts file and caches stay in ~/.config/autoupgrade and ~/.local/state/autoupgrade."
     exit 0
 fi
@@ -123,7 +175,7 @@ cp "$top/VERSION" "$top/README.md" "$s/"
 printf '%s\n' "$rev" >"$s/REVISION"
 cp "$top/dist/autoupgrade" "$s/dist/"
 cp -R "$top/etc" "$s/"
-cp -R "$top/extras/xen-net" "$top/extras/gate" "$s/extras/"
+cp -R "$top/extras/xen-net" "$top/extras/gate" "$top/extras/openrc" "$s/extras/"
 
 for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh host-deploy.sh gate-install.sh gate-setup.sh deploy-completion.bash; do
     cp "$top/tools/$_t" "$s/tools/"
@@ -162,6 +214,43 @@ $as_root cp "$work/bin/autoupgrade-deploy" "$bin"
 $as_root cp "$work/bin/autoupgrade-web" "${bin%-deploy}-web"
 $as_root cp "$top/tools/deploy-completion.bash" "$comp"
 echo "Installed autoupgrade-deploy $version ($rev) in $root."
+
+# --service: the web control center as an OpenRC service, run as the
+# user who installs it
+if [ "$service" = 1 ]; then
+    if [ -z "$dest" ] && [ ! -x /sbin/openrc-run ]; then
+        fail "--service is for OpenRC, and there is no /sbin/openrc-run here (docs/web.md says how to start it otherwise)"
+    fi
+
+    _svc_user=$(id -un)
+
+    if [ "$(id -u)" = 0 ]; then
+        _svc_user=""
+    fi
+
+    sed "s|@PREFIX@|$prefix|g" "$top/extras/openrc/autoupgrade-web.initd" >"$work/initd"
+    sed "s|@USER@|$_svc_user|" "$top/extras/openrc/autoupgrade-web.confd" >"$work/confd"
+    chmod 755 "$work/initd"
+    chmod 644 "$work/confd"
+    _er=""
+
+    if ! writable "$etc/init.d" || ! writable "$etc/conf.d" || { [ -e "$initd" ] && [ ! -w "$initd" ]; }; then
+        _er=$(root_cmd "$etc")
+    fi
+
+    $_er mkdir -p "$etc/init.d" "$etc/conf.d"
+    $_er cp "$work/initd" "$initd"
+    echo "Installed the service: $initd"
+
+    if [ -e "$confd" ]; then
+        echo "Kept its settings: $confd"
+    else
+        $_er cp "$work/confd" "$confd"
+        echo "Its settings: $confd (it runs as ${_svc_user:-the user you set there})"
+    fi
+
+    echo "Then: autoupgrade-web --add-user NAME (as ${_svc_user:-that user}), rc-update add autoupgrade-web default, rc-service autoupgrade-web start"
+fi
 
 # The user's own directories, and the hosts/ of this checkout copied there
 conf=${XDG_CONFIG_HOME:-${HOME:-.}/.config}/autoupgrade

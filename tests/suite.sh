@@ -3986,6 +3986,52 @@ assert_not_contains "client keeps the user's files" "$cout" "copied "
 cout=$($AU_TEST_SHELL "$top/tools/install-client.sh" --prefix "$cpfx" --uninstall 2>&1)
 assert_eq "client removed" "no no" "$([ -e "$cpfx/share/autoupgrade" ] && echo yes || echo no) $([ -e "$cpfx/bin/autoupgrade-deploy" ] && echo yes || echo no)"
 assert_eq "client uninstall keeps the hosts" yes "$([ -f "$work/xc/autoupgrade/hosts.conf" ] && echo yes || echo no)"
+# --service: the web control center as an OpenRC service, run as the
+# user who installs it; its settings are kept at the next install, the
+# service goes with an uninstall and its settings stay
+rm -rf "$work/cdest"
+csvc() {
+    DESTDIR="$work/cdest" XDG_CONFIG_HOME="$work/xc" XDG_STATE_HOME="$work/xs" $AU_TEST_SHELL "$top/tools/install-client.sh" \
+        --prefix /opt/au --no-migrate "$@" 2>&1
+}
+cout=$(csvc --service)
+assert_contains "service installed" "$cout" "Installed the service: $work/cdest/etc/init.d/autoupgrade-web"
+assert_eq "service runs the installed command" 'command="/opt/au/bin/autoupgrade-web"' "$(grep '^command=' "$work/cdest/etc/init.d/autoupgrade-web" 2>/dev/null)"
+assert_eq "service script executable" 755 "$(stat -c %a "$work/cdest/etc/init.d/autoupgrade-web" 2>/dev/null)"
+svc_user=$(id -un)
+
+if [ "$(id -u)" = 0 ]; then
+    svc_user=""
+fi
+
+assert_eq "service runs as who installed it" "AUTOUPGRADE_WEB_USER=\"$svc_user\"" "$(grep '^AUTOUPGRADE_WEB_USER=' "$work/cdest/etc/conf.d/autoupgrade-web" 2>/dev/null)"
+printf 'AUTOUPGRADE_WEB_USER="mine"\n' >"$work/cdest/etc/conf.d/autoupgrade-web"
+assert_contains "service settings kept" "$(csvc --service)" "Kept its settings"
+assert_eq "service settings untouched" 'AUTOUPGRADE_WEB_USER="mine"' "$(cat "$work/cdest/etc/conf.d/autoupgrade-web")"
+cout=$(csvc --uninstall)
+assert_eq "service gone, settings stay" "no yes" \
+    "$([ -e "$work/cdest/etc/init.d/autoupgrade-web" ] && echo yes || echo no) $([ -e "$work/cdest/etc/conf.d/autoupgrade-web" ] && echo yes || echo no)"
+# What the service checks before it starts: a user that is not root and
+# exists, an account for the page; then the daemon gets that user's home
+svc_pre() {
+    (
+        RC_SVCNAME=autoupgrade-web
+        eerror() { echo "E: $*"; }
+        checkpath() { echo "checkpath $*"; }
+        # shellcheck disable=SC1091
+        . "$top/extras/openrc/autoupgrade-web.initd"
+        start_pre && echo "args: $supervise_daemon_args"
+    ) 2>&1
+}
+assert_contains "service needs a user" "$(AUTOUPGRADE_WEB_USER='' svc_pre)" "E: AUTOUPGRADE_WEB_USER is not set"
+assert_contains "service not as root" "$(AUTOUPGRADE_WEB_USER=root svc_pre)" "does not run as root"
+assert_contains "service a user that exists" "$(AUTOUPGRADE_WEB_USER=no-such-user-here svc_pre)" "E: no user no-such-user-here"
+assert_contains "service needs an account" "$(AUTOUPGRADE_WEB_USER=nobody AUTOUPGRADE_WEB_USERS="$work/none" svc_pre)" "no account for the page yet"
+printf 'ann:scrypt:15:8:1:00:00\n' >"$work/svc-users"
+assert_contains "service access setting" "$(AUTOUPGRADE_WEB_USER=nobody AUTOUPGRADE_WEB_USERS="$work/svc-users" AUTOUPGRADE_WEB_ACCESS=maybe svc_pre)" "AUTOUPGRADE_WEB_ACCESS is root, gate or empty"
+sout=$(AUTOUPGRADE_WEB_USER=nobody AUTOUPGRADE_WEB_USERS="$work/svc-users" AUTOUPGRADE_WEB_ACCESS=gate AUTOUPGRADE_WEB_LOG="$work/svc.log" svc_pre)
+assert_contains "service log for the user" "$sout" "checkpath --file --owner nobody --mode 0640 $work/svc.log"
+assert_contains "service the user's home" "$sout" "args: --env HOME=$(awk -F: '$1 == "nobody" { print $6 }' /etc/passwd) --env USER=nobody --env LOGNAME=nobody --env AU_WEB_USERS=$work/svc-users --env DEPLOY_ACCESS=gate"
 
 # Several hosts run in parallel, each one's output kept together, with a
 # summary; ssh never asks then. Every deploy notes the host in the status

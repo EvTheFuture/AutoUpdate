@@ -54,6 +54,42 @@ and then `http://localhost:8480/` in the browser there.
 | `--deploy PATH` | the `deploy.sh` to use (the one next to it) |
 | `--verbose` | a line per request |
 
+## As a service (OpenRC)
+
+On Alpine, as yourself (not root), from the checkout:
+
+```
+tools/install-client.sh --service
+autoupgrade-web --add-user masa
+doas rc-update add autoupgrade-web default
+doas rc-service autoupgrade-web start
+```
+
+`--service` installs `/etc/init.d/autoupgrade-web` and, when it is not
+there yet, `/etc/conf.d/autoupgrade-web` with you as the user it runs
+as. It runs under `supervise-daemon`, which starts it again when it
+ends, and writes to `/var/log/autoupgrade-web.log`.
+
+| In `/etc/conf.d/autoupgrade-web` | |
+|---|---|
+| `AUTOUPGRADE_WEB_USER` | the user it runs as: whose `~/.config/autoupgrade` has the hosts file, settings, keys and the accounts of the page. Root is refused |
+| `AUTOUPGRADE_WEB_PORT` | the port on 127.0.0.1 (8480) |
+| `AUTOUPGRADE_WEB_ACCESS` | `root` or `gate`; empty: what `ACCESS` in that user's `deploy.conf` says |
+| `AUTOUPGRADE_WEB_OPTS` | more options (`--verbose`) |
+| `AUTOUPGRADE_WEB_LOG` | where its output goes |
+
+Before it starts it checks that the user is set, is not root and exists,
+and that the page has an account, and says what is missing.
+
+A service has no ssh agent: the key it reaches the hosts with must work
+without one. The gate's key does (it has no passphrase); root keys that
+live in an agent do not, so on the laptop a service is for the gate, or
+start it by hand in a terminal where the agent is.
+
+`tools/install-client.sh --uninstall` removes the service script and
+leaves its settings; stop it first (`rc-service autoupgrade-web stop`,
+`rc-update del autoupgrade-web`).
+
 ## A control center of its own, through the gate
 
 The machine with the page does not need root on the hosts:
@@ -67,7 +103,8 @@ The machine with the page does not need root on the hosts:
 3. On the control center: `autoupgrade-deploy --activate -` with the texts
    the deploy ended with (or a copy of the hosts file), then
    `autoupgrade-deploy --gate-test`.
-4. `autoupgrade-web --add-user NAME`, then `autoupgrade-web`.
+4. `autoupgrade-web --add-user NAME`, then `autoupgrade-web`, or the
+   service above (`tools/install-client.sh --service`).
 
 ## The page
 
@@ -133,4 +170,4 @@ What is there:
   access to the ssh key.
 - Configuring a host, the hosts file and the settings; release upgrades;
   restoring a backup; adding a host by its activation text.
-- A service file to start it at boot.
+- A service for systemd (Debian); OpenRC has one.

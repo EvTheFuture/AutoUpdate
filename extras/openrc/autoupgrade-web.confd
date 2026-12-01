@@ -1,0 +1,21 @@
+# /etc/conf.d/autoupgrade-web - settings of the autoupgrade web control
+# center as a service (rc-service autoupgrade-web start). docs/web.md.
+
+# The user it runs as: whose ~/.config/autoupgrade has the hosts file,
+# deploy.conf, the keys and the accounts of the page (autoupgrade-web
+# --add-user NAME, as that user). Not root.
+AUTOUPGRADE_WEB_USER="@USER@"
+
+# The port on 127.0.0.1
+#AUTOUPGRADE_WEB_PORT="8480"
+
+# How the hosts are reached: root or gate. Empty: what ACCESS in that
+# user's deploy.conf says. As a service no ssh agent is there, so the
+# key must work without one (the gate's key does).
+#AUTOUPGRADE_WEB_ACCESS=""
+
+# More options of autoupgrade-web (--verbose, say)
+#AUTOUPGRADE_WEB_OPTS=""
+
+# Where its output goes
+#AUTOUPGRADE_WEB_LOG="/var/log/autoupgrade-web.log"

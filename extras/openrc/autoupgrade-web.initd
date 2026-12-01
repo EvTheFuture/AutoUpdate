@@ -1,0 +1,89 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# autoupgrade-web - the web control center of autoupgrade as a service
+# (docs/web.md). It runs as the user named in /etc/conf.d/autoupgrade-web,
+# with that user's hosts file, settings and keys in ~/.config/autoupgrade,
+# never as root. Installed by tools/install-client.sh --service.
+
+description="autoupgrade web control center"
+
+: "${AUTOUPGRADE_WEB_USER:=}"
+: "${AUTOUPGRADE_WEB_PORT:=8480}"
+: "${AUTOUPGRADE_WEB_ACCESS:=}"
+: "${AUTOUPGRADE_WEB_OPTS:=}"
+: "${AUTOUPGRADE_WEB_LOG:=/var/log/autoupgrade-web.log}"
+
+command="@PREFIX@/bin/autoupgrade-web"
+command_args="--port ${AUTOUPGRADE_WEB_PORT} ${AUTOUPGRADE_WEB_OPTS}"
+command_user="${AUTOUPGRADE_WEB_USER}"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=5
+respawn_period=120
+output_log="${AUTOUPGRADE_WEB_LOG}"
+error_log="${AUTOUPGRADE_WEB_LOG}"
+
+depend() {
+    need localmount
+    use net logger
+    after bootmisc
+}
+
+# home_of USER - the home directory of USER, empty when there is no such
+# user
+home_of() {
+    if command -v getent >/dev/null 2>&1; then
+        getent passwd "$1" | cut -d: -f6
+    else
+        awk -F: -v u="$1" '$1 == u { print $6 }' /etc/passwd
+    fi
+}
+
+start_pre() {
+    if [ -z "$AUTOUPGRADE_WEB_USER" ]; then
+        eerror "AUTOUPGRADE_WEB_USER is not set in /etc/conf.d/${RC_SVCNAME}: the user whose ~/.config/autoupgrade has the hosts file"
+        return 1
+    fi
+
+    # The page can start what root can do on the hosts; it shall not be
+    # root on this machine as well
+    if [ "$AUTOUPGRADE_WEB_USER" = root ]; then
+        eerror "${RC_SVCNAME} does not run as root: AUTOUPGRADE_WEB_USER in /etc/conf.d/${RC_SVCNAME} names your own user"
+        return 1
+    fi
+
+    _home=$(home_of "$AUTOUPGRADE_WEB_USER")
+
+    if [ -z "$_home" ]; then
+        eerror "no user ${AUTOUPGRADE_WEB_USER} (AUTOUPGRADE_WEB_USER in /etc/conf.d/${RC_SVCNAME})"
+        return 1
+    fi
+
+    # Without an account nobody can log in, and the daemon would end at
+    # once, again and again
+    _users=${AUTOUPGRADE_WEB_USERS:-$_home/.config/autoupgrade/web-users}
+
+    if [ ! -s "$_users" ]; then
+        eerror "no account for the page yet: as ${AUTOUPGRADE_WEB_USER}, autoupgrade-web --add-user NAME"
+        return 1
+    fi
+
+    case "$AUTOUPGRADE_WEB_ACCESS" in
+    '' | root | gate) ;;
+    *)
+        eerror "AUTOUPGRADE_WEB_ACCESS is root, gate or empty (then ACCESS in deploy.conf counts)"
+        return 1
+        ;;
+    esac
+
+    checkpath --file --owner "$AUTOUPGRADE_WEB_USER" --mode 0640 "$AUTOUPGRADE_WEB_LOG"
+    supervise_daemon_args="--env HOME=$_home --env USER=$AUTOUPGRADE_WEB_USER --env LOGNAME=$AUTOUPGRADE_WEB_USER"
+
+    if [ -n "${AUTOUPGRADE_WEB_USERS:-}" ]; then
+        supervise_daemon_args="$supervise_daemon_args --env AU_WEB_USERS=$AUTOUPGRADE_WEB_USERS"
+    fi
+
+    if [ -n "$AUTOUPGRADE_WEB_ACCESS" ]; then
+        supervise_daemon_args="$supervise_daemon_args --env DEPLOY_ACCESS=$AUTOUPGRADE_WEB_ACCESS"
+    fi
+}

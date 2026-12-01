@@ -17,7 +17,7 @@ FORCE:
 # shellcheck is run on the merged file, so cross-library use is checked too
 lint: dist
 	shellcheck -s bash etc/bash-completion/autoupgrade tools/deploy-completion.bash
-	shellcheck -s sh dist/autoupgrade tools/build.sh tools/check-report.sh tools/configure.sh tools/deploy.sh tools/install.sh tools/install-client.sh tools/xen-net-setup.sh tools/host-deploy.sh tools/gate-install.sh tools/gate-setup.sh extras/gate/autoupgrade-gate extras/gate/autoupgrade-gate-root extras/xen-net/xen-vif-reattach extras/xen-net/vif-reup etc/openrc/autoupgrade-postboot.initd extras/xen-net/autoupgrade-xen.initd tests/run.sh tests/suite.sh
+	shellcheck -s sh dist/autoupgrade tools/build.sh tools/check-report.sh tools/configure.sh tools/deploy.sh tools/install.sh tools/install-client.sh tools/xen-net-setup.sh tools/host-deploy.sh tools/gate-install.sh tools/gate-setup.sh extras/gate/autoupgrade-gate extras/gate/autoupgrade-gate-root extras/xen-net/xen-vif-reattach extras/xen-net/vif-reup etc/openrc/autoupgrade-postboot.initd extras/xen-net/autoupgrade-xen.initd extras/openrc/autoupgrade-web.initd tests/run.sh tests/suite.sh
 	python3 -B -c 'import ast, sys; [ast.parse(open(f, encoding="utf-8").read(), f) for f in sys.argv[1:]]' web/autoupgrade-web tests/web_test.py
 	if command -v node >/dev/null 2>&1; then node --check web/static/app.js; fi
 
