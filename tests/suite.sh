@@ -5437,9 +5437,10 @@ assert_eq "pikvm kept instead of its replacement" "wiringpi-pikvm " "$(pikvm_kep
 PKU_LOG="$work/pku.log"
 export PKU_LOG
 # pkupd_make FILE END - a stand-in for pikvm-update [--no-reboot]
-# [--power-off] whose end is END: as 0.45 has it (new: nothing with
-# --no-reboot, else a reboot unless a power off is asked) or as the
-# version that powers off with --no-reboot (old)
+# [--power-off] whose end is END: as 0.45 has it (new: a power off when
+# asked, else a reboot, and with --no-reboot neither and exit 100; exit
+# 101 when kvmd -m fails) or as the version that powers off with
+# --no-reboot (old)
 pkupd_make() {
     cat >"$1" <<'STUB'
 #!/bin/sh
@@ -5475,12 +5476,17 @@ STUB
 
     if [ "$2" = new ]; then
         cat >>"$1" <<'STUB'
-if [ -n "$_opt_no_reboot" ]; then
-    echo "no reboot asked"
-elif [ -z "$_opt_power_off" ]; then
+if [ -e "$PKU_LOG.kvmd" ]; then
+    exit 101
+fi
+
+if [ -n "$_opt_power_off" ]; then
+    guarded poweroff
+elif [ -z "$_opt_no_reboot" ]; then
     guarded reboot
 else
-    guarded poweroff
+    echo "Reboot required. Please perform it manually."
+    exit 100
 fi
 STUB
     else
@@ -5502,7 +5508,14 @@ pout=$(AU_PIKVM_UPDATE_CMD="$work/pkupd" pk_up)
 assert_contains "pikvm-update does the upgrade" "$pout" "rc=0"
 assert_eq "pikvm-update without its own reboot" "pikvm-update --no-reboot" "$(cat "$PKU_LOG")"
 assert_eq "pikvm-update: no pacman upgrade next to it" no "$([ -e "$work/pk.log" ] && echo yes || echo no)"
-assert_contains "pikvm-update: no reboot asked for then" "$(cat "$work/pk.out")" "no reboot asked"
+assert_contains "pikvm-update: its exit 100 is no failure" "$(cat "$work/pk.out")" "Reboot required. Please perform it manually."
+: >"$PKU_LOG.kvmd"
+pout=$(AU_PIKVM_UPDATE_CMD="$work/pkupd" pk_up)
+rm -f "$PKU_LOG.kvmd"
+assert_contains "pikvm-update: its exit 101 is said for what it is" "$pout" "rc=101
+the packages are upgraded, but the KVMD configuration is no longer valid (kvmd -m fails)"
+assert_contains "pikvm: no reboot with an invalid KVMD configuration" "$(AU_KVMD_CMD=false pikvm_reboot_veto && echo vetoed)" "kvmd -m fails"
+assert_eq "pikvm: a valid KVMD configuration lets it reboot" free "$(AU_KVMD_CMD=true pikvm_reboot_veto || echo free)"
 rm -f "$PKU_LOG" "$work/pk.out"
 AU_PIKVM_UPDATE_CMD="$work/pkupd-old" pk_up >/dev/null
 assert_eq "pikvm-update that powers off with --no-reboot: run without it" "pikvm-update " "$(cat "$PKU_LOG")"

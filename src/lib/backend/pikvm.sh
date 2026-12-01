@@ -132,6 +132,19 @@ pikvm_update_guard() {
     fi
 }
 
+# pikvm_reboot_veto - a reason not to reboot this host now, and true: the
+# KVMD configuration is not valid (kvmd -m), so KVMD would not start
+# after the boot. pikvm-update checks the same before its own reboot
+pikvm_reboot_veto() {
+    command -v "${AU_KVMD_CMD:-kvmd}" >/dev/null 2>&1 || return 1
+
+    if "${AU_KVMD_CMD:-kvmd}" -m >/dev/null 2>&1; then
+        return 1
+    fi
+
+    echo "the KVMD configuration is not valid (kvmd -m fails), KVMD would not start after a reboot: fix it first, kvmd -m on the host says what is wrong"
+}
+
 # pikvm_kept_instead PACMANOUT - the packages pacman kept in an upgrade in
 # place of a new one it dropped ("removing 'new' from target list because
 # it conflicts with 'kept'"), where something then needs the new one
@@ -243,6 +256,13 @@ pikvm_upgrade() {
             # shellcheck disable=SC2086
             PATH="$_pu_bin:$PATH" LC_ALL=C "${AU_PIKVM_UPDATE_CMD:-pikvm-update}" $_pu_opt </dev/null >"$AU_TMP/pacman.out" 2>&1
             _pu_rc=$?
+
+            # Its exit 100 is no error: done, and with --no-reboot it
+            # leaves the reboot it wants to whoever called it
+            if [ "$_pu_rc" = 100 ]; then
+                : >"$_pu_flag"
+                _pu_rc=0
+            fi
         else
             LC_ALL=C pacman "$_pu_sync" --noconfirm $_pu_ask ${_pu_ignore:+--ignore "$_pu_ignore"} >"$AU_TMP/pacman.out" 2>&1
             _pu_rc=$?
@@ -280,6 +300,14 @@ pikvm_upgrade() {
 
     if [ "$_pu_how" = pikvm-update ] && [ -f "$_pu_flag" ]; then
         log INFO "pikvm-update asked for a reboot; autoupgrade's reboot rules say when"
+    fi
+
+    # Its exit 101: the packages are upgraded, and the KVMD configuration
+    # is no longer valid (kvmd -m). It says not to reboot then, and
+    # pikvm_reboot_veto keeps autoupgrade from it
+    if [ "$_pu_how" = pikvm-update ] && [ "$_pu_rc" = 101 ]; then
+        printf '%s\n' "the packages are upgraded, but the KVMD configuration is no longer valid (kvmd -m fails): KVMD would not start after a reboot" \
+            "do not reboot before it is fixed: kvmd -m on the host says what is wrong, and autoupgrade does not reboot this host while it fails" >"$AU_TMP/upgrade-why"
     fi
 
     if [ "$_pu_rc" != 0 ] && grep -q 'failed retrieving file' "$AU_TMP/pacman.out"; then

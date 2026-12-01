@@ -217,6 +217,14 @@ reboot_phase() {
         return
     fi
 
+    # What else must be right before this system boots again (PiKVM: the
+    # KVMD configuration)
+    if be_has reboot_veto && _rb_veto=$(be reboot_veto); then
+        check_item fail "$_rb_veto"
+        run_finish "ACTION NEEDED" "$_rb_summary, not rebooting" "$AU_EXIT_ACTION"
+        return
+    fi
+
     state_clear boot_blocked
     AU_KERNEL_TARGET=$(be kernel_target 2>/dev/null)
     # The reason of an earlier pending reboot already starts with its run
