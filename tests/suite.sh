@@ -3762,6 +3762,7 @@ wout=$(o_green="" o_red="" o_yellow="" o_off="" jobs_summary "$work/jw")
 assert_contains "jobs long name column" "$wout" "  root@nvmehost-st101.valitron.net done"
 assert_contains "jobs short name padded to it" "$wout" "  root@g2                          done"
 jobs_width a b
+# shellcheck disable=SC2154
 assert_eq "jobs name column at least 20" 20 "$jobs_w"
 printf 'fw-st101.valitron.net root@10.9.9.1\nnvmehost-st101.valitron.net root@10.9.9.2 on=fw-st101.valitron.net\n' >"$work/jw-hosts.conf"
 wout=$(DEPLOY_HOSTS="$work/jw-hosts.conf" DEPLOY_STATUS="$work/jw-status" DEPLOY_LOG="$work/jw.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1)
