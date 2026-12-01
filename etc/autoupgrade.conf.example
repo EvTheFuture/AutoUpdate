@@ -371,10 +371,11 @@ DISKLESS_XEN_HYPERVISOR="report"
 # uncommitted changes before the run, yes always, no never
 LBU_COMMIT="auto"
 
-# PiKVM: a new package that conflicts with an installed one (kvmd and
-# wpa_supplicant-pikvm, say). ask: pacman keeps the installed one and the
-# run stops with what to do by hand; remove: pacman removes it (--ask=4),
-# as answering yes by hand would
+# PiKVM: a new package that conflicts with an installed one, or is to
+# replace it (kvmd and wpa_supplicant-pikvm, wiringpi for wiringpi-pikvm).
+# ask: pacman keeps the installed one and the run stops with what to do
+# by hand; remove: pacman removes it (--ask=4), as answering yes by hand
+# would
 PIKVM_CONFLICTS="ask"
 
 # ===========================================================================

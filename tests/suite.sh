@@ -5309,6 +5309,14 @@ pk_up() {
                 return 1
             fi
 
+            if [ -n "${PK_REPLACE:-}" ]; then
+                echo "warning: kvmd: ignoring package upgrade (4.144-1 => 4.241-1)"
+                echo "warning: removing 'wiringpi-1:3.19-1' from target list because it conflicts with 'wiringpi-pikvm-1:3.18-1'"
+                echo "error: failed to prepare transaction (could not satisfy dependencies)"
+                echo ":: unable to satisfy dependency 'wiringpi>=1:3.19' required by kvmd-fan"
+                return 1
+            fi
+
             if [ -n "${PK_DEPS:-}" ]; then
                 echo "error: failed to prepare transaction (could not satisfy dependencies)"
                 echo ":: installing python-dateutil (4.0.0-1) breaks dependency 'python-dateutil<3' required by kvmd"
@@ -5388,6 +5396,13 @@ assert_contains "pikvm other failure in pacman's words" "$pout" "rc=1
 error: failed to prepare transaction (could not satisfy dependencies)
 :: installing python-dateutil (4.0.0-1) breaks dependency 'python-dateutil<3' required by kvmd
 held back in this run: kvmd kvmd-platform. pacman does not upgrade around a package that is held"
+rm -f "$work/pk.log"
+pout=$(PK_REPLACE=1 pk_up)
+assert_contains "pikvm replacement dropped: which, and what to do" "$pout" "rc=1
+wiringpi-1:3.19-1 is to replace the installed wiringpi-pikvm-1:3.18-1, which pacman would have to remove
+unable to satisfy dependency 'wiringpi>=1:3.19' required by kvmd-fan
+unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes
+held back in this run: kvmd kvmd-platform."
 rm -f "$work/pk.log"
 pout=$(PK_SIG=1 PK_PLAN="$work/pk.plan" pk_up)
 assert_contains "pikvm signature failure said" "$pout" "is unknown trust"

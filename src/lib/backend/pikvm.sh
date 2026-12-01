@@ -168,13 +168,30 @@ pikvm_upgrade() {
         echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes" >>"$AU_TMP/upgrade-why"
     fi
 
+    # A new package that is to replace an installed one (wiringpi for
+    # wiringpi-pikvm): asked whether to remove the old one, --noconfirm
+    # says no, pacman drops the new one, and what needs it cannot be
+    # installed
+    if [ "$_pu_rc" != 0 ] && [ ! -s "$AU_TMP/upgrade-why" ] && grep -q 'because it conflicts with' "$AU_TMP/pacman.out"; then
+        {
+            sed -n "s/^warning: removing '\([^']*\)' from target list because it conflicts with '\([^']*\)'.*/\1 is to replace the installed \2, which pacman would have to remove/p" \
+                "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 3
+            sed -n 's/^:: \(unable to satisfy dependency .*\)/\1/p' "$AU_TMP/pacman.out" | awk '!seen[$0]++' | head -n 3
+            echo "unattended, pacman keeps the installed package and stops; by hand: rw; pacman -Syu (y to remove it); ro - or PIKVM_CONFLICTS=remove lets autoupgrade answer yes"
+        } >"$AU_TMP/upgrade-why"
+
+        if [ -n "$1" ]; then
+            echo "held back in this run: $1. Should it fail again with a dependency of these: the run in the ${REBOOT_WINDOW:-reboot} window, or one with --reboot-if-needed, holds nothing" >>"$AU_TMP/upgrade-why"
+        fi
+    fi
+
     # Anything else: pacman's own words, so the report says why
     if [ "$_pu_rc" != 0 ] && [ ! -s "$AU_TMP/upgrade-why" ]; then
-        grep -E '^error: |breaks dependency|exists in filesystem|unknown trust|could not satisfy' "$AU_TMP/pacman.out" |
+        grep -E '^error: |breaks dependency|unable to satisfy dependency|exists in filesystem|unknown trust' "$AU_TMP/pacman.out" |
             awk '!seen[$0]++' | head -n 6 | cut -c 1-200 >"$AU_TMP/upgrade-why"
 
-        if grep -q 'breaks dependency' "$AU_TMP/pacman.out" && [ -n "$1" ]; then
-            echo "held back in this run: $1. pacman does not upgrade around a package that is held when another one depends on it: the run in the ${REBOOT_WINDOW:-reboot} window holds nothing" >>"$AU_TMP/upgrade-why"
+        if grep -q -e 'breaks dependency' -e 'unable to satisfy dependency' "$AU_TMP/pacman.out" && [ -n "$1" ]; then
+            echo "held back in this run: $1. pacman does not upgrade around a package that is held when another one depends on it: the run in the ${REBOOT_WINDOW:-reboot} window, or one with --reboot-if-needed, holds nothing" >>"$AU_TMP/upgrade-why"
         fi
 
         if grep -q -e 'PGP signature' -e 'unknown trust' "$AU_TMP/pacman.out"; then
