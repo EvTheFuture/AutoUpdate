@@ -236,6 +236,12 @@ restricted way in with this machine's key for the gate, whatever
 (`info`). It says per host what answers and what does not, and changes
 nothing.
 
+The GATE column of the overview has the result per host: `ok` after a
+test that worked, `fail` after one that did not, `yes` when the host has
+the gate and it was not tested from here, `no` when it has none yet, `?`
+when the host has not said (refresh it). `no` is what still needs a
+deploy with the gate.
+
 The overview's title says how the hosts are reached (`as root`, or
 `through the gate as autoupgrade`), the details of a host (`i`) say it
 for that host, and so does the `==>` line of a deploy or run. Under `S`,

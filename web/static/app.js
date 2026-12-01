@@ -670,7 +670,14 @@
         fact(facts, "Packages changed", row.pkgs ? `${stamp(row.pkgs)} (${age(row.pkgs)} ago)` : "");
         fact(facts, "Backup here", row.bk_at ? `${stamp(row.bk_at)} (${age(row.bk_at)} old)` : row.bk_txt);
         fact(facts, "Time zone", row.info.tz ? `${row.info.tz}${row.info.tzoff ? " (" + row.info.tzoff + ")" : ""}` : "");
-        fact(facts, "Restricted way in", row.info.gate && row.info.gate !== "-" ? "set up, user " + row.info.gate : (row.state === "ok" ? "not set up" : ""));
+        const gateWords = {
+            ok: "works (its last test from here went through)",
+            fail: "set up, but its last test from here failed",
+            yes: "set up, not tested from here yet",
+            no: "not set up",
+        };
+        const gateUser = row.info.gate && row.info.gate !== "-" ? ", user " + row.info.gate : "";
+        fact(facts, "Restricted way in", gateWords[row.gate] ? gateWords[row.gate] + gateUser : "");
         fact(facts, "Groups", opts.group || "");
         fact(facts, "Runs on", opts.on || "");
         fact(facts, "Asked", row.asof !== "-" ? row.asof : "never");

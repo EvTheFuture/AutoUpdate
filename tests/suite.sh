@@ -4434,6 +4434,7 @@ if script -qec true /dev/null >/dev/null 2>&1; then
         /dev/null >"$work/center-t.out" 2>&1
     cplain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]/\n/g' "$work/center-t.out")
     assert_contains "center title says the way in" "$cplain" "autoupgrade hosts, as root"
+    assert_not_contains "center no GATE column where the gate is not used" "$cplain" "GATE"
     assert_contains "center version without the commit" "$cplain" "0.5.3   "
     assert_not_contains "center no commit in the rows" "$cplain" "0.5.3 abc"
     assert_contains "center T tries the gate" "$cplain" "no key for the gate here"
@@ -6492,6 +6493,7 @@ assert_contains "gate: the host says it has the gate" "$(cut -f 7 "$ghome/server
 gout=$(gate_server --gate-test gw)
 assert_contains "gate test works" "$gout" "==> gw (autoupgrade@10.0.0.7): the gate works: the key, the user half and the root half answer (gate=1 caps="
 assert_contains "gate test sum" "$gout" "The gate works on all 1 host(s)."
+assert_eq "gate test result kept" "gw ok" "$(awk -F '\t' '$1 == "gw" { print $1, $3 }' "$XDG_STATE_HOME/autoupgrade/gate-tests")"
 printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/rootish.conf"
 gout=$(GATE_CONF="$ghome/conf/rootish.conf" gate_server --gate-test gw)
 assert_contains "gate test from a root machine" "$gout" "the gate works"
@@ -6642,7 +6644,7 @@ ex_now=$(date +%s)
 {
     printf 'dom0\t2026-12-01 10:00 UTC\tok\t%s\tAlpine Linux 3.24.1\tdaily 03:15 UTC\tnext=%s run=%s:OK boot=%s gate=autoupgrade pending=1\n' \
         "$(cat "$top/VERSION") ($(git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit))" "$((ex_now + 3600))" "$((ex_now - 7200))" "$((ex_now - 90000))"
-    printf 'web\t2026-12-01 10:00 UTC\tok\t0.1.0 (0000000)\tDebian GNU/Linux 13\tdaily 03:20 UTC\tnext=%s run=%s:FAILED\n' "$((ex_now + 3900))" "$((ex_now - 7000))"
+    printf 'web\t2026-12-01 10:00 UTC\tok\t0.1.0 (0000000)\tDebian GNU/Linux 13\tdaily 03:20 UTC\tnext=%s run=%s:FAILED gate=-\n' "$((ex_now + 3900))" "$((ex_now - 7000))"
 } >"$work/ex/status"
 ex() {
     DEPLOY_HOSTS="$work/ex/hosts.conf" DEPLOY_STATUS="$work/ex/status" DEPLOY_CONF="$work/ex/deploy.conf" \
@@ -6664,6 +6666,20 @@ assert_contains "export what the host said" "$(printf '%s\n' "$eout" | awk -F '\
 assert_contains "export a host never asked" "$eout" "1:never asked"
 assert_contains "export the hosts file" "$eout" "hostline	web root@10.0.0.2 on=dom0 port=2222"
 assert_not_contains "export without colours of a terminal" "$eout" "$(printf '\033')"
+# The restricted way in of each host: ok after a test that worked, yes
+# when it is there and not tried, no when the host says it has none, ?
+# when it said nothing; the overview has it as GATE where the gate is
+# used
+mkdir -p "$work/ex/state/autoupgrade"
+printf 'dom0\t%s\tok\n' "$ex_now" >"$work/ex/state/autoupgrade/gate-tests"
+eout=$(ex --export)
+assert_eq "export the gate of each host" "dom0 ok -1|web no 1|db ? 0" \
+    "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $3 == "host" { print $2, $(NF - 1), $NF }' | paste -s -d '|')"
+: >"$work/ex/state/autoupgrade/gate-tests"
+assert_contains "export a gate not tried" "$(ex --export | awk -F '\t' '$2 == "dom0" { print $(NF - 1) }')" "yes"
+printf 'dom0\t%s\tfail\n' "$ex_now" >"$work/ex/state/autoupgrade/gate-tests"
+assert_eq "export a gate that failed its test" "fail 2" "$(ex --export | awk -F '\t' '$2 == "dom0" { print $(NF - 1), $NF }')"
+rm -f "$work/ex/state/autoupgrade/gate-tests"
 # --bg: a run in the background as the overview starts them; its ID is
 # printed, its files are in the runs directory, and the list is kept
 eid=$(ex --bg --export)

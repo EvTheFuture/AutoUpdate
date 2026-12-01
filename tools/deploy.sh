@@ -6852,11 +6852,21 @@ center_backups() {
 center_view() {
     _cv_w=$((TERM_COLS - 5))
 
+    # GATE: where this machine uses the restricted way in, or has a key
+    # for it, or a host has it
+    _cv_gw=0
+
+    if [ "$access" = gate ] || [ -f "$(gate_key)" ] || grep -q '[[:space:]]gate=[a-z_]' "$stage/c.rows" 2>/dev/null; then
+        _cv_gw=5
+    fi
+
+    cat "$(gate_tests_file)" >"$stage/c.gates" 2>/dev/null || : >"$stage/c.gates"
+
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
-    if [ "$_cv_nw" -gt $((_cv_w - 85)) ]; then
-        _cv_nw=$((_cv_w - 85))
+    if [ "$_cv_nw" -gt $((_cv_w - 85 - _cv_gw)) ]; then
+        _cv_nw=$((_cv_w - 85 - _cv_gw))
     fi
 
     # The local time of day of a run: seconds east of UTC here
@@ -6876,7 +6886,7 @@ center_view() {
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74))" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw))" -v gw="$_cv_gw" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" '
         function cell(s, n) {
             if (length(s) > n)
@@ -6995,7 +7005,7 @@ center_view() {
                 worst = sev
         }
         BEGIN {
-            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("OS", 11) "  " cell("VERSION", 8) " " cell("NEXT", 7) " " \
+            print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("OS", 11) "  " cell("VERSION", 8) " " (gw ? cell("GATE", 4) " " : "") cell("NEXT", 7) " " \
                 cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
@@ -7007,6 +7017,7 @@ center_view() {
             next
         }
         FILENAME == bf { bk[$1] = $0; next }
+        FILENAME == gf { gt[$1] = $3; next }
         FILENAME == ef {
             eolday[$1, $2] = $3
             eolend[$1, $2] = $4
@@ -7180,7 +7191,20 @@ center_view() {
             reason[n] = why
             name[n] = $4
             vis[n] = nvis
-            pre[n] = paint(cell(os, 11), ossev) "  " paint(cell(ver, 8), vsev) " " paint(cell(nxt, 7), nsev)
+            # The restricted way in: ok (its test worked), fail (it did
+            # not), yes (there, not tried from here), no (not set up),
+            # ? (the host has not said)
+            gate = "?"
+            gsev = 0
+            if (inf["gate"] ~ /^[a-z_]/) {
+                gate = ($4 in gt ? gt[$4] : "yes")
+                gsev = (gate == "ok" ? -1 : (gate == "fail" ? 2 : 0))
+            } else if (inf["gate"] == "-") {
+                gate = "no"
+                gsev = 1
+            }
+            gatez[n] = gate OFS gsev
+            pre[n] = paint(cell(os, 11), ossev) "  " paint(cell(ver, 8), vsev) " " (gw ? paint(cell(gate, 4), gsev) " " : "") paint(cell(nxt, 7), nsev)
             asev[n] = nsev
             post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) " " notes
             idx[$3] = n
@@ -7216,10 +7240,10 @@ center_view() {
             if (raw) {
                 print "fields", "key", "kind", "depth", "name", "path", "sub", "state", "os", "ossev", "ver", "vsev", "next", "nsev", \
                     "sched", "runat", "run_at", "run_res", "rsev", "boot", "pkgs", "bk_at", "bk_txt", "bsev", "sev", "notes", "info", \
-                    "system", "version", "asof", "groups"
+                    "system", "version", "asof", "groups", "gate", "gsev"
                 for (i = 1; i <= n; i++) {
                     if (kind[i] == "host")
-                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i]
+                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i], gatez[i]
                     else
                         print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i]
                 }
@@ -7301,7 +7325,7 @@ center_view() {
                     print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), (s == 0 ? -1 : s)) " " t, r
                 }
             }
-        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.eol" "$stage/c.tree" >"$stage/c.view"
+        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.eol" "$stage/c.gates" "$stage/c.tree" >"$stage/c.view"
 
     if [ "${c_raw:-0}" = 1 ]; then
         grep -v '^-' "$stage/c.view" || true
@@ -8979,6 +9003,7 @@ gate_test_host() {
 
         echo "==> $h_name ($_gt_as): ${o_red}the gate does not answer${o_off} ($_gt_why)"
         phase_set "$_gt_dir" "no gate"
+        gate_tested "$1" fail
         tunnel_close "$h_name"
         return 0
     fi
@@ -8987,13 +9012,29 @@ gate_test_host() {
     if limited $ssh_cmd $h_opts "$h_target" info >"$_gt_dir/reply" 2>"$_gt_dir/err" && grep -q '^#installed ' "$_gt_dir/reply"; then
         echo "==> $h_name ($_gt_as): ${o_green}the gate works${o_off}: the key, the user half and the root half answer ($(head -n 1 "$_gt_dir/caps"))"
         phase_set "$_gt_dir" "done"
+        gate_tested "$1" ok
     else
         _gt_why=$(cat "$_gt_dir/reply" "$_gt_dir/err" 2>/dev/null | tr -d '\r' | grep -v '^$' | tail -n 1)
         echo "==> $h_name ($_gt_as): ${o_red}the key and the user half answer, the root half does not${o_off} (${_gt_why:-no answer}; the doas or sudo rule of the gate there?)"
         phase_set "$_gt_dir" "no root half"
+        gate_tested "$1" fail
     fi
 
     tunnel_close "$h_name"
+}
+
+# gate_tests_file - the results of the gate tests: a line each, the host,
+# when, ok or fail; the last line of a host counts (the GATE column of
+# the overview)
+gate_tests_file() {
+    printf '%s' "$state_dir/gate-tests"
+}
+
+# gate_tested NAME ok|fail - the result of a gate test kept
+# shellcheck disable=SC2317,SC2329
+gate_tested() {
+    mkdir -p "$state_dir"
+    printf '%s\t%s\t%s\n' "$1" "$(date +%s)" "$2" >>"$(gate_tests_file)"
 }
 
 # gate_test_run NAME... - the gate of every host tried, in parallel
@@ -9004,6 +9045,13 @@ gate_test_run() {
     echo "Trying the restricted way in to $# host(s) with $(gate_key), $jobs at a time ..."
     jobs_run "$stage/gatetest" gate_test_host "$@"
     echo
+
+    # The last result of each host is enough
+    if [ -f "$(gate_tests_file)" ]; then
+        awk -F '\t' '{ last[$1] = $0 } END { for (h in last) print last[h] }' "$(gate_tests_file)" >"$stage/gate-tests.new" &&
+            cat "$stage/gate-tests.new" >"$(gate_tests_file)"
+    fi
+
     job_limit=0
     ssh_extra=$ssh_interactive
     _gtr_bad=$(grep -L '^done$' "$stage"/gatetest/*/phase 2>/dev/null | wc -l | tr -d ' ')
