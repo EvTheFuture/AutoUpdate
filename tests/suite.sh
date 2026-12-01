@@ -3751,10 +3751,22 @@ cp "$work/run-stub" "$work/run-stub.keep"
 cp "$work/delay-stub" "$work/run-stub"
 # The name column as wide as the longest name: the line of each host
 # lines up after it
-# (one at a time: both names are the same root here)
-wout=$(deploy_run --jobs 1 root@nvmehost-st101.valitron.net root@g2 2>&1)
-assert_contains "deploy long name column" "$wout" "  root@nvmehost-st101.valitron.net done"
-assert_contains "deploy short name padded to it" "$wout" "  root@g2                          done"
+eval "$(sed -n '/^jobs_width() {/,/^}/p;/^jobs_summary() {/,/^}/p;/^phase_color() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/jw/1" "$work/jw/2"
+echo root@nvmehost-st101.valitron.net >"$work/jw/1/name"
+echo root@g2 >"$work/jw/2/name"
+echo "done" >"$work/jw/1/phase"
+echo "done" >"$work/jw/2/phase"
+jobs_width root@nvmehost-st101.valitron.net root@g2
+wout=$(o_green="" o_red="" o_yellow="" o_off="" jobs_summary "$work/jw")
+assert_contains "jobs long name column" "$wout" "  root@nvmehost-st101.valitron.net done"
+assert_contains "jobs short name padded to it" "$wout" "  root@g2                          done"
+jobs_width a b
+assert_eq "jobs name column at least 20" 20 "$jobs_w"
+printf 'fw-st101.valitron.net root@10.9.9.1\nnvmehost-st101.valitron.net root@10.9.9.2 on=fw-st101.valitron.net\n' >"$work/jw-hosts.conf"
+wout=$(DEPLOY_HOSTS="$work/jw-hosts.conf" DEPLOY_STATUS="$work/jw-status" DEPLOY_LOG="$work/jw.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --status 2>&1)
+assert_contains "status long name column" "$wout" "  nvmehost-st101.valitron.net unknown"
+assert_contains "status heading padded to it" "$wout" "HOST                          VERSION"
 DEPLOY_REBOOTS="$work/reboots" deploy_run --run root@guest >/dev/null 2>&1
 assert_eq "delayed reboot named" root@guest "$(cat "$work/reboots" 2>/dev/null)"
 # With the minutes the host waits: when it reboots

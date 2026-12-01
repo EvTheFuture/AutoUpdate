@@ -5565,21 +5565,26 @@ jobs_progress() {
 # jobs_run ROOT FUNC NAME... - FUNC NAME DIR for every name, $jobs at a
 # time, each in its own directory under ROOT. The output of a host is shown
 # whole when it ends; meanwhile a status line per host says what it does
+# jobs_width NAME... - jobs_w: the name column of the lines about these
+# hosts, as wide as the longest name and at least 20
+jobs_width() {
+    jobs_w=20
+
+    for _jw_name in "$@"; do
+
+        if [ "${#_jw_name}" -gt "$jobs_w" ]; then
+            jobs_w=${#_jw_name}
+        fi
+    done
+}
+
 jobs_run() {
     _jr_root=$1
     _jr_func=$2
     shift 2
     _jr_total=$#
     _jr_i=0
-    # The name column of the lines about them: as wide as the longest name
-    jobs_w=20
-
-    for _jr_name in "$@"; do
-
-        if [ "${#_jr_name}" -gt "$jobs_w" ]; then
-            jobs_w=${#_jr_name}
-        fi
-    done
+    jobs_width "$@"
 
     for _jr_name in "$@"; do
         _jr_i=$((_jr_i + 1))
