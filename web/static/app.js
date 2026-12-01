@@ -569,6 +569,12 @@
 
     function openPanel(panel) {
         stopFollow();
+
+        // A host's key is looked at anew each time its panel opens
+        if (panel.type === "host") {
+            delete looked[panel.key];
+        }
+
         state.panel = panel;
         renderPanel(true);
         renderFleet();
@@ -597,6 +603,10 @@
 
         if (panel.type === "host") {
             renderHost(panel.key);
+        } else if (panel.type === "add") {
+            if (changed) {
+                renderAdd();
+            }
         } else if (panel.type === "runs") {
             renderRuns();
         } else if (changed) {
@@ -682,6 +692,7 @@
         fact(facts, "Runs on", opts.on || "");
         fact(facts, "Asked", row.asof !== "-" ? row.asof : "never");
         body.appendChild(facts);
+        body.appendChild(hostKeyPart(row));
 
         const keys = Object.keys(row.info).sort();
 
@@ -701,6 +712,173 @@
             more.appendChild(raw);
             body.appendChild(more);
         }
+    }
+
+    // --- the key a host is known by ---------------------------------------------------
+
+    // What was found out about a host's key, kept while the panel is open
+    const looked = {};
+
+    function hostKeyPart(row) {
+        const part = el("section", "hostkey");
+        part.appendChild(el("h3", "", "Host key"));
+        const seen = looked[row.key];
+
+        if (!seen) {
+            part.appendChild(el("p", "dim", "Whether this control center knows the key the host shows."));
+            const look = el("button", "btn", "Check host key");
+            look.type = "button";
+            look.dataset.hostkey = row.key;
+            part.appendChild(look);
+            return part;
+        }
+
+        if (seen.busy) {
+            part.appendChild(el("p", "dim", "Asking the host for its key..."));
+            return part;
+        }
+
+        if (seen.error) {
+            part.appendChild(el("p", "t-2", seen.error));
+            const again = el("button", "btn", "Check again");
+            again.type = "button";
+            again.dataset.hostkey = row.key;
+            part.appendChild(again);
+            return part;
+        }
+
+        const shown = seen.keys.filter((k) => k.where === "scan");
+        const known = seen.keys.filter((k) => k.where === "known");
+        const where = `${seen.address}${seen.port !== "22" ? " port " + seen.port : ""}`;
+
+        if (seen.state === "known") {
+            part.appendChild(el("p", "t-good", `Known here, and the host shows the same key (kept as ${seen.as}).`));
+        } else if (seen.state === "changed") {
+            part.appendChild(el("p", "t-2", `The host shows another key than the one known here for ${seen.as}. `
+                + "That happens when a host was installed anew, and when someone stands in its place: it is not taken from here."));
+            part.appendChild(keyList("Known here", known, row, false));
+            part.appendChild(keyList("Shown now", shown, row, false));
+            part.appendChild(el("p", "dim", `If the change is expected: on this control center, as the user it runs as, ssh-keygen -R '${seen.as}', then check again.`));
+        } else {
+            part.appendChild(el("p", "t-1", `Not known here yet. ${where} shows the keys below. Compare one with a fingerprint from a place you trust before you trust it:`));
+            const how = el("ul", "how");
+            how.appendChild(el("li", "", `on the laptop: ssh-keygen -lF ${seen.address}${seen.port !== "22" ? " (or [" + seen.address + "]:" + seen.port + ")" : ""}`));
+            how.appendChild(el("li", "", "on the host itself: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"));
+            part.appendChild(how);
+            part.appendChild(keyList("Shown now", shown, row, true));
+        }
+
+        return part;
+    }
+
+    function keyList(title, keys, row, trust) {
+        const list = el("div", "keys");
+        list.appendChild(el("p", "dim", title));
+        const order = [...keys].sort((a, b) => (a.type === "ssh-ed25519" ? -1 : 0) - (b.type === "ssh-ed25519" ? -1 : 0));
+
+        for (const key of order) {
+            const line = el("div", "key");
+            line.appendChild(el("span", "key-type", key.type));
+            line.appendChild(el("code", "key-fp", key.fingerprint));
+
+            if (trust) {
+                const button = el("button", "btn", "Trust");
+                button.type = "button";
+                button.dataset.trust = key.fingerprint;
+                button.dataset.host = row.key;
+                line.appendChild(button);
+            }
+
+            list.appendChild(line);
+        }
+
+        return list;
+    }
+
+    async function lookAtKey(key) {
+        looked[key] = { busy: true };
+        renderPanel(false);
+        const answer = await api("/api/hostkey", { host: key });
+
+        if (answer.status === 401) {
+            return;
+        }
+
+        looked[key] = answer.ok ? answer.data : { error: answer.data.error || "the key could not be fetched" };
+        renderPanel(false);
+    }
+
+    function trustKey(key, fingerprint) {
+        const seen = looked[key] || {};
+        const type = ((seen.keys || []).find((k) => k.fingerprint === fingerprint) || {}).type || "";
+        ask({
+            title: "Trust this host key",
+            text: `Trust this ${type} key as the key of ${(rowOf(key) || {}).name || key}? Only when it is the same as the one you compared it with.`,
+            items: [fingerprint],
+            note: "From then on the control center talks to the host only when it shows this key.",
+            ok: "Trust it",
+            run: (password) => api("/api/hostkey/trust", password ? { host: key, fingerprint, password } : { host: key, fingerprint }),
+            done: (answer) => {
+                toast(answer.data.message || "trusted", false, "Refresh it", () => send("refresh", [key], ""));
+                lookAtKey(key);
+            },
+        });
+    }
+
+    // --- adding hosts ----------------------------------------------------------------------
+
+    function renderAdd() {
+        const body = $("panel-body");
+        $("panel-title").textContent = "Add hosts";
+        body.replaceChildren();
+        body.appendChild(el("p", "", "Paste the texts of the hosts (au-host v=1 ...), one or many. "
+            + "A deploy with the gate ends with one per host; on the laptop, autoupgrade-deploy --host-keys gives one for every host it knows."));
+        body.appendChild(el("p", "dim", "Each adds the host to the hosts file here (a host that is there keeps its line) and trusts the key in its text."));
+        const area = el("textarea", "paste");
+        area.id = "add-text";
+        area.rows = 8;
+        area.spellcheck = false;
+        area.setAttribute("aria-label", "The texts of the hosts");
+        body.appendChild(area);
+        const go = el("button", "btn primary", "Add them");
+        go.type = "button";
+        go.id = "add-go";
+        body.appendChild(go);
+        const out = el("pre", "log");
+        out.id = "add-out";
+        out.hidden = true;
+        body.appendChild(out);
+        area.focus();
+    }
+
+    function addHosts() {
+        const text = $("add-text").value;
+        const count = (text.match(/au-host v=1 /g) || []).length;
+
+        if (!count) {
+            toast("No text of a host there: they start with au-host v=1.", true);
+            return;
+        }
+
+        const found = [...text.matchAll(/au-host v=1 name=([^\s]+)/g)].map((m) => m[1]);
+        ask({
+            title: "Add hosts",
+            text: `Add ${count === 1 ? "this host" : "these " + count + " hosts"} and trust the host key in each text?`,
+            items: found,
+            note: "",
+            ok: "Add them",
+            run: (password) => api("/api/activate", password ? { text, password } : { text }),
+            done: (answer) => {
+                const out = $("add-out");
+
+                if (out) {
+                    out.hidden = false;
+                    out.textContent = answer.data.output || "";
+                }
+
+                toast(answer.data.ok ? "Added" : "Not all of them were added: see the output", !answer.data.ok);
+            },
+        });
     }
 
     function runWord(run) {
@@ -883,11 +1061,6 @@
         }
 
         const version = (state.data.meta.version || "").split(" ")[0];
-        state.pending = { action, keys };
-        $("confirm-title").textContent = LABELS[action];
-        $("confirm-text").textContent = QUESTIONS[action](version) + (keys.length === 1 ? " this host?" : ` these ${keys.length} hosts?`);
-        const list = $("confirm-hosts");
-        list.replaceChildren(...names(keys).map((name) => el("li", "", name)));
         let note = "";
 
         if (action === "reboot") {
@@ -899,12 +1072,31 @@
             note = "Through the gate a deploy needs a build that was signed and published to this control center.";
         }
 
-        $("confirm-note").hidden = !note;
-        $("confirm-note").textContent = note;
+        ask({
+            title: LABELS[action],
+            text: QUESTIONS[action](version) + (keys.length === 1 ? " this host?" : ` these ${keys.length} hosts?`),
+            items: names(keys),
+            note,
+            ok: LABELS[action],
+            run: (password) => send(action, keys, password),
+        });
+    }
+
+    // A question before something is done: items are named, the
+    // password is asked for when the daemon wants it again; run gets
+    // it and answers as api() does, done gets that answer
+    function ask(opts) {
+        state.pending = opts;
+        $("confirm-title").textContent = opts.title;
+        $("confirm-text").textContent = opts.text;
+        $("confirm-hosts").replaceChildren(...(opts.items || []).map((item) => el("li", "", item)));
+        $("confirm-hosts").hidden = !(opts.items || []).length;
+        $("confirm-note").hidden = !opts.note;
+        $("confirm-note").textContent = opts.note || "";
         $("confirm-pass-row").hidden = true;
         $("confirm-pass").value = "";
         $("confirm-error").hidden = true;
-        $("confirm-ok").textContent = LABELS[action];
+        $("confirm-ok").textContent = opts.ok;
         $("confirm-ok").disabled = false;
         $("confirm").showModal();
     }
@@ -940,12 +1132,17 @@
         }
 
         $("confirm-ok").disabled = true;
-        const answer = await send(pending.action, pending.keys, $("confirm-pass").value);
+        const answer = await pending.run($("confirm-pass").value);
         $("confirm-ok").disabled = false;
 
         if (answer.ok) {
             $("confirm").close();
             state.pending = null;
+
+            if (pending.done) {
+                pending.done(answer);
+            }
+
             return;
         }
 
@@ -999,6 +1196,7 @@
             }
         });
         $("btn-runs").addEventListener("click", () => openPanel({ type: "runs" }));
+        $("btn-add").addEventListener("click", () => openPanel({ type: "add" }));
         $("panel-close").addEventListener("click", closePanel);
         $("panel-back").addEventListener("click", () => openPanel({ type: "runs" }));
         $("tray-clear").addEventListener("click", () => {
@@ -1092,6 +1290,25 @@
 
         $("tray-actions").addEventListener("click", act);
         $("panel-body").addEventListener("click", (event) => {
+            const look = event.target.closest("[data-hostkey]");
+
+            if (look) {
+                lookAtKey(look.dataset.hostkey);
+                return;
+            }
+
+            const trust = event.target.closest("[data-trust]");
+
+            if (trust) {
+                trustKey(trust.dataset.host, trust.dataset.trust);
+                return;
+            }
+
+            if (event.target.closest("#add-go")) {
+                addHosts();
+                return;
+            }
+
             const run = event.target.closest("[data-run]");
 
             if (run) {

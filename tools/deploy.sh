@@ -140,6 +140,19 @@
 #                          in what --center starts), whatever ACCESS in
 #                          deploy.conf says: gate is the restricted
 #                          way, with GATE_KEY
+#   --host-keys [HOST...]  the host keys this machine trusts, as texts
+#                          for --activate on another one (a control
+#                          center): each host with its key, from
+#                          known_hosts here, under the name ssh looks
+#                          it up by
+#   --host-key-scan HOST   the host keys HOST shows now (ssh-keyscan),
+#                          with their fingerprints, and whether they are
+#                          known here, not known yet, or changed
+#   --host-key-trust HOST SHA256:FP
+#                          the key of HOST with that fingerprint into
+#                          known_hosts, after it was compared with one
+#                          from a place you trust; never a key that
+#                          replaces a known one
 #   --activate TEXT        on a control center with ACCESS=gate: add the
 #                          host of that text (from --gate) to the hosts
 #                          file and its ssh host key to known_hosts.
@@ -407,6 +420,10 @@ gate_key_remove=""
 sign_only=0
 publish_to=""
 activate_text=""
+host_keys_list=0
+host_key_scan=""
+host_key_trust=""
+host_key_fp=""
 reboot_now=0
 start_waiting=0
 backup_mode=0
@@ -10275,6 +10292,165 @@ activation_text() {
     printf '%s sum=%s\n' "$_at" "$(printf '%s' "$_at" | cksum | cut -d ' ' -f 1)"
 }
 
+# host_key_name - the name ssh looks the key of the resolved host up by:
+# its name when the address can vary (a jump host, two routes), else its
+# address, with the port when it is not 22
+host_key_name() {
+    if [ -n "$h_via" ]; then
+        host_key_alias
+    elif [ -n "$h_dest2" ]; then
+        printf '%s' "$h_name"
+    elif [ -n "$h_port" ] && [ "$h_port" != 22 ]; then
+        printf '[%s]:%s' "${h_dest#*@}" "$h_port"
+    else
+        printf '%s' "${h_dest#*@}"
+    fi
+}
+
+# known_host_keys NAME - the host keys known_hosts here has for NAME, a line
+# each: type, key. Hashed entries too, where ssh-keygen is there
+known_host_keys() {
+    _kk_file=${HOME:-.}/.ssh/known_hosts
+    [ -f "$_kk_file" ] || return 0
+
+    if command -v ssh-keygen >/dev/null 2>&1; then
+        ssh-keygen -F "$1" -f "$_kk_file" 2>/dev/null | awk '!/^[#@]/ && NF >= 3 { print $2, $3 }'
+    else
+        awk -v n="$1" '
+            /^[#@|]/ || NF < 3 { next }
+            {
+                k = split($1, a, ",")
+                for (i = 1; i <= k; i++)
+                    if (a[i] == n) {
+                        print $2, $3
+                        break
+                    }
+            }' "$_kk_file"
+    fi | awk '!seen[$0]++'
+}
+
+# key_fingerprint KEY - SHA256:... of a key (its base64), as ssh-keygen -l
+# shows it
+key_fingerprint() {
+    _kf_hex=$(printf '%s' "$1" | base64 -d 2>/dev/null | sha256sum | cut -d ' ' -f 1)
+    _kf_oct=$(printf '%s' "$_kf_hex" | awk '{
+        for (i = 1; i < length($0); i += 2)
+            printf "\\%03o", (index("0123456789abcdef", substr($0, i, 1)) - 1) * 16 + index("0123456789abcdef", substr($0, i + 1, 1)) - 1
+    }')
+    # shellcheck disable=SC2059
+    printf 'SHA256:%s' "$(printf "$_kf_oct" | base64 | tr -d '=\n')"
+}
+
+# host_key_look NAME - the keys the host shows now, and those known for it
+# here: hk_as (the name they are kept under), hk_state (known, unknown or
+# changed), $stage/hk.scan and $stage/hk.known (a line each: type, key)
+host_key_look() {
+    host_resolve "$1"
+
+    if [ -n "$h_via" ]; then
+        fail "$h_name is behind a jump host: its key cannot be fetched from here; on a machine that reaches it, $me --host-keys $h_name gives the text for --activate here"
+    fi
+
+    command -v ssh-keyscan >/dev/null 2>&1 || fail "ssh-keyscan is needed here (openssh-client)"
+    hk_as=$(host_key_name)
+    ssh-keyscan -T 10 -p "${h_port:-22}" -t ed25519,ecdsa,rsa "${h_dest#*@}" 2>/dev/null |
+        awk '!/^#/ && NF >= 3 { print $2, $3 }' | awk '!seen[$0]++' >"$stage/hk.scan"
+    known_host_keys "$hk_as" >"$stage/hk.known"
+    [ -s "$stage/hk.scan" ] || fail "$h_name (${h_dest#*@} port ${h_port:-22}) shows no host key: it does not answer, or no sshd listens there"
+
+    if [ ! -s "$stage/hk.known" ]; then
+        hk_state=unknown
+    elif grep -qxF -f "$stage/hk.known" "$stage/hk.scan"; then
+        hk_state=known
+    else
+        hk_state=changed
+    fi
+}
+
+# host_key_scan_show NAME - --host-key-scan: what host_key_look found, as
+# lines of fields with tabs between: as, state, then key TYPE FINGERPRINT
+# scanned|known
+host_key_scan_show() {
+    host_key_look "$1"
+    printf 'as\t%s\nstate\t%s\naddress\t%s\nport\t%s\n' "$hk_as" "$hk_state" "${h_dest#*@}" "${h_port:-22}"
+
+    for _hs_f in scan known; do
+
+        while read -r _hs_type _hs_key; do
+            printf 'key\t%s\t%s\t%s\n' "$_hs_type" "$(key_fingerprint "$_hs_key")" "$_hs_f"
+        done <"$stage/hk.$_hs_f"
+    done
+}
+
+# trust_host_key NAME FINGERPRINT - the key with that fingerprint, as the
+# host shows it now, into known_hosts; not when a key is known for it
+# already
+trust_host_key() {
+    case "$2" in
+    SHA256:?*) ;;
+    *) fail "--host-key-trust: the fingerprint is SHA256:... (--host-key-scan shows it)" ;;
+    esac
+
+    host_key_look "$1"
+
+    case "$hk_state" in
+    known)
+        echo "$h_name: its key is known here already ($hk_as)"
+        return 0
+        ;;
+    changed)
+        fail "$h_name shows another key than the one known here for $hk_as: not taken. When that is expected (the host was installed anew), here as $(id -un): ssh-keygen -R '$hk_as', then compare and trust the new one"
+        ;;
+    esac
+
+    _ht_line=""
+
+    while read -r _ht_type _ht_key; do
+
+        if [ "$(key_fingerprint "$_ht_key")" = "$2" ]; then
+            _ht_line="$hk_as $_ht_type $_ht_key"
+        fi
+    done <"$stage/hk.scan"
+
+    [ -n "$_ht_line" ] || fail "$h_name does not show a key with the fingerprint $2 (any more): look again"
+    _ht_file=${HOME:-.}/.ssh/known_hosts
+    mkdir -p "${_ht_file%/*}"
+    chmod 700 "${_ht_file%/*}" 2>/dev/null || true
+    printf '%s\n' "$_ht_line" >>"$_ht_file"
+    echo "$h_name: its key $2 is trusted here now, kept under $hk_as in $_ht_file"
+}
+
+# host_keys_export NAME... - --host-keys: a text for --activate per host,
+# with the key known_hosts here has for it (ed25519 first); a comment
+# line for a host without one
+host_keys_export() {
+    _hx_n=0
+
+    for _hx_h in "$@"; do
+        host_resolve "$_hx_h"
+        _hx_as=$(host_key_name)
+        _hx_key=$(known_host_keys "$_hx_as" | awk '$1 == "ssh-ed25519" { print; f = 1; exit } { l[NR] = $0 } END { if (!f && NR) print l[1] }')
+
+        if [ -z "$_hx_key" ]; then
+            echo "# $h_name: no host key for $_hx_as in known_hosts here"
+            continue
+        fi
+
+        _hx_text="au-host v=1 name=$h_name addr=${h_dest#*@} port=${h_port:-22} user=${h_gate_user:-$(gate_user_default)} hostkey=${_hx_key%% *}:${_hx_key#* }"
+
+        # Kept under the name where the address can vary
+        case "$_hx_as" in
+        "${h_dest#*@}" | "[${h_dest#*@}]:${h_port:-22}") ;;
+        *) _hx_text="$_hx_text as=$_hx_as" ;;
+        esac
+
+        printf '%s sum=%s\n' "$_hx_text" "$(printf '%s' "$_hx_text" | cksum | cut -d ' ' -f 1)"
+        _hx_n=$((_hx_n + 1))
+    done
+
+    echo "# $_hx_n of $# host(s); on the control center: $me --activate - (paste, then Ctrl-D), or Add hosts in the web page" >&2
+}
+
 # activate TEXT - add the host of an activation text to the hosts file,
 # its ssh host key to known_hosts. A host that is in the hosts file
 # already (a copy of the hosts file of where it was deployed from) keeps
@@ -10299,6 +10475,7 @@ activate() {
     _ac_port=22
     _ac_user=""
     _ac_hostkey=""
+    _ac_as=""
 
     for _ac_w in $_ac_body; do
 
@@ -10308,6 +10485,7 @@ activate() {
         port=*) _ac_port=${_ac_w#port=} ;;
         user=*) _ac_user=${_ac_w#user=} ;;
         hostkey=*) _ac_hostkey=${_ac_w#hostkey=} ;;
+        as=*) _ac_as=${_ac_w#as=} ;;
         esac
     done
 
@@ -10325,6 +10503,10 @@ activate() {
 
     case "$_ac_user" in
     '' | *[!a-z0-9_-]*) fail "--activate: no usable user in the text" ;;
+    esac
+
+    case "$_ac_as" in
+    *[!A-Za-z0-9._:\[\]-]*) fail "--activate: no usable name for the host key in the text" ;;
     esac
 
     case "$_ac_hostkey" in
@@ -10368,7 +10550,9 @@ activate() {
     _ac_kh=${HOME:-.}/.ssh/known_hosts
     _ac_at=$_ac_addr
 
-    if [ "$_ac_port" != 22 ]; then
+    if [ -n "$_ac_as" ]; then
+        _ac_at=$_ac_as
+    elif [ "$_ac_port" != 22 ]; then
         _ac_at="[$_ac_addr]:$_ac_port"
     fi
 
@@ -11467,6 +11651,18 @@ while [ $# -gt 0 ]; do
         activate_text=$2
         shift
         ;;
+    --host-keys) host_keys_list=1 ;;
+    --host-key-scan)
+        [ $# -ge 2 ] || fail "--host-key-scan needs the name of a host"
+        host_key_scan=$2
+        shift
+        ;;
+    --host-key-trust)
+        [ $# -ge 3 ] || fail "--host-key-trust needs the name of a host and the fingerprint of its key (SHA256:...)"
+        host_key_trust=$2
+        host_key_fp=$3
+        shift 2
+        ;;
     --reboot) reboot_now=1 ;;
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
@@ -11633,6 +11829,30 @@ if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
     exit 0
 fi
 
+# --host-keys, --host-key-scan, --host-key-trust: the keys hosts are
+# known by here
+if [ "$host_keys_list" = 1 ]; then
+    if [ -z "$hosts" ]; then
+        hosts=$(all_targets | tr '\n' ' ')
+    fi
+
+    # shellcheck disable=SC2046,SC2086
+    set -- $(exclude_hosts $hosts)
+    [ $# -gt 0 ] || fail "no hosts in $(hosts_file)"
+    host_keys_export "$@"
+    exit 0
+fi
+
+if [ -n "$host_key_scan" ]; then
+    host_key_scan_show "$host_key_scan"
+    exit 0
+fi
+
+if [ -n "$host_key_trust" ]; then
+    trust_host_key "$host_key_trust" "$host_key_fp"
+    exit 0
+fi
+
 # --activate TEXT: a host that was set up with --gate, added here
 if [ -n "$activate_text" ]; then
     if [ "$activate_text" = - ]; then
@@ -11640,9 +11860,11 @@ if [ -n "$activate_text" ]; then
     fi
 
     # One text or several (the end of a deploy with --gate, pasted
-    # whole): each starts with au-host, what is around them is left out
+    # whole): each starts with au-host and ends with its sum, what is
+    # around them is left out
     printf '%s\n' "$activate_text" | tr -s ' \t\r\n' ' ' |
-        awk '{ gsub(/ *au-host v=1 /, "\nau-host v=1 "); print }' | sed -n '/^au-host v=1 /p' >"$stage/activate.texts"
+        awk '{ gsub(/ *au-host v=1 /, "\nau-host v=1 "); print }' |
+        sed -n 's/^\(au-host v=1 .* sum=[0-9][0-9]*\).*/\1/p' >"$stage/activate.texts"
     _at_bad=0
 
     while IFS= read -r _at_l; do

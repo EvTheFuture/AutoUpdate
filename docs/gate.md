@@ -232,6 +232,34 @@ and root keeps working as before on every one of them.
 A host behind a jump host (`via=`) cannot be reached through the gate
 yet; it stays with the machine that has root.
 
+## Host keys
+
+The control center has to know each host's ssh host key before it can
+ask it anything (it never accepts one by itself). Two ways:
+
+- From the machine that knows them already (the laptop):
+
+  ```
+  autoupgrade-deploy --host-keys [HOST...] | ssh auweb@vm autoupgrade-deploy --activate -
+  ```
+
+  `--host-keys` writes an `au-host` text per host with the key that
+  `known_hosts` there has for it, under the name ssh looks it up by
+  (`as=` when that is not the address: a host with `alt=`, a host behind
+  a jump host). The output can as well be pasted into Add hosts on the
+  page, or into `--activate -`.
+- On the control center itself: `--host-key-scan HOST` shows the keys the
+  host shows now with their fingerprints (SHA256) and whether one is
+  known; `--host-key-trust HOST SHA256:...` takes the one with that
+  fingerprint after you compared it on the host
+  (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). The page has the
+  same as Check host key in a host's details.
+
+A key that differs from the one known is never taken that way: the host
+was reinstalled, or it is not the host. Compare, then `ssh-keygen -R NAME`
+and take it again. A host behind a jump host cannot be scanned from the
+control center; `--host-keys` brings its key along.
+
 ## Testing it, and which way is used
 
 `tools/deploy.sh --gate-test [HOST...]` (`T` in the overview) tries the

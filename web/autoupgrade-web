@@ -503,6 +503,17 @@ class Fleet:
         self.stamp = None
         return run_id
 
+    def call(self, args, stdin=None, timeout=60):
+        """deploy.sh with these arguments, waited for: its exit code and
+        what it printed. The overview is asked again afterwards."""
+        done = subprocess.run(
+            self.command(*args), capture_output=True, text=True, timeout=timeout, input=stdin,
+            stdin=None if stdin is not None else subprocess.DEVNULL, env=dict(os.environ, DEPLOY_BATCH="1"),
+            check=False,
+        )
+        self.stamp = None
+        return done.returncode, done.stdout, done.stderr
+
     def log_file(self, run_id):
         """The log of a run, or None when there is no such run."""
         runs_dir = self.state["meta"].get("runs_dir", "")
@@ -838,8 +849,120 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.say(200, {}, extra=[("Set-Cookie", "au_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
         elif path == "/api/action":
             self.action(session, data)
+        elif path == "/api/hostkey":
+            self.hostkey(session, data)
+        elif path == "/api/hostkey/trust":
+            self.hostkey_trust(session, data)
+        elif path == "/api/activate":
+            self.activate(session, data)
         else:
             self.refuse(404, "nothing here")
+
+    def stepped(self, session, data, what):
+        """True when the password was given again just now (or a short
+        while ago); else the page is asked for it and False."""
+        if time.time() <= session["stepup"]:
+            return True
+
+        address = self.client_address[0]
+        password = data.get("password")
+
+        if not isinstance(password, str) or not password:
+            self.say(403, {"error": "the password again, to confirm", "stepup": True})
+            return False
+
+        if self.app.limiter.blocked("user:" + session["user"]) or not self.app.users.verify(session["user"], password):
+            self.app.limiter.fail("user:" + session["user"])
+            self.app.audit(session["user"], address, f"{what} refused, wrong password")
+            time.sleep(0.5)
+            self.say(403, {"error": "wrong password", "stepup": True})
+            return False
+
+        self.app.limiter.good("user:" + session["user"])
+        session["stepup"] = time.time() + STEPUP_FOR
+        return True
+
+    def known_host(self, data):
+        """The host a request names, when it is one of the overview; else
+        None after the error was sent."""
+        host = data.get("host")
+
+        if not isinstance(host, str) or not HOST_RE.match(host) or host not in self.app.fleet.hosts():
+            self.refuse(400, "a host that is not in the overview")
+            return None
+
+        return host
+
+    def hostkey(self, session, data):
+        """The keys a host shows now, and whether they are known here."""
+        host = self.known_host(data)
+
+        if host is None:
+            return
+
+        try:
+            code, out, err = self.app.fleet.call(["--host-key-scan", host], timeout=40)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        if code != 0:
+            self.refuse(502, last_words(err, out) or "the host key could not be fetched")
+            return
+
+        self.say(200, dict(parse_scan(out), host=host))
+
+    def hostkey_trust(self, session, data):
+        """A key the person compared, into known_hosts here."""
+        host = self.known_host(data)
+        fingerprint = data.get("fingerprint")
+
+        if host is None:
+            return
+
+        if not isinstance(fingerprint, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
+            self.refuse(400, "no fingerprint (SHA256:...)")
+            return
+
+        if not self.stepped(session, data, f"hostkey host={host}"):
+            return
+
+        try:
+            code, out, err = self.app.fleet.call(["--host-key-trust", host, fingerprint], timeout=40)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        address = self.client_address[0]
+
+        if code != 0:
+            self.app.audit(session["user"], address, f"hostkey host={host} key={fingerprint} not trusted")
+            self.refuse(409, last_words(err, out) or "the key was not taken")
+            return
+
+        self.app.audit(session["user"], address, f"hostkey host={host} key={fingerprint} trusted")
+        self.say(200, {"message": last_words(out)})
+
+    def activate(self, session, data):
+        """Hosts added by their texts (au-host ...), with their host keys."""
+        text = data.get("text")
+
+        if not isinstance(text, str) or "au-host v=1 " not in text:
+            self.refuse(400, "no text of a host (it starts with au-host v=1)")
+            return
+
+        if not self.stepped(session, data, "activate"):
+            return
+
+        try:
+            code, out, err = self.app.fleet.call(["--activate", "-"], stdin=text, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        names = ",".join(re.findall(r"au-host v=1 name=([A-Za-z0-9._-]+)", text)[:50])
+        self.app.audit(session["user"], self.client_address[0], f"activate hosts={names} exit={code}")
+        self.say(200, {"ok": code == 0, "output": (out + err).strip()})
 
     def login(self, data):
         """User and password for a session."""
@@ -903,24 +1026,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         # The password again for what changes a host, unless it was just given
-        if rule["heavy"] and time.time() > session["stepup"]:
-            password = data.get("password")
-
-            if not isinstance(password, str) or not password:
-                self.say(403, {"error": "the password again, to confirm", "stepup": True})
-                return
-
-            if self.app.limiter.blocked("user:" + session["user"]) or not self.app.users.verify(
-                session["user"], password
-            ):
-                self.app.limiter.fail("user:" + session["user"])
-                self.app.audit(session["user"], address, f"action={name} refused, wrong password")
-                time.sleep(0.5)
-                self.say(403, {"error": "wrong password", "stepup": True})
-                return
-
-            self.app.limiter.good("user:" + session["user"])
-            session["stepup"] = time.time() + STEPUP_FOR
+        if rule["heavy"] and not self.stepped(session, data, f"action={name}"):
+            return
 
         try:
             run_id = self.app.fleet.start(name, hosts)
@@ -931,6 +1038,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"action={name} hosts={','.join(hosts) or 'all'} run={run_id}")
         self.say(200, {"run": run_id})
+
+
+def parse_scan(output):
+    """What deploy.sh --host-key-scan printed, for the page."""
+    out = {"keys": []}
+
+    for line in output.split("\n"):
+        part = line.split("\t")
+
+        if part[0] in ("as", "state", "address", "port") and len(part) == 2:
+            out[part[0]] = part[1]
+        elif part[0] == "key" and len(part) == 4:
+            out["keys"].append({"type": part[1], "fingerprint": part[2], "where": part[3]})
+
+    return out
+
+
+def last_words(*texts):
+    """The last line of what a command said, without its name."""
+    for words in texts:
+        lines = [line for line in (words or "").strip().split("\n") if line.strip()]
+
+        if lines:
+            return re.sub(r"^(deploy\.sh|autoupgrade-deploy|--[a-z-]+): ", "", lines[-1])
+
+    return ""
 
 
 def actions_list():

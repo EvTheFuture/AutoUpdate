@@ -741,6 +741,81 @@ ul {
 .log .a-magenta { color: #d5a6f5; }
 .log .a-cyan { color: #7fe0dc; }
 
+/* --- a host's key, adding hosts ------------------------------------------------- */
+
+.hostkey {
+    display: grid;
+    gap: 0.6rem;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--seam);
+}
+
+.hostkey h3 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+.hostkey p,
+.panel-body > p {
+    font-size: 0.9rem;
+}
+
+.dim {
+    color: var(--fog);
+}
+
+.how {
+    margin: 0;
+    padding-left: 1.1rem;
+    font: 0.8rem/1.6 var(--mono);
+    color: var(--fog);
+}
+
+.keys {
+    display: grid;
+    gap: 0.4rem;
+}
+
+.key {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.8rem;
+    padding: 0.5rem 0.6rem;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+}
+
+.key-type {
+    color: var(--fog);
+    font-size: 0.8rem;
+    min-width: 6.5rem;
+}
+
+.key-fp {
+    flex: 1;
+    min-width: 0;
+    font: 0.85rem/1.3 var(--mono);
+    overflow-wrap: anywhere;
+}
+
+.paste {
+    width: 100%;
+    padding: 0.6rem;
+    font: 0.8rem/1.4 var(--mono);
+    color: var(--foam);
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    resize: vertical;
+}
+
+.paste:focus {
+    border-color: var(--ice);
+    outline: none;
+}
+
 /* --- asking before it is done -------------------------------------------------------- */
 
 .confirm {

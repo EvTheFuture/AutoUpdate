@@ -191,12 +191,13 @@ Let the laptop in, so it can hand over the hosts and the builds: append the
 laptop's public key (`~/.ssh/id_ed25519.pub` there) to `~auweb/.ssh/authorized_keys`
 and `chmod 600` it.
 
-**On the laptop:** the hosts file and the host keys it trusts, then a
-signed build, which also takes the VM's gate key along:
+**On the laptop:** the hosts file, the host keys it trusts (only those
+of the hosts, under the names ssh looks them up by), then a signed build,
+which also takes the VM's gate key along:
 
 ```sh
 scp ~/.config/autoupgrade/hosts.conf auweb@vm:.config/autoupgrade/
-scp ~/.ssh/known_hosts auweb@vm:.ssh/known_hosts
+autoupgrade-deploy --host-keys | ssh auweb@vm autoupgrade-deploy --activate -
 autoupgrade-deploy --publish auweb@vm
 ```
 
@@ -241,7 +242,8 @@ go through jump hosts yet.
   deploy that build through the gate too.
 - **A new host**: add its line to `hosts.conf` on the laptop, `d` it with
   the gate box ticked, copy the `au-host ...` line the deploy ends with,
-  and on the VM `autoupgrade-deploy --activate 'au-host ...'`.
+  and on the VM `autoupgrade-deploy --activate 'au-host ...'`, or paste it
+  in Add hosts on the page.
 - **A release upgrade** (Alpine 3.24 to 3.25, Debian 13 to 14): never by
   itself; `U` in the overview when you choose.
 
@@ -252,6 +254,8 @@ go through jump hosts yet.
 | `unreachable` | the host is down, or ssh to it does not work from this machine: `ssh root@ADDRESS` |
 | a deploy stops at once with a setting | the box says which and offers to move a setting of the tool out of `defaults.conf` |
 | `fail` in GATE | `T` says why: the key is not let in (deploy with the box ticked), or the gate cannot start (deploy this version) |
+| "host key not known yet" on the VM | `autoupgrade-deploy --host-keys HOST` on the laptop into `--activate -` on the VM (or Add hosts), or Check host key in the host's details on the page |
+| "changed" host key | the host was reinstalled, or it is not the host: compare on the host itself, then `ssh-keygen -R NAME` where it was known; the page never replaces a key |
 | the page says "the control center does not answer" | `autoupgrade-web` is not running, or the ssh tunnel is closed |
 | the page asks for the password again | for anything that changes a host; for two minutes after it is not asked again |
 | a run failed | `l` in the overview, or the log on the page: the report names what failed and what to do |

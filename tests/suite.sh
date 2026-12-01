@@ -6727,6 +6727,96 @@ assert_contains "export a gate not tried" "$(ex --export | awk -F '\t' '$2 == "d
 printf 'dom0\t%s\tfail\n' "$ex_now" >"$work/ex/state/autoupgrade/gate-tests"
 assert_eq "export a gate that failed its test" "fail 2" "$(ex --export | awk -F '\t' '$2 == "dom0" { print $(NF - 1), $NF }')"
 rm -f "$work/ex/state/autoupgrade/gate-tests"
+# The keys hosts are known by. --host-key-scan: what a host shows now
+# (ssh-keyscan) and whether it is known here; --host-key-trust: a key
+# compared elsewhere, by its fingerprint, into known_hosts under the name
+# ssh looks it up by; never one that replaces a known key. --host-keys: a
+# text per host for --activate on a control center, with the key known
+# here, which --activate keeps under the same name
+mkdir -p "$work/kh/bin" "$work/kh/home" "$work/kh/home2"
+cat >"$work/kh/bin/ssh-keyscan" <<'STUB'
+#!/bin/sh
+# Stand-in: the key in $KH_SHOWN for the address (the last argument)
+for a; do :; done
+port=22
+prev=""
+
+for o; do
+    if [ "$prev" = -p ]; then
+        port=$o
+    fi
+
+    prev=$o
+done
+
+at=$a
+
+if [ "$port" != 22 ]; then
+    at="[$a]:$port"
+fi
+
+printf '# %s SSH-2.0-OpenSSH\n' "$at"
+printf '%s ssh-ed25519 %s\n' "$at" "$(cat "$KH_SHOWN")"
+STUB
+chmod +x "$work/kh/bin/ssh-keyscan"
+kh_a="AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+kh_b="AAAAC3NzaC1lZDI1NTE5AAAAIBkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJlOMqq"
+printf '%s' "$kh_a" >"$work/kh/shown"
+{
+    printf 'kh1 root@10.9.0.1\n'
+    printf 'kh2 root@10.9.0.2 port=2222\n'
+    printf 'kh3 root@10.9.0.3 alt=root@10.9.1.3\n'
+    printf 'kh4 root@10.9.0.4 via=root@10.9.9.9\n'
+} >"$work/kh/hosts.conf"
+hk() {
+    PATH="$work/kh/bin:$PATH" HOME="${KH_HOME:-$work/kh/home}" KH_SHOWN="$work/kh/shown" DEPLOY_HOSTS="${KH_HOSTS:-$work/kh/hosts.conf}" \
+        DEPLOY_STATUS="$work/kh/status" DEPLOY_CONF="$work/kh/deploy.conf" XDG_STATE_HOME="$work/kh/state" EOL_CHECK=no \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+hout=$(hk --host-key-scan kh1)
+kh_fp=$(printf '%s\n' "$hout" | awk -F '\t' '$1 == "key" && $4 == "scan" { print $3 }')
+assert_contains "host key scan, not known" "$hout" "as	10.9.0.1
+state	unknown
+address	10.9.0.1
+port	22
+key	ssh-ed25519	SHA256:"
+assert_eq "host key fingerprint form" yes "$(printf '%s' "$kh_fp" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' && echo yes || echo "no: $kh_fp")"
+
+if command -v ssh-keygen >/dev/null 2>&1; then
+    assert_eq "host key fingerprint as ssh-keygen has it" "$(printf 'ssh-ed25519 %s\n' "$kh_a" | ssh-keygen -lf - | awk '{ print $2 }')" "$kh_fp"
+fi
+
+assert_contains "host key trust, another fingerprint" "$(hk --host-key-trust kh1 "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")" "does not show a key with the fingerprint"
+assert_contains "host key trust, no fingerprint" "$(hk --host-key-trust kh1 nothing)" "the fingerprint is SHA256:"
+assert_contains "host key trusted" "$(hk --host-key-trust kh1 "$kh_fp")" "kh1: its key $kh_fp is trusted here now, kept under 10.9.0.1"
+assert_eq "host key in known_hosts" "10.9.0.1 ssh-ed25519 $kh_a" "$(cat "$work/kh/home/.ssh/known_hosts")"
+assert_contains "host key known then" "$(hk --host-key-scan kh1)" "state	known"
+assert_contains "host key trusted twice" "$(hk --host-key-trust kh1 "$kh_fp")" "its key is known here already"
+printf '%s' "$kh_b" >"$work/kh/shown"
+hout=$(hk --host-key-scan kh1)
+assert_contains "host key changed" "$hout" "state	changed"
+assert_eq "host key changed shows both" "scan known" "$(printf '%s\n' "$hout" | awk -F '\t' '$1 == "key" { print $4 }' | paste -s -d ' ')"
+hout=$(hk --host-key-trust kh1 "$(printf '%s\n' "$hout" | awk -F '\t' '$1 == "key" && $4 == "scan" { print $3 }')")
+assert_contains "host key changed not taken" "$hout" "shows another key than the one known here for 10.9.0.1: not taken"
+assert_eq "host key known_hosts untouched" 1 "$(wc -l <"$work/kh/home/.ssh/known_hosts" | tr -d ' ')"
+printf '%s' "$kh_a" >"$work/kh/shown"
+hk --host-key-trust kh2 "$kh_fp" >/dev/null
+hk --host-key-trust kh3 "$kh_fp" >/dev/null
+assert_eq "host key names: a port, two routes" "[10.9.0.2]:2222|kh3" "$(sed -n '2,$p' "$work/kh/home/.ssh/known_hosts" | cut -d ' ' -f 1 | paste -s -d '|')"
+assert_contains "host key behind a jump host" "$(hk --host-key-scan kh4)" "kh4 is behind a jump host"
+hout=$(hk --host-keys)
+assert_contains "host keys: a text per host" "$hout" "au-host v=1 name=kh1 addr=10.9.0.1 port=22 user=autoupgrade hostkey=ssh-ed25519:$kh_a sum="
+assert_contains "host keys: with a port" "$hout" "name=kh2 addr=10.9.0.2 port=2222 "
+assert_contains "host keys: kept under the name" "$hout" "name=kh3 addr=10.9.0.3 port=22 user=autoupgrade hostkey=ssh-ed25519:$kh_a as=kh3 sum="
+assert_contains "host keys: none known" "$hout" "# kh4: no host key for kh4 in known_hosts here"
+assert_contains "host keys: what to do with them" "$hout" "--activate - (paste, then Ctrl-D), or Add hosts in the web page"
+# On the control center: the same names, the lines of its hosts file kept
+cp "$work/kh/hosts.conf" "$work/kh/hosts2.conf"
+hout=$(printf '%s\n' "$hout" | KH_HOME="$work/kh/home2" KH_HOSTS="$work/kh/hosts2.conf" hk --activate -)
+assert_contains "host keys taken on a control center" "$hout" "kh3 is in $work/kh/hosts2.conf already: its line stays"
+assert_eq "host keys under the same names there" "10.9.0.1|[10.9.0.2]:2222|kh3" "$(cut -d ' ' -f 1 "$work/kh/home2/.ssh/known_hosts" | paste -s -d '|')"
+assert_eq "host keys there: the hosts file as it was" "$(cat "$work/kh/hosts.conf")" "$(cat "$work/kh/hosts2.conf")"
+
 # --bg: a run in the background as the overview starts them; its ID is
 # printed, its files are in the runs directory, and the list is kept
 eid=$(ex --bg --export)

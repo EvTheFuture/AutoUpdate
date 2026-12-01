@@ -102,8 +102,9 @@ The machine with the page does not need root on the hosts:
    and `tools/deploy.sh --publish you@controlcenter` for a signed build
    (it adds the control center's key to the keys of the gate too).
 3. On the control center: `autoupgrade-deploy --activate -` with the texts
-   the deploy ended with (or a copy of the hosts file), then
-   `autoupgrade-deploy --gate-test`.
+   the deploy ended with, or a copy of the hosts file and the host keys
+   from the laptop (`autoupgrade-deploy --host-keys | ssh auweb@vm
+   autoupgrade-deploy --activate -`), then `autoupgrade-deploy --gate-test`.
 4. `autoupgrade-web --add-user NAME`, then `autoupgrade-web`, or the
    service above (`tools/install-client.sh --service`).
 
@@ -119,6 +120,12 @@ The machine with the page does not need root on the hosts:
   The boxes pick several; the bar at the bottom acts on those picked.
 - Runs lists the background runs; one of them opens its log, which is
   followed while the run goes on.
+- Add hosts takes the `au-host` texts a deploy with the gate or
+  `--host-keys` ends with, pasted whole (`--activate -`).
+- A host's details have Check host key: the keys the host shows now, with
+  their SHA256 fingerprints, and whether one is known here. An unknown key
+  can be trusted there after comparing it on the host; a key that differs
+  from the known one cannot (see [gate.md](gate.md#host-keys)).
 - On a phone every host is a card.
 
 | Action | What is started | Asks for the password |
@@ -131,6 +138,8 @@ The machine with the page does not need root on the hosts:
 | Cancel reboot | `--cancel-reboot` | no |
 | Start waiting guests | `--start-waiting` | yes |
 | Back up settings | `--backup` | no |
+| Add hosts | `--activate -` | yes |
+| Trust a host key | `--host-key-trust` | yes |
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked
@@ -160,7 +169,10 @@ What is there:
 - Actions are names of a fixed list and hosts must be in the overview;
   `deploy.sh` is started without a shell.
 - `~/.local/state/autoupgrade/web-audit.log` has a line for every login,
-  failed login, logout and action: who, from where, what, on which hosts.
+  failed login, logout and action: who, from where, what, on which hosts,
+  and every host key trusted and host text taken.
+- No host key is accepted by itself: one is trusted by its fingerprint,
+  with the password, never one that replaces a known key.
 
 ## Not yet
 
@@ -170,5 +182,5 @@ What is there:
 - The daemon as two processes, so that the part that talks HTTP has no
   access to the ssh key.
 - Configuring a host, the hosts file and the settings; release upgrades;
-  restoring a backup; adding a host by its activation text.
+  restoring a backup.
 - A service for systemd (Debian); OpenRC has one.
