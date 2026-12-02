@@ -4953,6 +4953,64 @@ assert_rc "reboot at once exit" 0
 assert_contains "reboot at once reaches the host" "$rout" "==> plain"
 assert_contains "reboot at once answer" "$rout" "rebooting now instead of after the delay"
 assert_contains "reboot at once needs hosts" "$(reboot_run --reboot-now)" "--reboot-now needs the hosts by name"
+# A host told to reboot now is noted next to the status cache: the
+# overview says "rebooting..." instead of counting down to its reboot
+rbmark="$work/rb-status.cache.rebooting"
+assert_eq "reboot at once: the host is noted" "plain -" "$(awk -F '\t' '$1 == "plain" { print $1, $3 }' "$rbmark")"
+rm -f "$rbmark"
+reboot_run --reboot zfshost >/dev/null
+assert_eq "reboot without a delay: the host is noted" "zfshost" "$(awk -F '\t' '{ print $1 }' "$rbmark")"
+rm -f "$rbmark"
+STUB_DELAY=1 reboot_run --reboot plain >/dev/null
+assert_eq "reboot that waits its delay: not noted" no "$([ -s "$rbmark" ] && echo yes || echo no)"
+STUB_RESULT="REBOOT PENDING" reboot_run --reboot zfshost >/dev/null
+assert_eq "reboot refused: not noted" no "$([ -s "$rbmark" ] && echo yes || echo no)"
+# rb_status ARGS - the overview with a status cache where plain waits for
+# a reboot, and what is noted
+rb_status() {
+    cp "$work/d-status.cache" "$work/rb-status.cache"
+    printf 'plain\t2026-12-02 01:00 UTC\tok\t0.5.3 (abc)\tAlpine\tdaily 03:15 UTC\tnext=- boot=1000 run=- pending=0 rsched=1 rat=9999999999 running=0\n' >>"$work/rb-status.cache"
+    DEPLOY_HOSTS="$work/d-hosts.conf" DEPLOY_STATUS="$work/rb-status.cache" DEPLOY_LOG="$work/d.log" deploy_run "$@"
+}
+rm -f "$rbmark"
+assert_contains "overview: a reboot that waits counts down" "$(rb_status --export | grep '^row	plain	')" "reboot in "
+printf 'plain\t%s\t1000\n' "$(($(date +%s) - 40))" >"$rbmark"
+rout=$(rb_status --export | grep '^row	plain	')
+assert_contains "overview: a host that reboots now says so" "$rout" "rebooting... 4"
+assert_not_contains "overview: a host that reboots now counts down to nothing" "$rout" "reboot in "
+assert_contains "export: the hosts that reboot" "$(rb_status --export | grep '^rebooting')" "rebooting	plain	"
+# --reboots-check: asked until it answers with another boot time; then
+# its line of the status cache is the new one and it is no longer asked
+mkdir -p "$hroot/proc"
+cp "$hroot/proc/stat" "$work/stat.keep" 2>/dev/null || true
+printf 'cpu 1 2 3\nbtime 1000\n' >"$hroot/proc/stat"
+rout=$(rb_status --reboots-check)
+assert_contains "reboots check: the same boot, not back" "$rout" "plain: rebooting, not back yet (4"
+assert_eq "reboots check: still noted" plain "$(awk -F '\t' '{ print $1 }' "$rbmark")"
+assert_contains "reboots check: its line stays as it was" "$(grep '^plain' "$work/rb-status.cache")" "boot=1000 run=- pending=0 rsched=1 rat=9999999999"
+printf 'cpu 1 2 3\nbtime 2000\n' >"$hroot/proc/stat"
+rout=$(rb_status --reboots-check)
+assert_contains "reboots check: another boot, back" "$rout" "plain: back after 4"
+assert_eq "reboots check: no longer noted" "" "$(cat "$rbmark")"
+assert_contains "reboots check: its line is the new one" "$(grep '^plain' "$work/rb-status.cache")" " boot=2000 "
+assert_not_contains "reboots check: the reboot waits no more" "$(grep '^plain' "$work/rb-status.cache")" "rat=9999999999"
+assert_eq "reboots check: none noted, nothing asked" "" "$(rb_status --reboots-check)"
+# A host whose boot time was not known: back when it booted after it was told
+printf 'plain\t%s\t-\n' "$(($(date +%s) - 5))" >"$rbmark"
+assert_contains "reboots check: boot not known, booted long before" "$(rb_status --reboots-check)" "plain: rebooting, not back yet"
+printf 'cpu 1 2 3\nbtime %s\n' "$(date +%s)" >"$hroot/proc/stat"
+assert_contains "reboots check: boot not known, booted now" "$(rb_status --reboots-check)" "plain: back after "
+# One that does not come back is given up, with the state it has
+printf 'cpu 1 2 3\nbtime 1000\n' >"$hroot/proc/stat"
+printf 'plain\t%s\t1000\n' "$(($(date +%s) - 100))" >"$rbmark"
+assert_contains "reboots check: given up" "$(REBOOT_GIVE_UP=60 rb_status --reboots-check)" "plain: not back after 1m 4"
+assert_eq "reboots check: given up, no longer noted" "" "$(cat "$rbmark")"
+rm -f "$rbmark" "$rbmark.tmp."*
+if [ -f "$work/stat.keep" ]; then
+    cp "$work/stat.keep" "$hroot/proc/stat"
+else
+    rm -f "$hroot/proc/stat"
+fi
 # --start-waiting: the guests a dom0 could not start again
 rout=$(reboot_run --start-waiting d0)
 rc=$?

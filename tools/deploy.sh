@@ -210,6 +210,12 @@
 #   --reboot-now           the reboot autoupgrade waits to do on the hosts
 #                          named, now instead of after REBOOT_DELAY_MIN
 #                          (autoupgrade --reboot-now over ssh)
+#   --reboots-check        ask the hosts that were told to reboot now
+#                          from here whether they are back (another boot
+#                          time): the overview and the web say
+#                          "rebooting..." for them and ask this every 10 s.
+#                          One that is not back after 15 min is no longer
+#                          asked
 #   --reboot               the hosts named reboot now, one after the
 #                          other (autoupgrade --reboot over ssh; nothing
 #                          deployed): the way a run does it, after its
@@ -451,6 +457,7 @@ rename=0
 tidy_hosts=0
 cancel_reboot=0
 reboot_soon=0
+reboots_check=0
 gate_setup=0
 gate_guide=0
 gate_test=0
@@ -7664,7 +7671,20 @@ center_view() {
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw))" -v gw="$_cv_gw" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
-        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" '
+        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
+        # rebooting NAME - when a host that reboots now was told to (the
+        # hosts of rbt, NAME=TIME each), 0 for a host that does not
+        function rebooting(name,    i, k, p, e) {
+            if (!rb_read) {
+                rb_read = 1
+                k = split(rbt, p, " ")
+                for (i = 1; i <= k; i++) {
+                    e = index(p[i], "=")
+                    rb_at[substr(p[i], 1, e - 1)] = substr(p[i], e + 1) + 0
+                }
+            }
+            return (name in rb_at ? rb_at[name] : 0)
+        }
         function cell(s, n) {
             if (length(s) > n)
                 s = substr(s, 1, n - 2) ".."
@@ -7834,6 +7854,7 @@ center_view() {
             nvis = 0
             why = ""
             worst = 0
+            rbat = rebooting($4)
             if ($4 in dup)
                 note("same address as " dup[$4], 2)
             if ($4 in twice)
@@ -7847,7 +7868,9 @@ center_view() {
             sub(/ *\(.*$/, "", ver)
             vsev = 0
             if (f[3] == "unreachable") {
-                note("unreachable" (f[9] ~ /^host key not known/ ? ": host key not known, s accepts it" : (f[9] != "" ? ": " f[9] : "")), 2)
+                # One that reboots says so with the notes below instead
+                if (!rbat)
+                    note("unreachable" (f[9] ~ /^host key not known/ ? ": host key not known, s accepts it" : (f[9] != "" ? ": " f[9] : "")), 2)
                 ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
             } else if (f[3] == "none") {
                 note("not installed", 2)
@@ -7899,7 +7922,7 @@ center_view() {
                 if (res == "reboot_pending")
                     res = "reboot due"
                 else if (res == "rebooting")
-                    res = (inf["rsched"] == 1 ? "reboot wait" : (inf["boot"] ~ /^[0-9]+$/ && inf["boot"] + 0 < substr(inf["run"], 1, e - 1) + 0 ? "not rebooted" : "rebooted"))
+                    res = (rbat ? "rebooting" : inf["rsched"] == 1 ? "reboot wait" : (inf["boot"] ~ /^[0-9]+$/ && inf["boot"] + 0 < substr(inf["run"], 1, e - 1) + 0 ? "not rebooted" : "rebooted"))
                 else if (res == "action_needed")
                     res = "action"
                 run = age(substr(inf["run"], 1, e - 1)) " " res
@@ -7913,14 +7936,20 @@ center_view() {
             } else if (f[3] == "ok" && f[8] != "-")
                 run = "never"
 
-            if (inf["running"] == 1)
-                note("running now", 0)
-            if (inf["rsched"] == 1 && inf["rat"] ~ /^[0-9]+$/)
-                note(inf["rat"] + 0 > now ? "reboot in " left_text(inf["rat"] - now) : "reboot due, r asks again", 1)
-            else if (inf["rsched"] == 1)
-                note("reboot scheduled", 1)
-            else if (inf["pending"] == 1)
-                note("reboot pending", 1)
+            # Told to reboot now from here: no countdown, it is asked
+            # again until it is back
+            if (rbat)
+                note("rebooting... " left_text(now > rbat ? now - rbat : 0), 1)
+            else {
+                if (inf["running"] == 1)
+                    note("running now", 0)
+                if (inf["rsched"] == 1 && inf["rat"] ~ /^[0-9]+$/)
+                    note(inf["rat"] + 0 > now ? "reboot in " left_text(inf["rat"] - now) : "reboot due, r asks again", 1)
+                else if (inf["rsched"] == 1)
+                    note("reboot scheduled", 1)
+                else if (inf["pending"] == 1)
+                    note("reboot pending", 1)
+            }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
             if (f[8] == "-" && f[3] == "ok")
@@ -8449,9 +8478,17 @@ center_info() {
     *) set -- "$@" "$(center_line Packages "changed $(ep_rel_host "$_ci_pkgs")  ${_ci_dim}by anyone$S_OFF")" ;;
     esac
 
-    case "$(center_info_v running):$(center_info_v rsched):$(center_info_v pending)" in
-    1:*) set -- "$@" "$(center_line Now "${S_WARN}autoupgrade is running$S_OFF")" ;;
-    *:1:*)
+    # Told to reboot now from here: that, not what it said before
+    _ci_rb=""
+
+    if awk -F '\t' -v n="$_ci_key" '$1 == n { found = 1 } END { exit !found }' "$(rebooting_file)" 2>/dev/null; then
+        _ci_rb=rebooting
+    fi
+
+    case "$_ci_rb:$(center_info_v running):$(center_info_v rsched):$(center_info_v pending)" in
+    rebooting:*) set -- "$@" "$(center_line Reboot "${S_WARN}rebooting now$S_OFF  ${_ci_dim}asked again every ${REBOOT_ASK:-10} s until it is back$S_OFF")" ;;
+    :1:*) set -- "$@" "$(center_line Now "${S_WARN}autoupgrade is running$S_OFF")" ;;
+    :*:1:*)
         _ci_rat=$(center_info_v rat)
         _ci_cancel=1
 
@@ -8460,7 +8497,7 @@ center_info() {
         *) set -- "$@" "$(center_line Reboot "${S_WARN}scheduled$S_OFF $(ep_rel_host "$_ci_rat")  ${_ci_dim}C cancels it$S_OFF")" ;;
         esac
         ;;
-    *:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}O reboots now, b runs first$S_OFF")" ;;
+    :*:*:1) set -- "$@" "$(center_line Reboot "${S_WARN}pending$S_OFF  ${_ci_dim}O reboots now, b runs first$S_OFF")" ;;
     *) set -- "$@" "$(center_line Reboot "${S_GOOD}not needed$S_OFF")" ;;
     esac
 
@@ -8921,10 +8958,11 @@ export_overview() {
     TERM_COLS=200
     center_load
     printf 'meta\t%s\t%s\n' version "$c_build" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
-        hosts_file "$(hosts_file)" status_file "$(status_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
+        hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
     hosts_scan lines | awk '{ print "hostline\t" $0 }'
+    awk -F '\t' '{ print "rebooting\t" $1 "\t" $2 }' "$(rebooting_file)" 2>/dev/null || true
 }
 
 # center_view_run ID - the output of the run ID as it comes, from its
@@ -9155,6 +9193,44 @@ center_runs_note() {
         c_msg="a run ended (exit $(cat "$_crn_rc")): v shows it${_crn_r:+; a reboot waits on $_crn_r, C cancels it}"
         center_load
     done
+}
+
+# center_rebooting_tick - while hosts reboot that were told to from here:
+# a check of them in the background every REBOOT_ASK seconds (10), the
+# overview read again when one ended, and who is back said under the rows
+center_rebooting_tick() {
+    if [ -n "$c_rb_pid" ] && ! kill -0 "$c_rb_pid" 2>/dev/null; then
+        wait "$c_rb_pid" 2>/dev/null || true
+        c_rb_pid=""
+        c_rb_last=$(date +%s)
+        _crt_said=$(grep -v 'not back yet' "$stage/rb.said" 2>/dev/null | paste -s -d ';' - | sed 's/;/; /g')
+
+        if [ -n "$_crt_said" ]; then
+            c_msg=$_crt_said
+        fi
+
+        center_load
+    fi
+
+    if [ ! -s "$(rebooting_file)" ]; then
+        if [ "$c_rebooting" = 1 ]; then
+            c_rebooting=0
+            center_load
+        fi
+
+        return 0
+    fi
+
+    if [ "$c_rebooting" = 0 ]; then
+        c_rebooting=1
+        c_rb_last=$(date +%s)
+        center_load
+    fi
+
+    if [ -z "$c_rb_pid" ] && [ $(($(date +%s) - c_rb_last)) -ge "${REBOOT_ASK:-10}" ]; then
+        DEPLOY_BATCH=1 "$top/tools/deploy.sh" --reboots-check >"$stage/rb.said" 2>/dev/null </dev/null &
+        c_rb_pid=$!
+    fi
 }
 
 # center_reboot_ask - the reboots a run left waiting (c.reboots: NAME
@@ -11074,6 +11150,142 @@ REBOOT_WAIT=$reboot_wait" ;;
     done
 }
 
+# rebooting_file - the hosts that were told from here to reboot now and
+# are not back yet, a line each: name, when (seconds since 1970) and the
+# boot time the host had before ("-" not known). Next to the status cache
+rebooting_file() {
+    printf '%s.rebooting' "$(status_file)"
+}
+
+# rebooting_mark NAME - NAME reboots now: noted, so the overview says so
+# instead of counting down to a reboot, and asks until the host is back
+rebooting_mark() {
+    if ! status_used; then
+        return 0
+    fi
+
+    _rm_f=$(rebooting_file)
+    _rm_boot=$(awk -F '\t' -v n="$1" '
+        $1 == n {
+            if (match(" " $7 " ", / boot=[0-9]+ /))
+                print substr(" " $7 " ", RSTART + 6, RLENGTH - 7)
+
+            exit
+        }' "$(status_file)" 2>/dev/null || true)
+    mkdir -p "$(dirname "$_rm_f")"
+    touch "$_rm_f"
+    awk -F '\t' -v n="$1" '$1 != n' "$_rm_f" >"$_rm_f.tmp.$$"
+    printf '%s\t%s\t%s\n' "$1" "$(date +%s)" "${_rm_boot:--}" >>"$_rm_f.tmp.$$"
+    mv "$_rm_f.tmp.$$" "$_rm_f"
+}
+
+# rebooting_check - ask the hosts that reboot whether they are back. One
+# that answers with another boot time is: its line of the status cache is
+# the new one and it is no longer asked. One that is not back REBOOT_GIVE_UP
+# seconds (900) after it was told is given up, with the state it has now.
+# The others keep the line they had (no "unreachable" while they reboot).
+# A line for each: NAME, then what was found
+rebooting_check() {
+    _rc_f=$(rebooting_file)
+
+    if [ ! -s "$_rc_f" ]; then
+        return 0
+    fi
+
+    # One check at a time; a lock left behind is taken after two minutes
+    if ! mkdir "$_rc_f.lock" 2>/dev/null; then
+
+        if [ -n "$(find "$_rc_f.lock" -prune -mmin +2 2>/dev/null)" ]; then
+            rmdir "$_rc_f.lock" 2>/dev/null || true
+        fi
+
+        return 0
+    fi
+
+    cp "$_rc_f" "$stage/rb.marks"
+    cp "$(status_file)" "$stage/rb.cache" 2>/dev/null || : >"$stage/rb.cache"
+    # shellcheck disable=SC2046
+    set -- $(awk -F '\t' '{ print $1 }' "$stage/rb.marks")
+
+    # Asked into a copy: the cache keeps its lines until a host is back
+    (
+        DEPLOY_STATUS="$stage/rb.cache"
+        refresh_run "$@"
+    ) >/dev/null 2>&1 </dev/null || true
+
+    awk -F '\t' -v OFS='\t' -v mf="$stage/rb.marks" -v now="$(date +%s)" -v max="${REBOOT_GIVE_UP:-900}" '
+        FILENAME == mf {
+            at[$1] = $2
+            was[$1] = $3
+            next
+        }
+
+        ($1 in at) {
+            boot = ""
+
+            if (match(" " $7 " ", / boot=[0-9]+ /))
+                boot = substr(" " $7 " ", RSTART + 6, RLENGTH - 7)
+
+            took = now - at[$1]
+
+            if ($3 == "ok" && boot != "" && (was[$1] == "-" ? boot + 600 > at[$1] : boot != was[$1]))
+                print "back", $1, took
+            else if (took >= max)
+                print "gone", $1, took
+            else
+                print "waits", $1, took
+        }' "$stage/rb.marks" "$stage/rb.cache" >"$stage/rb.found"
+
+    while IFS='	' read -r _rc_what _rc_name _rc_took; do
+
+        case "$_rc_what" in
+        back) printf '%s: back after %s\n' "$_rc_name" "$(took_text "$_rc_took")" ;;
+        gone) printf '%s: not back after %s, no longer asked\n' "$_rc_name" "$(took_text "$_rc_took")" ;;
+        *)
+            printf '%s: rebooting, not back yet (%s)\n' "$_rc_name" "$(took_text "$_rc_took")"
+            continue
+            ;;
+        esac
+
+        # Its line as the host answered now, and the mark goes
+        _rc_s=$(status_file)
+        awk -F '\t' -v n="$_rc_name" -v cf="$stage/rb.cache" '
+            FILENAME == cf {
+                if ($1 == n)
+                    new = $0
+
+                next
+            }
+
+            $1 == n && new != "" {
+                print new
+                done = 1
+                next
+            }
+
+            { print }
+
+            END {
+                if (!done && new != "")
+                    print new
+            }' "$stage/rb.cache" "$_rc_s" >"$_rc_s.tmp.$$"
+        mv "$_rc_s.tmp.$$" "$_rc_s"
+        awk -F '\t' -v n="$_rc_name" '$1 != n' "$_rc_f" >"$_rc_f.tmp.$$"
+        mv "$_rc_f.tmp.$$" "$_rc_f"
+    done <"$stage/rb.found"
+
+    rmdir "$_rc_f.lock" 2>/dev/null || true
+}
+
+# took_text SECONDS - "40s", "2m 05s"
+took_text() {
+    if [ "$1" -lt 60 ]; then
+        printf '%ss' "$1"
+    else
+        printf '%sm %02ds' $(($1 / 60)) $(($1 % 60))
+    fi
+}
+
 # remote_au NAME ARGS - autoupgrade ARGS on the host over ssh (sudo -n
 # when not root), nothing deployed; its answer (kept in $stage/ra.out),
 # then "--> ..." with how it went. ssh does not ask for anything. Returns
@@ -11135,6 +11347,21 @@ remote_au() {
         cat "$stage/ra.err"
         echo "--> FAILED (exit $_ra_rc)"
     fi
+
+    # A reboot that is on its way now, not after a delay: the overview
+    # says so instead of counting down, and asks until the host is back
+    case "$*:$_ra_rc:$_ra_res" in
+    --reboot:20:REBOOTING)
+        if ! grep -q 'To cancel the reboot: autoupgrade --cancel-reboot' "$stage/ra.out"; then
+            rebooting_mark "$_ra_name"
+        fi
+        ;;
+    --reboot-now:0:* | --reboot-now:255:*)
+        if grep -q 'rebooting now instead of after the delay' "$stage/ra.out"; then
+            rebooting_mark "$_ra_name"
+        fi
+        ;;
+    esac
 
     tunnel_close "$_ra_name"
     ssh_extra=$_ra_extra
@@ -12700,6 +12927,9 @@ center_main() {
     c_act_note=""
     c_act_note2=""
     c_gen=0
+    c_rebooting=0
+    c_rb_pid=""
+    c_rb_last=0
     eol_fetch >/dev/null 2>&1 </dev/null &
     _cm_eol=$!
     ui_term_raw
@@ -12707,6 +12937,8 @@ center_main() {
     while :; do
         # A run that ended in the background since: said under the rows
         center_runs_note
+        # Hosts that reboot now: asked every 10 s until they are back
+        center_rebooting_tick
 
         # The release data came: the OS column with its colours
         if [ -n "$_cm_eol" ] && ! kill -0 "$_cm_eol" 2>/dev/null; then
@@ -12793,6 +13025,11 @@ center_main() {
 
         if [ "$_cm_runs" -gt 0 ] || [ "$c_rsched" = 1 ]; then
             _cm_wait=100
+        fi
+
+        # A host reboots: its seconds count, and it is seen soon when back
+        if [ "$c_rebooting" = 1 ]; then
+            _cm_wait=20
         fi
 
         if [ -n "$_cm_eol" ]; then
@@ -13106,6 +13343,7 @@ while [ $# -gt 0 ]; do
     --tidy-hosts) tidy_hosts=1 ;;
     --cancel-reboot) cancel_reboot=1 ;;
     --reboot-now) reboot_soon=1 ;;
+    --reboots-check) reboots_check=1 ;;
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
     --export) export_mode=1 ;;
@@ -13798,6 +14036,12 @@ if [ "$cancel_reboot" = 1 ]; then
     done
 
     exit "$_cr_rc"
+fi
+
+# --reboots-check: are the hosts that were told to reboot now back
+if [ "$reboots_check" = 1 ]; then
+    rebooting_check
+    exit 0
 fi
 
 # --reboot-now NAME...: the reboot autoupgrade waits to do there, now
@@ -14538,6 +14782,11 @@ _dj_list="$stage/reboots.list"
 
 while [ -d "$stage/deploy-jobs/$_dj_i" ]; do
     _dj_f="$stage/deploy-jobs/$_dj_i/run.delayed"
+
+    # A run that rebooted the host at once, and was not waited for
+    if [ -s "$stage/deploy-jobs/$_dj_i/run.rebooting" ] && [ ! -s "$_dj_f" ] && [ "$run_wait" = 0 ]; then
+        rebooting_mark "$(cat "$stage/deploy-jobs/$_dj_i/name")"
+    fi
 
     if [ -s "$_dj_f" ]; then
         _dj_n=$(cat "$stage/deploy-jobs/$_dj_i/name")

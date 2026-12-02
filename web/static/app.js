@@ -52,7 +52,7 @@
         ["all", "All hosts", () => true, ""],
         ["look", "Need attention", (r) => r.sev >= 1, "warn"],
         ["bad", "Problems", (r) => r.sev === 2, "bad"],
-        ["reboot", "Reboot waiting", (r) => r.info.rsched === "1" || r.info.pending === "1", "warn"],
+        ["reboot", "Reboot waiting", (r) => (r.info.rsched === "1" || r.info.pending === "1") && !(state.data.rebooting || []).some((one) => one.host === r.key), "warn"],
         ["old", "Older version", (r) => r.vsev === 1, "warn"],
     ];
 
@@ -305,6 +305,7 @@
     function take(data) {
         state.data = data;
         runsNews(data.runs);
+        rebootsNews();
         renderReboots();
         // The clock of the control center as it was when this was sent
         // (the state itself may be older than that)
@@ -420,27 +421,84 @@
     // now, or let them wait. Those answered here are not asked again
     const waved = new Set();
 
+    // The hosts that were told to reboot now and are not back yet: the
+    // control center asks them again every few seconds
+    function rebootingHosts() {
+        return (state.data && state.data.rebooting) || [];
+    }
+
+    function isRebooting(key) {
+        return rebootingHosts().some((one) => one.host === key);
+    }
+
     function waitingReboots() {
         return ((state.data && state.data.reboots) || [])
-            .filter((one) => one.at > now() - 2 && !waved.has(one.host + ":" + one.at));
+            .filter((one) => one.at > now() - 2 && !waved.has(one.host + ":" + one.at) && !isRebooting(one.host));
+    }
+
+    // "40s", "2m 05s"
+    function seconds(count) {
+        return count < 60 ? count + "s" : Math.floor(count / 60) + "m " + String(count % 60).padStart(2, "0") + "s";
     }
 
     function renderReboots() {
         const list = waitingReboots();
+        const gone = rebootingHosts();
         const bar = $("reboots");
-        bar.hidden = list.length === 0 || $("app").hidden;
+        bar.hidden = (list.length === 0 && gone.length === 0) || $("app").hidden;
 
         if (bar.hidden) {
             return;
         }
 
-        const parts = list.map((one) => {
-            const left = Math.max(0, Math.round(one.at - now()));
-            const name = (rowOf(one.host) || {}).name || one.host;
-            return `${name} ${left <= 0 ? "now" : left < 60 ? "in " + left + "s" : "in " + Math.floor(left / 60) + "m " + String(left % 60).padStart(2, "0") + "s"}`;
-        });
-        $("reboots-text").textContent = "Reboot scheduled: " + parts.join(", ");
+        const nameOf = (key) => (rowOf(key) || {}).name || key;
+        const texts = [];
+
+        if (gone.length) {
+            texts.push("Rebooting... " + gone.map((one) => `${nameOf(one.host)} ${seconds(Math.max(0, Math.round(now() - one.at)))}`).join(", ") +
+                " (asked again every 10 s until back)");
+        }
+
+        if (list.length) {
+            texts.push("Reboot scheduled: " + list.map((one) => {
+                const left = Math.max(0, Math.round(one.at - now()));
+                return `${nameOf(one.host)} ${left <= 0 ? "now" : "in " + seconds(left)}`;
+            }).join(", "));
+        }
+
+        $("reboots-text").textContent = texts.join(". ");
         $("reboots-cancel").textContent = list.length === 1 ? "Cancel it" : "Cancel them";
+
+        // Nothing to answer while they only reboot
+        for (const id of ["reboots-cancel", "reboots-now", "reboots-wait"]) {
+            $(id).hidden = list.length === 0;
+        }
+    }
+
+    // The hosts that rebooted at the last news, to say when one is back
+    const awaited = new Set();
+
+    function rebootsNews() {
+        const still = new Set(rebootingHosts().map((one) => one.host));
+
+        for (const key of [...awaited]) {
+            if (still.has(key)) {
+                continue;
+            }
+
+            awaited.delete(key);
+            const row = rowOf(key) || {};
+
+            if (row.state === "ok") {
+                toast(`${row.name || key} is back after its reboot`);
+            } else {
+                toast(`${row.name || key} did not come back after its reboot; it is no longer asked`, true);
+            }
+        }
+
+        for (const key of still) {
+            awaited.add(key);
+        }
     }
 
     // One of the three answers; the reboots are not asked about again
@@ -922,7 +980,7 @@
         const actions = el("div", "panel-actions");
         const offer = ["refresh", "deploy", "run", "run_reboot"];
 
-        if (row.info.rsched === "1" || row.info.pending === "1") {
+        if ((row.info.rsched === "1" || row.info.pending === "1") && !isRebooting(row.key)) {
             offer.push("cancel_reboot");
         }
 

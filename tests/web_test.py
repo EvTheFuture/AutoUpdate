@@ -27,13 +27,18 @@ STUB = r"""#!/bin/sh
 case "$1" in
 --export)
     printf 'meta\t%s\t%s\n' version "0.9.0 (abc1234)" now "$(date +%s)" access gate gate_user autoupgrade \
-        hosts_file "$AU_T/hosts" status_file "$AU_T/status" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc
+        hosts_file "$AU_T/hosts" status_file "$AU_T/status" rebooting_file "$AU_T/rebooting" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc
     printf 'fields\tkey\tkind\tdepth\tname\tpath\tsub\tstate\tos\tossev\tver\tvsev\tnext\tnsev\tsched\trunat\trun_at\trun_res\trsev\tboot\tpkgs\tbk_at\tbk_txt\tbsev\tsev\tnotes\tinfo\tsystem\tversion\tasof\tgroups\n'
     printf 'row\tgroup:lab\tgroup\t0\tlab\t\t1\n'
     printf 'row\tweb\thost\t1\tweb\tgroup:lab\t0\tok\t-\t0\t0.9.0\t-1\t1900000000\t0\tdaily 03:15 UTC\t03:15\t1796000000\tok\t0\t1795000000\t1796000000\t\t\t0\t1\t1:reboot due, r asks again || 0:running now\tnext=1900000000 gate=autoupgrade running=1\tAlpine Linux 3.24.1\t0.9.0 (abc1234)\t2026-12-01 10:00 UTC\tlab\n'
     printf 'row\tdb\thost\t0\tdb\t\t0\tunknown\t-\t0\t?\t1\t\t0\t-\t-\t\t\t0\t\t\t\t\t0\t1\t1:never asked\t-\t-\t-\t-\t\n'
     printf 'hostline\tweb root@10.0.0.2 port=2222 group=lab\n'
     printf 'hostline\tdb root@10.0.0.3\n'
+    if [ -f "$AU_T/rebooting" ]; then awk '{ print "rebooting\t" $1 "\t" $2 }' "$AU_T/rebooting"; fi
+    ;;
+--reboots-check)
+    echo "reboots-check" >>"$AU_T/started"
+    rm -f "$AU_T/rebooting"
     ;;
 --host-key-scan)
     printf 'as\t10.0.0.2\nstate\tunknown\naddress\t10.0.0.2\nport\t22\n'
@@ -127,7 +132,7 @@ class WebTest(unittest.TestCase):
             handle.write(STUB)
 
         cls.env = dict(
-            os.environ, AU_T=cls.dir, XDG_CONFIG_HOME=os.path.join(cls.dir, "config"),
+            os.environ, AU_T=cls.dir, AU_WEB_REBOOT_ASK="1", XDG_CONFIG_HOME=os.path.join(cls.dir, "config"),
             XDG_STATE_HOME=os.path.join(cls.dir, "state"), AU_WEB_PASSWORD=PASSWORD,
         )
         subprocess.run([sys.executable, WEB, "--add-user", "ann"], env=cls.env, check=True, capture_output=True)
@@ -488,6 +493,37 @@ class WebTest(unittest.TestCase):
             self.assertEqual(handle.read(), f"db {soon - 500}\n")
 
         self.assertEqual(waiting([]), [])
+
+    def test_hosts_that_reboot(self):
+        session = self.login()
+        told = int(time.time())
+
+        # state NAME WANT - that part of the state, once it is WANT
+        def state(name, want):
+            found = None
+
+            for _ in range(60):
+                found = self.ask("GET", "/api/state", None, session)[2].get(name)
+
+                if found == want:
+                    break
+
+                time.sleep(0.25)
+
+            return found
+
+        self.assertEqual(state("rebooting", []), [])
+
+        # deploy.sh noted that a host reboots now: the page is told, and
+        # the daemon has deploy.sh ask until the host is back
+        with open(os.path.join(self.dir, "rebooting"), "w", encoding="utf-8") as handle:
+            handle.write(f"web\t{told}\t1795000000\n")
+
+        self.assertEqual(state("rebooting", [{"host": "web", "at": told}]), [{"host": "web", "at": told}])
+        self.assertEqual(state("rebooting", []), [])
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("reboots-check\n", handle.read())
 
     def test_runs_in_words(self):
         loader = importlib.machinery.SourceFileLoader("auweb", WEB)

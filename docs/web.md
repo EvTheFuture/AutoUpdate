@@ -147,6 +147,12 @@ The machine with the page does not need root on the hosts:
   left, as the terminal asks about it: Cancel it (`--cancel-reboot`),
   Reboot now (`--reboot-now`, asked once more, with the password) or
   Wait, which only puts the bar away.
+- A host that was told to reboot now (Reboot now, or Reboot) says
+  "rebooting..." in its notes and in the bar at the top, with the seconds
+  since. The control center asks it again every 10 s (`--reboots-check`)
+  and says when it is back: it answered with another boot time, and its
+  row is the new one. One that is not back after 15 min is no longer
+  asked and shows the state it has.
 - Builds (`g`) lists the signed builds here (version, when signed,
   size) and which one is in use: the one a deploy from the page
   installs. Use makes another one that; Delete removes a build and its

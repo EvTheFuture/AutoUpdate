@@ -82,6 +82,9 @@ STEPUP_FOR = 120
 BODY_MAX = 65536
 # A signed build as a text is far larger; only someone logged in sends one
 BUILD_MAX = 8 * 1024 * 1024
+# How often the hosts that reboot are asked whether they are back, in
+# seconds (AU_WEB_REBOOT_ASK is for the tests)
+REBOOT_ASK = float(os.environ.get("AU_WEB_REBOOT_ASK") or 10)
 
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -291,6 +294,10 @@ def shape_row(row):
         sev, colon, text = note.partition(":")
         text = HINTS.sub("", text).strip(" ,:")
 
+        # The page counts the seconds of a host that reboots itself
+        if text.startswith("rebooting... "):
+            text = "rebooting..."
+
         if colon and text:
             out["notes"].append({"sev": number(sev) or 0, "text": text})
 
@@ -311,12 +318,15 @@ def parse_export(text):
     fields = []
     rows = []
     lines = {}
+    rebooting = []
 
     for line in text.split("\n"):
         part = line.split("\t")
 
         if part[0] == "meta" and len(part) >= 3:
             meta[part[1]] = part[2]
+        elif part[0] == "rebooting" and len(part) >= 3:
+            rebooting.append({"host": part[1], "at": number(part[2]) or 0})
         elif part[0] == "fields":
             fields = part[1:]
         elif part[0] == "row":
@@ -343,7 +353,7 @@ def parse_export(text):
             if equals:
                 row["opts"][key] = value
 
-    return {"meta": meta, "rows": rows}
+    return {"meta": meta, "rows": rows, "rebooting": rebooting}
 
 
 class Fleet:
@@ -354,9 +364,11 @@ class Fleet:
         self.shell = shell
         self.changed = threading.Condition()
         self.gen = 0
-        self.state = {"meta": {}, "rows": [], "runs": [], "error": "not asked yet"}
+        self.state = {"meta": {}, "rows": [], "runs": [], "rebooting": [], "error": "not asked yet"}
         self.stamp = None
         self.asked = 0
+        self.asking = None
+        self.asked_boots = 0
 
     def command(self, *args):
         """deploy.sh with these arguments, as a list for subprocess."""
@@ -372,11 +384,11 @@ class Fleet:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            return {"meta": {}, "rows": [], "error": str(error)}
+            return {"meta": {}, "rows": [], "rebooting": [], "error": str(error)}
 
         if done.returncode != 0:
             words = (done.stderr or done.stdout).strip().split("\n")[-1]
-            return {"meta": {}, "rows": [], "error": words or f"deploy.sh --export: exit {done.returncode}"}
+            return {"meta": {}, "rows": [], "rebooting": [], "error": words or f"deploy.sh --export: exit {done.returncode}"}
 
         data = parse_export(done.stdout)
         data["error"] = ""
@@ -471,13 +483,38 @@ class Fleet:
         meta = self.state["meta"]
         stamp = []
 
-        for name in ("hosts_file", "status_file", "conf"):
+        for name in ("hosts_file", "status_file", "rebooting_file", "conf"):
             try:
                 stamp.append(os.stat(meta.get(name, "")).st_mtime_ns)
             except OSError:
                 stamp.append(0)
 
         return stamp
+
+    def reboots_ask(self, rebooting, now):
+        """The hosts that were told to reboot now: deploy.sh asks whether
+        they are back, REBOOT_ASK seconds after it last did, one check at a
+        time. It takes a host that is back off its list and renews its
+        line of the status cache, which shows here as a change of those
+        files."""
+        if self.asking is not None:
+            if self.asking.poll() is None:
+                return
+
+            self.asking = None
+            self.asked_boots = now
+
+        if not rebooting or now - self.asked_boots < REBOOT_ASK:
+            return
+
+        try:
+            self.asking = subprocess.Popen(
+                self.command("--reboots-check"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env=dict(os.environ, DEPLOY_BATCH="1"),
+            )
+        except OSError as error:
+            sys.stderr.write(f"autoupgrade-web: --reboots-check: {error}\n")
+            self.asked_boots = now
 
     def poll(self):
         """One look: ask again when something changed or half a minute has
@@ -489,7 +526,14 @@ class Fleet:
             data = self.export()
             self.asked = now
         else:
-            data = {key: self.state[key] for key in ("meta", "rows", "error")}
+            data = {key: self.state[key] for key in ("meta", "rows", "rebooting", "error")}
+
+        # None reboots: one that is told to is asked REBOOT_ASK seconds
+        # after that
+        if not data["rebooting"] and self.asking is None:
+            self.asked_boots = now
+
+        self.reboots_ask(data["rebooting"], now)
 
         data["runs"] = self.runs(data["meta"].get("runs_dir", ""))
         # The reboots that runs left waiting a while, the latest of a host
