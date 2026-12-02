@@ -4175,6 +4175,7 @@ assert_contains "results: what the failed one said, to open" "$(cat "$work/p-res
 assert_contains "results: its line" "$(awk -F '\t' '$2 == "pb" { print $4 }' "$work/p-results/hosts")" "FAILED (no tunnel): cannot open the tunnel"
 
 # The overview's list of them: the failed one first, opened with Right
+# shellcheck disable=SC2317,SC2329
 cres() {
     printf '%s\n' "$1" | tr ' ' '\n' >"$work/cres.keys"
     : >"$work/cres.rows"

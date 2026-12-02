@@ -8962,11 +8962,11 @@ EOF
         '*')
             _cr_open=" "
 
-            for _cr_i in $(cut -f 1 "$stage/cr.hosts"); do
+            while IFS='	' read -r _cr_i _cr_rest; do
                 if [ -s "$_cr_d/$_cr_i" ]; then
                     _cr_open="$_cr_open$_cr_i "
                 fi
-            done
+            done <"$stage/cr.hosts"
             ;;
         c) _cr_open=" " ;;
         l)
