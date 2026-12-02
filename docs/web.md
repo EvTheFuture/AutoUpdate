@@ -142,6 +142,11 @@ The machine with the page does not need root on the hosts:
   signed build in use (Builds), as root this checkout. Deploy to the N
   with an older version, next to the filters (`D`), deploys it to every
   host that has an older one, as `D` in the terminal and `--outdated` do.
+- A reboot that a run left waiting (a run with "reboot if needed" waits
+  a while before it reboots) shows as a bar at the top with the time
+  left, as the terminal asks about it: Cancel it (`--cancel-reboot`),
+  Reboot now (`--reboot-now`, asked once more, with the password) or
+  Wait, which only puts the bar away.
 - Builds (`g`) lists the signed builds here (version, when signed,
   size) and which one is in use: the one a deploy from the page
   installs. Use makes another one that; Delete removes a build and its
@@ -189,6 +194,7 @@ The machine with the page does not need root on the hosts:
 | Back up settings | `--backup` | no |
 | Add hosts by their texts | `--activate -` | yes |
 | Trust host keys | `--host-key-trust` | yes |
+| Reboot now (a reboot that waits) | `--reboot-now` | yes |
 | Upload a build | `--build-take` | yes |
 | Use or delete a build | `--build-use`, `--build-drop` | yes |
 | Save the hosts file | `--hosts-put` | yes |

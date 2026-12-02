@@ -609,6 +609,30 @@ ul {
     box-shadow: 0 0.8rem 2.5rem rgba(0, 0, 0, 0.55);
 }
 
+/* A reboot that waits: what the terminal asks, as a bar over everything */
+.reboots {
+    position: fixed;
+    left: 50%;
+    top: calc(var(--bar) + 0.8rem);
+    transform: translateX(-50%);
+    z-index: 7;
+    width: max-content;
+    max-width: calc(100vw - 1.5rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem 1rem;
+    padding: 0.6rem 0.7rem 0.6rem 1rem;
+    background: var(--deck);
+    border: 1px solid var(--sodium);
+    border-radius: 0.8rem;
+    box-shadow: 0 0.8rem 2.5rem rgba(0, 0, 0, 0.55);
+}
+
+.reboots-text {
+    font-weight: 600;
+}
+
 .tray-count {
     font-weight: 600;
     white-space: nowrap;
@@ -659,6 +683,9 @@ ul {
     padding: 1rem 1.1rem 2rem;
     display: grid;
     align-content: start;
+    /* Each part as tall as what is in it: a log longer than the panel
+       is scrolled, not squeezed into what is left of it */
+    grid-auto-rows: max-content;
     gap: 1.1rem;
 }
 

@@ -31,6 +31,7 @@
         run_reboot: "Run, reboot if needed",
         reboot: "Reboot",
         cancel_reboot: "Cancel reboot",
+        reboot_now: "Reboot now",
         start_waiting: "Start waiting guests",
         backup: "Back up settings",
     };
@@ -43,6 +44,7 @@
         run_reboot: () => "Deploy, run autoupgrade now and reboot when needed on",
         reboot: () => "Reboot now",
         cancel_reboot: () => "Cancel the reboot autoupgrade waits to do on",
+        reboot_now: () => "Do not wait: reboot now",
         start_waiting: () => "Start the guests that wait on",
     };
 
@@ -303,7 +305,10 @@
     function take(data) {
         state.data = data;
         runsNews(data.runs);
-        state.skew = (Number(data.meta.now) || Date.now() / 1000) - Date.now() / 1000;
+        renderReboots();
+        // The clock of the control center as it was when this was sent
+        // (the state itself may be older than that)
+        state.skew = (Number(data.clock) || Number(data.meta.now) || Date.now() / 1000) - Date.now() / 1000;
 
         // What is gone from the hosts file is not picked any more
         const known = new Set(data.rows.filter((r) => r.kind === "host").map((r) => r.key));
@@ -409,6 +414,61 @@
         }
 
         return rows.filter((r) => r.path.every((key) => !state.closed.has(key))).map((r) => ({ row: r, flat: false }));
+    }
+
+    // The reboots that wait, as the terminal asks about them: cancel,
+    // now, or let them wait. Those answered here are not asked again
+    const waved = new Set();
+
+    function waitingReboots() {
+        return ((state.data && state.data.reboots) || [])
+            .filter((one) => one.at > now() - 2 && !waved.has(one.host + ":" + one.at));
+    }
+
+    function renderReboots() {
+        const list = waitingReboots();
+        const bar = $("reboots");
+        bar.hidden = list.length === 0 || $("app").hidden;
+
+        if (bar.hidden) {
+            return;
+        }
+
+        const parts = list.map((one) => {
+            const left = Math.max(0, Math.round(one.at - now()));
+            const name = (rowOf(one.host) || {}).name || one.host;
+            return `${name} ${left <= 0 ? "now" : left < 60 ? "in " + left + "s" : "in " + Math.floor(left / 60) + "m " + String(left % 60).padStart(2, "0") + "s"}`;
+        });
+        $("reboots-text").textContent = "Reboot scheduled: " + parts.join(", ");
+        $("reboots-cancel").textContent = list.length === 1 ? "Cancel it" : "Cancel them";
+    }
+
+    // One of the three answers; the reboots are not asked about again
+    function answerReboots(what) {
+        const list = waitingReboots();
+        const hosts = list.map((one) => one.host);
+
+        // Now: asked once more first, and the bar stays until it started
+        if (what === "now") {
+            start("reboot_now", hosts);
+            return;
+        }
+
+        for (const one of list) {
+            waved.add(one.host + ":" + one.at);
+        }
+
+        renderReboots();
+
+        if (what === "cancel") {
+            send("cancel_reboot", hosts, "").then((answer) => {
+                if (!answer.ok && answer.status !== 401) {
+                    toast(answer.data.error || "the reboot was not cancelled", true);
+                } else if (answer.ok) {
+                    toast("Cancelling the reboot");
+                }
+            });
+        }
     }
 
     // What a host is doing in a run that is going on here: "refreshing",
@@ -1872,6 +1932,9 @@
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
         $("btn-hosts").addEventListener("click", () => openPanel({ type: "hosts" }));
+        $("reboots-cancel").addEventListener("click", () => answerReboots("cancel"));
+        $("reboots-now").addEventListener("click", () => answerReboots("now"));
+        $("reboots-wait").addEventListener("click", () => answerReboots("wait"));
         $("panel-body").addEventListener("input", (event) => {
             if (event.target.closest(".host-edit")) {
                 edit.dirty = true;
@@ -2090,6 +2153,9 @@
         });
 
         document.addEventListener("keydown", onKey);
+
+        // A reboot that waits counts down by the second
+        setInterval(renderReboots, 1000);
 
         // The ages and countdowns move on without news from the hosts
         setInterval(() => {

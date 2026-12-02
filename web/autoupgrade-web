@@ -52,6 +52,7 @@ ACTIONS = {
     "run_reboot": {"args": ["--run=reboot-if-needed"], "heavy": True, "hosts": 0},
     "reboot": {"args": ["--reboot"], "heavy": True, "hosts": 1},
     "cancel_reboot": {"args": ["--cancel-reboot"], "heavy": False, "hosts": 0},
+    "reboot_now": {"args": ["--reboot-now"], "heavy": True, "hosts": 0},
     "start_waiting": {"args": ["--start-waiting"], "heavy": True, "hosts": 0},
     "backup": {"args": ["--backup"], "heavy": False, "hosts": 0},
 }
@@ -381,6 +382,33 @@ class Fleet:
         data["error"] = ""
         return data
 
+    def reboots_drop(self, hosts):
+        """The reboots of these hosts are not waiting any more: cancelled,
+        or made to happen now."""
+        runs_dir = self.state["meta"].get("runs_dir", "")
+
+        try:
+            names = [name for name in os.listdir(runs_dir) if name.endswith(".reboots")]
+        except OSError:
+            return
+
+        for name in names:
+            path = os.path.join(runs_dir, name)
+
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    lines = handle.readlines()
+
+                kept = [line for line in lines if (line.split() or [""])[0] not in hosts]
+
+                if kept != lines:
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.writelines(kept)
+            except OSError:
+                continue
+
+        self.stamp = None
+
     def runs(self, runs_dir):
         """The background runs, the newest first."""
         runs = []
@@ -430,6 +458,9 @@ class Fleet:
             if not alive and run["rc"] != "0":
                 run["why"] = last_line(base + ".log")
 
+            if not alive:
+                run["reboots"] = reboots_of(base + ".reboots")
+
             runs.append(run)
 
         return runs[:20]
@@ -461,6 +492,14 @@ class Fleet:
             data = {key: self.state[key] for key in ("meta", "rows", "error")}
 
         data["runs"] = self.runs(data["meta"].get("runs_dir", ""))
+        # The reboots that runs left waiting a while, the latest of a host
+        waiting = {}
+
+        for run in reversed(data["runs"]):
+            for one in run.get("reboots", []):
+                waiting[one["host"]] = one["at"]
+
+        data["reboots"] = [{"host": host, "at": at} for host, at in sorted(waiting.items())]
 
         # The time alone is no change
         old = dict(self.state, meta=dict(self.state["meta"], now=""))
@@ -555,6 +594,7 @@ RUN_WORDS = (
     ("--refresh", "Refresh", "refreshing"),
     ("--run=reboot-if-needed", "Run, reboot if needed", "running"),
     ("--run", "Run now", "running"),
+    ("--reboot-now", "Reboot now", "rebooting"),
     ("--reboot", "Reboot", "rebooting"),
     ("--cancel-reboot", "Cancel reboot", "cancelling the reboot"),
     ("--start-waiting", "Start waiting guests", "starting guests"),
@@ -577,6 +617,39 @@ def describe_run(cmd):
         return {"what": "Deploy", "doing": "deploying", "hosts": hosts}
 
     return {"what": "", "doing": "working", "hosts": hosts}
+
+
+def reboots_of(path):
+    """The reboots a run left waiting (NAME, then when: seconds since the
+    epoch), those that are not over yet."""
+    found = []
+    now = time.time()
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return found
+
+    for line in lines[:500]:
+        part = line.split()
+
+        if not part or not HOST_RE.match(part[0]):
+            continue
+
+        at = number(part[1]) if len(part) > 1 else None
+
+        # No time said: for as long as such a wait usually is
+        if at is None:
+            try:
+                at = int(os.path.getmtime(path)) + 120
+            except OSError:
+                continue
+
+        if at > now - 5:
+            found.append({"host": part[0], "at": at})
+
+    return found
 
 
 def last_line(path):
@@ -765,7 +838,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.say(200, {"user": session["user"], "csrf": session["csrf"]})
         elif path == "/api/state":
             gen, state = self.app.fleet.snapshot()
-            self.say(200, dict(state, gen=gen, actions=actions_list()))
+            self.say(200, dict(state, gen=gen, actions=actions_list(), clock=time.time()))
         elif path == "/api/events":
             self.events()
         elif len(part) == 5 and part[2] == "runs" and part[4] == "stream":
@@ -826,7 +899,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
                 if new != gen:
                     gen = new
-                    self.event("state", dict(state, gen=gen, actions=actions_list()))
+                    self.event("state", dict(state, gen=gen, actions=actions_list(), clock=time.time()))
                 else:
                     self.wfile.write(b": still here\n\n")
                     self.wfile.flush()
@@ -1389,6 +1462,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         self.app.audit(session["user"], address, f"action={name} hosts={','.join(hosts) or 'all'} run={run_id}")
+
+        if name in ("cancel_reboot", "reboot_now"):
+            self.app.fleet.reboots_drop(hosts)
+
         self.say(200, {"run": run_id})
 
 

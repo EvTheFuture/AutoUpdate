@@ -451,6 +451,44 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
             self.assertIn("activate hosts=web exit=0", handle.read())
 
+    def test_reboots_that_wait(self):
+        session = self.login()
+        runs = os.path.join(self.dir, "runs")
+        os.makedirs(runs, exist_ok=True)
+        base = os.path.join(runs, "20260101-000000-4242")
+        soon = int(time.time()) + 100
+
+        for end, text in ((".cmd", "deploy.sh --run=reboot-if-needed web db\n"), (".rc", "0\n"), (".log", "done\n"),
+                          (".reboots", f"web {soon}\ndb {soon - 500}\n")):
+            with open(base + end, "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        # The one that still waits; the one that is over is left out
+        def waiting(want):
+            # The state follows the files within a moment
+            for _ in range(40):
+                found = self.ask("GET", "/api/state", None, session)[2].get("reboots")
+
+                if found == want:
+                    break
+
+                time.sleep(0.25)
+
+            return found
+
+        self.assertEqual(waiting([{"host": "web", "at": soon}]), [{"host": "web", "at": soon}])
+
+        # Reboot now: with the password, and then it waits no more
+        status, _, data = self.ask("POST", "/api/action", {"action": "reboot_now", "hosts": ["web"]}, session)
+        self.assertEqual((status, data.get("stepup")), (403, True))
+        status, _, data = self.ask("POST", "/api/action", {"action": "reboot_now", "hosts": ["web"], "password": PASSWORD}, session)
+        self.assertEqual(status, 200)
+
+        with open(base + ".reboots", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), f"db {soon - 500}\n")
+
+        self.assertEqual(waiting([]), [])
+
     def test_runs_in_words(self):
         loader = importlib.machinery.SourceFileLoader("auweb", WEB)
         web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
