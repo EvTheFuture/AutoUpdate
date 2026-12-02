@@ -6450,6 +6450,16 @@ sleep 1
 GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --bundle >/dev/null
 assert_contains "newer bundle taken from its file" "$(bt --build-take "$gfile")" "took the build"
 assert_contains "older bundle not taken" "$(bt --build-take "$work/bt/old.aubuild")" "was signed later than this one"
+# Through the gate the version a deploy installs, and that hosts are
+# measured by, is the signed build's in use, not this checkout's
+mkdir -p "$work/bt/fake"
+printf 'version=7.7.7\nrev=abc1234\nstamp=%s\n' "$(($(date +%s) + 5))" >"$work/bt/fake/BUILD"
+(cd "$work/bt/fake" && tar -cf autoupgrade-7.7.7-abc1234.tar BUILD && echo sig >autoupgrade-7.7.7-abc1234.tar.sig)
+bt --build-take "$work/bt/fake/autoupgrade-7.7.7-abc1234.tar" >/dev/null
+printf 'h1 10.6.0.1\n' >"$work/bt/hosts.conf"
+assert_eq "gate: the version deployed is the build's in use" "7.7.7 (abc1234)" "$(DEPLOY_ACCESS=gate bt --export | awk -F '\t' '$1 == "meta" && $2 == "version" { print $3 }')"
+assert_eq "root: the version deployed is this checkout's" "$(cat "$top/VERSION")" "$(bt --export | awk -F '\t' '$1 == "meta" && $2 == "version" { print $3 }' | cut -d ' ' -f 1)"
+bt --build-drop autoupgrade-7.7.7-abc1234.tar >/dev/null
 # The builds of a control center: listed, one chosen, removed; a build
 # taken as its .tar with its signature next to it
 gnew=$(basename "$gfile" .aubuild).tar

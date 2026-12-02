@@ -137,6 +137,11 @@ The machine with the page does not need root on the hosts:
   host's name is changed in the file itself or with `--rename`. What a
   host is set to do (its `autoupgrade.conf`, `e` in the terminal) is not
   edited on the page.
+- The version in the bar ("deploys ...") is what a deploy from the page
+  installs and what "older version" is measured by: through the gate the
+  signed build in use (Builds), as root this checkout. Deploy to the N
+  with an older version, next to the filters (`D`), deploys it to every
+  host that has an older one, as `D` in the terminal and `--outdated` do.
 - Builds (`g`) lists the signed builds here (version, when signed,
   size) and which one is in use: the one a deploy from the page
   installs. Use makes another one that; Delete removes a build and its

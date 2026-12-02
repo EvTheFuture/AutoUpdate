@@ -5978,8 +5978,28 @@ top_rev() {
     fi
 }
 
-# checkout_build - this checkout's version as a build records it
+# checkout_build - the version that a deploy from here installs, as a
+# build records it: this checkout's, or through the gate, where the
+# signed build in use is what gets installed, that build's (worked out
+# once in a run)
 checkout_build() {
+    if [ "$access" = gate ]; then
+        if [ ! -f "$stage/build.ref" ]; then
+            (
+                build_current
+                # shellcheck disable=SC2046
+                set -- $(build_stamp "$signed_build")
+                printf '%s (%s)' "$1" "$2"
+            ) >"$stage/build.ref.new" 2>/dev/null || : >"$stage/build.ref.new"
+            mv -f "$stage/build.ref.new" "$stage/build.ref"
+        fi
+
+        if [ -s "$stage/build.ref" ]; then
+            cat "$stage/build.ref"
+            return 0
+        fi
+    fi
+
     printf '%s (%s)' "$(cat "$top/VERSION" 2>/dev/null)" "$(top_rev)"
 }
 
@@ -6472,6 +6492,11 @@ deploy_show() {
     _ds_name=$(cat "$1/name")
     _ds_have=$(cat "$1/have" 2>/dev/null)
     _ds_build="$version${gitrev:+ ($gitrev)}"
+
+    # Through the gate: the signed build in use is what was installed
+    if [ "$access" = gate ]; then
+        _ds_build=$(checkout_build)
+    fi
 
     if [ "$uninstall" = 1 ]; then
         _ds_what="removed"

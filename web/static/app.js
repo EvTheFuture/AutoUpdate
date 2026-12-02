@@ -89,6 +89,7 @@
             [["r"], "refresh"],
             [["R"], "refresh all hosts"],
             [["d"], "deploy"],
+            [["D"], "deploy to every host with an older version"],
             [["u"], "run now"],
             [["b"], "run, reboot if needed"],
             [["p"], "back up settings"],
@@ -331,7 +332,7 @@
 
         const meta = state.data.meta;
         const way = meta.access === "gate" ? `through the gate as ${meta.gate_user}` : "as root";
-        $("bar-way").textContent = meta.machine ? `${meta.machine}, hosts reached ${way}, ${meta.version || ""}` : "";
+        $("bar-way").textContent = meta.machine ? `${meta.machine}, hosts reached ${way}, deploys ${meta.version || "nothing yet"}` : "";
         $("notice").hidden = !state.data.error;
         $("notice").textContent = state.data.error ? "deploy.sh says: " + state.data.error : "";
         const active = state.data.runs.filter((run) => run.alive).length;
@@ -362,6 +363,34 @@
             chip.appendChild(el("b", "", String(count)));
             chips.appendChild(chip);
         }
+
+        // One press for what an upload of a build is for: the build in
+        // use to every host that has an older one
+        const older = olderHosts().length;
+
+        if (older) {
+            const all = el("button", "btn chip-act", `Deploy to the ${older} with an older version`);
+            all.type = "button";
+            all.id = "deploy-older";
+            all.title = "Deploy " + ((state.data.meta.version || "").split(" ")[0] || "the build in use") + " to them (D)";
+            chips.appendChild(all);
+        }
+    }
+
+    // The hosts with an older version than the one a deploy installs
+    function olderHosts() {
+        return hosts().filter((r) => r.vsev === 1).map((r) => r.key);
+    }
+
+    function deployOlder() {
+        const keys = olderHosts();
+
+        if (!keys.length) {
+            toast(`No host has an older version than ${state.data.meta.version || "the one here"}.`);
+            return;
+        }
+
+        start("deploy", keys);
     }
 
     // --- the hosts ------------------------------------------------------------------
@@ -1406,7 +1435,7 @@
             ok: drop ? "Delete it" : "Use it",
             run: (password) => api(drop ? "/api/build/drop" : "/api/build/use", password ? { name, password } : { name }),
             done: (answer) => {
-                toast(answer.data.message || "done");
+                toast(answer.data.message || "done", false, "Deploy to older hosts", deployOlder);
                 showBuild(Promise.resolve(answer));
             },
         });
@@ -1456,12 +1485,7 @@
             ok: "Upload it",
             run: (password) => api("/api/build", password ? Object.assign({ password }, body) : body),
             done: (answer) => {
-                toast(answer.data.message || "taken", false, "Show older hosts", () => {
-                    state.filter = "old";
-                    closePanel();
-                    renderChips();
-                    renderFleet();
-                });
+                toast(answer.data.message || "taken", false, "Deploy to older hosts", deployOlder);
                 $("build-text").value = "";
                 $("build-file").value = "";
                 showBuild(Promise.resolve(answer));
@@ -1874,6 +1898,11 @@
             renderFleet();
         });
         $("chips").addEventListener("click", (event) => {
+            if (event.target.closest("#deploy-older")) {
+                deployOlder();
+                return;
+            }
+
             const chip = event.target.closest("[data-filter]");
 
             if (chip) {
@@ -2290,6 +2319,8 @@
                     first.focus();
                 }
             }
+        } else if (key === "D") {
+            deployOlder();
         } else if (key === "R") {
             $("btn-refresh-all").click();
         } else if (KEY_ACTIONS[key]) {

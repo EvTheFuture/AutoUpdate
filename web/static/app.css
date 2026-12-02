@@ -956,6 +956,14 @@ ul {
     overflow-x: auto;
 }
 
+.chip-act {
+    margin-left: 0.4rem;
+    padding: 0.4rem 0.9rem;
+    color: var(--sodium);
+    border-color: rgba(243, 193, 79, 0.45);
+    border-radius: 999px;
+}
+
 .key.build {
     display: grid;
     grid-template-columns: minmax(9rem, auto) 1fr auto;
