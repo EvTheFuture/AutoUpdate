@@ -46,8 +46,18 @@ settings files stay).
    driver domain's `/etc/network/interfaces`.
 5. In an Alpine guest, mdev (or udev) sees the new `eth0` and runs
    `/etc/network/vif-reup eth0`, which brings the link up and runs `ifdown`
-   and `ifup`. At boot it does nothing, the `networking` service configures
-   the interface then. A Debian guest needs no script: ifupdown's own
+   and `ifup`. The interface appears before what is behind it is ready
+   (the driver domain's bridge, a DHCP server on it), so it does that in
+   the background until the interface has the address that
+   `/etc/network/interfaces` gives it: every 5 seconds for 2 minutes, from
+   the second try on with `-f`. Each try that did not do it is in the
+   system log with what `ifup` and `ifdown` said, and so is the end:
+   "eth0 configured again (try N)" or "given up after 24 tries". At boot it
+   does nothing ("the networking service is not started, left to it"), the
+   `networking` service configures the interface then. mdev needs no
+   process of its own for this: Alpine's `mdev` service either runs
+   `mdev -d` or makes mdev the kernel's helper (`cat
+   /proc/sys/kernel/hotplug` says `/sbin/mdev`). A Debian guest needs no script: ifupdown's own
    hotplug brings an `allow-hotplug` NIC up, NetworkManager activates an
    autoconnect profile.
 
@@ -69,8 +79,10 @@ grep xen-vif-reattach /var/log/messages | tail
 # driver domain: exactly one devd, the one with --pidfile
 pgrep -a xl
 
-# guest: did vif-reup run, is the address back
-grep vif-reup /var/log/messages | tail -n 2
+# guest: did vif-reup run, what did each try say, is the address back
+grep vif-reup /var/log/messages | tail
+# guest: the same event again, to see it work (the network drops a moment)
+echo add > /sys/class/net/eth0/uevent
 ip -br addr
 ```
 

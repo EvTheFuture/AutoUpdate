@@ -7,16 +7,122 @@
 # Called with the interface name by mdev (a line at the top of
 # /etc/mdev.conf) or udev (/etc/udev/rules.d/90-xen-vif-reup.rules).
 # Installed by autoupgrade's tools/xen-net-setup.sh.
+#
+# The interface appears before what is behind it is ready (the driver
+# domain's bridge, a DHCP server on it), and an ifup at that moment can
+# fail or do nothing. So it is tried until the interface has what
+# /etc/network/interfaces gives it, every 5 seconds for 2 minutes, in the
+# background. Everything it does and what ifdown and ifup said goes to
+# the system log:
+#
+#   grep vif-reup /var/log/messages
+#
+# For tests: VIF_REUP_FG=1 stays in the foreground, VIF_REUP_TRIES and
+# VIF_REUP_WAIT are the number of tries and the seconds between them,
+# VIF_REUP_INTERFACES and VIF_REUP_RUN are the interfaces file and /run.
+iface=${1:-}
+tries=${VIF_REUP_TRIES:-24}
+pause=${VIF_REUP_WAIT:-5}
+conf=${VIF_REUP_INTERFACES:-/etc/network/interfaces}
+run=${VIF_REUP_RUN:-/run}
 
-# At boot the networking service configures it, nothing to do yet
-if ! rc-service networking status >/dev/null 2>&1; then
+# say TEXT - a line in the system log
+say() {
+    logger -t vif-reup "$*"
+}
+
+# wants_address - the interfaces file gives the interface an address
+wants_address() {
+    awk -v i="$iface" '
+        $1 == "iface" {
+            on = ($2 == i)
+
+            if (on && ($4 == "static" || $4 == "dhcp"))
+                found = 1
+
+            next
+        }
+        on && ($1 == "address" || ($1 == "use" && $2 == "dhcp")) { found = 1 }
+        END { exit !found }' "$conf" 2>/dev/null
+}
+
+# has_address - the interface has an address of its own now
+has_address() {
+    ip -o addr show dev "$iface" scope global 2>/dev/null | grep -q .
+}
+
+# one_line TEXT - what a command said, as one line of the log
+one_line() {
+    printf '%s' "$1" | tr '\n' ';' | cut -c 1-300
+}
+
+# reup - down and up until the interface is configured, or the tries are
+# over; a newer call for the same interface takes over from this one
+reup() {
+    try=1
+
+    while :; do
+        if [ "$(cat "$token" 2>/dev/null)" != "$$" ]; then
+            say "$iface: a newer event took over"
+            return 0
+        fi
+
+        # The link up first: ifdown's commands need it
+        ip link set "$iface" up 2>/dev/null
+
+        # ifupdown still lists it as configured, so down and up again;
+        # after a first try that did not do it, whatever its list says
+        force=""
+
+        if [ "$try" -gt 1 ]; then
+            force="-f"
+        fi
+
+        # shellcheck disable=SC2086
+        down=$(ifdown $force "$iface" 2>&1)
+        # shellcheck disable=SC2086
+        up=$(ifup $force "$iface" 2>&1)
+        rc=$?
+
+        if [ "$rc" = 0 ] && { ! wants_address || has_address; }; then
+            say "$iface configured again (try $try)"
+            rm -f "$token"
+            return 0
+        fi
+
+        say "$iface: try $try did not do it: ifup ended $rc${up:+, said: $(one_line "$up")}${down:+; ifdown said: $(one_line "$down")}"
+
+        if [ "$try" -ge "$tries" ]; then
+            logger -t vif-reup -p user.err "$iface: given up after $try tries: ifdown $iface; ifup $iface by hand, and see the lines above"
+            rm -f "$token"
+            return 1
+        fi
+
+        try=$((try + 1))
+        sleep "$pause"
+    done
+}
+
+if [ -z "$iface" ]; then
+    say "called without an interface: nothing done"
     exit 0
 fi
 
-# The link up first: ifdown's commands need it
-ip link set "$1" up
+# At boot the networking service configures it, nothing to do yet
+if ! rc-service networking status >/dev/null 2>&1; then
+    say "$iface: the networking service is not started, left to it"
+    exit 0
+fi
 
-# ifupdown still lists it as configured, so down and up again
-ifdown "$1"
-ifup "$1"
-logger -t vif-reup "$1 configured again"
+# The newest call for an interface is the one that goes on
+token="$run/vif-reup.$iface"
+
+if [ "${VIF_REUP_FG:-}" = 1 ]; then
+    echo "$$" >"$token"
+    reup
+    exit
+fi
+
+# In the background, as a process of its own: the device manager is not
+# held up meanwhile
+VIF_REUP_FG=1 "$0" "$iface" </dev/null >/dev/null 2>&1 &

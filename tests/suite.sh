@@ -1646,6 +1646,72 @@ assert_contains "xen-net guest rule line 1" "$(head -n 1 "$xg/etc/mdev.conf")" "
 assert_eq "xen-net guest script" yes "$([ -x "$xg/etc/network/vif-reup" ] && echo yes || echo no)"
 xn "$xg" --remove >/dev/null
 assert_eq "xen-net guest removed" "0 no" "$(grep -c vif-reup "$xg/etc/mdev.conf") $([ -e "$xg/etc/network/vif-reup" ] && echo yes || echo no)"
+# vif-reup itself: it goes on until the interface has its address, says
+# what ifdown and ifup said, and gives up after its tries
+vr="$work/vr"
+mkdir -p "$vr/bin" "$vr/run"
+printf 'auto eth0\niface eth0 inet static\n    address 10.3.0.2/24\n\nauto eth1\niface eth1 inet manual\n' >"$vr/interfaces"
+cat >"$vr/bin/stub" <<'STUB'
+#!/bin/sh
+# Stand-in for rc-service, ip, ifdown, ifup and logger
+me=${0##*/}
+echo "$me $*" >>"$VR/calls"
+
+case "$me" in
+rc-service)
+    [ ! -f "$VR/booting" ]
+    exit
+    ;;
+logger) echo "$*" >>"$VR/log" ;;
+ifup)
+    n=$(($(cat "$VR/ups" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$VR/ups"
+
+    # Works from the try in $VR/works on
+    if [ "$n" -lt "$(cat "$VR/works" 2>/dev/null || echo 1)" ]; then
+        echo "ifup: eth0: the network is unreachable" >&2
+        exit 1
+    fi
+
+    : >"$VR/addr"
+    ;;
+ip)
+    case "$*" in
+    *"addr show"*) [ -f "$VR/addr" ] && echo "2: eth0 inet 10.3.0.2/24 scope global eth0" ;;
+    esac
+    ;;
+esac
+
+exit 0
+STUB
+chmod +x "$vr/bin/stub"
+
+for vr_c in rc-service ip ifdown ifup logger; do
+    ln -sf stub "$vr/bin/$vr_c"
+done
+
+vif_reup() {
+    rm -f "$vr/calls" "$vr/log" "$vr/ups" "$vr/addr"
+    PATH="$vr/bin:$PATH" VR="$vr" VIF_REUP_FG=1 VIF_REUP_WAIT=0 VIF_REUP_TRIES="${VR_TRIES:-4}" VIF_REUP_INTERFACES="$vr/interfaces" \
+        VIF_REUP_RUN="$vr/run" $AU_TEST_SHELL "$top/extras/xen-net/vif-reup" "$@" >/dev/null 2>&1
+    cat "$vr/log" 2>/dev/null
+}
+echo 1 >"$vr/works"
+assert_eq "vif-reup: at once" "-t vif-reup eth0 configured again (try 1)" "$(vif_reup eth0)"
+echo 3 >"$vr/works"
+vout=$(vif_reup eth0)
+assert_contains "vif-reup: what a try that failed said" "$vout" "eth0: try 1 did not do it: ifup ended 1, said: ifup: eth0: the network is unreachable"
+assert_contains "vif-reup: goes on until it is configured" "$vout" "eth0 configured again (try 3)"
+assert_eq "vif-reup: later tries whatever the list says" "ifdown eth0|ifup eth0|ifdown -f eth0|ifup -f eth0" "$(grep '^if' "$vr/calls" | sed -n '1,4p' | paste -s -d '|' -)"
+echo 9 >"$vr/works"
+assert_contains "vif-reup: given up" "$(vif_reup eth0)" "eth0: given up after 4 tries: ifdown eth0; ifup eth0 by hand"
+# An interface without an address of its own: done when ifup worked
+echo 1 >"$vr/works"
+assert_eq "vif-reup: no address wanted" "-t vif-reup eth1 configured again (try 1)" "$(vif_reup eth1)"
+assert_contains "vif-reup: no interface named" "$(vif_reup)" "called without an interface: nothing done"
+: >"$vr/booting"
+assert_contains "vif-reup: at boot" "$(vif_reup eth0)" "eth0: the networking service is not started, left to it"
+rm -f "$vr/booting"
 
 # Debian guest: an "auto" NIC is reported
 xb="$work/xn-debian"
