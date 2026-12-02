@@ -8223,7 +8223,7 @@ center_reboot_ask() {
                 s = ($2 !~ /^[0-9]+$/ ? "" : t <= 0 ? " now" : t < 60 ? " in " t "s" : sprintf(" in %dm %02ds", t / 60, t % 60))
                 printf "%s%s%s", (NR > 1 ? ", " : ""), $1, s
             }' "$stage/c.reboots")
-        printf '\r%s[KReboot scheduled: %s. Cancel %s (y), reboot now (r) or wait [N]? ' "$E" "$_cra_left" "$([ $# = 1 ] && echo it || echo them)" >&2
+        printf '\r%s[KReboot scheduled: %s. Cancel %s (y), reboot now (r) or wait? [y/r/N] ' "$E" "$_cra_left" "$([ $# = 1 ] && echo it || echo them)" >&2
 
         case "$(tui_wait=10 tui_key)" in
         tick) ;;
