@@ -75,7 +75,7 @@
             [["5"], "older version"],
             [["v"], "the runs"],
             [["k"], "the host keys"],
-            [["g"], "the signed build"],
+            [["g"], "the signed builds"],
             [["e"], "edit the host's line of the hosts file"],
             [["E"], "the hosts file"],
             [["?"], "these keys"],
@@ -1309,37 +1309,46 @@
 
     function renderBuild() {
         const body = $("panel-body");
-        $("panel-title").textContent = "Build";
+        $("panel-title").textContent = "Builds";
         body.replaceChildren();
         const part = el("section", "hostkeys");
-        const has = el("p", "", "Looking for the signed build here...");
+        const has = el("p", "", "Looking for the signed builds here...");
         has.id = "build-has";
         part.appendChild(has);
-        part.appendChild(el("p", "dim", "A deploy from this page installs that build; each host checks its signature. "
-            + "A new version is signed where the signing key is, and brought here as one text:"));
+        const list = el("div", "keys");
+        list.id = "build-list";
+        part.appendChild(list);
+        part.appendChild(el("h3", "", "Upload a build"));
+        part.appendChild(el("p", "dim", "A deploy from this page installs the build in use; each host checks its signature. "
+            + "A new version is signed where the signing key is (autoupgrade-deploy --sign, or Y in the overview of the terminal) "
+            + "and lies in ~/.local/share/autoupgrade/builds there. Choose either:"));
         const how = el("ul", "how");
-        how.appendChild(el("li", "", "there, in the overview of the terminal: Y (or autoupgrade-deploy --bundle)"));
-        how.appendChild(el("li", "", "it writes a .aubuild file and, when it can, copies the text"));
-        how.appendChild(el("li", "", "here: choose that file, or paste the text, then Take this build"));
+        how.appendChild(el("li", "", "the build and its signature: both files at once, autoupgrade-....tar and autoupgrade-....tar.sig"));
+        how.appendChild(el("li", "", "or the one .aubuild file that Y writes (its text can be pasted below instead)"));
         part.appendChild(how);
         const file = el("input");
         file.type = "file";
         file.id = "build-file";
-        file.accept = ".aubuild,text/plain";
-        file.setAttribute("aria-label", "The file of the build");
+        file.multiple = true;
+        file.accept = ".tar,.sig,.aubuild,text/plain";
+        file.setAttribute("aria-label", "The files of the build");
         part.appendChild(file);
         const area = el("textarea", "paste");
         area.id = "build-text";
-        area.rows = 6;
+        area.rows = 4;
         area.spellcheck = false;
         area.placeholder = "-----BEGIN AUTOUPGRADE BUILD-----";
         area.setAttribute("aria-label", "The text of the build");
         part.appendChild(area);
-        const go = el("button", "btn primary", "Take this build");
+        const go = el("button", "btn primary", "Upload this build");
         go.type = "button";
         go.id = "build-go";
         part.appendChild(go);
         body.appendChild(part);
+    }
+
+    function bytes(n) {
+        return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
     }
 
     async function showBuild(asked) {
@@ -1350,28 +1359,102 @@
             return;
         }
 
+        const builds = answer.data.builds || [];
         const build = answer.data.build;
         has.textContent = build
-            ? `The signed build here: ${build.version} (${build.rev}), signed ${age(build.stamp)} ago.`
-            : "No signed build here yet: a deploy from this page has nothing to install.";
+            ? `In use: ${build.version} (${build.rev}), signed ${age(build.stamp)} ago. A deploy from this page installs it.`
+            : "No signed build is in use here: a deploy from this page has nothing to install.";
         has.className = build ? "" : "t-1";
+        const list = $("build-list");
+        list.replaceChildren();
+
+        for (const one of builds) {
+            const line = el("div", "key build");
+            const what = el("span", "key-host", `${one.version} (${one.rev})`);
+            line.appendChild(what);
+            line.appendChild(el("span", "dim", `signed ${age(one.stamp)} ago, ${bytes(one.size)}${one.signed ? "" : ", no signature"}`));
+            const act = el("span", "build-acts");
+
+            if (one.current) {
+                act.appendChild(el("span", "t-good", "in use"));
+            } else if (one.signed) {
+                const use = el("button", "btn", "Use");
+                use.type = "button";
+                use.dataset.buildUse = one.name;
+                act.appendChild(use);
+            }
+
+            const drop = el("button", "btn danger", "Delete");
+            drop.type = "button";
+            drop.dataset.buildDrop = one.name;
+            drop.dataset.current = one.current ? "1" : "";
+            act.appendChild(drop);
+            line.appendChild(act);
+            line.title = one.name;
+            list.appendChild(line);
+        }
     }
 
-    function takeBuild() {
-        const text = $("build-text").value;
+    function changeBuild(name, drop, current) {
+        ask({
+            title: drop ? "Delete this build" : "Use this build",
+            text: drop ? "Remove this build and its signature from here?" : "Deploy this build from here from now on?",
+            items: [name],
+            note: drop
+                ? (current ? "It is the one in use: the newest that is left takes its place." : "The hosts that have it keep it.")
+                : "A host takes no build that was signed before the one it has.",
+            ok: drop ? "Delete it" : "Use it",
+            run: (password) => api(drop ? "/api/build/drop" : "/api/build/use", password ? { name, password } : { name }),
+            done: (answer) => {
+                toast(answer.data.message || "done");
+                showBuild(Promise.resolve(answer));
+            },
+        });
+    }
 
-        if (!text.includes("-----BEGIN AUTOUPGRADE BUILD-----")) {
-            toast("No build there: choose the .aubuild file, or paste its text.", true);
+    // A file as base64, for a body of JSON
+    async function base64Of(file) {
+        const data = new Uint8Array(await file.arrayBuffer());
+        let text = "";
+
+        for (let at = 0; at < data.length; at += 0x8000) {
+            text += String.fromCharCode.apply(null, data.subarray(at, at + 0x8000));
+        }
+
+        return btoa(text);
+    }
+
+    async function takeBuild() {
+        const files = [...$("build-file").files];
+        const tar = files.find((f) => f.name.endsWith(".tar"));
+        const sig = files.find((f) => f.name.endsWith(".tar.sig"));
+        const text = $("build-text").value;
+        let body;
+        let name;
+
+        if (tar || sig) {
+            if (!tar || !sig || sig.name !== tar.name + ".sig") {
+                toast("Choose the build and its signature together: autoupgrade-....tar and the .tar.sig of the same name.", true);
+                return;
+            }
+
+            name = tar.name;
+            body = { name, tar: await base64Of(tar), sig: await base64Of(sig) };
+        } else if (text.includes("-----BEGIN AUTOUPGRADE BUILD-----")) {
+            name = (text.match(/name=(autoupgrade-[A-Za-z0-9._-]+\.tar)/) || ["", "a build"])[1];
+            body = { text };
+        } else {
+            toast("No build there: choose the .tar with its .tar.sig, or the .aubuild file, or paste its text.", true);
             return;
         }
 
         ask({
-            title: "Take this build",
-            text: "Make this the build that is deployed from here?",
-            items: [(text.match(/name=(autoupgrade-[A-Za-z0-9._-]+\.tar)/) || ["", "a build"])[1]],
+            title: "Upload this build",
+            text: "Take this build and deploy it from here from now on?",
+            items: [name],
             note: "Hosts install it only when its signature is from the signing key they were set up with.",
-            ok: "Take it",
-            run: (password) => api("/api/build", password ? { text, password } : { text }),
+            ok: "Upload it",
+            run: (password) => api("/api/build", password ? Object.assign({ password }, body) : body),
             done: (answer) => {
                 toast(answer.data.message || "taken", false, "Show older hosts", () => {
                     state.filter = "old";
@@ -1380,6 +1463,7 @@
                     renderFleet();
                 });
                 $("build-text").value = "";
+                $("build-file").value = "";
                 showBuild(Promise.resolve(answer));
             },
         });
@@ -1803,10 +1887,17 @@
         $("btn-keys").addEventListener("click", showKeys);
         $("panel-body").addEventListener("change", (event) => {
             // The file of a build: its text into the box
-            if (event.target.id === "build-file" && event.target.files[0]) {
-                event.target.files[0].text().then((text) => {
-                    $("build-text").value = text;
-                });
+            if (event.target.id === "build-file") {
+                // The one text file of a build goes into the box; the
+                // .tar and its signature are sent as they are
+                const one = [...event.target.files].find((f) => !f.name.endsWith(".tar") && !f.name.endsWith(".sig"));
+
+                if (one) {
+                    one.text().then((text) => {
+                        $("build-text").value = text;
+                    });
+                }
+
                 return;
             }
 
@@ -1932,6 +2023,20 @@
 
             if (event.target.closest("#build-go")) {
                 takeBuild();
+                return;
+            }
+
+            const use = event.target.closest("[data-build-use]");
+
+            if (use) {
+                changeBuild(use.dataset.buildUse, false, false);
+                return;
+            }
+
+            const drop = event.target.closest("[data-build-drop]");
+
+            if (drop) {
+                changeBuild(drop.dataset.buildDrop, true, drop.dataset.current === "1");
                 return;
             }
 

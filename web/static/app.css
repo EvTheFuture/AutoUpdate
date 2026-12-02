@@ -956,6 +956,19 @@ ul {
     overflow-x: auto;
 }
 
+.key.build {
+    display: grid;
+    grid-template-columns: minmax(9rem, auto) 1fr auto;
+    align-items: center;
+    gap: 0.4rem 0.8rem;
+}
+
+.build-acts {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
 input[type="file"] {
     color: var(--fog);
     font: inherit;

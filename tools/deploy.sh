@@ -194,8 +194,14 @@
 #   --build-take FILE|-    on a control center: take the build of such a
 #                          text into the builds directory (no older one
 #                          than the one there)
+#                          FILE may be the build itself (its .tar,
+#                          with its .tar.sig next to it)
 #   --build-show           the signed build here: name, version, commit
 #                          and when it was signed
+#   --build-list           every build here, the newest first, and which
+#                          one is deployed
+#   --build-use NAME       deploy that one from here
+#   --build-drop NAME      remove a build and its signature
 #   --publish DEST         --sign, then copy the signed build to the builds
 #                          directory of the control center DEST
 #                          ([user@]host over ssh, or a directory); its
@@ -455,6 +461,7 @@ sign_only=0
 bundle=0
 build_from=""
 build_show=0
+build_from_name=""
 publish_to=""
 activate_text=""
 host_keys_list=0
@@ -10847,6 +10854,22 @@ build_bundle() {
 # to be whole, a build and its signature and nothing else, and not older
 # than the build that is here
 build_take() {
+    # The build itself: its .tar, with its signature next to it
+    case "$1" in
+    *.tar)
+        build_name_ok "${1##*/}" || fail "--build-take: '${1##*/}' is no name of a build (autoupgrade-....tar)"
+
+        if [ ! -f "$1" ] || [ ! -f "$1.sig" ]; then
+            fail "--build-take: $1 and its signature $1.sig are both needed"
+        fi
+
+        mkdir -p "$stage/take"
+        cp "$1" "$1.sig" "$stage/take/"
+        build_take_in "${1##*/}"
+        return 0
+        ;;
+    esac
+
     if [ "$1" = - ]; then
         cat >"$stage/take.in"
     else
@@ -10892,6 +10915,13 @@ build_take() {
 
     mkdir -p "$stage/take"
     (cd "$stage/take" && tar -xf "$stage/take.tar")
+    build_take_in "$_bt_name"
+}
+
+# build_take_in NAME - the build NAME and its signature in $stage/take
+# into the builds directory, as the one to deploy
+build_take_in() {
+    _bt_name=$1
     # shellcheck disable=SC2046
     set -- $(build_stamp "$stage/take/$_bt_name")
 
@@ -10913,6 +10943,81 @@ build_take() {
     mv -f "$stage/take/$_bt_name" "$stage/take/$_bt_name.sig" "$_bt_dir/"
     printf '%s\n' "$_bt_name" >"$_bt_dir/current"
     echo "took the build $_bt_name ($1${2:+, $2}): the one that is deployed from here now; each host checks its signature"
+}
+
+# build_name_ok NAME - NAME is the file name of a build
+build_name_ok() {
+    case "$1" in
+    *[!A-Za-z0-9._-]*) return 1 ;;
+    autoupgrade-*.tar) return 0 ;;
+    esac
+
+    return 1
+}
+
+# build_list - --build-list: every build in the builds directory, the
+# newest first: "build NAME VERSION REV STAMP BYTES SIGNED CURRENT", tabs
+# between
+build_list() {
+    _bl_dir=$(builds_dir)
+    _bl_cur=$(cat "$_bl_dir/current" 2>/dev/null || true)
+
+    for _bl_f in "$_bl_dir"/autoupgrade-*.tar; do
+        [ -f "$_bl_f" ] || continue
+        # shellcheck disable=SC2046
+        set -- $(build_stamp "$_bl_f")
+        _bl_sig=no
+        _bl_use=no
+
+        if [ -f "$_bl_f.sig" ]; then
+            _bl_sig=yes
+        fi
+
+        if [ "${_bl_f##*/}" = "$_bl_cur" ]; then
+            _bl_use=yes
+        fi
+
+        printf 'build\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${_bl_f##*/}" "$1" "$2" "$3" "$(wc -c <"$_bl_f" | tr -d ' ')" "$_bl_sig" "$_bl_use"
+    done | sort -t '	' -k 5,5nr
+}
+
+# build_use NAME - --build-use: NAME as the build that is deployed
+build_use() {
+    build_name_ok "$1" || fail "--build-use: '$1' is no name of a build (autoupgrade-....tar)"
+    _bu_dir=$(builds_dir)
+
+    if [ ! -f "$_bu_dir/$1" ] || [ ! -f "$_bu_dir/$1.sig" ]; then
+        fail "--build-use: no build $1 with its signature in $_bu_dir"
+    fi
+
+    printf '%s\n' "$1" >"$_bu_dir/current"
+    # shellcheck disable=SC2046
+    set -- "$1" $(build_stamp "$_bu_dir/$1")
+    echo "the build $1 ($2, $3) is the one that is deployed from here now (a host that has a build signed later takes no older one)"
+}
+
+# build_drop NAME - --build-drop: NAME out of the builds directory; when
+# it was the one deployed, the newest that is left is
+build_drop() {
+    build_name_ok "$1" || fail "--build-drop: '$1' is no name of a build (autoupgrade-....tar)"
+    _bd_dir=$(builds_dir)
+    [ -f "$_bd_dir/$1" ] || fail "--build-drop: no build $1 in $_bd_dir"
+    rm -f "$_bd_dir/$1" "$_bd_dir/$1.sig" "$_bd_dir/${1%.tar}.aubuild"
+
+    if [ "$(cat "$_bd_dir/current" 2>/dev/null || true)" != "$1" ]; then
+        echo "removed the build $1"
+        return 0
+    fi
+
+    _bd_next=$(build_list | awk -F '\t' '$7 == "yes" { print $2; exit }')
+
+    if [ -n "$_bd_next" ]; then
+        printf '%s\n' "$_bd_next" >"$_bd_dir/current"
+        echo "removed the build $1; $_bd_next is the one that is deployed from here now"
+    else
+        rm -f "$_bd_dir/current"
+        echo "removed the build $1; no signed build is left here"
+    fi
 }
 
 # build_current - the newest signed build here, in signed_build; fails
@@ -12533,6 +12638,13 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --build-show) build_show=1 ;;
+    --build-list) build_show=2 ;;
+    --build-use | --build-drop)
+        [ $# -ge 2 ] || fail "$1 needs the name of a build (--build-list has them)"
+        build_show=$1
+        build_from_name=$2
+        shift
+        ;;
     --publish)
         [ $# -ge 2 ] || fail "--publish needs the control center ([user@]host or a directory)"
         publish_to=$2
@@ -12709,6 +12821,21 @@ if [ -n "$build_from" ]; then
     build_take "$build_from"
     exit 0
 fi
+
+case "$build_show" in
+2)
+    build_list
+    exit 0
+    ;;
+--build-use)
+    build_use "$build_from_name"
+    exit 0
+    ;;
+--build-drop)
+    build_drop "$build_from_name"
+    exit 0
+    ;;
+esac
 
 if [ "$build_show" = 1 ]; then
     if (build_current) >/dev/null 2>&1; then

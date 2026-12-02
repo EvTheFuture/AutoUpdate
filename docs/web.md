@@ -137,15 +137,20 @@ The machine with the page does not need root on the hosts:
   host's name is changed in the file itself or with `--rename`. What a
   host is set to do (its `autoupgrade.conf`, `e` in the terminal) is not
   edited on the page.
-- Build (`g`) shows the signed build that a deploy from the page
-  installs, and takes a new one: where the signing key is, `Y` in the
-  overview of the terminal (or `autoupgrade-deploy --bundle`) signs this
-  version and writes it as one text into a `.aubuild` file, copied to
-  the clipboard when the desktop has a tool for it (wl-copy, xclip, xsel,
-  pbcopy); on the page choose that file or paste the text, then Take
-  this build (password again). It has to be whole and no older than the
-  build that is there; each host checks its signature when it is
-  deployed. `--build-take FILE` does the same in the terminal.
+- Builds (`g`) lists the signed builds here (version, when signed,
+  size) and which one is in use: the one a deploy from the page
+  installs. Use makes another one that; Delete removes a build and its
+  signature (when it was the one in use, the newest that is left takes
+  its place). Upload a build takes a new one: choose the build and its
+  signature as they lie in `~/.local/share/autoupgrade/builds` where
+  the signing key is (both files at once, `autoupgrade-....tar` and its
+  `.tar.sig`), or the one `.aubuild` file that `Y` in the overview of
+  the terminal (`autoupgrade-deploy --bundle`) writes, or paste that
+  text. All of it with the password again and in the audit log. A build
+  has to be no older than the one in use; each host checks its signature
+  when it is deployed. In the terminal: `--build-list`, `--build-use
+  NAME`, `--build-drop NAME`, `--build-take FILE` (a `.tar` with its
+  `.sig` next to it, or a `.aubuild`).
 - Host keys asks every host for its ssh host key at once
   (`--host-key-check`): which are known here, not known yet, changed, or
   could not be asked and why. The keys not known yet are picked; Trust the
@@ -179,7 +184,8 @@ The machine with the page does not need root on the hosts:
 | Back up settings | `--backup` | no |
 | Add hosts by their texts | `--activate -` | yes |
 | Trust host keys | `--host-key-trust` | yes |
-| Take a build | `--build-take -` | yes |
+| Upload a build | `--build-take` | yes |
+| Use or delete a build | `--build-use`, `--build-drop` | yes |
 | Save the hosts file | `--hosts-put` | yes |
 | Save a host's line | `--host-put` | yes |
 

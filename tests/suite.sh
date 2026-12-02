@@ -6450,6 +6450,24 @@ sleep 1
 GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --bundle >/dev/null
 assert_contains "newer bundle taken from its file" "$(bt --build-take "$gfile")" "took the build"
 assert_contains "older bundle not taken" "$(bt --build-take "$work/bt/old.aubuild")" "was signed later than this one"
+# The builds of a control center: listed, one chosen, removed; a build
+# taken as its .tar with its signature next to it
+gnew=$(basename "$gfile" .aubuild).tar
+gother=autoupgrade-0.0.1-other.tar
+cp "${gfile%.aubuild}.tar" "$work/bt/$gother"
+cp "${gfile%.aubuild}.tar.sig" "$work/bt/$gother.sig"
+assert_contains "build taken as its tar" "$(bt --build-take "$work/bt/$gother")" "took the build $gother ("
+assert_eq "build list: the one deployed marked" "$gother yes yes|$gnew yes no" \
+    "$(bt --build-list | awk -F '\t' '{ print $2, $7, $8 }' | sort | paste -s -d '|' -)"
+assert_contains "build use" "$(bt --build-use "$gnew")" "the build $gnew ($(cat "$top/VERSION"), "
+assert_eq "build use: deployed now" "$gnew" "$(cat "$work/bt/data/autoupgrade/builds/current")"
+assert_contains "build use: no such build" "$(bt --build-use autoupgrade-0.0.0-none.tar)" "no build autoupgrade-0.0.0-none.tar with its signature"
+assert_contains "build drop: not a name" "$(bt --build-drop ../../etc/passwd)" "is no name of a build"
+assert_contains "build drop: the one deployed" "$(bt --build-drop "$gnew")" "removed the build $gnew; $gother is the one that is deployed from here now"
+assert_contains "build drop: the last" "$(bt --build-drop "$gother")" "no signed build is left here"
+assert_eq "build drop: all gone" "" "$(ls "$work/bt/data/autoupgrade/builds")"
+rm -f "$work/bt/$gother.sig"
+assert_contains "build as a tar: its signature is needed" "$(bt --build-take "$work/bt/$gother")" "are both needed"
 rm -rf "$ghome/data/autoupgrade/builds"
 # A jump host: its gate lets the keys forward to the hosts right behind
 # it (via= and alt-via= at one of its addresses), and nowhere else

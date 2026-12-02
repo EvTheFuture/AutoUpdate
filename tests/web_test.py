@@ -3,6 +3,7 @@
 
     python3 tests/web_test.py
 """
+import base64
 import http.client
 import importlib.machinery
 import importlib.util
@@ -51,10 +52,23 @@ case "$1" in
     echo "line $2 $(cat)" >>"$AU_T/started"
     echo "saved the line of $2 in /x/hosts.conf; the file before is /x/hosts.conf.bak"
     ;;
---build-show)
-    if [ -f "$AU_T/build" ]; then printf 'build\tautoupgrade-1.2.3-abc.tar\t1.2.3\tabc\t1700000000\n'; else printf 'build\t-\t-\t-\t0\n'; fi
+--build-list)
+    if [ -f "$AU_T/build" ]; then
+        printf 'build\tautoupgrade-1.2.3-abc.tar\t1.2.3\tabc\t1700000000\t950000\tyes\tyes\n'
+        printf 'build\tautoupgrade-1.2.2-old.tar\t1.2.2\told\t1600000000\t940000\tyes\tno\n'
+    fi
+    ;;
+--build-use | --build-drop)
+    echo "$1 $2" >>"$AU_T/started"
+    echo "done with $2"
     ;;
 --build-take)
+    if [ "$2" != - ]; then
+        echo "tar $(basename "$2") $(cat "$2") sig $(cat "$2.sig") mode $(stat -c %a "$2")" >>"$AU_T/started"
+        : >"$AU_T/build"
+        echo "took the build $(basename "$2") (1.2.3, abc): the one that is deployed from here now"
+        exit 0
+    fi
     cat >"$AU_T/build"
     if grep -q damaged "$AU_T/build"; then rm -f "$AU_T/build"; echo "deploy.sh: --build-take: the build is damaged or cut off" >&2; exit 1; fi
     echo "took the build autoupgrade-1.2.3-abc.tar (1.2.3, abc): the one that is deployed from here now"
@@ -387,8 +401,36 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "build"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), text)
 
+        self.assertEqual([(b["version"], b["current"]) for b in data["builds"]], [("1.2.3", True), ("1.2.2", False)])
+
+        # The build itself: its .tar and its signature, as files
+        files = {"name": "autoupgrade-1.2.4-new.tar", "tar": base64.b64encode(b"TAR").decode(), "sig": base64.b64encode(b"SIG").decode()}
+        self.assertEqual(post(dict(files, name="../evil.tar", password=PASSWORD))[0], 400)
+        self.assertEqual(post(dict(files, sig="", password=PASSWORD))[0], 400)
+        self.assertEqual(post(dict(files, tar="not base64!", password=PASSWORD))[0], 400)
+        status, _, data = post(dict(files, password=PASSWORD))
+        self.assertEqual(status, 200)
+        self.assertIn("took the build autoupgrade-1.2.4-new.tar", data["message"])
+
+        # One chosen, one removed: by the name of a build only
+        change = lambda path, name: self.ask("POST", path, {"name": name, "password": PASSWORD}, session)
+        self.assertEqual(change("/api/build/drop", "../../etc/passwd")[0], 400)
+        status, _, data = change("/api/build/use", "autoupgrade-1.2.2-old.tar")
+        self.assertEqual((status, data["message"]), (200, "done with autoupgrade-1.2.2-old.tar"))
+        self.assertEqual(change("/api/build/drop", "autoupgrade-1.2.2-old.tar")[0], 200)
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            started = handle.read()
+
+        self.assertIn("tar autoupgrade-1.2.4-new.tar TAR sig SIG mode 600", started)
+        self.assertIn("--build-use autoupgrade-1.2.2-old.tar", started)
+        self.assertIn("--build-drop autoupgrade-1.2.2-old.tar", started)
+
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
-            self.assertIn("build exit=0 took the build", handle.read())
+            log = handle.read()
+
+        self.assertIn("build exit=0 took the build", log)
+        self.assertIn("build drop name=autoupgrade-1.2.2-old.tar exit=0", log)
 
     def test_add_hosts(self):
         session = self.login()
