@@ -6561,27 +6561,44 @@ deploy_show() {
     # shellcheck disable=SC2059
     printf "  %-${jobs_w:-20}s %s%s, %s%s\n" "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
 
-    # For the overview's list of how each host ended: what was found
+    # For the overview's list of how each host ended: fine (green there),
+    # a warning, or a failure, as the line above has it, and for the last
+    # two what was found
     if [ -n "${DEPLOY_RESULTS:-}" ]; then
-        {
-            if [ -s "$1/problem" ]; then
-                cat "$1/problem"
-            fi
-
-            deploy_problems "$1/out"
-
-            if [ -s "$1/xennet.warn" ]; then
-                sed 's/^/    /' "$1/xennet.warn"
-            fi
-        } >"$stage/result.detail"
         _ds_sev=0
 
-        if [ "$_ds_col" = "$o_red" ] && [ -n "$o_red" ]; then
-            _ds_sev=2
-        elif [ "$_ds_col" = "$o_yellow" ] && [ -n "$o_yellow" ]; then
+        case "$_ds_check" in
+        "" | "0 failure(s), 0 warning(s)."*) ;;
+        "0 failure(s)"*) _ds_sev=1 ;;
+        *) _ds_sev=2 ;;
+        esac
+
+        if [ -s "$1/problem" ]; then
+            if grep -qE ': [1-9][0-9]* failure|failed|not back|BOOT (PROBLEM|FELL)' "$1/problem"; then
+                _ds_sev=2
+            elif [ "$_ds_sev" = 0 ]; then
+                _ds_sev=1
+            fi
+        fi
+
+        if [ -s "$1/xennet.warn" ] && [ "$_ds_sev" = 0 ]; then
             _ds_sev=1
-        elif [ -s "$stage/result.detail" ]; then
-            _ds_sev=1
+        fi
+
+        : >"$stage/result.detail"
+
+        if [ "$_ds_sev" != 0 ]; then
+            {
+                if [ -s "$1/problem" ]; then
+                    cat "$1/problem"
+                fi
+
+                deploy_problems "$1/out"
+
+                if [ -s "$1/xennet.warn" ]; then
+                    sed 's/^/    /' "$1/xennet.warn"
+                fi
+            } >"$stage/result.detail"
         fi
 
         result_keep "$1" "$_ds_sev" "$_ds_phase, $_ds_what" "$stage/result.detail"

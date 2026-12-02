@@ -4174,6 +4174,27 @@ pb_n=$(awk -F '\t' '$2 == "pb" { print $1 }' "$work/p-results/hosts")
 assert_contains "results: what the failed one said, to open" "$(cat "$work/p-results/$pb_n")" "cannot open the tunnel"
 assert_contains "results: its line" "$(awk -F '\t' '$2 == "pb" { print $4 }' "$work/p-results/hosts")" "FAILED (no tunnel): cannot open the tunnel"
 
+# A host whose check found nothing is fine there (green), with nothing
+# to open; one with a warning is not
+cat >"$work/check-fine" <<'STUB'
+#!/bin/sh
+echo '  [ok]   all fine here'
+echo 'Result: 0 failure(s), 0 warning(s). Log: /var/log/autoupgrade/x.log'
+STUB
+cat >"$work/check-warn" <<'STUB'
+#!/bin/sh
+echo '  [warn] the clock is off'
+echo 'Result: 0 failure(s), 1 warning(s). Log: /var/log/autoupgrade/x.log'
+STUB
+chmod +x "$work/check-fine" "$work/check-warn"
+rm -rf "$work/p-fine" "$work/p-warn"
+DEPLOY_CHECK_CMD="$work/check-fine" DEPLOY_RESULTS="$work/p-fine" deploy_par pa pc >/dev/null
+assert_eq "results: a check that found nothing is fine" "pa 0|pc 0" "$(cut -f 2,3 "$work/p-fine/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
+assert_eq "results: and has nothing to open" 0 "$(find "$work/p-fine" -type f ! -name hosts ! -name '*.out' | wc -l | tr -d ' ')"
+DEPLOY_CHECK_CMD="$work/check-warn" DEPLOY_RESULTS="$work/p-warn" deploy_par pa pc >/dev/null
+assert_eq "results: a warning is one" "pa 1|pc 1" "$(cut -f 2,3 "$work/p-warn/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
+assert_contains "results: with what was found, to open" "$(cat "$work/p-warn/$(awk -F '\t' '$2 == "pa" { print $1 }' "$work/p-warn/hosts")")" "[warn] the clock is off"
+
 # The overview's list of them: the failed one first, opened with Right
 # shellcheck disable=SC2317,SC2329
 cres() {
