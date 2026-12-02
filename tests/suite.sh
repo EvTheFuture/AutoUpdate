@@ -4754,6 +4754,17 @@ assert_contains "routes away alt via" "$dout" "route: the alternative, root@10.8
 assert_contains "routes away version" "$dout" "==> rb: $pbuild"
 assert_contains "routes alt host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=ra root@10.8.0.5"
 assert_eq "routes away cache" "ra alt rb alt" "$(sort "$work/routes.cache" | tr '\t\n' '  ' | sed 's/ $//')"
+# The status lines of a parallel run on a terminal: written over in
+# their place, never cleared first (that flashed), and gone at the end
+cp "$work/routes.cache" "$work/routes.keep"
+cp "$work/r-status.cache" "$work/r-status.keep"
+dout=$(DEPLOY_BOARD=1 deploy_routes --refresh)
+cp "$work/routes.keep" "$work/routes.cache"
+cp "$work/r-status.keep" "$work/r-status.cache"
+besc=$(printf '\033')
+assert_eq "board: nothing cleared before it is drawn" 0 "$(printf '%s\n' "$dout" | grep -c "${besc}\[[0-9]*A${besc}\[J")"
+assert_contains "board: what the hosts said" "$dout" "==> rb: $pbuild"
+assert_eq "board: no status line left at the end" 0 "$(printf '%s\n' "$dout" | tr '\r' '\n' | sed -n '/^HOST /,$p' | grep -c "${besc}\[K")"
 # Neither route: the note of the host has each route and why, not only
 # the lines above it
 cp "$work/routes.cache" "$work/routes.keep"

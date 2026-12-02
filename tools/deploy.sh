@@ -6143,20 +6143,71 @@ limited() {
     fi
 }
 
-# board_clear - take the status lines off the terminal
-board_clear() {
-    if [ "$board_n" -gt 0 ]; then
-        printf '\033[%dA\033[J' "$board_n"
-        board_n=0
+# board_rows - how many status lines fit: the terminal less a few lines
+# of what was said before (24 lines when nobody knows)
+board_rows() {
+    _br=$(stty size 2>/dev/null | cut -d ' ' -f 1)
+
+    case "$_br" in
+    "" | *[!0-9]*) _br=${LINES:-24} ;;
+    esac
+
+    case "$_br" in
+    "" | *[!0-9]*) _br=24 ;;
+    esac
+
+    if [ "$_br" -gt 9 ]; then
+        echo $((_br - 4))
+    else
+        echo 5
     fi
 }
 
+# board_show - the output of the jobs that ended ($stage/board.done) and
+# the status lines of board_text in the place of the status lines on the
+# terminal. Nothing is cleared first: a line that is the same is left as
+# it is, one that changed is written over, so nothing flashes. Only when
+# a job ended, and its output pushes the lines down, all are written
+board_show() {
+    printf '%s' "$board_text" >"$stage/board.new"
+    [ -f "$stage/board.old" ] || : >"$stage/board.old"
+    [ -f "$stage/board.done" ] || : >"$stage/board.done"
+    awk -v up="$board_n" '
+        FILENAME == ARGV[1] { old[++n] = $0; next }
+        FILENAME == ARGV[2] { said[++d] = $0; next }
+        { new[++m] = $0 }
+        END {
+            if (up > 0)
+                printf "\033[%dA", up
+
+            for (i = 1; i <= d; i++)
+                printf "\r%s\033[K\n", said[i]
+
+            for (i = 1; i <= m; i++) {
+                if (d == 0 && i <= up && i <= n && new[i] == old[i])
+                    printf "\033[1B"
+                else
+                    printf "\r%s\033[K\n", new[i]
+            }
+
+            # Fewer lines than before: what is left of them below
+            if (d + m < up)
+                printf "\033[J"
+        }' "$stage/board.old" "$stage/board.done" "$stage/board.new"
+    board_n=$(wc -l <"$stage/board.new" | tr -d ' ')
+    mv -f "$stage/board.new" "$stage/board.old"
+    : >"$stage/board.done"
+}
+
 # board_draw ROOT TOTAL - a line for each host still running or queued, in
-# board_text (board_tty=1); without a terminal each change of what a host
-# does is printed as a line of its own
+# board_text (board_tty=1), no more of them than board_max, the rest as
+# a number; without a terminal each change of what a host does is printed
+# as a line of its own
 board_draw() {
     board_text=""
     _bd_i=1
+    _bd_c=0
+    _bd_more=0
     _bd_now=$(date +%s)
 
     while [ "$_bd_i" -le "$2" ]; do
@@ -6167,9 +6218,17 @@ board_draw() {
             continue
         fi
 
+        # No more lines than fit: a board taller than the terminal could
+        # not be written over line by line
+        if [ "$board_tty" = 1 ] && [ "$_bd_c" -ge $((${board_max:-20} - 1)) ]; then
+            _bd_more=$((_bd_more + 1))
+            continue
+        fi
+
         _bd_p=$(cat "$_bd_d/phase" 2>/dev/null)
 
         if [ "$board_tty" = 1 ]; then
+            _bd_c=$((_bd_c + 1))
             _bd_t=""
 
             if [ -f "$_bd_d/start" ]; then
@@ -6185,6 +6244,11 @@ board_draw() {
             printf '%s\n' "$_bd_p" >"$_bd_d/shownphase"
         fi
     done
+
+    if [ "$_bd_more" -gt 0 ]; then
+        board_text="$board_text  ... and $_bd_more more
+"
+    fi
 }
 
 # host_waves NAME... - the names in the order runs may go, a line per
@@ -6276,6 +6340,7 @@ jobs_run() {
     _jr_done=0
     board_n=0
     board_tty=0
+    : >"$stage/board.old"
     _jr_shown=""
 
     # DEPLOY_BOARD=1: drawn into a file too, for a terminal that shows it
@@ -6299,20 +6364,17 @@ jobs_run() {
 
         _jr_i=1
         _jr_ended=""
+        : >"$stage/board.done"
 
-        # Hosts that ended, their output in full above the status lines
+        # Hosts that ended, their output in full above the status lines:
+        # gathered first, and put there with the lines in one go
         while [ "$_jr_i" -le "$_jr_total" ]; do
             _jr_d="$_jr_root/$_jr_i"
             _jr_i=$((_jr_i + 1))
 
             if [ -f "$_jr_d/end" ] && [ ! -f "$_jr_d/shown" ]; then
-
-                if [ -z "$_jr_ended" ]; then
-                    board_clear
-                fi
-
                 _jr_ended=1
-                "${jobs_show:-jobs_show_out}" "$_jr_d"
+                "${jobs_show:-jobs_show_out}" "$_jr_d" >>"$stage/board.done"
                 : >"$_jr_d/shown"
                 _jr_running=$((_jr_running - 1))
                 _jr_done=$((_jr_done + 1))
@@ -6324,18 +6386,31 @@ jobs_run() {
             mv -f "$DEPLOY_PROGRESS.new" "$DEPLOY_PROGRESS" 2>/dev/null || true
         fi
 
+        # Without a terminal: what the hosts that ended said, as it is
+        if [ "$board_tty" != 1 ] && [ -n "$_jr_ended" ]; then
+            cat "$stage/board.done"
+        fi
+
         if [ "$_jr_done" -ge "$_jr_total" ]; then
-            board_clear
+
+            # The last of it, and the status lines off the terminal
+            if [ "$board_tty" = 1 ]; then
+                board_text=""
+                board_show
+            fi
+
             break
+        fi
+
+        if [ "$board_tty" = 1 ]; then
+            board_max=$(board_rows)
         fi
 
         board_draw "$_jr_root" "$_jr_total"
 
-        # The status lines are drawn again only when they changed
+        # Only what changed is written, in its place
         if [ "$board_tty" = 1 ] && { [ -n "$_jr_ended" ] || [ "$board_text" != "$_jr_shown" ]; }; then
-            board_clear
-            printf '%s' "$board_text"
-            board_n=$(printf '%s' "$board_text" | wc -l | tr -d ' ')
+            board_show
             _jr_shown=$board_text
         fi
 
