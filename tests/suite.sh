@@ -1680,13 +1680,21 @@ ip)
     *"addr show"*) [ -f "$VR/addr" ] && echo "2: eth0 inet 10.3.0.2/24 scope global eth0" ;;
     esac
     ;;
+nmcli)
+    [ -f "$VR/nm" ] || exit 1
+
+    case "$*" in
+    *RUNNING*) echo running ;;
+    "device connect "*) : >"$VR/addr" ;;
+    esac
+    ;;
 esac
 
 exit 0
 STUB
 chmod +x "$vr/bin/stub"
 
-for vr_c in rc-service ip ifdown ifup logger; do
+for vr_c in rc-service ip ifdown ifup logger nmcli; do
     ln -sf stub "$vr/bin/$vr_c"
 done
 
@@ -1712,28 +1720,54 @@ assert_contains "vif-reup: no interface named" "$(vif_reup)" "called without an 
 : >"$vr/booting"
 assert_contains "vif-reup: at boot" "$(vif_reup eth0)" "eth0: the networking service is not started, left to it"
 rm -f "$vr/booting"
+# An interface that ifupdown does not have: NetworkManager connects it,
+# when it runs; else it is left to what configures it
+assert_contains "vif-reup: neither ifupdown nor NetworkManager" "$(vif_reup eth7)" "eth7: not in $vr/interfaces and no NetworkManager runs: left to what configures it"
+: >"$vr/nm"
+assert_eq "vif-reup: NetworkManager" "-t vif-reup eth7 configured again (try 1)" "$(vif_reup eth7)"
+assert_eq "vif-reup: NetworkManager, no ifup" "1 0" "$(grep -c '^nmcli device connect eth7' "$vr/calls") $(grep -c '^ifup' "$vr/calls")"
+rm -f "$vr/nm"
+# A stanza in interfaces.d counts
+mkdir -p "$vr/interfaces.d"
+printf 'iface eth5 inet dhcp\n' >"$vr/interfaces.d/eth5"
+assert_eq "vif-reup: a stanza in interfaces.d" "-t vif-reup eth5 configured again (try 1)" "$(vif_reup eth5)"
 
-# Debian guest: an "auto" NIC is reported
+# Debian guest: the same script, run by udev, whether its NIC is "auto"
+# or "allow-hotplug"
 xb="$work/xn-debian"
 rm -rf "$xb"
 mkdir -p "$xb/sys/hypervisor" "$xb/etc/network"
 echo xen >"$xb/sys/hypervisor/type"
 printf 'auto lo\niface lo inet loopback\nauto enX0\niface enX0 inet dhcp\n' >"$xb/etc/network/interfaces"
-assert_contains "xen-net debian auto" "$(xn "$xb")" "[warn] guest: enX0 is \"auto\" in /etc/network/interfaces; make it \"allow-hotplug enX0\""
-sed -i 's/^auto enX0/allow-hotplug enX0/' "$xb/etc/network/interfaces"
-assert_contains "xen-net debian hotplug" "$(xn "$xb")" "[ok]   guest: the network comes back by itself"
+assert_contains "xen-net debian" "$(xn "$xb")" "[ok]   guest: vif-reup installed, run by udev when a vif comes back (ifdown and ifup of enX0)"
+assert_eq "xen-net debian: the script and its rule" "yes|ACTION==\"add\", SUBSYSTEM==\"net\", KERNEL==\"eth*|enX*\", RUN+=\"/etc/network/vif-reup %k\"" \
+    "$([ -x "$xb/etc/network/vif-reup" ] && echo yes)|$(cat "$xb/etc/udev/rules.d/90-xen-vif-reup.rules")"
+# With systemd: outside udev's event, which ends what a rule starts
+mkdir -p "$xb/etc/systemd/system"
+xn "$xb" >/dev/null
+assert_contains "xen-net debian: through systemd-run" "$(cat "$xb/etc/udev/rules.d/90-xen-vif-reup.rules")" \
+    "RUN+=\"/usr/bin/systemd-run --no-block --collect --quiet --setenv=VIF_REUP_FG=1 /etc/network/vif-reup %k\""
 
 # The deploy runs it and counts its warnings as problems
 dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_HOSTS="$work/no-hosts" \
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@guest 2>&1)
 assert_not_contains "deploy xen-net ok quiet in problems" "$dout" "Xen network: "
-sed -i 's/^allow-hotplug enX0/auto enX0/' "$xb/etc/network/interfaces"
+# A dom0 whose guest has its vif on a driver domain that has no cfg
+xb="$work/xn-dom0w"
+mkdir -p "$xb/proc/xen" "$xb/etc/xen/auto"
+echo control_d >"$xb/proc/xen/capabilities"
+printf 'name = "g1"\nvif = [ "mac=00:16:3e:00:00:01,bridge=br0,backend=netdd" ]\n' >"$xb/etc/xen/auto/g1.cfg"
 dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_HOSTS="$work/no-hosts" \
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check root@guest 2>&1)
-assert_contains "deploy xen-net runs" "$dout" "guest: enX0 is \"auto\""
-assert_contains "deploy xen-net problem" "$dout" "root@guest: Xen network: 1 warning(s)"
+assert_contains "deploy xen-net runs" "$dout" "dom0: no cfg with name = \"netdd\""
+assert_contains "deploy xen-net problem" "$dout" "root@guest: Xen network: "
+# A guest without anything this knows to configure its network: said,
+# and no problem
+xb="$work/xn-debian"
+printf 'auto lo\niface lo inet loopback\n' >"$xb/etc/network/interfaces"
+assert_contains "xen-net debian: nothing it knows" "$(xn "$xb")" "[info] guest: vif-reup installed; no eth or enX interface"
 dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_HOSTS="$work/no-hosts" \
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --no-xen-net root@guest 2>&1)

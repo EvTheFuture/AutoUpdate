@@ -17,10 +17,9 @@
 #       stops and starts them around that driver domain's reboot
 #   driver domain (a guest with the xendriverdomain service): the service
 #       in the boot runlevel, exactly one xl devd running
-#   other guests: Alpine gets /etc/network/vif-reup and the mdev rule (or
-#       the udev rule with eudev) that runs it when a vif comes back;
-#       Debian is checked: an ifupdown NIC needs "allow-hotplug", a
-#       NetworkManager profile autoconnect
+#   other guests: /etc/network/vif-reup and what runs it when a vif
+#       comes back: on Alpine the mdev rule (or the udev rule with
+#       eudev), on Debian a udev rule (through systemd-run)
 #   no Xen: nothing, and no output
 # The output is a report section ("Xen network" and [ok]/[warn]/[info]
 # items). ROOT prefixes every path (tests).
@@ -317,7 +316,7 @@ setup_driver() {
     esac
 }
 
-# setup_guest - Alpine: vif-reup and its hotplug rule; Debian: checks
+# setup_guest - vif-reup and the rule that runs it when a vif comes back
 setup_guest() {
     if [ -f "$ROOT/etc/alpine-release" ]; then
         mkdir -p "$ROOT/etc/network"
@@ -357,33 +356,38 @@ setup_guest() {
         return 0
     fi
 
-    # Debian: ifupdown brings an "allow-hotplug" NIC up when it comes back
-    _sg_auto=$(awk '$1 == "auto" { for (i = 2; i <= NF; i++) if ($i ~ /^(eth|enX)[0-9]/) print $i }' \
-        "$ROOT/etc/network/interfaces" 2>/dev/null)
+    # Debian: the same script, run by udev. With systemd through
+    # systemd-run: udev ends everything its rules start when the event is
+    # done, and the script goes on for a while
+    mkdir -p "$ROOT/etc/network" "$ROOT/etc/udev/rules.d"
+    cp "$src/vif-reup" "$ROOT/etc/network/vif-reup"
+    chmod 755 "$ROOT/etc/network/vif-reup"
 
-    _sg_warned=0
-
-    for _sg_nic in $_sg_auto; do
-        item warn "guest: $_sg_nic is \"auto\" in /etc/network/interfaces; make it \"allow-hotplug $_sg_nic\" so it comes up again when its vif is attached anew"
-        _sg_warned=1
-    done
-
-    _sg_off=""
-
-    if command -v nmcli >/dev/null 2>&1; then
-        _sg_off=$(nmcli -t -f NAME,AUTOCONNECT,TYPE con show 2>/dev/null | awk -F: '$3 ~ /ethernet/ && $2 != "yes" { print $1 }')
+    if [ -d "$ROOT/run/systemd/system" ] || [ -d "$ROOT/etc/systemd/system" ]; then
+        echo 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth*|enX*", RUN+="/usr/bin/systemd-run --no-block --collect --quiet --setenv=VIF_REUP_FG=1 /etc/network/vif-reup %k"' \
+            >"$ROOT/etc/udev/rules.d/90-xen-vif-reup.rules"
+    else
+        echo 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth*|enX*", RUN+="/etc/network/vif-reup %k"' \
+            >"$ROOT/etc/udev/rules.d/90-xen-vif-reup.rules"
     fi
 
-    if [ -n "$_sg_off" ]; then
-        printf '%s\n' "$_sg_off" | while IFS= read -r _sg_con; do
-            item warn "guest: NetworkManager profile \"$_sg_con\" has autoconnect off, it will not come back by itself"
-        done
-
-        _sg_warned=1
+    if [ -z "$ROOT" ] && command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload >/dev/null 2>&1 || true
     fi
 
-    if [ "$_sg_warned" = 0 ]; then
-        item ok "guest: the network comes back by itself (ifupdown allow-hotplug or NetworkManager)"
+    # What it will find to do: an interface of ifupdown, NetworkManager,
+    # or nothing, where systemd-networkd does it by itself
+    _sg_nics=$(cat "$ROOT/etc/network/interfaces" "$ROOT/etc/network/interfaces.d"/* 2>/dev/null |
+        awk '$1 == "iface" && $2 ~ /^(eth|enX)[0-9]/ { printf "%s%s", (n++ ? " " : ""), $2 }')
+
+    if [ -n "$_sg_nics" ]; then
+        item ok "guest: vif-reup installed, run by udev when a vif comes back (ifdown and ifup of $_sg_nics)"
+    elif command -v nmcli >/dev/null 2>&1; then
+        item ok "guest: vif-reup installed, run by udev when a vif comes back (NetworkManager connects it)"
+    else
+        # Not a problem by itself: systemd-networkd (netplan too) brings
+        # an interface back without help
+        item info "guest: vif-reup installed; no eth or enX interface in /etc/network/interfaces and no NetworkManager here, so it leaves the network to what configures it (systemd-networkd does that by itself)"
     fi
 }
 

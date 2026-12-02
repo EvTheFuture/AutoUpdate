@@ -19,7 +19,7 @@ is. On a host without Xen it does nothing and prints nothing.
 | dom0 | a guest cfg with `backend=` in a disk line, and autoupgrade installed | the `autoupgrade-xen` service (OpenRC `/etc/init.d/autoupgrade-xen` or systemd `autoupgrade-xen.service`), `autoupgrade --xen-watch`: see [Reboot of a storage driver domain](#reboot-of-a-storage-driver-domain) |
 | network driver domain | a guest with the `xendriverdomain` service | the service in the boot runlevel (moved there from default), a warning unless exactly one `xl devd` runs |
 | Alpine guest | any other Alpine guest | `/etc/network/vif-reup` and the rule that runs it when a vif comes back: line 1 of `/etc/mdev.conf` with mdev, `/etc/udev/rules.d/90-xen-vif-reup.rules` with eudev |
-| Debian guest | any other Debian guest | nothing installed, checked: a NIC that is `auto` in `/etc/network/interfaces` should be `allow-hotplug`, a NetworkManager ethernet profile needs autoconnect |
+| Debian guest | any other guest that is not Alpine | `/etc/network/vif-reup` and `/etc/udev/rules.d/90-xen-vif-reup.rules`, which runs it when a vif comes back (through `systemd-run` with systemd) |
 
 Settings in `/etc/conf.d/xen-vif-reattach` or `/etc/default/xen-vif-reattach`
 are kept when the deploy installs a new version. Warnings appear in the
@@ -57,9 +57,17 @@ settings files stay).
    `networking` service configures the interface then. mdev needs no
    process of its own for this: Alpine's `mdev` service either runs
    `mdev -d` or makes mdev the kernel's helper (`cat
-   /proc/sys/kernel/hotplug` says `/sbin/mdev`). A Debian guest needs no script: ifupdown's own
-   hotplug brings an `allow-hotplug` NIC up, NetworkManager activates an
-   autoconnect profile.
+   /proc/sys/kernel/hotplug` says `/sbin/mdev`).
+6. A Debian guest has the same script, run by a udev rule
+   (`/etc/udev/rules.d/90-xen-vif-reup.rules`, for `eth*` and `enX*`).
+   With systemd the rule starts it through `systemd-run`, because udev
+   ends whatever its rules start once the event is done. An interface
+   with a stanza in `/etc/network/interfaces` (or `interfaces.d`) is
+   taken down and up with `ifdown` and `ifup`, whether it is `auto` or
+   `allow-hotplug`; one without, where NetworkManager runs, is connected
+   with `nmcli device connect`; anything else is left alone
+   (systemd-networkd brings an interface back by itself). Its lines are
+   in the journal: `journalctl -t vif-reup`.
 
 A guest's config is the file in `/etc/xen/auto` or `/etc/xen` whose
 `name =` is the guest's name (the first one found, `/etc/xen/auto` first).

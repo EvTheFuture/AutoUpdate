@@ -1,12 +1,18 @@
 #!/bin/sh
 # vif-reup - configure a network interface again after Xen attached it anew
 #
-# Runs in an Alpine guest. When the network driver domain restarts, dom0
-# (xen-vif-reattach) attaches the guest's vif again and the guest sees a
-# new eth0 that is down, while ifupdown still lists it as configured.
-# Called with the interface name by mdev (a line at the top of
-# /etc/mdev.conf) or udev (/etc/udev/rules.d/90-xen-vif-reup.rules).
+# Runs in an Alpine or Debian guest. When the network driver domain
+# restarts, dom0 (xen-vif-reattach) attaches the guest's vif again and the
+# guest sees a new eth0 that is down, while ifupdown still lists it as
+# configured. Called with the interface name by mdev (a line at the top
+# of /etc/mdev.conf) or udev (/etc/udev/rules.d/90-xen-vif-reup.rules;
+# with systemd through systemd-run, since udev ends what its rules start).
 # Installed by autoupgrade's tools/xen-net-setup.sh.
+#
+# An interface with a stanza in /etc/network/interfaces (or a file in
+# interfaces.d) is taken down and up with ifdown and ifup; one without,
+# where NetworkManager runs, is connected with nmcli; any other is left
+# to whatever configures it (systemd-networkd does that by itself).
 #
 # The interface appears before what is behind it is ready (the driver
 # domain's bridge, a DHCP server on it), and an ifup at that moment can
@@ -31,19 +37,45 @@ say() {
     logger -t vif-reup "$*"
 }
 
-# wants_address - the interfaces file gives the interface an address
-wants_address() {
-    awk -v i="$iface" '
+# stanza WHAT - the interfaces file, or one in interfaces.d, has the
+# interface (WHAT is "there"), or gives it an address ("address")
+stanza() {
+    cat "$conf" "$conf.d"/* 2>/dev/null | awk -v i="$iface" -v what="$1" '
         $1 == "iface" {
             on = ($2 == i)
 
+            if (on)
+                there = 1
+
             if (on && ($4 == "static" || $4 == "dhcp"))
-                found = 1
+                address = 1
 
             next
         }
-        on && ($1 == "address" || ($1 == "use" && $2 == "dhcp")) { found = 1 }
-        END { exit !found }' "$conf" 2>/dev/null
+        on && ($1 == "address" || ($1 == "use" && $2 == "dhcp")) { address = 1 }
+        END { exit !(what == "there" ? there : address) }'
+}
+
+# wants_address - the interface is to have an address of its own: its
+# stanza says so, and what NetworkManager connects gets one
+wants_address() {
+    [ "$how" = nm ] || stanza address
+}
+
+# booting - the service that configures the network at boot has not done
+# so yet: it will, and nothing is done here
+booting() {
+    if command -v rc-service >/dev/null 2>&1; then
+        ! rc-service networking status >/dev/null 2>&1
+    elif command -v systemctl >/dev/null 2>&1; then
+        if [ "$how" = nm ]; then
+            ! systemctl is-active --quiet NetworkManager.service
+        else
+            ! systemctl is-active --quiet networking.service
+        fi
+    else
+        return 1
+    fi
 }
 
 # has_address - the interface has an address of its own now
@@ -70,19 +102,26 @@ reup() {
         # The link up first: ifdown's commands need it
         ip link set "$iface" up 2>/dev/null
 
-        # ifupdown still lists it as configured, so down and up again;
-        # after a first try that did not do it, whatever its list says
-        force=""
+        if [ "$how" = nm ]; then
+            down=""
+            up=$(nmcli device connect "$iface" 2>&1)
+            rc=$?
+        else
+            # ifupdown still lists it as configured, so down and up
+            # again; after a first try that did not do it, whatever its
+            # list says
+            force=""
 
-        if [ "$try" -gt 1 ]; then
-            force="-f"
+            if [ "$try" -gt 1 ]; then
+                force="-f"
+            fi
+
+            # shellcheck disable=SC2086
+            down=$(ifdown $force "$iface" 2>&1)
+            # shellcheck disable=SC2086
+            up=$(ifup $force "$iface" 2>&1)
+            rc=$?
         fi
-
-        # shellcheck disable=SC2086
-        down=$(ifdown $force "$iface" 2>&1)
-        # shellcheck disable=SC2086
-        up=$(ifup $force "$iface" 2>&1)
-        rc=$?
 
         if [ "$rc" = 0 ] && { ! wants_address || has_address; }; then
             say "$iface configured again (try $try)"
@@ -90,10 +129,10 @@ reup() {
             return 0
         fi
 
-        say "$iface: try $try did not do it: ifup ended $rc${up:+, said: $(one_line "$up")}${down:+; ifdown said: $(one_line "$down")}"
+        say "$iface: try $try did not do it: $doer ended $rc${up:+, said: $(one_line "$up")}${down:+; ifdown said: $(one_line "$down")}"
 
         if [ "$try" -ge "$tries" ]; then
-            logger -t vif-reup -p user.err "$iface: given up after $try tries: ifdown $iface; ifup $iface by hand, and see the lines above"
+            logger -t vif-reup -p user.err "$iface: given up after $try tries: $byhand by hand, and see the lines above"
             rm -f "$token"
             return 1
         fi
@@ -108,8 +147,22 @@ if [ -z "$iface" ]; then
     exit 0
 fi
 
+# What configures it: ifupdown by its stanza, else NetworkManager
+if stanza there; then
+    how="ifupdown"
+    doer=ifup
+    byhand="ifdown $iface; ifup $iface"
+elif command -v nmcli >/dev/null 2>&1 && [ "$(nmcli -t -f RUNNING general 2>/dev/null)" = running ]; then
+    how="nm"
+    doer="nmcli device connect"
+    byhand="nmcli device connect $iface"
+else
+    say "$iface: not in $conf and no NetworkManager runs: left to what configures it"
+    exit 0
+fi
+
 # At boot the networking service configures it, nothing to do yet
-if ! rc-service networking status >/dev/null 2>&1; then
+if booting; then
     say "$iface: the networking service is not started, left to it"
     exit 0
 fi
