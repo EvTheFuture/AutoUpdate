@@ -4,6 +4,8 @@
     python3 tests/web_test.py
 """
 import http.client
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -35,6 +37,14 @@ case "$1" in
 --host-key-scan)
     printf 'as\t10.0.0.2\nstate\tunknown\naddress\t10.0.0.2\nport\t22\n'
     printf 'key\tssh-ed25519\tSHA256:Ve8WzEMcaipBnS23DyLegoA4XF7OpbXrIQqI1owVhYo\tscan\n'
+    ;;
+--build-show)
+    if [ -f "$AU_T/build" ]; then printf 'build\tautoupgrade-1.2.3-abc.tar\t1.2.3\tabc\t1700000000\n'; else printf 'build\t-\t-\t-\t0\n'; fi
+    ;;
+--build-take)
+    cat >"$AU_T/build"
+    if grep -q damaged "$AU_T/build"; then rm -f "$AU_T/build"; echo "deploy.sh: --build-take: the build is damaged or cut off" >&2; exit 1; fi
+    echo "took the build autoupgrade-1.2.3-abc.tar (1.2.3, abc): the one that is deployed from here now"
     ;;
 --host-key-check)
     printf 'host\tweb\tunknown\t10.0.0.2\t\nkey\tweb\tssh-ed25519\tSHA256:Ve8WzEMcaipBnS23DyLegoA4XF7OpbXrIQqI1owVhYo\tscan\n'
@@ -303,6 +313,31 @@ class WebTest(unittest.TestCase):
         self.assertIn(f"hostkey host=web key={fp} trusted", log)
         self.assertIn("hostkeys asked=1 exit=0", log)
 
+    def test_build(self):
+        session = self.login()
+        post = lambda body: self.ask("POST", "/api/build", body, session)
+        status, _, data = post({})
+        self.assertEqual((status, data["build"]), (200, None))
+        self.assertEqual(post({"text": "hello"})[0], 400)
+        # A build is far larger than other bodies: taken from a session only
+        text = "-----BEGIN AUTOUPGRADE BUILD-----\nname=autoupgrade-1.2.3-abc.tar sum=1\n" + "QUJD" * 40000 + "\n-----END AUTOUPGRADE BUILD-----\n"
+        self.assertEqual(self.ask("POST", "/api/build", {"text": text})[0], 413)
+        status, _, data = post({"text": text})
+        self.assertEqual((status, data.get("stepup")), (403, True))
+        status, _, data = post({"text": text.replace("QUJD", "damaged", 1), "password": PASSWORD})
+        self.assertEqual(status, 409)
+        self.assertIn("damaged or cut off", data["error"])
+        status, _, data = post({"text": text, "password": PASSWORD})
+        self.assertEqual(status, 200)
+        self.assertIn("took the build", data["message"])
+        self.assertEqual(data["build"]["version"], "1.2.3")
+
+        with open(os.path.join(self.dir, "build"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), text)
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            self.assertIn("build exit=0 took the build", handle.read())
+
     def test_add_hosts(self):
         session = self.login()
         post = lambda body: self.ask("POST", "/api/activate", body, session)
@@ -320,6 +355,21 @@ class WebTest(unittest.TestCase):
 
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
             self.assertIn("activate hosts=web exit=0", handle.read())
+
+    def test_runs_in_words(self):
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        self.assertEqual(web.describe_run("tools/deploy.sh --refresh"), {"what": "Refresh", "doing": "refreshing", "hosts": []})
+        self.assertEqual(web.describe_run("deploy.sh web db"), {"what": "Deploy", "doing": "deploying", "hosts": ["web", "db"]})
+        self.assertEqual(web.describe_run("deploy.sh --run=reboot-if-needed web")["what"], "Run, reboot if needed")
+        self.assertEqual(web.describe_run("deploy.sh --odd web"), {"what": "", "doing": "working", "hosts": ["web"]})
+        path = os.path.join(self.dir, "some.log")
+
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("==> web\n\x1b[31mdeploy.sh: no signed build here\x1b[0m\n\n")
+
+        self.assertEqual(web.last_line(path), "deploy.sh: no signed build here")
 
     def test_events(self):
         session = self.login()

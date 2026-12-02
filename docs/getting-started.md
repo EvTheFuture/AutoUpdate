@@ -241,7 +241,10 @@ its hosts file; its gate then forwards to those hosts and nowhere else
   `tools/install-client.sh`, then `d` on the hosts (every version number
   is new; the overview shows hosts with an older one). For the control
   center: `autoupgrade-deploy --publish auweb@vm`, after which it can
-  deploy that build through the gate too.
+  deploy that build through the gate too. Without ssh to it: `Y` in the
+  overview signs the version and copies it as one text, and Build on the
+  page takes it (paste, or choose the `.aubuild` file); then filter Older
+  version, pick all shown, deploy.
 - **A new host**: add its line to `hosts.conf` on the laptop, `d` it with
   the gate box ticked, copy the `au-host ...` line the deploy ends with,
   and on the VM `autoupgrade-deploy --activate 'au-host ...'`, or paste it

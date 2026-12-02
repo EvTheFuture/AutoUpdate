@@ -118,8 +118,23 @@ The machine with the page does not need root on the hosts:
   version), the field finds a host by name, system or note.
 - A click on a host opens its details at the side, with the actions for it.
   The boxes pick several; the bar at the bottom acts on those picked.
-- Runs lists the background runs; one of them opens its log, which is
-  followed while the run goes on.
+- Runs lists the background runs by what they do ("Deploy kvm4", "Refresh
+  all hosts"), a failed one with the last line of its log; one of them
+  opens its log, which is followed while the run goes on. It is a
+  history: a run that failed stays in it after the host is fine again.
+- While a run goes on, each of its hosts shows a turning ring in place of
+  its state and what it is doing first among its notes ("refreshing",
+  "deploying"); the bar counts the runs going on, and a line says how
+  each ended, with its log one press away when it failed.
+- Build (`g`) shows the signed build that a deploy from the page
+  installs, and takes a new one: where the signing key is, `Y` in the
+  overview of the terminal (or `autoupgrade-deploy --bundle`) signs this
+  version and writes it as one text into a `.aubuild` file, copied to
+  the clipboard when the desktop has a tool for it (wl-copy, xclip, xsel,
+  pbcopy); on the page choose that file or paste the text, then Take
+  this build (password again). It has to be whole and no older than the
+  build that is there; each host checks its signature when it is
+  deployed. `--build-take FILE` does the same in the terminal.
 - Host keys asks every host for its ssh host key at once
   (`--host-key-check`): which are known here, not known yet, changed, or
   could not be asked and why. The keys not known yet are picked; Trust the
@@ -151,6 +166,7 @@ The machine with the page does not need root on the hosts:
 | Back up settings | `--backup` | no |
 | Add hosts by their texts | `--activate -` | yes |
 | Trust host keys | `--host-key-trust` | yes |
+| Take a build | `--build-take -` | yes |
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked

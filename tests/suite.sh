@@ -6308,6 +6308,32 @@ assert_contains "gate setup key without addresses" "$gout" "gate: a key runs the
 assert_eq "gate setup keys without from=" \
     "restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
     "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+# --bundle: the signed build as one text; --build-take takes it on a
+# control center, whole and no older than the one there
+bt() {
+    PATH="$work/gbin:$PATH" HOME="$work/bt" XDG_DATA_HOME="$work/bt/data" XDG_STATE_HOME="$work/bt/state" DEPLOY_CONF="$work/bt/deploy.conf" \
+        DEPLOY_HOSTS="$work/bt/hosts.conf" EOL_CHECK=no $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+mkdir -p "$work/bt"
+assert_contains "no build to show" "$(bt --build-show)" "build	-	-	-	0"
+gout=$(GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --bundle)
+gfile=$(printf '%s\n' "$gout" | sed -n 's/^the build as a text: \(.*\.aubuild\) (.*/\1/p')
+assert_contains "bundle said" "$gout" "Choose that file in Build on the web page"
+assert_eq "bundle starts as one" "-----BEGIN AUTOUPGRADE BUILD-----" "$(sed -n 1p "$gfile")"
+assert_contains "bundle cut off" "$(sed -n '1,20p' "$gfile" | bt --build-take -)" "no whole build there"
+assert_contains "bundle damaged" "$(sed '5s/^..../AAAA/' "$gfile" | bt --build-take -)" "damaged or cut off"
+gout=$( (echo "pasted from a mail:"; sed 's/$/\r/' "$gfile"; echo "bye") | bt --build-take -)
+gname=$(basename "$gfile" .aubuild).tar
+assert_contains "bundle taken" "$gout" "took the build $gname ("
+assert_eq "bundle taken: the build and its signature as they were" "same same $gname" \
+    "$(cmp -s "${gfile%.aubuild}.tar" "$work/bt/data/autoupgrade/builds/$gname" && echo same) $(cmp -s "${gfile%.aubuild}.tar.sig" "$work/bt/data/autoupgrade/builds/$gname.sig" && echo same) $(cat "$work/bt/data/autoupgrade/builds/current")"
+assert_contains "build shown" "$(bt --build-show)" "build	$gname	$(cat "$top/VERSION")	"
+cp "$gfile" "$work/bt/old.aubuild"
+sleep 1
+GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --bundle >/dev/null
+assert_contains "newer bundle taken from its file" "$(bt --build-take "$gfile")" "took the build"
+assert_contains "older bundle not taken" "$(bt --build-take "$work/bt/old.aubuild")" "was signed later than this one"
+rm -rf "$ghome/data/autoupgrade/builds"
 # A jump host: its gate lets the keys forward to the hosts right behind
 # it (via= and alt-via= at one of its addresses), and nowhere else
 cp "$ghome/laptop-hosts.conf" "$ghome/laptop-hosts.keep" 2>/dev/null || : >"$ghome/laptop-hosts.keep"

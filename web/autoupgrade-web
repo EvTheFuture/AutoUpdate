@@ -71,6 +71,8 @@ SESSION_IDLE = 30 * 60
 SESSION_MAX = 12 * 3600
 STEPUP_FOR = 120
 BODY_MAX = 65536
+# A signed build as a text is far larger; only someone logged in sends one
+BUILD_MAX = 8 * 1024 * 1024
 
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -411,10 +413,16 @@ class Fleet:
             except ValueError:
                 started = None
 
-            runs.append({
+            run = {
                 "id": run_id, "cmd": read_line(base + ".cmd") or "", "alive": alive, "started": started,
                 "rc": code if code is not None else (None if alive else "?"),
-            })
+            }
+            run.update(describe_run(run["cmd"]))
+
+            if not alive and run["rc"] != "0":
+                run["why"] = last_line(base + ".log")
+
+            runs.append(run)
 
         return runs[:20]
 
@@ -531,6 +539,51 @@ class Fleet:
                 return run
 
         return None
+
+
+# What a run does, by the option that says so: what it is called, and
+# what a host is doing meanwhile
+RUN_WORDS = (
+    ("--refresh", "Refresh", "refreshing"),
+    ("--run=reboot-if-needed", "Run, reboot if needed", "running"),
+    ("--run", "Run now", "running"),
+    ("--reboot", "Reboot", "rebooting"),
+    ("--cancel-reboot", "Cancel reboot", "cancelling the reboot"),
+    ("--start-waiting", "Start waiting guests", "starting guests"),
+    ("--backup", "Back up settings", "backing up"),
+)
+
+
+def describe_run(cmd):
+    """A run by its command line: what it is, what its hosts are doing
+    meanwhile, and its hosts (none named: all of them)."""
+    words = cmd.split()[1:]
+    options = [word for word in words if word.startswith("-")]
+    hosts = [word for word in words if not word.startswith("-")]
+
+    for option, what, doing in RUN_WORDS:
+        if option in options:
+            return {"what": what, "doing": doing, "hosts": hosts}
+
+    if not options and hosts:
+        return {"what": "Deploy", "doing": "deploying", "hosts": hosts}
+
+    return {"what": "", "doing": "working", "hosts": hosts}
+
+
+def last_line(path):
+    """The last line of a log that says something, without colours."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 4096))
+            text = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).replace("\r", "\n")
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return lines[-1][:300] if lines else ""
 
 
 def read_line(path):
@@ -651,11 +704,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         return True
 
-    def body(self):
+    def body(self, limit=BODY_MAX):
         """The JSON object of a POST, or None after an error was sent."""
         length = number(self.headers.get("Content-Length", ""))
 
-        if length is None or length < 0 or length > BODY_MAX:
+        if length is None or length < 0 or length > limit:
             self.close_connection = True
             self.refuse(413, "no body, or too much of it")
             return None
@@ -824,7 +877,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         path = urllib.parse.urlsplit(self.path).path
-        data = self.body()
+        limit = BODY_MAX
+
+        if path == "/api/build" and self.session() is not None:
+            limit = BUILD_MAX
+
+        data = self.body(limit)
 
         if data is None:
             return
@@ -855,6 +913,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hostkey_trust(session, data)
         elif path == "/api/hostkeys":
             self.hostkeys(session, data)
+        elif path == "/api/build":
+            self.build(session, data)
         elif path == "/api/hostkeys/trust":
             self.hostkeys_trust(session, data)
         elif path == "/api/activate":
@@ -1002,6 +1062,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"hostkeys asked={len(lines)} exit={code}")
         self.say(200, {"ok": code == 0, "output": (out + err).strip()})
+
+    def build(self, session, data):
+        """The signed build here; with a text, a newer one taken."""
+        text = data.get("text")
+        answer = {}
+
+        if text is not None:
+            if not isinstance(text, str) or "-----BEGIN AUTOUPGRADE BUILD-----" not in text:
+                self.refuse(400, "no build there (it starts with -----BEGIN AUTOUPGRADE BUILD-----)")
+                return
+
+            if not self.stepped(session, data, "build"):
+                return
+
+            try:
+                code, out, err = self.app.fleet.call(["--build-take", "-"], stdin=text, timeout=120)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                self.refuse(500, str(error))
+                return
+
+            words = last_words(out, err)
+            self.app.audit(session["user"], self.client_address[0], f"build exit={code} {words[:160]}")
+
+            if code != 0:
+                self.refuse(409, words or "the build was not taken")
+                return
+
+            answer["message"] = words
+
+        try:
+            code, out, _ = self.app.fleet.call(["--build-show"], timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        part = out.strip().split("\t")
+
+        if code == 0 and len(part) == 5 and part[0] == "build" and part[1] != "-":
+            answer["build"] = {"name": part[1], "version": part[2], "rev": part[3], "stamp": number(part[4]) or 0}
+        else:
+            answer["build"] = None
+
+        self.say(200, answer)
 
     def activate(self, session, data):
         """Hosts added by their texts (au-host ...), with their host keys."""

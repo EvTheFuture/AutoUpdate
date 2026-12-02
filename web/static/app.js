@@ -75,6 +75,7 @@
             [["5"], "older version"],
             [["v"], "the runs"],
             [["k"], "the host keys"],
+            [["g"], "the signed build"],
             [["?"], "these keys"],
         ]],
         ["Picking", [
@@ -298,6 +299,7 @@
 
     function take(data) {
         state.data = data;
+        runsNews(data.runs);
         state.skew = (Number(data.meta.now) || Date.now() / 1000) - Date.now() / 1000;
 
         // What is gone from the hosts file is not picked any more
@@ -332,7 +334,8 @@
         $("notice").textContent = state.data.error ? "deploy.sh says: " + state.data.error : "";
         const active = state.data.runs.filter((run) => run.alive).length;
         $("runs-count").hidden = active === 0;
-        $("runs-count").textContent = active;
+        $("runs-count").textContent = active + " running";
+        $("btn-runs").classList.toggle("is-busy", active > 0);
         renderChips();
         renderFleet();
         renderTray();
@@ -375,6 +378,49 @@
         }
 
         return rows.filter((r) => r.path.every((key) => !state.closed.has(key))).map((r) => ({ row: r, flat: false }));
+    }
+
+    // What a host is doing in a run that is going on here: "refreshing",
+    // "deploying", ...; nothing when no run has it
+    function busyOf(key) {
+        for (const run of (state.data ? state.data.runs : [])) {
+            if (run.alive && (run.hosts.length === 0 || run.hosts.includes(key))) {
+                return run.doing;
+            }
+        }
+
+        return "";
+    }
+
+    // A run in words: what it does and to which hosts
+    function runName(run) {
+        if (!run.what) {
+            return run.cmd;
+        }
+
+        if (run.hosts.length === 0) {
+            return run.what + " all hosts";
+        }
+
+        const names = run.hosts.map((key) => (rowOf(key) || {}).name || key);
+        return run.what + " " + (names.length > 3 ? names.length + " hosts" : names.join(", "));
+    }
+
+    // The runs that were going on at the last news, to say how they ended
+    const going = new Set();
+
+    function runsNews(runs) {
+        for (const run of runs) {
+            if (run.alive) {
+                going.add(run.id);
+            } else if (going.delete(run.id)) {
+                if (run.rc === "0") {
+                    toast(runName(run) + ": done");
+                } else {
+                    toast(`${runName(run)} failed${run.why ? ": " + run.why : ""}`, true, "Show its log", () => openPanel({ type: "run", id: run.id }));
+                }
+            }
+        }
     }
 
     // The hosts the filter, the search and the folds show now
@@ -528,6 +574,8 @@
         node.dataset.key = row.key;
         node.classList.toggle("asked-never", row.state === "unknown");
         node.classList.toggle("is-running", row.info.running === "1");
+        const busy = busyOf(row.key);
+        node.classList.toggle("is-busy", Boolean(busy));
         node.classList.toggle("picked", state.picked.has(row.key));
         node.classList.toggle("open", Boolean(state.panel && state.panel.type === "host" && state.panel.key === row.key));
 
@@ -564,6 +612,10 @@
         node.appendChild(cells);
 
         const notes = el("div", "notes");
+
+        if (busy) {
+            notes.appendChild(el("span", "note busy", busy));
+        }
 
         for (const note of row.notes) {
             notes.appendChild(el("span", "note s" + note.sev, note.text));
@@ -697,6 +749,11 @@
             renderHost(panel.key);
         } else if (panel.type === "keys") {
             renderKeys(changed);
+        } else if (panel.type === "build") {
+            if (changed) {
+                renderBuild();
+                showBuild(api("/api/build", {}));
+            }
         } else if (panel.type === "runs") {
             renderRuns();
         } else if (changed) {
@@ -1096,6 +1153,86 @@
         });
     }
 
+    // --- the signed build ------------------------------------------------------------------
+
+    function renderBuild() {
+        const body = $("panel-body");
+        $("panel-title").textContent = "Build";
+        body.replaceChildren();
+        const part = el("section", "hostkeys");
+        const has = el("p", "", "Looking for the signed build here...");
+        has.id = "build-has";
+        part.appendChild(has);
+        part.appendChild(el("p", "dim", "A deploy from this page installs that build; each host checks its signature. "
+            + "A new version is signed where the signing key is, and brought here as one text:"));
+        const how = el("ul", "how");
+        how.appendChild(el("li", "", "there, in the overview of the terminal: Y (or autoupgrade-deploy --bundle)"));
+        how.appendChild(el("li", "", "it writes a .aubuild file and, when it can, copies the text"));
+        how.appendChild(el("li", "", "here: choose that file, or paste the text, then Take this build"));
+        part.appendChild(how);
+        const file = el("input");
+        file.type = "file";
+        file.id = "build-file";
+        file.accept = ".aubuild,text/plain";
+        file.setAttribute("aria-label", "The file of the build");
+        part.appendChild(file);
+        const area = el("textarea", "paste");
+        area.id = "build-text";
+        area.rows = 6;
+        area.spellcheck = false;
+        area.placeholder = "-----BEGIN AUTOUPGRADE BUILD-----";
+        area.setAttribute("aria-label", "The text of the build");
+        part.appendChild(area);
+        const go = el("button", "btn primary", "Take this build");
+        go.type = "button";
+        go.id = "build-go";
+        part.appendChild(go);
+        body.appendChild(part);
+    }
+
+    async function showBuild(asked) {
+        const answer = await asked;
+        const has = $("build-has");
+
+        if (!has || !answer.ok) {
+            return;
+        }
+
+        const build = answer.data.build;
+        has.textContent = build
+            ? `The signed build here: ${build.version} (${build.rev}), signed ${age(build.stamp)} ago.`
+            : "No signed build here yet: a deploy from this page has nothing to install.";
+        has.className = build ? "" : "t-1";
+    }
+
+    function takeBuild() {
+        const text = $("build-text").value;
+
+        if (!text.includes("-----BEGIN AUTOUPGRADE BUILD-----")) {
+            toast("No build there: choose the .aubuild file, or paste its text.", true);
+            return;
+        }
+
+        ask({
+            title: "Take this build",
+            text: "Make this the build that is deployed from here?",
+            items: [(text.match(/name=(autoupgrade-[A-Za-z0-9._-]+\.tar)/) || ["", "a build"])[1]],
+            note: "Hosts install it only when its signature is from the signing key they were set up with.",
+            ok: "Take it",
+            run: (password) => api("/api/build", password ? { text, password } : { text }),
+            done: (answer) => {
+                toast(answer.data.message || "taken", false, "Show older hosts", () => {
+                    state.filter = "old";
+                    closePanel();
+                    renderChips();
+                    renderFleet();
+                });
+                $("build-text").value = "";
+                showBuild(Promise.resolve(answer));
+            },
+        });
+    }
+
     // --- adding hosts ----------------------------------------------------------------------
 
     function renderAdd(body) {
@@ -1173,8 +1310,15 @@
             const button = el("button", "run " + (run.alive ? "is-running" : (run.rc === "0" ? "sev-0" : "sev-2")));
             button.type = "button";
             button.dataset.run = run.id;
+            button.title = run.cmd;
             button.appendChild(el("span", "node"));
-            button.appendChild(el("span", "cmd", run.cmd));
+            const what = el("span", "cmd", runName(run));
+
+            if (run.why) {
+                what.appendChild(el("span", "why", run.why));
+            }
+
+            button.appendChild(what);
             button.appendChild(el("span", "when", (run.started ? age(run.started) + " ago, " : "") + runWord(run)));
             item.appendChild(button);
             list.appendChild(item);
@@ -1188,7 +1332,7 @@
         const line = $("run-state");
 
         if (line && run) {
-            line.textContent = `${run.cmd}: ${runWord(run)}`;
+            line.textContent = `${runName(run)} (${run.cmd}): ${runWord(run)}`;
             line.className = "run-state" + (!run.alive && run.rc !== "0" ? " t-2" : "");
         }
     }
@@ -1464,6 +1608,7 @@
         });
         $("btn-runs").addEventListener("click", () => openPanel({ type: "runs" }));
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
+        $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
         $("panel-close").addEventListener("click", closePanel);
         $("panel-back").addEventListener("click", () => openPanel({ type: "runs" }));
         $("tray-clear").addEventListener("click", () => {
@@ -1492,6 +1637,14 @@
         $("pick-shown").addEventListener("click", pickShown);
         $("btn-keys").addEventListener("click", showKeys);
         $("panel-body").addEventListener("change", (event) => {
+            // The file of a build: its text into the box
+            if (event.target.id === "build-file" && event.target.files[0]) {
+                event.target.files[0].text().then((text) => {
+                    $("build-text").value = text;
+                });
+                return;
+            }
+
             const host = event.target.dataset.keyPick;
 
             if (!host) {
@@ -1597,6 +1750,11 @@
 
             if (event.target.closest("#add-go")) {
                 addHosts();
+                return;
+            }
+
+            if (event.target.closest("#build-go")) {
+                takeBuild();
                 return;
             }
 
@@ -1834,6 +1992,8 @@
             openPanel({ type: "runs" });
         } else if (key === "k") {
             openPanel({ type: "keys" });
+        } else if (key === "g") {
+            openPanel({ type: "build" });
         } else if (key === "R") {
             $("btn-refresh-all").click();
         } else if (KEY_ACTIONS[key]) {

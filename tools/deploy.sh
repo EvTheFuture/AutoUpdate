@@ -166,6 +166,16 @@
 #   --sign                 build, and sign the build with SIGN_KEY
 #                          (ssh-keygen -Y sign) into the builds directory:
 #                          what a control center with ACCESS=gate deploys
+#   --bundle               (Y in the overview) --sign, then the signed
+#                          build as one text in a
+#                          file next to it (.aubuild), copied to the
+#                          clipboard when that is possible: for Build on
+#                          the web page, or --build-take there
+#   --build-take FILE|-    on a control center: take the build of such a
+#                          text into the builds directory (no older one
+#                          than the one there)
+#   --build-show           the signed build here: name, version, commit
+#                          and when it was signed
 #   --publish DEST         --sign, then copy the signed build to the builds
 #                          directory of the control center DEST
 #                          ([user@]host over ssh, or a directory); its
@@ -422,6 +432,9 @@ gate_keys_list=0
 gate_key_add=""
 gate_key_remove=""
 sign_only=0
+bundle=0
+build_from=""
+build_show=0
 publish_to=""
 activate_text=""
 host_keys_list=0
@@ -10407,6 +10420,127 @@ build_sign() {
     echo "signed $signed_build ($_bs_ver${_bs_rev:+, $_bs_rev})"
 }
 
+# build_stamp TAR - what the BUILD in a build says: "VERSION REV STAMP"
+build_stamp() {
+    tar -xOf "$1" BUILD 2>/dev/null | awk -F = '
+        $1 == "version" { v = $2 }
+        $1 == "rev" { r = $2 }
+        $1 == "stamp" { s = $2 }
+        END { print (v == "" ? "-" : v), (r == "" ? "-" : r), (s ~ /^[0-9]+$/ ? s : 0) }'
+}
+
+# build_bundle - --bundle: the signed build and its signature as one
+# text, in a file next to it and on the clipboard when there is one
+build_bundle() {
+    _bb_dir=${signed_build%/*}
+    _bb_name=${signed_build##*/}
+    _bb_out="$_bb_dir/${_bb_name%.tar}.aubuild"
+    command -v base64 >/dev/null 2>&1 || fail "--bundle needs base64"
+    (cd "$_bb_dir" && tar -cf - "$_bb_name" "$_bb_name.sig") | gzip -9 | base64 >"$stage/bundle.body"
+    {
+        printf '%s\n' "-----BEGIN AUTOUPGRADE BUILD-----"
+        printf 'name=%s sum=%s\n' "$_bb_name" "$(tr -d ' \t\r\n' <"$stage/bundle.body" | cksum | cut -d ' ' -f 1)"
+        cat "$stage/bundle.body"
+        printf '%s\n' "-----END AUTOUPGRADE BUILD-----"
+    } >"$_bb_out"
+    _bb_clip=""
+
+    # The clipboard of the desktop this runs in, when a tool for it is
+    # there
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+        _bb_clip="wl-copy"
+    elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+        _bb_clip="xclip -selection clipboard"
+    elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then
+        _bb_clip="xsel --clipboard --input"
+    elif command -v pbcopy >/dev/null 2>&1; then
+        _bb_clip="pbcopy"
+    fi
+
+    echo "the build as a text: $_bb_out ($(($(wc -c <"$_bb_out") / 1024)) KB)"
+
+    # shellcheck disable=SC2086
+    if [ -n "$_bb_clip" ] && $_bb_clip <"$_bb_out" 2>/dev/null; then
+        echo "It is on the clipboard: paste it in Build on the web page of the control center."
+    else
+        echo "Choose that file in Build on the web page of the control center, or there: $me --build-take FILE"
+    fi
+}
+
+# build_take FILE|- - --build-take: the build of a text that --bundle
+# made into the builds directory here, as the one to deploy. Its
+# signature is checked by each host it is deployed to; here the text has
+# to be whole, a build and its signature and nothing else, and not older
+# than the build that is here
+build_take() {
+    if [ "$1" = - ]; then
+        cat >"$stage/take.in"
+    else
+        [ -f "$1" ] || fail "--build-take: no file $1"
+        cat "$1" >"$stage/take.in"
+    fi
+
+    if ! tr -d '\r' <"$stage/take.in" | awk '
+        /^-----BEGIN AUTOUPGRADE BUILD-----/ { on = 1; next }
+        /^-----END AUTOUPGRADE BUILD-----/ { on = 0; whole = 1 }
+        on { print }
+        END { exit !whole }' >"$stage/take.text"; then
+        fail "--build-take: no whole build there: it starts with -----BEGIN AUTOUPGRADE BUILD----- and ends with -----END AUTOUPGRADE BUILD----- ($me --bundle makes it)"
+    fi
+
+    _bt_name=$(sed -n '1s/^name=\([^ ]*\) sum=[0-9]*$/\1/p' "$stage/take.text")
+    _bt_sum=$(sed -n '1s/^name=[^ ]* sum=\([0-9]*\)$/\1/p' "$stage/take.text")
+
+    case "$_bt_name" in
+    *[!A-Za-z0-9._-]*) _bt_name="" ;;
+    esac
+
+    case "$_bt_name" in
+    autoupgrade-*.tar) ;;
+    *) fail "--build-take: the first line of the build is damaged" ;;
+    esac
+
+    sed 1d "$stage/take.text" | tr -d ' \t\n' >"$stage/take.b64"
+
+    if [ "$(cksum <"$stage/take.b64" | cut -d ' ' -f 1)" != "$_bt_sum" ]; then
+        fail "--build-take: the build is damaged or cut off (its checksum differs): copy it whole, or take the file"
+    fi
+
+    command -v base64 >/dev/null 2>&1 || fail "--build-take needs base64"
+
+    if ! base64 -d <"$stage/take.b64" 2>/dev/null | gzip -dc >"$stage/take.tar" 2>/dev/null; then
+        fail "--build-take: the build cannot be unpacked"
+    fi
+
+    if [ "$(tar -tf "$stage/take.tar" 2>/dev/null | sort | paste -s -d ' ' -)" != "$_bt_name $_bt_name.sig" ]; then
+        fail "--build-take: there is something else in it than a build and its signature"
+    fi
+
+    mkdir -p "$stage/take"
+    (cd "$stage/take" && tar -xf "$stage/take.tar")
+    # shellcheck disable=SC2046
+    set -- $(build_stamp "$stage/take/$_bt_name")
+
+    if [ "$3" = 0 ]; then
+        fail "--build-take: $_bt_name is no build of autoupgrade"
+    fi
+
+    if (build_current) >/dev/null 2>&1; then
+        build_current
+        _bt_has=$(build_stamp "$signed_build")
+
+        if [ "${_bt_has##* }" -gt "$3" ]; then
+            fail "--build-take: the build here (${signed_build##*/}) was signed later than this one: hosts take no older build"
+        fi
+    fi
+
+    _bt_dir=$(builds_dir)
+    mkdir -p "$_bt_dir"
+    mv -f "$stage/take/$_bt_name" "$stage/take/$_bt_name.sig" "$_bt_dir/"
+    printf '%s\n' "$_bt_name" >"$_bt_dir/current"
+    echo "took the build $_bt_name ($1${2:+, $2}): the one that is deployed from here now; each host checks its signature"
+}
+
 # build_current - the newest signed build here, in signed_build; fails
 # when there is none
 build_current() {
@@ -10426,7 +10560,7 @@ build_current() {
     fi
 
     if [ -z "$signed_build" ]; then
-        fail "no signed build in $_bc_dir: --publish from where builds are signed puts one there"
+        fail "no signed build in $_bc_dir: --publish from where builds are signed puts one there, or --bundle there and Build on the web page here"
     fi
 }
 
@@ -11622,6 +11756,7 @@ center_main() {
         S) center_settings ;;
         A) center_gate ;;
         T) center_gate_test ;;
+        Y) center_shell wait "$top/tools/deploy.sh" --bundle ;;
         C)
             # shellcheck disable=SC2046
             set -- $(center_hosts)
@@ -11710,6 +11845,8 @@ center_main() {
                 "             again after a driver domain's reboot" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
+                "Y            sign this version and make it one text" \
+                "             (file, clipboard) for Build on the web page" \
                 "T            test the gate: this machine's key as the" \
                 "             restricted user, then the gate's root half" \
                 "A            deploy and set up the gate: the restricted" \
@@ -11908,6 +12045,16 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --sign) sign_only=1 ;;
+    --bundle)
+        sign_only=1
+        bundle=1
+        ;;
+    --build-take)
+        [ $# -ge 2 ] || fail "--build-take needs the file of a build (--bundle writes it), or - for its text on standard input"
+        build_from=$2
+        shift
+        ;;
+    --build-show) build_show=1 ;;
     --publish)
         [ $# -ge 2 ] || fail "--publish needs the control center ([user@]host or a directory)"
         publish_to=$2
@@ -12064,9 +12211,30 @@ gate_only_root() {
     fi
 }
 
+# --build-take, --build-show: the signed build of a control center
+if [ -n "$build_from" ]; then
+    build_take "$build_from"
+    exit 0
+fi
+
+if [ "$build_show" = 1 ]; then
+    if (build_current) >/dev/null 2>&1; then
+        build_current
+        printf 'build\t%s\t%s\n' "${signed_build##*/}" "$(build_stamp "$signed_build" | tr ' ' '\t')"
+    else
+        printf 'build\t-\t-\t-\t0\n'
+    fi
+
+    exit 0
+fi
+
 # --sign, --publish DEST: the build of this checkout, signed
 if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
     build_sign
+
+    if [ "$bundle" = 1 ]; then
+        build_bundle
+    fi
 
     if [ -n "$publish_to" ]; then
         _pb_dir=${signed_build%/*}
