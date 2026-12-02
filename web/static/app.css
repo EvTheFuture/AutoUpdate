@@ -323,7 +323,7 @@ ul {
 
 .row {
     display: grid;
-    grid-template-columns: 2.4rem minmax(13rem, 1.7fr) 10.5rem 4.5rem 7rem 8.5rem 3.5rem 3.5rem 4rem minmax(9rem, 2fr);
+    grid-template-columns: 2.4rem minmax(13rem, 1.7fr) 10.5rem 4.5rem 7rem 8.5rem 3.5rem 3.5rem 4rem 3.2rem minmax(9rem, 2fr);
     align-items: stretch;
     border-bottom: 1px solid rgba(36, 64, 79, 0.55);
     font-size: 0.9rem;

@@ -26,6 +26,9 @@
 #                          HD_GATE_USER, HD_GATE_KEYS, HD_GATE_SIGNER
 #                          and, on a jump host, HD_GATE_OPEN): a root
 #                          deploy only
+#   HD_SNAPSHOT_NOTE       through the gate: the snapshots taken of this
+#                          host elsewhere before its release upgrade
+#                          (NAME+HOST,NAME+HOST), as a note for the run
 #   HD_XEN_DOM0            a Xen guest: "NAME FORMATS HV" of its dom0,
 #                          kept in /etc/autoupgrade/xen-dom0
 #   AU_TAG_HOST, AU_TAG_FQDN, AU_TAG_ADDRESS   for the common settings
@@ -211,6 +214,23 @@ if [ "${HD_TEST_NOTIFY:-0}" = 1 ] && [ "$uninstall" = 0 ] && { [ -z "$DESTDIR" ]
     $as_root ${HD_NOTIFY_CMD:-/usr/local/sbin/autoupgrade --test-notify}
     echo "#notify-rc $?"
     set -e
+fi
+
+# The snapshots the control center had taken of this host on the host
+# that holds its disks: the release upgrade of this run looks for the note
+if [ -n "${HD_SNAPSHOT_NOTE:-}" ] && [ "$run_now" = 1 ] && [ "$uninstall" = 0 ]; then
+
+    case "$HD_SNAPSHOT_NOTE" in
+    *[!A-Za-z0-9._:/@+,-]*) echo "the note of the snapshots has a character it cannot have: left out" >&2 ;;
+    *)
+        printf '%s\n' "$HD_SNAPSHOT_NOTE" | tr ',' '\n' | sed 's/+\([^+]*\)$/ (on \1)/' >"$top/snapshot-note.new"
+        # A staged install (tests) keeps it under its own root
+        note_root=${staged_root:-$DESTDIR}
+        $as_root mkdir -p "$note_root/run"
+        $as_root cp "$top/snapshot-note.new" "$note_root/run/autoupgrade-snapshot-done"
+        rm -f "$top/snapshot-note.new"
+        ;;
+    esac
 fi
 
 if [ "$run_now" = 1 ] && [ "$uninstall" = 0 ]; then

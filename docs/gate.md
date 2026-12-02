@@ -19,9 +19,10 @@ Both can be the same machine while trying it out.
 
 Status: the gate carries a refresh, the single actions (reboot, cancel a
 reboot, reboot now, start waiting Xen guests, test notification) and a
-deploy with settings and a run. Not through the gate yet: logs, backups
-and restore, the full screen configure, the snapshot before a release
-upgrade, jump hosts (`via=`). Never through it: a shell, removing
+deploy with settings and a run, also a release upgrade with the snapshot
+of a guest taken first on the host that holds its disks, and hosts behind
+jump hosts (`via=`). Not through the gate yet: logs, backups and restore,
+the full screen configure. Never through it: a shell, removing
 autoupgrade, whole configuration files. `deploy.sh` says so when asked
 for one of these with `ACCESS=gate`.
 
@@ -68,9 +69,10 @@ A request is the command of the ssh call, a few words:
 
 | Request | Does |
 |---|---|
-| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install`); needs no root |
+| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install,snapshot`); needs no root |
 | `info` | what a refresh asks: the version, the kind of host, the schedule, the `#info` line |
 | `au MODE` | one mode of autoupgrade: `--check`, `--status`, `--test-notify`, `--install-deps`, `--fallback-entry`, `--reboot`, `--cancel-reboot`, `--reboot-now`, `--xen-start-waiting` |
+| `au --snapshot [WHAT...]` | a snapshot of what is named: datasets, devices or guests (letters, digits and `. _ : / -` only, at least one and at most 16). It makes snapshots named `autoupgrade-...` and removes none but older ones of that name beyond `SNAPSHOT_KEEP`. This is how a release upgrade from the control center has the snapshot of a guest taken on the host that holds its disks |
 | `install WORD...` | a signed build on stdin, installed when its signature verifies |
 
 The gate has two halves. `autoupgrade-gate` runs as the restricted user,

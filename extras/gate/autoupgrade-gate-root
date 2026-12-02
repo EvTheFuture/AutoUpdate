@@ -81,6 +81,36 @@ info)
     clean ROOT="$GATE_ROOT" PROG="$prog" sh "$libexec/autoupgrade-host-info"
     ;;
 au)
+    # A snapshot, of what is named: datasets, devices or guests, as
+    # autoupgrade --snapshot takes them. It makes snapshots named
+    # autoupgrade-... and removes none but older ones of that name
+    if [ "${1:-}" = --snapshot ]; then
+
+        if [ $# -lt 2 ]; then
+            refuse "snapshot takes what to snapshot: datasets, devices or guests"
+        fi
+
+        if [ $# -gt 17 ]; then
+            refuse "too much to snapshot at once"
+        fi
+
+        for word in "$@"; do
+
+            case "$word" in
+            --snapshot) ;;
+            -* | *[!A-Za-z0-9._:/-]*) refuse "not a dataset, a device or a guest" ;;
+            esac
+        done
+
+        if [ ! -x "$prog" ]; then
+            echo "autoupgrade is not installed"
+            exit 3
+        fi
+
+        clean "$prog" "$@"
+        exit $?
+    fi
+
     # One mode of autoupgrade and nothing with it
     if [ $# != 1 ]; then
         refuse "au takes one mode"

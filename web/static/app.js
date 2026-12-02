@@ -34,6 +34,10 @@
         reboot_now: "Reboot now",
         start_waiting: "Start waiting guests",
         backup: "Back up settings",
+        release: "Release upgrade",
+        release_reboot: "Release upgrade, reboot if needed",
+        snapshot_on: "Snapshot: turn on",
+        snapshot_off: "Snapshot: turn off",
     };
 
     // What is asked before an action starts; an action without an entry
@@ -46,6 +50,10 @@
         cancel_reboot: () => "Cancel the reboot autoupgrade waits to do on",
         reboot_now: () => "Do not wait: reboot now",
         start_waiting: () => "Start the guests that wait on",
+        release: () => "Upgrade to the next release of the system (a snapshot first, where that is on), then run autoupgrade on",
+        release_reboot: () => "Upgrade to the next release of the system (a snapshot first, where that is on), run autoupgrade and reboot when needed on",
+        snapshot_on: () => "Turn the snapshot before a release upgrade on (a deploy that sets SNAPSHOT=release) on",
+        snapshot_off: () => "Turn the snapshot before a release upgrade off (a deploy that sets SNAPSHOT=no) on",
     };
 
     const FILTERS = [
@@ -97,6 +105,9 @@
             [["p"], "back up settings"],
             [["C"], "cancel reboot"],
             [["W"], "start waiting guests"],
+            [["U"], "release upgrade (a snapshot first, where that is on)"],
+            [["B"], "release upgrade, reboot if needed"],
+            [["z"], "the snapshot before a release upgrade on or off"],
             [["O"], "reboot the host (only it, never the picked ones)"],
         ]],
     ];
@@ -110,6 +121,9 @@
         C: "cancel_reboot",
         W: "start_waiting",
         O: "reboot",
+        U: "release",
+        B: "release_reboot",
+        z: "snapshot",
     };
 
     const COLUMNS = [
@@ -120,6 +134,7 @@
         ["up", "Up", true],
         ["pkgs", "Pkgs", true],
         ["bkp", "Backup", true],
+        ["snap", "Snap", true],
     ];
 
     const ANSI = ["", "red", "green", "yellow", "blue", "magenta", "cyan", ""];
@@ -668,6 +683,12 @@
         cells.up.appendChild(el("span", "", row.boot ? age(row.boot) : "-"));
         cells.pkgs.appendChild(el("span", "", row.pkgs ? age(row.pkgs) : "-"));
         cells.bkp.appendChild(el("span", tone(row.bsev), row.bk_at ? age(row.bk_at) : (row.bk_txt || "-")));
+        // A snapshot before a release upgrade: on, off, or not said yet
+        const snap = el("span", row.snap === "on" ? tone(row.ssev) : "dim", row.snap || "-");
+        snap.title = row.snap === "on"
+            ? (row.ssev === 1 ? "on, but no host is known that holds its disks" : "a snapshot is taken before a release upgrade")
+            : (row.snap === "off" ? "no snapshot before a release upgrade" : "the host has not said yet");
+        cells.snap.appendChild(snap);
     }
 
     function foldButton(row, flat) {
@@ -1009,7 +1030,14 @@
             offer.push("start_waiting");
         }
 
-        offer.push("backup", "reboot");
+        offer.push("backup", "release", "release_reboot");
+
+        // The snapshot before a release upgrade, once the host has said
+        if (row.snap === "on" || row.snap === "off") {
+            offer.push(row.snap === "on" ? "snapshot_off" : "snapshot_on");
+        }
+
+        offer.push("reboot");
 
         for (const name of offer) {
             const button = el("button", "btn" + (name === "reboot" ? " danger" : ""), LABELS[name]);
@@ -1040,6 +1068,12 @@
         fact(facts, "Packages changed", row.pkgs ? `${stamp(row.pkgs)} (${age(row.pkgs)} ago)` : "");
         fact(facts, "Backup here", row.bk_at ? `${stamp(row.bk_at)} (${age(row.bk_at)} old)` : row.bk_txt);
         fact(facts, "Xen loader", xenLoader(row.info));
+
+        // Snapshots, as the terminal's details say them: the setting, the
+        // latest ones, the way back
+        (row.snaps || []).forEach(([label, text], index) => {
+            fact(facts, index === 0 ? "Snapshots" : " ", (label ? label + ": " : "") + text, !label || label === "Roll back");
+        });
         fact(facts, "Time zone", row.info.tz ? `${row.info.tz}${row.info.tzoff ? " (" + row.info.tzoff + ")" : ""}` : "");
         const gateWords = {
             ok: "works (its last test from here went through)",
@@ -2380,6 +2414,11 @@
         if (!keys.length) {
             toast("Pick a host, or move to one, first", true);
             return;
+        }
+
+        // z: off when all of them have it on, else on (as in the terminal)
+        if (action === "snapshot") {
+            action = keys.every((key) => (rowOf(key) || {}).snap === "on") ? "snapshot_off" : "snapshot_on";
         }
 
         if (QUESTIONS[action]) {

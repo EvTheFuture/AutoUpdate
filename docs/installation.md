@@ -574,6 +574,12 @@ release upgrade, `no` goes on with a warning. `autoupgrade
 --release-upgrade` typed on a guest in a terminal says that no snapshot
 will be taken and asks `Continue anyway? [Y/n]`.
 
+Through the gate (a control center without root, the web) it is the
+same: the host that holds the disks is asked through its gate (`au
+--snapshot`), and the guest is told with the install. All three need
+0.9.28: the guest, the host that holds its disks, and the signed build
+that is deployed from the control center.
+
 Swap is left out: a volume found as a guest's disk whose dataset name
 has `swap` in it gets no snapshot, and the output says "left out
 (SNAPSHOT_EXCLUDE on HOST)". `SNAPSHOT_EXCLUDE` on the host that holds

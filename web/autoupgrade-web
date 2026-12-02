@@ -55,6 +55,10 @@ ACTIONS = {
     "reboot_now": {"args": ["--reboot-now"], "heavy": True, "hosts": 0},
     "start_waiting": {"args": ["--start-waiting"], "heavy": True, "hosts": 0},
     "backup": {"args": ["--backup"], "heavy": False, "hosts": 0},
+    "release": {"args": ["--run=release-upgrade"], "heavy": True, "hosts": 0},
+    "release_reboot": {"args": ["--run=release-upgrade,reboot-if-needed"], "heavy": True, "hosts": 0},
+    "snapshot_on": {"args": ["--set", "SNAPSHOT=release"], "heavy": True, "hosts": 0},
+    "snapshot_off": {"args": ["--set", "SNAPSHOT=no"], "heavy": True, "hosts": 0},
 }
 
 USER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,31}$")
@@ -279,10 +283,10 @@ def shape_row(row):
     if out["kind"] != "host":
         return out
 
-    for name in ("state", "os", "ver", "sched", "runat", "run_res", "bk_txt", "system", "version", "asof", "groups", "gate"):
+    for name in ("state", "os", "ver", "sched", "runat", "run_res", "bk_txt", "system", "version", "asof", "groups", "gate", "snap"):
         out[name] = row.get(name, "")
 
-    for name in ("ossev", "vsev", "nsev", "rsev", "bsev", "sev", "gsev"):
+    for name in ("ossev", "vsev", "nsev", "rsev", "bsev", "sev", "gsev", "ssev"):
         out[name] = number(row.get(name)) or 0
 
     for name in ("next", "run_at", "boot", "pkgs", "bk_at"):
@@ -319,6 +323,7 @@ def parse_export(text):
     rows = []
     lines = {}
     rebooting = []
+    snaps = {}
 
     for line in text.split("\n"):
         part = line.split("\t")
@@ -327,6 +332,8 @@ def parse_export(text):
             meta[part[1]] = part[2]
         elif part[0] == "rebooting" and len(part) >= 3:
             rebooting.append({"host": part[1], "at": number(part[2]) or 0})
+        elif part[0] == "snapline" and len(part) >= 4:
+            snaps.setdefault(part[1], []).append([part[2], part[3]])
         elif part[0] == "fields":
             fields = part[1:]
         elif part[0] == "row":
@@ -340,6 +347,10 @@ def parse_export(text):
     # Where a host is: its line of the hosts file
     for row in rows:
         words = lines.get(row["key"])
+
+        # What is known of its snapshots, as the overview's details say it
+        if row["kind"] == "host":
+            row["snaps"] = snaps.get(row["key"], [])
 
         if row["kind"] != "host" or not words:
             continue
@@ -636,6 +647,10 @@ class Fleet:
 # what a host is doing meanwhile
 RUN_WORDS = (
     ("--refresh", "Refresh", "refreshing"),
+    ("--run=release-upgrade,reboot-if-needed", "Release upgrade, reboot if needed", "upgrading the release"),
+    ("--run=release-upgrade", "Release upgrade", "upgrading the release"),
+    ("SNAPSHOT=release", "Snapshot before a release upgrade: on", "changing a setting"),
+    ("SNAPSHOT=no", "Snapshot before a release upgrade: off", "changing a setting"),
     ("--run=reboot-if-needed", "Run, reboot if needed", "running"),
     ("--run", "Run now", "running"),
     ("--reboot-now", "Reboot now", "rebooting"),
@@ -650,8 +665,17 @@ def describe_run(cmd):
     """A run by its command line: what it is, what its hosts are doing
     meanwhile, and its hosts (none named: all of them)."""
     words = cmd.split()[1:]
-    options = [word for word in words if word.startswith("-")]
-    hosts = [word for word in words if not word.startswith("-")]
+    options = []
+    hosts = []
+    setting = False
+
+    for word in words:
+        # --set KEY=VALUE: the setting is no host
+        if setting or word.startswith("-"):
+            options.append(word)
+            setting = word == "--set"
+        else:
+            hosts.append(word)
 
     for option, what, doing in RUN_WORDS:
         if option in options:

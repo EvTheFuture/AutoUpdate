@@ -533,6 +533,22 @@ class WebTest(unittest.TestCase):
         self.assertEqual(web.describe_run("deploy.sh web db"), {"what": "Deploy", "doing": "deploying", "hosts": ["web", "db"]})
         self.assertEqual(web.describe_run("deploy.sh --run=reboot-if-needed web")["what"], "Run, reboot if needed")
         self.assertEqual(web.describe_run("deploy.sh --odd web"), {"what": "", "doing": "working", "hosts": ["web"]})
+        self.assertEqual(web.describe_run("deploy.sh --set SNAPSHOT=release web db"),
+                         {"what": "Snapshot before a release upgrade: on", "doing": "changing a setting", "hosts": ["web", "db"]})
+        self.assertEqual(web.describe_run("deploy.sh --run=release-upgrade,reboot-if-needed web")["what"], "Release upgrade, reboot if needed")
+        self.assertEqual(web.describe_run("deploy.sh --run=release-upgrade web")["what"], "Release upgrade")
+        # What the export says of snapshots: the column and the details
+        data = web.parse_export(
+            "fields\tkey\tkind\tsnap\tssev\n"
+            "row\tweb\thost\ton\t-1\n"
+            "row\tdb\thost\toff\t0\n"
+            "snapline\tweb\tTaken\tbefore a release upgrade, on the host that holds its disks\n"
+            "snapline\tweb\tLatest\t2026-12-02 18:13 UTC  root/vm/web@autoupgrade-20261202-181312 on zfshost\n"
+        )
+        rows = {row["key"]: row for row in data["rows"]}
+        self.assertEqual((rows["web"]["snap"], rows["web"]["ssev"], rows["db"]["snap"]), ("on", -1, "off"))
+        self.assertEqual(rows["web"]["snaps"][1], ["Latest", "2026-12-02 18:13 UTC  root/vm/web@autoupgrade-20261202-181312 on zfshost"])
+        self.assertEqual(rows["db"]["snaps"], [])
         path = os.path.join(self.dir, "some.log")
 
         with open(path, "w", encoding="utf-8") as handle:

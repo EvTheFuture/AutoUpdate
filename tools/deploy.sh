@@ -5580,9 +5580,21 @@ snapshot_ask() {
         return 1
     fi
 
-    # shellcheck disable=SC2016,SC2086
-    limited $ssh_cmd $h_opts "$h_target" 'p="'"${DEPLOY_SNAPSHOT_CMD:-${DEPLOY_REMOTE_ROOT:-}/usr/local/sbin/autoupgrade --snapshot}"'"
-        if [ "$(id -u)" = 0 ]; then $p '"$*"'; else sudo -n $p '"$*"'; fi' </dev/null 2>&1 && _sa_rc=0 || _sa_rc=$?
+    if [ "$access" = gate ]; then
+        # The gate there runs autoupgrade --snapshot with these words, and
+        # checks them itself
+        # shellcheck disable=SC2086
+        limited $ssh_cmd $h_opts "$h_target" "au --snapshot $*" </dev/null 2>&1 && _sa_rc=0 || _sa_rc=$?
+
+        if [ "$_sa_rc" = 64 ]; then
+            echo "the gate of $_sa_host takes no snapshot yet: a deploy to it brings that (0.9.28)"
+        fi
+    else
+        # shellcheck disable=SC2016,SC2086
+        limited $ssh_cmd $h_opts "$h_target" 'p="'"${DEPLOY_SNAPSHOT_CMD:-${DEPLOY_REMOTE_ROOT:-}/usr/local/sbin/autoupgrade --snapshot}"'"
+            if [ "$(id -u)" = 0 ]; then $p '"$*"'; else sudo -n $p '"$*"'; fi' </dev/null 2>&1 && _sa_rc=0 || _sa_rc=$?
+    fi
+
     tunnel_close "$_sa_host"
 
     if [ "$_sa_rc" = 255 ]; then
@@ -5696,15 +5708,32 @@ snapshots_note() {
 # for it. Without a snapshot the host decides (SNAPSHOT_REQUIRED)
 # shellcheck disable=SC2317,SC2329
 snapshot_before() {
-    # Not through the gate yet: the host's own SNAPSHOT_REQUIRED decides
-    # what a release upgrade does without the snapshot
-    if [ "$access" = gate ]; then
-        echo "snapshot: not asked for through the gate; the host's SNAPSHOT settings decide"
-        return 0
-    fi
+    _sb_word=""
 
-    # shellcheck disable=SC2086
-    _sb_conf=$(limited $ssh_cmd $h_opts "$h_target" "grep '^SNAPSHOT' '${DEPLOY_REMOTE_ROOT:-}/etc/autoupgrade/autoupgrade.conf' 2>/dev/null || true" </dev/null 2>/dev/null) || _sb_conf=""
+    # Through the gate the host says its settings in its "#info" line
+    # (snap= and snapown=), and its build has to know the word that tells
+    # it of the snapshot
+    if [ "$access" = gate ]; then
+
+        if [ "${gate_snap:-0}" != 1 ]; then
+            echo "snapshot: the signed build that is deployed from here is from before 0.9.28 and cannot tell the host of one; the host's SNAPSHOT settings decide"
+            return 0
+        fi
+
+        # shellcheck disable=SC2086
+        _sb_info=$(limited $ssh_cmd $h_opts "$h_target" info </dev/null 2>/dev/null | sed -n 's/^#info //p' | head -n 1)
+        _sb_conf=$(printf '%s\n' "$_sb_info" | tr ' ' '\n' | awk -F = '
+            $1 == "snap" { print "SNAPSHOT=" $2 }
+            $1 == "snapown" && $2 + 0 > 0 { print "SNAPSHOT_DATASETS=own" }')
+
+        if [ -z "$_sb_conf" ] && [ -z "$(snapshot_setting SNAPSHOT "")" ]; then
+            echo "snapshot: $h_name has not said whether it wants one (an autoupgrade before 0.9.27 there); its SNAPSHOT settings decide"
+            return 0
+        fi
+    else
+        # shellcheck disable=SC2086
+        _sb_conf=$(limited $ssh_cmd $h_opts "$h_target" "grep '^SNAPSHOT' '${DEPLOY_REMOTE_ROOT:-}/etc/autoupgrade/autoupgrade.conf' 2>/dev/null || true" </dev/null 2>/dev/null) || _sb_conf=""
+    fi
 
     if [ "$(snapshot_setting SNAPSHOT "$_sb_conf")" != release ] || [ -n "$(snapshot_setting SNAPSHOT_DATASETS "$_sb_conf")" ]; then
         return 0
@@ -5715,10 +5744,31 @@ snapshot_before() {
     if _sb_made=$(snapshot_elsewhere "$h_name" "$h_snap"); then
         printf '%s\n' "$_sb_made" | sed 's/^/  /'
         snapshots_note "$h_name" "$_sb_made"
-        # shellcheck disable=SC2086
-        printf '%s\n' "$_sb_made" | limited $ssh_cmd $h_opts "$h_target" \
-            "$(remote_root_cmd "mkdir -p '${DEPLOY_REMOTE_ROOT:-}/run' && cat >'${DEPLOY_REMOTE_ROOT:-}/run/autoupgrade-snapshot-done'")" >/dev/null 2>&1 ||
-            echo "  ${o_yellow}[warn]${o_off} could not tell $h_name that the snapshot was taken"
+
+        if [ "$access" = gate ]; then
+            # Told with the install, as a word: SNAPSHOT+HOST of each, the
+            # first eight
+            _sb_word=$(printf '%s\n' "$_sb_made" | awk '
+                / \(on [^ ]*\)$/ && !/ left out \(/ && n < 8 {
+                    on = $NF
+                    sub(/\)$/, "", on)
+                    sub(/ \(on [^ ]*\)$/, "")
+                    gsub(/ /, "_")
+                    printf "%s%s+%s", (n++ ? "," : ""), $0, on
+                }')
+
+            case "$_sb_word" in
+            '' | *[!A-Za-z0-9._:/@+,-]*)
+                echo "  ${o_yellow}[warn]${o_off} could not tell $h_name that the snapshot was taken"
+                _sb_word=""
+                ;;
+            esac
+        else
+            # shellcheck disable=SC2086
+            printf '%s\n' "$_sb_made" | limited $ssh_cmd $h_opts "$h_target" \
+                "$(remote_root_cmd "mkdir -p '${DEPLOY_REMOTE_ROOT:-}/run' && cat >'${DEPLOY_REMOTE_ROOT:-}/run/autoupgrade-snapshot-done'")" >/dev/null 2>&1 ||
+                echo "  ${o_yellow}[warn]${o_off} could not tell $h_name that the snapshot was taken"
+        fi
     else
         printf '%s\n' "$_sb_made" | grep -v '^$' | sed 's/^/  /' || true
         echo "  ${o_yellow}[warn]${o_off} no snapshot was taken: SNAPSHOT_REQUIRED on $h_name decides whether the release upgrade starts"
@@ -5799,6 +5849,8 @@ deploy_host() {
         return 0
     fi
 
+    _sb_word=""
+
     # A release upgrade: the snapshot a guest cannot take itself, first
     case " $run_flags " in
     *" --release-upgrade "*)
@@ -5808,6 +5860,13 @@ deploy_host() {
         fi
         ;;
     esac
+
+    # Through the gate: the snapshots taken, told with the install
+    _dh_snap_word=""
+
+    if [ -n "${_sb_word:-}" ]; then
+        _dh_snap_word=" snapshot=$_sb_word"
+    fi
 
     _dh_start=$(date +%s)
     # --gate: the restricted user of this host
@@ -5849,7 +5908,7 @@ deploy_host() {
             # The signed build as it came, the settings as text, and
             # what to do in words: the host checks all three
             if (cd "$stage/gate" && tar -cf - build.tar build.tar.sig settings) |
-                limited $ssh_cmd $h_opts "$h_target" "install $gate_words host=$(tag_safe "$(tag_host "$h_name")") fqdn=$(tag_safe "${h_name#*@}") address=$(tag_safe "${h_dest#*@}")$_dh_dom0_word" 2>"$_dh_dir/gate.err"; then
+                limited $ssh_cmd $h_opts "$h_target" "install $gate_words host=$(tag_safe "$(tag_host "$h_name")") fqdn=$(tag_safe "${h_name#*@}") address=$(tag_safe "${h_dest#*@}")$_dh_dom0_word$_dh_snap_word" 2>"$_dh_dir/gate.err"; then
                 echo 0 >"$_dh_dir/ssh.rc"
             else
                 echo "$?" >"$_dh_dir/ssh.rc"
@@ -9192,6 +9251,7 @@ export_overview() {
     center_view
     hosts_scan lines | awk '{ print "hostline\t" $0 }'
     awk -F '\t' '{ print "rebooting\t" $1 "\t" $2 }' "$(rebooting_file)" 2>/dev/null || true
+    center_snap_table | sed 's/^/snapline\t/'
 }
 
 # center_view_run ID - the output of the run ID as it comes, from its
@@ -14758,6 +14818,7 @@ fi
 # host checks both and does the quoting itself
 gate_words=""
 gate_dom0=0
+gate_snap=0
 
 if [ "$access" = gate ]; then
 
@@ -14791,9 +14852,16 @@ if [ "$access" = gate ]; then
     gate_words=${gate_words# }
     : >"$stage/gate/settings"
 
-    # A signed build from before 0.9.25 takes no dom0= word
-    if tar -xOf "$stage/gate/build.tar" tools/gate-install.sh 2>/dev/null | grep -q 'dom0=\*'; then
+    # A signed build from before 0.9.25 takes no dom0= word, one from
+    # before 0.9.28 no snapshot= word
+    tar -xOf "$stage/gate/build.tar" tools/gate-install.sh >"$stage/gate/words" 2>/dev/null || : >"$stage/gate/words"
+
+    if grep -q 'dom0=\*' "$stage/gate/words"; then
         gate_dom0=1
+    fi
+
+    if grep -q 'snapshot=\*' "$stage/gate/words"; then
+        gate_snap=1
     fi
 
     for _gw in settings:setting secret:secret defaults:default; do

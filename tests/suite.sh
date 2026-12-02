@@ -7216,7 +7216,7 @@ assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf
 # The gate itself: a few words from a list, nothing else
 gate_ask caps
 assert_rc "gate caps exit" 0
-assert_eq "gate caps" "gate=1 caps=caps,info,au,install" "$out"
+assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot" "$out"
 gate_ask info
 assert_rc "gate info exit" 0
 assert_contains "gate info installed" "$out" "#installed $AU_VERSION"
@@ -7408,6 +7408,52 @@ assert_eq "root deploy to a guest: written down" "xd0 gzip,zstd 4.20.0-9" "$(cat
 cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"
 cp "$ghome/laptop-status.keep" "$ghome/laptop-status"
 
+# Snapshots through the gate: the gate runs autoupgrade --snapshot with
+# what to snapshot, and takes nothing that is no dataset, device or guest
+gate_ask caps
+assert_contains "gate caps: snapshot" "$out" ",snapshot"
+cp "$groot/usr/local/sbin/autoupgrade" "$work/gau.keep"
+cat >"$groot/usr/local/sbin/autoupgrade" <<'STUB'
+#!/bin/sh
+echo "stub $*"
+
+case "$*" in
+"--snapshot gw") echo "snapshot tank/vm/gw@autoupgrade-9" ;;
+esac
+STUB
+chmod +x "$groot/usr/local/sbin/autoupgrade"
+gate_ask "au --snapshot tank/vm/x /dev/zvol/tank/y"
+assert_contains "gate snapshot: asked with its words" "$out" "stub --snapshot tank/vm/x /dev/zvol/tank/y"
+gate_ask "au --snapshot"
+assert_contains "gate snapshot: of nothing" "$out" "snapshot takes what to snapshot"
+gate_ask "au --snapshot -r"
+assert_contains "gate snapshot: no option" "$out" "not a dataset, a device or a guest"
+gate_ask "au --snapshot tank/vm/x@now"
+assert_contains "gate snapshot: no name of a snapshot" "$out" "not a dataset, a device or a guest"
+gate_ask "au --check tank/vm/x"
+assert_contains "gate: another mode still takes nothing with it" "$out" "au takes one mode"
+# A release upgrade of a guest through the gate: the snapshot is taken on
+# the host it is a guest of, through that one's gate, and the guest is
+# told with the install
+cp "$ghome/server-hosts.conf" "$ghome/server-hosts.keep"
+cp "$ghome/server-status" "$ghome/server-status.keep"
+printf 'xd0 10.0.0.1\ngw 10.0.0.7\n' >"$ghome/server-hosts.conf"
+printf 'xd0\t2026-12-02 01:00 UTC\tok\t0.9.28 (abc)\tAlpine, Xen dom0\tnone\tnext=- domus=gw\n' >>"$ghome/server-status"
+rm -f "$groot/run/autoupgrade-snapshot-done"
+: >"$work/gate-ssh.log"
+gout=$(gate_server --no-check --set SNAPSHOT=release --run=release-upgrade gw)
+assert_contains "gate release upgrade: the snapshot first" "$gout" "Snapshot before the release upgrade"
+assert_contains "gate release upgrade: taken on its host" "$gout" "  tank/vm/gw@autoupgrade-9 (on xd0)"
+assert_contains "gate release upgrade: asked through the gate there" "$(cat "$work/gate-ssh.log")" "au --snapshot gw"
+assert_contains "gate release upgrade: the word for the guest" "$(cat "$work/gate-ssh.log")" " snapshot=tank/vm/gw@autoupgrade-9+xd0"
+assert_eq "gate release upgrade: the note for the run" "tank/vm/gw@autoupgrade-9 (on xd0)" "$(cat "$groot/run/autoupgrade-snapshot-done" 2>/dev/null)"
+assert_contains "gate release upgrade: done" "$gout" "==> gw: done"
+assert_eq "gate release upgrade: noted here" "gw xd0 tank/vm/gw@autoupgrade-9" "$(awk -F '\t' '{ print $2, $3, $4 }' "$ghome/server-status.snapshots" | tail -n 1)"
+rm -f "$groot/run/autoupgrade-snapshot-done" "$ghome/server-status.snapshots"
+cp "$ghome/server-hosts.keep" "$ghome/server-hosts.conf"
+cp "$ghome/server-status.keep" "$ghome/server-status"
+cp "$work/gau.keep" "$groot/usr/local/sbin/autoupgrade"
+
 # Settings the gate does not take, asked for directly
 # gate_install SETTINGS WORDS - an install with these settings and words
 gate_install() {
@@ -7436,6 +7482,10 @@ gate_install "" "dom0=xd0:gzip"
 assert_contains "gate install: a dom0 word that is not one" "$out" "dom0 takes NAME:FORMATS:HV"
 gate_install "" "dom0=xd0:gzip:4.19.1-1:more"
 assert_contains "gate install: a dom0 word with more" "$out" "dom0 takes NAME:FORMATS:HV"
+gate_install "" "snapshot=tank/vm/x@autoupgrade-1+szfs;rm"
+assert_contains "gate install: a snapshot word that is none" "$out" "a character no request has"
+gate_install "" "snapshot="
+assert_contains "gate install: a snapshot word without one" "$out" "snapshot takes NAME+HOST,NAME+HOST"
 gate_install "" "sched=25:00"
 assert_contains "gate install bad time" "$out" "sched takes HH:MM, on or off"
 gate_install "" "sched=04:30"

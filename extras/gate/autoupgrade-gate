@@ -25,7 +25,7 @@ export LC_ALL PATH
 # root here
 GATE_ROOT=""
 GATE_VERSION=1
-GATE_CAPS="caps,info,au,install"
+GATE_CAPS="caps,info,au,install,snapshot"
 root_half="$GATE_ROOT/usr/local/libexec/autoupgrade-gate-root"
 request=${SSH_ORIGINAL_COMMAND:-}
 
