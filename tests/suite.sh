@@ -6378,7 +6378,17 @@ assert_eq "jump setup: the user's lines" "autoupgrade:x:201:201:autoupgrade jump
 assert_eq "jump setup: a dropbear key that only forwards" \
     "no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"10.1.1.2:2200\",permitopen=\"10.1.1.3:22\",command=\"/bin/false\" $gkey2" \
     "$(tail -n 1 "$jroot/etc/autoupgrade-jump/.ssh/authorized_keys")"
-assert_contains "jump setup twice: nothing changed" "$(jump_laptop --jump-setup)" "jump: nothing had to be changed on this machine: it is all as it was"
+gout=$(jump_laptop --jump-setup)
+assert_contains "jump setup twice: nothing changed" "$gout" "jump: nothing had to be changed on this machine: it is all as it was"
+# What is there from the run before is said all the same
+assert_contains "jump setup twice: what is there" "$gout" "jump: all that this setup has on this machine, from this run and the ones before:
+jump:   /etc/passwd: the line: autoupgrade:x:201:201:autoupgrade jump:/etc/autoupgrade-jump:/bin/ash
+jump:   /etc/group: the line: autoupgrade:x:201:
+jump:   /etc/shadow: the line: autoupgrade:*:0:0:99999:7:::
+jump:   /etc/autoupgrade-jump/ and /etc/autoupgrade-jump/.ssh/, owned by root
+jump:   /etc/autoupgrade-jump/.ssh/authorized_keys, with these lines:
+jump:       no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"10.1.1.2:2200\","
+assert_contains "jump setup twice: the keep list too" "$gout" "jump:   /etc/sysupgrade.conf: the line: /etc/autoupgrade-jump/"
 assert_eq "jump setup twice: one user, the keys once" "1 2" "$(grep -c '^autoupgrade:' "$jroot/etc/passwd") $(wc -l <"$jroot/etc/autoupgrade-jump/.ssh/authorized_keys" | tr -d ' ')"
 JS_SERVER=openssh jump_laptop --jump-setup admin@10.5.5.5:2022 >/dev/null
 assert_eq "jump setup: an openssh key that only forwards" 2 \
@@ -6388,6 +6398,7 @@ gout=$(jump_laptop --jump-remove)
 assert_contains "jump remove" "$gout" "jump: user autoupgrade and its keys removed"
 assert_contains "jump remove: what was changed" "$gout" "jump:   /etc/autoupgrade-jump/: removed, with the keys in it
 jump:   /etc/passwd: removed the line: autoupgrade:x:201:201:autoupgrade jump:/etc/autoupgrade-jump:/bin/ash"
+assert_contains "jump remove: nothing left" "$gout" "jump: nothing of this setup is on this machine"
 assert_contains "jump remove: the keep list too" "$gout" "jump:   /etc/sysupgrade.conf: removed the line: /etc/autoupgrade-jump/"
 assert_eq "jump remove: gone" "0 0 no" "$(grep -c '^autoupgrade:' "$jroot/etc/passwd") $(grep -c 'autoupgrade-jump' "$jroot/etc/sysupgrade.conf") $([ -d "$jroot/etc/autoupgrade-jump" ] && echo yes || echo no)"
 cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"

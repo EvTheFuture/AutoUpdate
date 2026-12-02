@@ -270,7 +270,9 @@ gate too, with the same key on every hop:
   It ends with every file it changed on the router and how (the lines
   added to `/etc/passwd`, `/etc/group`, `/etc/shadow` and
   `/etc/sysupgrade.conf`, the `authorized_keys` it wrote), or says that
-  nothing had to be changed; no service is restarted, nothing installed.
+  nothing had to be changed, and then with all that the setup has on the
+  router, whichever run made it; no service is restarted, nothing
+  installed.
 
   The router's host key gets to the control center as a text: on the
   machine that knows it, `autoupgrade-deploy --host-key-scan ADDRESS` ends

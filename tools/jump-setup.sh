@@ -23,7 +23,8 @@
 #     no terminal, no agent or X11 forwarding, a permitopen= per host
 #   - on OpenWrt: the home in /etc/sysupgrade.conf, kept over an upgrade
 # and ends with every file it changed on this machine and how, or says
-# that nothing had to be changed.
+# that nothing had to be changed, and then with all that this setup has
+# on this machine, whichever run made it.
 # DESTDIR stages it for tests: no user tool is run, the files are written.
 set -eu
 LC_ALL=C
@@ -58,6 +59,42 @@ did_show() {
     else
         echo "jump: changed on this machine, and nothing else:$changes"
         echo "jump: $1"
+    fi
+}
+
+# has_show - all that this setup has on this machine now, from this run
+# or an earlier one: the lines of the user, its keys, the line that keeps
+# them over an upgrade
+has_show() {
+    has=""
+
+    for f in passwd group shadow; do
+        if [ -f "$DESTDIR/etc/$f" ] && grep -q "^$user:" "$DESTDIR/etc/$f"; then
+            has="$has
+jump:   /etc/$f: the line: $(grep "^$user:" "$DESTDIR/etc/$f" | head -n 1)"
+        fi
+    done
+
+    if [ -d "$home" ]; then
+        has="$has
+jump:   $home_dir/ and $home_dir/.ssh/, owned by root"
+    fi
+
+    if [ -f "$home/.ssh/authorized_keys" ]; then
+        has="$has
+jump:   $home_dir/.ssh/authorized_keys, with these lines:
+$(sed 's/^/jump:       /' "$home/.ssh/authorized_keys")"
+    fi
+
+    if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && grep -qxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf"; then
+        has="$has
+jump:   /etc/sysupgrade.conf: the line: $home_dir/"
+    fi
+
+    if [ -z "$has" ]; then
+        echo "jump: nothing of this setup is on this machine"
+    else
+        echo "jump: all that this setup has on this machine, from this run and the ones before:$has"
     fi
 }
 
@@ -116,6 +153,7 @@ if [ "${JS_REMOVE:-}" = 1 ]; then
 
     echo "jump: user $user and its keys removed"
     did_show "--jump-setup makes it again"
+    has_show
     exit 0
 fi
 
@@ -289,3 +327,4 @@ fi
 
 echo "jump: $user@this host forwards for $(keys_lines | wc -l | tr -d ' ') key(s), as $server lets it"
 did_show "no service was restarted and nothing was installed; --jump-remove takes all of it away again"
+has_show
