@@ -23,8 +23,9 @@
 #   HD_TEST_NOTIFY=1       autoupgrade --test-notify
 #   HD_RUN_NOW=1           a run, with HD_RUN_FLAGS
 #   HD_GATE=1              set the gate up (tools/gate-setup.sh, with
-#                          HD_GATE_USER, HD_GATE_KEYS and
-#                          HD_GATE_SIGNER): a root deploy only
+#                          HD_GATE_USER, HD_GATE_KEYS, HD_GATE_SIGNER
+#                          and, on a jump host, HD_GATE_OPEN): a root
+#                          deploy only
 #   AU_TAG_HOST, AU_TAG_FQDN, AU_TAG_ADDRESS   for the common settings
 #
 # For tests: DESTDIR and INIT (a staged install), HD_ROOT (the root the
@@ -117,7 +118,8 @@ if [ "$uninstall" = 1 ]; then
 elif [ "${HD_GATE:-0}" = 1 ]; then
     echo '#phase setting up the gate'
     env_root "HD_GATE_USER=${HD_GATE_USER:-}" "HD_GATE_KEYS=${HD_GATE_KEYS:-}" \
-        "HD_GATE_SIGNER=${HD_GATE_SIGNER:-}" "HD_GATE_HOW=${HD_GATE_HOW:-}" sh tools/gate-setup.sh
+        "HD_GATE_SIGNER=${HD_GATE_SIGNER:-}" "HD_GATE_HOW=${HD_GATE_HOW:-}" \
+        "HD_GATE_OPEN=${HD_GATE_OPEN:-}" sh tools/gate-setup.sh
 fi
 
 # A signed build: its stamp is kept, the gate takes no older one after it

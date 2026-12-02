@@ -6308,6 +6308,21 @@ assert_contains "gate setup key without addresses" "$gout" "gate: a key runs the
 assert_eq "gate setup keys without from=" \
     "restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
     "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+# A jump host: its gate lets the keys forward to the hosts right behind
+# it (via= and alt-via= at one of its addresses), and nowhere else
+cp "$ghome/laptop-hosts.conf" "$ghome/laptop-hosts.keep" 2>/dev/null || : >"$ghome/laptop-hosts.keep"
+{
+    printf 'jh root@10.0.0.7 alt=10.9.9.7\n'
+    printf 'b1 root@10.1.1.1 via=root@10.0.0.7\n'
+    printf 'b2 root@10.1.1.2 port=2200 alt=10.2.2.2 alt-via=root@10.9.9.7\n'
+    printf 'b3 root@10.1.1.3 via=root@10.5.5.5\n'
+    printf 'b4 root@10.1.1.4 via=root@10.9.9.7,root@10.6.6.6:2022\n'
+} >"$ghome/laptop-hosts.conf"
+gout=$(GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --no-check --gate jh)
+cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"
+assert_contains "gate of a jump host said" "$gout" "gate: a key runs the gate only and forwards to 10.1.1.1:22 10.2.2.2:2200 10.6.6.6:2022 (me@laptop)"
+assert_eq "gate of a jump host: where its keys forward to" "2 2 2 2 0" \
+    "$(f="$groot/etc/autoupgrade/gate/.ssh/authorized_keys"; echo "$(grep -c '^restrict,port-forwarding,' "$f") $(grep -c 'permitopen="10.1.1.1:22",permitopen="10.2.2.2:2200",permitopen="10.6.6.6:2022",command=' "$f") $(grep -c 'permitlisten="localhost:1"' "$f") $(grep -c 'command="/usr/local/libexec/autoupgrade-gate" ' "$f") $(grep -c '10.1.1.3' "$f")")"
 printf 'SIGN_KEY="%s"\nGATE_CLIENTS="%s"\n' "$ghome/sign_key" "$ghome/conf/clients" >"$ghome/conf/laptop3.conf"
 GATE_CONF="$ghome/conf/laptop3.conf" gate_laptop --no-check --gate root@10.0.0.7 >/dev/null
 assert_eq "gate setup clients of the file alone" "192.168.1.20,10.8.0.0/24|10.0.0.6" \
@@ -6547,8 +6562,24 @@ assert_contains "gate test from a root machine" "$gout" "the gate works"
 assert_contains "gate test needs this machine's key" "$(GATE_CONF="$ghome/conf/half2.conf" gate_server --gate-test gw)" "no key for the gate here"
 printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"
 gout=$(gate_server --gate-test gw)
+assert_contains "gate test behind a jump host" "$gout" "the gate works"
+# The jump host is no host of the hosts file: as that file says, with the
+# key of the gate and no other
+assert_eq "gate behind a jump host: the forward" 1 \
+    "$(grep -c -- "-i $ghome/conf/gate_key -o IdentitiesOnly=yes -L 127.0.0.1:[0-9]*:10.0.0.7:22 root@10.0.0.1\$" "$work/gate-ssh.log")"
+assert_eq "gate behind a jump host: the host" 1 \
+    "$(grep -c -- "-p [0-9]* -o HostKeyAlias=gw -i $ghome/conf/gate_key -o IdentitiesOnly=yes autoupgrade@127.0.0.1 " "$work/gate-ssh.log" | sed 's/^[1-9][0-9]*$/1/')"
+# A jump host that is a host here: as its restricted user, its key under
+# the name it is kept by
+printf 'jh 10.0.0.1 alt=10.9.9.1 gate-user=upg\ngw 10.0.0.7 via=root@10.9.9.1\n' >"$ghome/server-hosts.conf"
+: >"$work/gate-ssh.log"
+gate_server --gate-test gw >/dev/null
+assert_eq "gate behind a jump host of the hosts file" 1 \
+    "$(grep -c -- "-o HostKeyAlias=jh -i $ghome/conf/gate_key -o IdentitiesOnly=yes -L 127.0.0.1:[0-9]*:10.0.0.7:22 upg@10.9.9.1\$" "$work/gate-ssh.log")"
+printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"
+gout=$(FAKESSH_FAIL_N=1 gate_server --gate-test gw)
 printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf"
-assert_contains "gate test failure said" "$gout" "==> gw (autoupgrade@10.0.0.7): the gate does not answer (gw: a jump host (via=) is not possible through the gate yet)"
+assert_contains "gate test failure said" "$gout" "==> gw (autoupgrade@10.0.0.7): the gate does not answer ("
 assert_contains "gate test failure sum" "$gout" "The gate does not work on 1 of 1 host(s)"
 # The keys of the gate: listed, one added (a name asked for when it has
 # none), one removed, and what to do next is said
@@ -6577,7 +6608,7 @@ assert_contains "gate for one call" "$(GATE_CONF="$ghome/conf/both.conf" gate_se
 assert_contains "gate for one call said" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --log gw)" "is not possible through the gate"
 assert_contains "access takes two words" "$(gate_server --access maybe --refresh gw)" "--access takes root or gate"
 assert_contains "gate with a jump host" "$(printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"; gate_server --cancel-reboot gw; printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf")" \
-    "not reached"
+    "stub autoupgrade --cancel-reboot env=none"
 
 # What the gate cannot do says so before anything is tried
 for gmode in "--log gw" "--backup gw" "--restore gw" "--configure gw" "--uninstall gw" "--config-from gw gw" "--gate gw"; do
@@ -6776,7 +6807,7 @@ printf '%s' "$kh_a" >"$work/kh/shown"
 hk() {
     PATH="$work/kh/bin:$PATH" HOME="${KH_HOME:-$work/kh/home}" KH_SHOWN="$work/kh/shown" DEPLOY_HOSTS="${KH_HOSTS:-$work/kh/hosts.conf}" \
         DEPLOY_STATUS="$work/kh/status" DEPLOY_CONF="$work/kh/deploy.conf" XDG_STATE_HOME="$work/kh/state" EOL_CHECK=no \
-        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+        SSH="$AU_FIXTURES/bin/tools/fakessh" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
 }
 hout=$(hk --host-key-scan kh1)
 kh_fp=$(printf '%s\n' "$hout" | awk -F '\t' '$1 == "key" && $4 == "scan" { print $3 }')
@@ -6808,7 +6839,12 @@ printf '%s' "$kh_a" >"$work/kh/shown"
 hk --host-key-trust kh2 "$kh_fp" >/dev/null
 hk --host-key-trust kh3 "$kh_fp" >/dev/null
 assert_eq "host key names: a port, two routes" "[10.9.0.2]:2222|kh3" "$(sed -n '2,$p' "$work/kh/home/.ssh/known_hosts" | cut -d ' ' -f 1 | paste -s -d '|')"
-assert_contains "host key behind a jump host" "$(hk --host-key-scan kh4)" "kh4 is behind a jump host"
+# Behind a jump host: through its forward, when it opens
+assert_contains "host key behind a jump host" "$(hk --host-key-scan kh4)" "as	kh4
+state	unknown
+address	10.9.0.4"
+assert_contains "host key behind a jump host that does not forward" "$(FAKESSH_FAIL_N=1 hk --host-key-scan kh4)" \
+    "kh4 (10.9.0.4 via 10.9.9.9 port 22) shows no host key"
 hout=$(hk --host-keys)
 assert_contains "host keys: a text per host" "$hout" "au-host v=1 name=kh1 addr=10.9.0.1 port=22 user=autoupgrade hostkey=ssh-ed25519:$kh_a sum="
 assert_contains "host keys: with a port" "$hout" "name=kh2 addr=10.9.0.2 port=2222 "
@@ -6827,7 +6863,7 @@ mkdir -p "$work/kh/home4"
 hout=$(KH_HOME="$work/kh/home4" hk --host-key-check)
 assert_eq "host key check: all of them" "host kh1 unknown 10.9.0.1|key kh1 ssh-ed25519 $kh_fp scan|host kh2 unknown [10.9.0.2]:2222" \
     "$(printf '%s\n' "$hout" | sed -n '1,3p' | tr '\t' ' ' | sed 's/ *$//' | paste -s -d '|')"
-assert_contains "host key check: behind a jump host" "$hout" "host	kh4	none	kh4	kh4 is behind a jump host"
+assert_contains "host key check: behind a jump host" "$hout" "host	kh4	unknown	kh4"
 hout=$(printf 'kh1 %s\nkh3 %s\nkh2 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$kh_fp" "$kh_fp" | KH_HOME="$work/kh/home4" hk --host-key-trust -; echo "rc=$?")
 assert_contains "host keys trusted from a list" "$hout" "kh3: its key $kh_fp is trusted here now"
 assert_contains "host keys from a list: a wrong one fails" "$hout" "kh2 does not show a key with the fingerprint"

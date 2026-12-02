@@ -229,8 +229,28 @@ and root keeps working as before on every one of them.
    (paste the end of the deploy, then Ctrl-D), and `autoupgrade-deploy
    --refresh` asks them all through the gate.
 
-A host behind a jump host (`via=`) cannot be reached through the gate
-yet; it stays with the machine that has root.
+## Jump hosts
+
+A host behind a jump host (`via=`, `alt-via=`) is reached through the
+gate too, with the same key on every hop:
+
+- The jump host is a host of the hosts file, deployed with `--gate`. Its
+  gate then lets the keys forward to the hosts right behind it, and
+  nowhere else: the deploy works that out from the hosts file (every host
+  whose `via=` or `alt-via=` names one of its addresses, `alt=` included)
+  and says "forwards to ...". In `authorized_keys` that is
+  `restrict,port-forwarding,permitopen="ADDRESS:PORT",...,command=...`:
+  still no shell, no command but the gate, no listening.
+- So after a host was put behind a jump host, or its address changed:
+  deploy the jump host again with the gate (from the machine with root).
+- Its sshd has to allow forwarding (`AllowTcpForwarding yes` or `local`;
+  Alpine's sshd_config says no).
+- The control center comes in as the restricted user of the jump host,
+  not as the user that `via=` names.
+- A jump host that is no host of the hosts file (a router) is reached as
+  `via=` says, with the key of the gate: put that key into its
+  `authorized_keys` by hand, best with
+  `restrict,port-forwarding,permitopen="ADDRESS:22"` before it.
 
 ## Host keys
 
@@ -262,8 +282,9 @@ ask it anything (it never accepts one by itself). Two ways:
 
 A key that differs from the one known is never taken that way: the host
 was reinstalled, or it is not the host. Compare, then `ssh-keygen -R NAME`
-and take it again. A host behind a jump host cannot be scanned from the
-control center; `--host-keys` brings its key along.
+and take it again. A host behind a jump host is asked through that jump
+host, once its gate forwards there; `--host-keys` brings its key along
+before that.
 
 ## Testing it, and which way is used
 

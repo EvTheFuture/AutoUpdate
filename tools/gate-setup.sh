@@ -15,13 +15,18 @@
 #                    or - for any, then that public ssh key (type, key,
 #                    comment)
 #   HD_GATE_SIGNER   the public key builds must be signed with, one line
+#   HD_GATE_OPEN     on a jump host: ADDRESS:PORT of the hosts behind it,
+#                    with commas between. The keys may forward to those
+#                    (ssh -L, -W, -J) and nowhere else; without it they
+#                    forward nowhere
 #
 # It makes, and says so in lines that start with "gate:":
 #   - the user, without a password, its home /etc/autoupgrade/gate owned by
 #     root (the user cannot change its own authorized_keys; /etc is kept
 #     on diskless Alpine and on PiKVM)
 #   - one line per key in its authorized_keys: restrict, command=, and
-#     from= where addresses are given
+#     from= where addresses are given; on a jump host also
+#     port-forwarding with a permitopen= per host behind it
 #   - one doas or sudo rule: that user may run autoupgrade-gate-root as
 #     root without a password, nothing else; doas or sudo is installed
 #     when the host has neither
@@ -107,6 +112,7 @@ fi
 user=${HD_GATE_USER:-autoupgrade}
 keys=${HD_GATE_KEYS:-}
 signer=${HD_GATE_SIGNER:-}
+open=${HD_GATE_OPEN:-}
 
 if [ "$(id -u)" != 0 ] && [ -z "$DESTDIR" ]; then
     die "must run as root"
@@ -143,6 +149,10 @@ keys_lines() {
 }
 
 key_ok "$signer" || die "HD_GATE_SIGNER is not one public ssh key (type, key, comment)"
+
+case "$open" in
+*[!A-Za-z0-9.:,_-]*) die "HD_GATE_OPEN: ADDRESS:PORT with commas between, not '$open'" ;;
+esac
 [ -n "$(keys_lines)" ] || die "HD_GATE_KEYS is empty: the keys that may come in, each after its addresses"
 
 while read -r k_from k_key; do
@@ -249,13 +259,35 @@ chmod 644 "$marker"
 # The file is written whole: a key that is no longer named is gone
 : >"$home/.ssh/authorized_keys.new"
 
+# A jump host: forwarding to the hosts behind it, to nothing else, and
+# no listening here (permitlisten: a port nobody but root could take)
+k_opts="restrict"
+also=""
+
+if [ -n "$open" ]; then
+    k_opts="restrict,port-forwarding"
+
+    # permitlisten is known since OpenSSH 7.8; an option sshd does not
+    # know would turn the key away
+    case "$(ssh -V 2>&1 | sed -n 's/^OpenSSH_\([0-9]*\)\.\([0-9]*\).*/\1.\2/p')" in
+    [1-6].* | 7.[0-7]) ;;
+    *) k_opts="$k_opts,permitlisten=\"localhost:1\"" ;;
+    esac
+
+    for o in $(printf '%s' "$open" | tr ',' ' '); do
+        k_opts="$k_opts,permitopen=\"$o\""
+    done
+
+    also=" and forwards to $(printf '%s' "$open" | tr ',' ' ')"
+fi
+
 while read -r k_from k_type k_key k_name; do
     if [ "$k_from" = - ]; then
-        printf 'restrict,command="%s" %s\n' "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
-        echo "gate: a key runs the gate only (${k_name:-$k_type})"
+        printf '%s,command="%s" %s\n' "$k_opts" "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
+        echo "gate: a key runs the gate only$also (${k_name:-$k_type})"
     else
-        printf 'restrict,from="%s",command="%s" %s\n' "$k_from" "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
-        echo "gate: a key from $k_from runs the gate only (${k_name:-$k_type})"
+        printf '%s,from="%s",command="%s" %s\n' "$k_opts" "$k_from" "$gate" "$k_type $k_key${k_name:+ $k_name}" >>"$home/.ssh/authorized_keys.new"
+        echo "gate: a key from $k_from runs the gate only$also (${k_name:-$k_type})"
     fi
 done <<KEYS
 $(keys_lines)

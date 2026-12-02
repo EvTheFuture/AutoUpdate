@@ -226,8 +226,10 @@ It listens on the VM itself only for now. From the laptop or the phone:
 ssh -L 8480:127.0.0.1:8480 you@vm       # then http://localhost:8480/
 ```
 
-Hosts behind a jump host (`via=`) stay with the laptop: the gate does not
-go through jump hosts yet.
+Hosts behind a jump host (`via=`, `alt-via=`): deploy the jump host itself
+with the gate box ticked from the laptop, after the hosts behind it are in
+its hosts file; its gate then forwards to those hosts and nowhere else
+([gate.md](gate.md#jump-hosts)).
 
 ## 7. Day to day
 

@@ -4695,12 +4695,6 @@ route_connect() {
     # Through the gate: as the restricted user, with this control
     # center's key and no other; "caps" is what it answers a probe with
     if [ "$access" = gate ]; then
-
-        if [ -n "$h_via" ]; then
-            echo "$h_name: a jump host (via=) is not possible through the gate yet" >&2
-            return 1
-        fi
-
         h_target="${h_gate_user:-$(gate_user_default)}@${h_dest#*@}"
         h_opts="$h_opts -i $(gate_key) -o IdentitiesOnly=yes"
         h_probe=caps
@@ -4728,6 +4722,119 @@ route_connect() {
     esac
 
     h_opts="$ssh_extra -p $tunnel_port -o HostKeyAlias=$(host_key_alias)"
+
+    # Through the gate also behind a jump host, which lets this control
+    # center's key forward to the host and nothing else (gate_opens)
+    if [ "$access" = gate ]; then
+        h_target="${h_gate_user:-$(gate_user_default)}@127.0.0.1"
+        h_opts="$h_opts -i $(gate_key) -o IdentitiesOnly=yes"
+    fi
+}
+
+# gate_hop ADDRESS - a jump host as the gate reaches it: its restricted
+# user and the name its host key is kept under (- for its address), when
+# the address is one of a host of the hosts file; "- -" when it is not,
+# and the jump host is then reached as the hosts file says, with the key
+# of the gate
+gate_hop() {
+    hosts_lines | awk -v a="$1" -v du="$(gate_user_default)" '
+        function addr(s) {
+            sub(/^.*@/, "", s)
+            return s
+        }
+        {
+            u = du
+            alt = ""
+            two = 0
+
+            for (i = 3; i <= NF; i++) {
+                if ($i ~ /^gate-user=/)
+                    u = substr($i, 11)
+                else if ($i ~ /^alt=/) {
+                    alt = addr(substr($i, 5))
+                    two = 1
+                } else if ($i ~ /^alt-via=/)
+                    two = 1
+            }
+
+            if (addr($2) == a || alt == a) {
+                print u, (two ? $1 : "-")
+                found = 1
+                exit
+            }
+        }
+        END {
+            if (!found)
+                print "- -"
+        }'
+}
+
+# gate_opens ADDRESS... - what a jump host with these addresses has to
+# forward to for the hosts of the hosts file: ADDRESS:PORT of every host
+# (or next jump host) right behind it by via= or alt-via=, with commas
+# between. Its gate lets the keys of the control centers forward there
+# and nowhere else
+gate_opens() {
+    hosts_lines | awk -v mine="$*" '
+        function addr(s) {
+            sub(/^.*@/, "", s)
+            return s
+        }
+        # One route: its jump hosts, then where it ends
+        function route(via, dest, port,   n, h, i, a, t) {
+            n = split(via, h, ",")
+
+            for (i = 1; i <= n; i++) {
+                a = addr(h[i])
+                sub(/:[0-9]+$/, "", a)
+
+                if (!(a in me))
+                    continue
+
+                if (i < n) {
+                    t = addr(h[i + 1])
+
+                    if (t !~ /:[0-9]+$/)
+                        t = t ":22"
+                } else
+                    t = dest ":" port
+
+                if (!(t in seen)) {
+                    seen[t] = 1
+                    out = out (out == "" ? "" : ",") t
+                }
+            }
+        }
+        BEGIN {
+            c = split(mine, m, " ")
+
+            for (j = 1; j <= c; j++)
+                me[m[j]] = 1
+        }
+        {
+            port = 22
+            via = ""
+            alt = ""
+            altvia = ""
+
+            for (k = 3; k <= NF; k++) {
+                if ($k ~ /^port=/)
+                    port = substr($k, 6)
+                else if ($k ~ /^via=/)
+                    via = substr($k, 5)
+                else if ($k ~ /^alt=/)
+                    alt = addr(substr($k, 5))
+                else if ($k ~ /^alt-via=/)
+                    altvia = substr($k, 9)
+            }
+
+            if (via != "")
+                route(via, addr($2), port)
+
+            if (altvia != "")
+                route(altvia, (alt != "" ? alt : addr($2)), port)
+        }
+        END { print out }'
 }
 
 # host_key_alias - the name the host key is kept under behind a jump host:
@@ -4821,11 +4928,30 @@ tunnel_open() {
             _to_hsock=$_to_sock
         fi
 
+        # Through the gate: as the restricted user of the jump host and
+        # under the name its key is kept by, when it is a host of the
+        # hosts file
+        _to_galias=-
+
+        if [ "$access" = gate ]; then
+            _to_hop=$(gate_hop "${_to_jhost#*@}")
+            _to_galias=${_to_hop#* }
+
+            case "$_to_hop" in
+            "- "*) ;;
+            *) _to_jhost="${_to_hop%% *}@${_to_jhost#*@}" ;;
+            esac
+        fi
+
         # How this jump host is reached: directly, or through the forward
         # of the hop before
         if [ -z "$_to_lport" ]; then
             _to_target=$_to_jhost
             set -- ${_to_jport:+-p "$_to_jport"}
+
+            if [ "$_to_galias" != - ]; then
+                set -- "$@" -o "HostKeyAlias=$_to_galias"
+            fi
         else
             _to_target=127.0.0.1
 
@@ -4833,7 +4959,15 @@ tunnel_open() {
             *@*) _to_target="${_to_jhost%@*}@127.0.0.1" ;;
             esac
 
-            set -- -p "$_to_lport" -o "HostKeyAlias=$(tunnel_hop_alias "$_to_jump")"
+            if [ "$_to_galias" = - ]; then
+                _to_galias=$(tunnel_hop_alias "$_to_jump")
+            fi
+
+            set -- -p "$_to_lport" -o "HostKeyAlias=$_to_galias"
+        fi
+
+        if [ "$access" = gate ]; then
+            set -- "$@" -i "$(gate_key)" -o IdentitiesOnly=yes
         fi
 
         _to_try=0
@@ -4867,7 +5001,7 @@ tunnel_open() {
         fi
 
         # How the last jump host is reached, for tunnel_why
-        if [ -z "$_to_next" ]; then
+        if [ -z "$_to_next" ] || [ "$access" = gate ]; then
             printf '%s\n%s\n' "$_to_target" "$*" >"$_to_sock.last"
         fi
 
@@ -4905,6 +5039,12 @@ tunnel_why() {
         ;;
     esac
 
+    # Through the gate: as it was reached, with the key of the gate
+    if [ "$access" = gate ] && [ -f "$_tw_last" ]; then
+        _tw_jump=$(sed -n 1p "$_tw_last")
+        _tw_opts=$(sed -n 2p "$_tw_last")
+    fi
+
     _tw_t=""
 
     if command -v timeout >/dev/null 2>&1; then
@@ -4917,7 +5057,11 @@ tunnel_why() {
         -W "${h_dest#*@}:${h_port:-22}" "$_tw_jump" </dev/null 2>&1 >/dev/null | tr -d '\r') || true
     set +f
 
-    case "$_tw_err" in
+    case "$access:$_tw_err" in
+    gate:*"administratively prohibited"*)
+        printf '%s does not let this control center through to %s port %s: deploy that jump host with the gate from the control center with root (its hosts file has to have this host behind it), and its sshd needs AllowTcpForwarding yes (or local)' \
+            "${_tw_name#*@}" "${h_dest#*@}" "${h_port:-22}"
+        ;;
     *"administratively prohibited"*)
         printf '%s does not allow forwarding: AllowTcpForwarding yes (or local) in its /etc/ssh/sshd_config, Alpine has no there' "$_tw_name"
         ;;
@@ -5220,6 +5364,15 @@ deploy_host() {
 
     if [ -n "${gate_env:-}" ]; then
         _dh_gate_user=" HD_GATE_USER='${h_gate_user:-$(gate_user_default)}'"
+
+        # A jump host: what its gate forwards to for the hosts behind it
+        # shellcheck disable=SC2086
+        _dh_open=$(gate_opens "${h_dest1#*@}" ${h_dest2:+"${h_dest2#*@}"})
+
+        case "$_dh_open" in
+        *[!A-Za-z0-9.:,_-]*) echo "$h_name: its gate forwards nowhere: an address behind it has a character no address has ($_dh_open)" >&2 ;;
+        ?*) _dh_gate_user="$_dh_gate_user HD_GATE_OPEN='$_dh_open'" ;;
+        esac
     fi
 
     # The output is shown as it comes, the "#host" and "#phase" lines kept
@@ -10371,14 +10524,29 @@ host_key_look() {
         hk_dest=$h_dest
     done
 
+    # Then each route behind a jump host, through its forward
+    for _hk_route in primary alt; do
+        route_use "$_hk_route"
+
+        if [ -z "$h_dest" ] || [ -z "$h_via" ] || [ -s "$stage/hk.scan" ]; then
+            continue
+        fi
+
+        _hk_tried="$_hk_tried${_hk_tried:+, }${h_dest#*@} via ${h_via#*@}"
+
+        if tunnel_open 2>/dev/null; then
+            ssh-keyscan -T 10 -p "$tunnel_port" -t ed25519,ecdsa,rsa 127.0.0.1 2>/dev/null |
+                awk '!/^#/ && NF >= 3 { print $2, $3 }' | awk '!seen[$0]++' >"$stage/hk.scan"
+            hk_dest=$h_dest
+        fi
+
+        tunnel_close "$h_name"
+    done
+
     route_use primary
 
-    if [ -z "$_hk_tried" ]; then
-        fail "$h_name is behind a jump host: its key cannot be fetched from here; on a machine that reaches it, $me --host-keys $h_name gives the text for --activate here"
-    fi
-
     known_host_keys "$hk_as" >"$stage/hk.known"
-    [ -s "$stage/hk.scan" ] || fail "$h_name ($_hk_tried port ${h_port:-22}) shows no host key: it does not answer, or no sshd listens there"
+    [ -s "$stage/hk.scan" ] || fail "$h_name ($_hk_tried port ${h_port:-22}) shows no host key: it does not answer, no sshd listens there, or its jump host does not let this through"
     h_dest=$hk_dest
 
     if [ ! -s "$stage/hk.known" ]; then
@@ -12811,7 +12979,7 @@ tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
 cd \"\$tmp\"
-export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS HD_GATE_USER
+export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS HD_GATE_USER HD_GATE_OPEN
 $(host_deploy_env) sh tools/host-deploy.sh"
 
 rc=0
