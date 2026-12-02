@@ -243,6 +243,12 @@ gate too, with the same key on every hop:
   still no shell, no command but the gate, no listening.
 - So after a host was put behind a jump host, or its address changed:
   deploy the jump host again with the gate (from the machine with root).
+  The overview knows when: a host says what its gate forwards to, and
+  the question before `d`, `u`, `b` and `D` has the gate box ticked, with
+  the host named ("missing or to renew on: ..."), when that is not what
+  the hosts file has behind it now, or when its gate is from before this
+  was written down. `D` with that box brings every host up to date
+  without finding out which ones need it.
 - Its sshd has to allow forwarding (`AllowTcpForwarding yes` or `local`;
   Alpine's sshd_config says no).
 - The control center comes in as the restricted user of the jump host,
