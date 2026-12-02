@@ -247,17 +247,27 @@ gate too, with the same key on every hop:
   Alpine's sshd_config says no).
 - The control center comes in as the restricted user of the jump host,
   not as the user that `via=` names.
-- A jump host that is no host of the hosts file (a router) is reached as
-  `via=` says, with the key of the gate: put that key
-  (`~/.config/autoupgrade/gate_key.pub` of the control center) into its
-  `authorized_keys` by hand, with what it may forward to before it:
-  - OpenSSH: `restrict,port-forwarding,permitopen="ADDRESS:22",...`
-  - Dropbear (OpenWrt, `/etc/dropbear/authorized_keys`):
-    `command="/bin/false",no-pty,no-agent-forwarding,no-X11-forwarding,permitopen="ADDRESS:22",...`
-    (no `restrict` there: it would switch forwarding off too; an option
-    a Dropbear does not know turns the key away, so try it)
+- A jump host that is no host of the hosts file (a router, OpenWrt say)
+  gets a user of its own, so that the control center does not go through
+  it as root. From the machine with root:
 
-  Its host key is trusted on the control center by its address:
+  ```
+  autoupgrade-deploy --jump-setup            # every such jump host of the hosts file
+  autoupgrade-deploy --jump-setup root@10.99.90.9
+  ```
+
+  It logs in as `via=` names it (root) and runs `tools/jump-setup.sh`
+  there: the user `autoupgrade` without a password, its home
+  `/etc/autoupgrade-jump` owned by root, and a line per key of the gate
+  in its `authorized_keys` that forwards to the hosts behind that jump
+  host and does nothing else (a command that does nothing, no terminal,
+  a `permitopen=` per host). Dropbear (2022.83 or newer, for
+  `permitopen`) and OpenSSH are known; on OpenWrt the home is added to
+  `/etc/sysupgrade.conf`. Run it again after a host was put behind the
+  jump host or a key of the gate changed; `--jump-remove` takes the user
+  away.
+
+  On the control center the router's host key is trusted by its address:
   `autoupgrade-deploy --host-key-scan ADDRESS`, compare, then
   `--host-key-trust ADDRESS SHA256:...`.
 

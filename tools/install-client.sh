@@ -177,7 +177,7 @@ cp "$top/dist/autoupgrade" "$s/dist/"
 cp -R "$top/etc" "$s/"
 cp -R "$top/extras/xen-net" "$top/extras/gate" "$top/extras/openrc" "$s/extras/"
 
-for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh host-deploy.sh gate-install.sh gate-setup.sh deploy-completion.bash; do
+for _t in deploy.sh install.sh configure.sh check-report.sh xen-net-setup.sh host-deploy.sh gate-install.sh gate-setup.sh jump-setup.sh deploy-completion.bash; do
     cp "$top/tools/$_t" "$s/tools/"
 done
 

@@ -148,6 +148,17 @@
 #   --host-key-scan HOST   the host keys HOST shows now (ssh-keyscan),
 #                          with their fingerprints, and whether they are
 #                          known here, not known yet, or changed
+#   --jump-setup [[USER@]ADDRESS[:PORT]...]
+#                          from the machine with root: on a jump host that
+#                          is no host of the hosts file (a router), a user
+#                          that the keys of the gate can forward through
+#                          to the hosts behind it, and do nothing else
+#                          (tools/jump-setup.sh; OpenWrt with Dropbear, or
+#                          OpenSSH). None named: every such jump host of
+#                          the hosts file. A control center without root
+#                          goes through it as that user, not as root
+#   --jump-remove [[USER@]ADDRESS[:PORT]...]
+#                          take that user away again
 #   --host-key-check [HOST...]
 #                          --host-key-scan of every host at once, a
 #                          line per host and per key (for the web page)
@@ -441,6 +452,7 @@ host_keys_list=0
 host_key_scan=""
 host_key_trust=""
 host_keys_check=0
+jump_mode=""
 host_key_fp=""
 reboot_now=0
 start_waiting=0
@@ -4746,9 +4758,8 @@ route_connect() {
 
 # gate_hop ADDRESS - a jump host as the gate reaches it: its restricted
 # user and the name its host key is kept under (- for its address), when
-# the address is one of a host of the hosts file; "- -" when it is not,
-# and the jump host is then reached as the hosts file says, with the key
-# of the gate
+# the address is one of a host of the hosts file; the usual restricted
+# user and - when it is not (a router: --jump-setup makes that user there)
 gate_hop() {
     hosts_lines | awk -v a="$1" -v du="$(gate_user_default)" '
         function addr(s) {
@@ -4778,8 +4789,121 @@ gate_hop() {
         }
         END {
             if (!found)
-                print "- -"
+                print du, "-"
         }'
+}
+
+# jumps_outside - the jump hosts of the hosts file that are no hosts of
+# it (routers), as via= and alt-via= name them, a line each
+jumps_outside() {
+    hosts_lines | awk '
+        function addr(s) {
+            sub(/^.*@/, "", s)
+            return s
+        }
+        {
+            mine[addr($2)] = 1
+
+            for (i = 3; i <= NF; i++) {
+                if ($i ~ /^alt=/)
+                    mine[addr(substr($i, 5))] = 1
+                else if ($i ~ /^via=/)
+                    hops[++n] = substr($i, 5)
+                else if ($i ~ /^alt-via=/)
+                    hops[++n] = substr($i, 9)
+            }
+        }
+        END {
+            for (j = 1; j <= n; j++) {
+                c = split(hops[j], h, ",")
+
+                for (k = 1; k <= c; k++) {
+                    a = addr(h[k])
+                    sub(/:[0-9]+$/, "", a)
+
+                    if (!(a in mine) && !(a in seen)) {
+                        seen[a] = 1
+                        print h[k]
+                    }
+                }
+            }
+        }'
+}
+
+# jump_setup setup|remove [DEST...] - --jump-setup, --jump-remove: the
+# user of the gate on jump hosts that are no hosts of the hosts file,
+# with the keys a deploy with --gate lets in and what the hosts file has
+# behind each (tools/jump-setup.sh, run there as the user via= names)
+jump_setup() {
+    _js_mode=$1
+    shift
+
+    if [ $# = 0 ]; then
+        # shellcheck disable=SC2046
+        set -- $(jumps_outside)
+    fi
+
+    [ $# -gt 0 ] || fail "no jump host in $(hosts_file) that is not a host of it (a jump host that is one gets this with its gate: a deploy with --gate)"
+    _js_keys=$(gate_keys | awk -F '\t' '$3 != "" { printf "%s%s %s%s", (n++ ? ";" : ""), $3, $4, ($5 == "" || $5 == "-" ? "" : " " $5) }')
+    [ -n "$_js_keys" ] || fail "no key of a control center here yet: $me --gate-keys shows and adds them ($me --gate-setup goes through it all)"
+
+    case "$_js_keys" in
+    *"'"*) fail "a quote in a key of the gate" ;;
+    esac
+
+    _js_bad=0
+    _js_done=""
+
+    for _js_dest in "$@"; do
+        _js_addr=${_js_dest#*@}
+        _js_port=""
+
+        case "$_js_addr" in
+        *:*)
+            _js_port=${_js_addr##*:}
+            _js_addr=${_js_addr%:*}
+            ;;
+        esac
+
+        _js_target=$_js_addr
+
+        case "$_js_dest" in
+        *@*) _js_target="${_js_dest%@*}@$_js_addr" ;;
+        esac
+
+        _js_open=$(gate_opens "$_js_addr")
+        _js_env="JS_USER='$(gate_user_default)' JS_KEYS='$_js_keys' JS_OPEN='$_js_open'"
+        echo "==> $_js_target"
+
+        if [ "$_js_mode" = remove ]; then
+            _js_env="JS_USER='$(gate_user_default)' JS_REMOVE=1"
+        elif [ -z "$_js_open" ]; then
+            echo "$_js_addr: no host of $(hosts_file) is behind it (via= or alt-via=): nothing to forward to" >&2
+            _js_bad=$((_js_bad + 1))
+            continue
+        fi
+
+        # Staged, in tests: where, and which ssh server to write for
+        if [ -n "${DESTDIR:-}" ]; then
+            _js_env="DESTDIR='$DESTDIR' JS_SERVER='${JS_SERVER:-}' JS_DROPBEAR='${JS_DROPBEAR:-}' $_js_env"
+        fi
+
+        # shellcheck disable=SC2086
+        if $ssh_cmd $ssh_extra ${_js_port:+-p "$_js_port"} "$_js_target" "$_js_env sh -s" <"$top/tools/jump-setup.sh"; then
+            _js_done="$_js_done $_js_addr"
+        else
+            _js_bad=$((_js_bad + 1))
+        fi
+    done
+
+    if [ "$_js_mode" = setup ] && [ -n "$_js_done" ]; then
+        echo
+        echo "A control center that reaches its hosts through the gate goes through$_js_done as $(gate_user_default) now."
+        echo "There, once, the host key of each: $me --host-key-scan ADDRESS, compare, then $me --host-key-trust ADDRESS SHA256:..."
+        echo "After a host was put behind one of them, or a key of the gate changed: $me --jump-setup again."
+    fi
+
+    [ "$_js_bad" = 0 ]
 }
 
 # gate_opens ADDRESS... - what a jump host with these addresses has to
@@ -4950,10 +5074,7 @@ tunnel_open() {
             _to_hop=$(gate_hop "${_to_jhost#*@}")
             _to_galias=${_to_hop#* }
 
-            case "$_to_hop" in
-            "- "*) ;;
-            *) _to_jhost="${_to_hop%% *}@${_to_jhost#*@}" ;;
-            esac
+            _to_jhost="${_to_hop%% *}@${_to_jhost#*@}"
         fi
 
         # How this jump host is reached: directly, or through the forward
@@ -12067,6 +12188,8 @@ while [ $# -gt 0 ]; do
         ;;
     --host-keys) host_keys_list=1 ;;
     --host-key-check) host_keys_check=1 ;;
+    --jump-setup) jump_mode=setup ;;
+    --jump-remove) jump_mode=remove ;;
     --host-key-scan)
         [ $# -ge 2 ] || fail "--host-key-scan needs the name of a host"
         host_key_scan=$2
@@ -12283,6 +12406,12 @@ if [ "$host_keys_list" = 1 ]; then
     [ $# -gt 0 ] || fail "no hosts in $(hosts_file)"
     host_keys_export "$@"
     exit 0
+fi
+
+if [ -n "$jump_mode" ]; then
+    # shellcheck disable=SC2086
+    jump_setup "$jump_mode" $hosts
+    exit
 fi
 
 if [ "$host_keys_check" = 1 ]; then

@@ -6308,6 +6308,51 @@ assert_contains "gate setup key without addresses" "$gout" "gate: a key runs the
 assert_eq "gate setup keys without from=" \
     "restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
     "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+# --jump-setup: on a jump host that is no host of the hosts file, a user
+# the keys of the gate forward through to the hosts behind it, no more
+jroot="$work/jroot"
+mkdir -p "$jroot/etc"
+printf 'root:x:0:0:root:/root:/bin/ash\nntp:x:123:123:ntp:/var/run/ntp:/bin/false\n' >"$jroot/etc/passwd"
+printf 'root:x:0:\nntp:x:123:\ndnsmasq:x:200:\n' >"$jroot/etc/group"
+printf 'root:x1x:0:0:99999:7:::\n' >"$jroot/etc/shadow"
+printf '/bin/ash\n' >"$jroot/etc/shells"
+printf '## files to keep\n' >"$jroot/etc/sysupgrade.conf"
+cp "$ghome/laptop-hosts.conf" "$ghome/laptop-hosts.keep" 2>/dev/null || : >"$ghome/laptop-hosts.keep"
+{
+    printf 'jh root@10.0.0.7 alt=10.9.9.7\n'
+    printf 'b1 root@10.1.1.1 via=root@10.0.0.7\n'
+    printf 'b2 root@10.1.1.2 port=2200 alt-via=root@10.5.5.5\n'
+    printf 'b3 root@10.1.1.3 via=admin@10.5.5.5\n'
+} >"$ghome/laptop-hosts.conf"
+jump_laptop() {
+    PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="$ghome/conf/laptop-any.conf" \
+        DEPLOY_HOSTS="$ghome/laptop-hosts.conf" DEPLOY_STATUS="$ghome/laptop-status" DEPLOY_LOG="$ghome/laptop.log" \
+        SSH="$AU_FIXTURES/bin/tools/fakessh" DESTDIR="$jroot" JS_SERVER="${JS_SERVER:-dropbear}" JS_DROPBEAR="${JS_DROPBEAR:-2024.86}" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+assert_contains "jump setup: an old dropbear" "$(JS_DROPBEAR=2022.82 jump_laptop --jump-setup)" "Dropbear 2022.82 here cannot keep a key to the hosts behind it"
+: >"$work/gate-ssh.log"
+gout=$(FAKESSH_LOG="$work/gate-ssh.log" jump_laptop --jump-setup)
+assert_contains "jump setup: the router, as via= names it" "$gout" "==> root@10.5.5.5"
+assert_contains "jump setup: the user" "$gout" "jump: user autoupgrade created"
+assert_contains "jump setup said" "$gout" "jump: a key forwards to 10.1.1.2:2200 10.1.1.3:22 and does nothing else (me@laptop)"
+assert_contains "jump setup: kept over an upgrade" "$gout" "jump: /etc/autoupgrade-jump is kept over a sysupgrade"
+assert_contains "jump setup: what follows" "$gout" "goes through 10.5.5.5 as autoupgrade now"
+assert_eq "jump setup: not the host of the hosts file" 0 "$(printf '%s\n' "$gout" | grep -c '10.0.0.7')"
+assert_eq "jump setup: the user's lines" "autoupgrade:x:201:201:autoupgrade jump:/etc/autoupgrade-jump:/bin/ash|autoupgrade:x:201:|autoupgrade:*:0:0:99999:7:::|/etc/autoupgrade-jump/" \
+    "$(tail -n 1 "$jroot/etc/passwd")|$(tail -n 1 "$jroot/etc/group")|$(tail -n 1 "$jroot/etc/shadow")|$(tail -n 1 "$jroot/etc/sysupgrade.conf")"
+assert_eq "jump setup: a dropbear key that only forwards" \
+    "no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"10.1.1.2:2200\",permitopen=\"10.1.1.3:22\",command=\"/bin/false\" $gkey2" \
+    "$(tail -n 1 "$jroot/etc/autoupgrade-jump/.ssh/authorized_keys")"
+jump_laptop --jump-setup >/dev/null
+assert_eq "jump setup twice: one user, the keys once" "1 2" "$(grep -c '^autoupgrade:' "$jroot/etc/passwd") $(wc -l <"$jroot/etc/autoupgrade-jump/.ssh/authorized_keys" | tr -d ' ')"
+JS_SERVER=openssh jump_laptop --jump-setup admin@10.5.5.5:2022 >/dev/null
+assert_eq "jump setup: an openssh key that only forwards" 2 \
+    "$(grep -c '^restrict,port-forwarding,.*permitopen="10.1.1.2:2200",permitopen="10.1.1.3:22",command="/bin/false" ' "$jroot/etc/autoupgrade-jump/.ssh/authorized_keys")"
+assert_contains "jump setup: nothing behind it" "$(jump_laptop --jump-setup root@10.7.7.7)" "no host of $ghome/laptop-hosts.conf is behind it"
+assert_contains "jump remove" "$(jump_laptop --jump-remove)" "jump: user autoupgrade and its keys removed"
+assert_eq "jump remove: gone" "0 0 no" "$(grep -c '^autoupgrade:' "$jroot/etc/passwd") $(grep -c 'autoupgrade-jump' "$jroot/etc/sysupgrade.conf") $([ -d "$jroot/etc/autoupgrade-jump" ] && echo yes || echo no)"
+cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"
 # --bundle: the signed build as one text; --build-take takes it on a
 # control center, whole and no older than the one there
 bt() {
@@ -6589,10 +6634,10 @@ assert_contains "gate test needs this machine's key" "$(GATE_CONF="$ghome/conf/h
 printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"
 gout=$(gate_server --gate-test gw)
 assert_contains "gate test behind a jump host" "$gout" "the gate works"
-# The jump host is no host of the hosts file: as that file says, with the
-# key of the gate and no other
+# The jump host is no host of the hosts file (a router): as the
+# restricted user there too (--jump-setup), with the key of the gate
 assert_eq "gate behind a jump host: the forward" 1 \
-    "$(grep -c -- "-i $ghome/conf/gate_key -o IdentitiesOnly=yes -L 127.0.0.1:[0-9]*:10.0.0.7:22 root@10.0.0.1\$" "$work/gate-ssh.log")"
+    "$(grep -c -- "-i $ghome/conf/gate_key -o IdentitiesOnly=yes -L 127.0.0.1:[0-9]*:10.0.0.7:22 autoupgrade@10.0.0.1\$" "$work/gate-ssh.log")"
 assert_eq "gate behind a jump host: the host" 1 \
     "$(grep -c -- "-p [0-9]* -o HostKeyAlias=gw -i $ghome/conf/gate_key -o IdentitiesOnly=yes autoupgrade@127.0.0.1 " "$work/gate-ssh.log" | sed 's/^[1-9][0-9]*$/1/')"
 # A jump host that is a host here: as its restricted user, its key under
