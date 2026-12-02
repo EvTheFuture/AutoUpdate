@@ -6751,6 +6751,11 @@ done
 
 at=$a
 
+# An address that does not answer
+if grep -qxF "$a" "$KH_SHOWN.down" 2>/dev/null; then
+    exit 0
+fi
+
 if [ "$port" != 22 ]; then
     at="[$a]:$port"
 fi
@@ -6832,6 +6837,16 @@ printf '%s' "$kh_b" >"$work/kh/shown"
 assert_contains "host key check: changed" "$(KH_HOME="$work/kh/home4" hk --host-key-check kh1)" "host	kh1	changed	10.9.0.1"
 assert_contains "host keys from a list: not a changed one" "$(printf 'kh1 %s\n' "$(KH_HOME="$work/kh/home4" hk --host-key-scan kh1 | awk -F '\t' '$1 == "key" && $4 == "scan" { print $3 }')" | KH_HOME="$work/kh/home4" hk --host-key-trust -)" "shows another key than the one known here"
 printf '%s' "$kh_a" >"$work/kh/shown"
+# The alt= address when the usual one does not answer
+printf '10.9.0.5\n' >"$work/kh/shown.down"
+printf 'kh5 root@10.9.0.5 alt=10.9.1.5\nkh6 root@10.9.0.6\n' >"$work/kh/hosts5.conf"
+hout=$(KH_HOSTS="$work/kh/hosts5.conf" hk --host-key-scan kh5)
+assert_contains "host key from the alt address" "$hout" "as	kh5
+state	unknown
+address	10.9.1.5"
+printf '10.9.0.6\n' >"$work/kh/shown.down"
+assert_contains "host key: no answer" "$(KH_HOSTS="$work/kh/hosts5.conf" hk --host-key-scan kh6)" "kh6 (10.9.0.6 port 22) shows no host key"
+rm -f "$work/kh/shown.down"
 # A host new there gets a line of its own (no alt=): its key under the
 # address that line makes ssh use, and under the name of the text too
 mkdir -p "$work/kh/home3"

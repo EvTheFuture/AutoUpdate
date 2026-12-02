@@ -10351,17 +10351,35 @@ key_fingerprint() {
 # changed), $stage/hk.scan and $stage/hk.known (a line each: type, key)
 host_key_look() {
     host_resolve "$1"
+    command -v ssh-keyscan >/dev/null 2>&1 || fail "ssh-keyscan is needed here (openssh-client)"
+    hk_as=$(host_key_name)
+    : >"$stage/hk.scan"
+    _hk_tried=""
 
-    if [ -n "$h_via" ]; then
+    # Each route without a jump host, the usual one first (alt= is the
+    # same host, so its key is the same)
+    for _hk_route in primary alt; do
+        route_use "$_hk_route"
+
+        if [ -z "$h_dest" ] || [ -n "$h_via" ] || [ -s "$stage/hk.scan" ]; then
+            continue
+        fi
+
+        _hk_tried="$_hk_tried${_hk_tried:+, }${h_dest#*@}"
+        ssh-keyscan -T 10 -p "${h_port:-22}" -t ed25519,ecdsa,rsa "${h_dest#*@}" 2>/dev/null |
+            awk '!/^#/ && NF >= 3 { print $2, $3 }' | awk '!seen[$0]++' >"$stage/hk.scan"
+        hk_dest=$h_dest
+    done
+
+    route_use primary
+
+    if [ -z "$_hk_tried" ]; then
         fail "$h_name is behind a jump host: its key cannot be fetched from here; on a machine that reaches it, $me --host-keys $h_name gives the text for --activate here"
     fi
 
-    command -v ssh-keyscan >/dev/null 2>&1 || fail "ssh-keyscan is needed here (openssh-client)"
-    hk_as=$(host_key_name)
-    ssh-keyscan -T 10 -p "${h_port:-22}" -t ed25519,ecdsa,rsa "${h_dest#*@}" 2>/dev/null |
-        awk '!/^#/ && NF >= 3 { print $2, $3 }' | awk '!seen[$0]++' >"$stage/hk.scan"
     known_host_keys "$hk_as" >"$stage/hk.known"
-    [ -s "$stage/hk.scan" ] || fail "$h_name (${h_dest#*@} port ${h_port:-22}) shows no host key: it does not answer, or no sshd listens there"
+    [ -s "$stage/hk.scan" ] || fail "$h_name ($_hk_tried port ${h_port:-22}) shows no host key: it does not answer, or no sshd listens there"
+    h_dest=$hk_dest
 
     if [ ! -s "$stage/hk.known" ]; then
         hk_state=unknown
