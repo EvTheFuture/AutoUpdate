@@ -248,9 +248,18 @@ gate too, with the same key on every hop:
 - The control center comes in as the restricted user of the jump host,
   not as the user that `via=` names.
 - A jump host that is no host of the hosts file (a router) is reached as
-  `via=` says, with the key of the gate: put that key into its
-  `authorized_keys` by hand, best with
-  `restrict,port-forwarding,permitopen="ADDRESS:22"` before it.
+  `via=` says, with the key of the gate: put that key
+  (`~/.config/autoupgrade/gate_key.pub` of the control center) into its
+  `authorized_keys` by hand, with what it may forward to before it:
+  - OpenSSH: `restrict,port-forwarding,permitopen="ADDRESS:22",...`
+  - Dropbear (OpenWrt, `/etc/dropbear/authorized_keys`):
+    `command="/bin/false",no-pty,no-agent-forwarding,no-X11-forwarding,permitopen="ADDRESS:22",...`
+    (no `restrict` there: it would switch forwarding off too; an option
+    a Dropbear does not know turns the key away, so try it)
+
+  Its host key is trusted on the control center by its address:
+  `autoupgrade-deploy --host-key-scan ADDRESS`, compare, then
+  `--host-key-trust ADDRESS SHA256:...`.
 
 ## Host keys
 
