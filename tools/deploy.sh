@@ -6486,16 +6486,26 @@ deploy_problems() {
 # shellcheck disable=SC2317,SC2329
 deploy_show() {
     _ds_phase=$(cat "$1/phase")
+    _ds_name=$(cat "$1/name")
 
-    # A deploy that did not get through: everything it said
+    # A deploy that did not get through: a red line with the last thing
+    # it said; everything it said comes after all hosts (-v: at once)
     case "$verbose $_ds_phase" in
-    "1 "* | *" FAILED"* | *" timed out"*)
+    "1 "*)
         cat "$1/out"
+        result_keep "$1" 0 "$_ds_phase" ""
+        return 0
+        ;;
+    *" FAILED"* | *" timed out"*)
+        _ds_why=$(sed "s/$(printf '\033')\\[[0-9;]*m//g" "$1/out" | tr -d '\r' | grep -v '^==> ' | sed '/^[[:space:]]*$/d' | tail -n 1 | sed 's/^deploy\.sh: //' | cut -c 1-200)
+        # shellcheck disable=SC2059
+        printf "  %-${jobs_w:-20}s %s%s%s%s\n" "$_ds_name" "$o_red" "$_ds_phase" "${_ds_why:+: $_ds_why}" "$o_off"
+        printf '%s\n' "$1" >>"$stage/deploy.failed"
+        result_keep "$1" 2 "$_ds_phase${_ds_why:+: $_ds_why}" "$1/out"
         return 0
         ;;
     esac
 
-    _ds_name=$(cat "$1/name")
     _ds_have=$(cat "$1/have" 2>/dev/null)
     _ds_build="$version${gitrev:+ ($gitrev)}"
 
@@ -6550,6 +6560,53 @@ deploy_show() {
 
     # shellcheck disable=SC2059
     printf "  %-${jobs_w:-20}s %s%s, %s%s\n" "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
+
+    # For the overview's list of how each host ended: what was found
+    if [ -n "${DEPLOY_RESULTS:-}" ]; then
+        {
+            if [ -s "$1/problem" ]; then
+                cat "$1/problem"
+            fi
+
+            deploy_problems "$1/out"
+
+            if [ -s "$1/xennet.warn" ]; then
+                sed 's/^/    /' "$1/xennet.warn"
+            fi
+        } >"$stage/result.detail"
+        _ds_sev=0
+
+        if [ "$_ds_col" = "$o_red" ] && [ -n "$o_red" ]; then
+            _ds_sev=2
+        elif [ "$_ds_col" = "$o_yellow" ] && [ -n "$o_yellow" ]; then
+            _ds_sev=1
+        elif [ -s "$stage/result.detail" ]; then
+            _ds_sev=1
+        fi
+
+        result_keep "$1" "$_ds_sev" "$_ds_phase, $_ds_what" "$stage/result.detail"
+    fi
+}
+
+# result_keep DIR SEVERITY LINE FILE - how a host of a run in the
+# background ended, for the overview's list of them (DEPLOY_RESULTS, set
+# by the overview): a line in "hosts" (number, name, 0 fine, 1 a warning,
+# 2 failed, what happened), what there is to say about it in a file by
+# its number, and everything it said in NUMBER.out
+# shellcheck disable=SC2317,SC2329
+result_keep() {
+    if [ -z "${DEPLOY_RESULTS:-}" ]; then
+        return 0
+    fi
+
+    mkdir -p "$DEPLOY_RESULTS"
+    _rk_n=${1##*/}
+    printf '%s\t%s\t%s\t%s\n' "$_rk_n" "$(cat "$1/name")" "$2" "$3" >>"$DEPLOY_RESULTS/hosts"
+    sed "s/$(printf '\033')\\[[0-9;]*m//g" "$1/out" 2>/dev/null | tr -d '\r' >"$DEPLOY_RESULTS/$_rk_n.out"
+
+    if [ -n "$4" ] && [ -s "$4" ]; then
+        sed "s/$(printf '\033')\\[[0-9;]*m//g" "$4" | tr -d '\r' >"$DEPLOY_RESULTS/$_rk_n"
+    fi
 }
 
 # jobs_count ROOT - how the hosts ended, counted
@@ -8679,7 +8736,7 @@ bg_start() {
     fi
 
     # shellcheck disable=SC2016
-    DEPLOY_BATCH=1 DEPLOY_BOARD=1 DEPLOY_COLOR=always DEPLOY_REBOOTS="$_cbg_f.reboots" \
+    DEPLOY_BATCH=1 DEPLOY_BOARD=1 DEPLOY_COLOR=always DEPLOY_REBOOTS="$_cbg_f.reboots" DEPLOY_RESULTS="$_cbg_f.d" \
         $_cbg_detach sh -c 'echo "$$" >"$0.pid"; "$@"; echo "$?" >"$0.rc.new"; mv -f "$0.rc.new" "$0.rc"' \
         "$_cbg_f" "$@" >>"$_cbg_f.log" 2>&1 </dev/null &
 
@@ -8721,6 +8778,16 @@ export_overview() {
 # ends here offers to cancel the reboots it left, as center_shell does
 center_view_run() {
     _cvr_f=$(center_runs_dir)/$1
+
+    # A run that is over: how each host ended, to open one by one
+    if ! center_run_alive "$1" && [ -s "$_cvr_f.d/hosts" ]; then
+        : >"$_cvr_f.seen"
+        center_results "$1"
+        ui_invalidate
+        center_load
+        return 0
+    fi
+
     ui_term_restore
     printf '%s[2J%s[H' "$E" "$E" >&2
     printf '%s%s%s\n\n' "${S_WARN:-}" "$(cat "$_cvr_f.cmd" 2>/dev/null)  (Ctrl-C goes back to the overview, the run goes on)" "${S_OFF:-}" >&2
@@ -8751,16 +8818,167 @@ center_view_run() {
         cp "$_cvr_f.reboots" "$stage/c.reboots" 2>/dev/null || : >"$stage/c.reboots"
 
         if ! [ -s "$stage/c.reboots" ] || center_reboot_ask; then
-            printf '\nEnter goes back to the overview ' >&2
+            if [ -s "$_cvr_f.d/hosts" ]; then
+                printf '\nEnter shows the hosts one by one ' >&2
+            else
+                printf '\nEnter goes back to the overview ' >&2
+            fi
+
             read -r _cvr_x <&4 || true
         fi
 
         : >"$stage/c.reboots"
+
+        if [ -s "$_cvr_f.d/hosts" ]; then
+            ui_term_raw
+            center_results "$1"
+        fi
     fi
 
     ui_term_raw
     ui_invalidate
     center_load
+}
+
+# center_results ID - how each host of a run that is over ended, a line
+# each, the ones that failed first, then those with warnings: a host with
+# something to say opens to it (Right, Enter) and closes again (Left), *
+# opens every one that has, l shows everything a host said
+center_results() {
+    _cr_d=$(center_runs_dir)/$1.d
+    sort -t '	' -k 3,3nr -k 2,2 "$_cr_d/hosts" >"$stage/cr.hosts"
+    _cr_n=$(wc -l <"$stage/cr.hosts" | tr -d ' ')
+    _cr_w=$(awk -F '\t' '{ if (length($2) > m) m = length($2) } END { print m + 0 }' "$stage/cr.hosts")
+    _cr_sum=$(awk -F '\t' '{ c[$3]++ } END { printf "%d host(s): %d failed, %d with warnings, %d fine", NR, c[2], c[1], c[0] }' "$stage/cr.hosts")
+    _cr_at=1
+    _cr_open=" "
+    _cr_top=0
+    _cr_msg=""
+    ui_term_raw
+
+    while :; do
+        ui_measure
+        _cr_page=$((TERM_ROWS - 6))
+
+        # Every host, and under an open one what there is to say; where
+        # the line of the cursor is
+        awk -F '\t' -v open="$_cr_open" -v at="$_cr_at" -v dir="$_cr_d" -v w="$_cr_w" \
+            -v mw="$M_WARN" -v mg="$M_GOOD" -v mb="$M_BAD" -v cur="$stage/cr.cur" '
+            {
+                f = dir "/" $1
+                has = ((getline probe < f) > 0)
+                close(f)
+                op = (index(open, " " $1 " ") > 0)
+                o++
+                fmt = "%s%s%s %-" w "s  %s\n"
+                printf fmt, ($3 == 2 ? mb : $3 == 1 ? mw : mg), (NR == at ? ">" : " "), (has ? (op ? "-" : "+") : " "), $2, $4
+
+                if (NR == at)
+                    print o >cur
+
+                if (has && op) {
+                    while ((getline line < f) > 0) {
+                        o++
+                        print "       " line
+                    }
+
+                    close(f)
+                }
+            }' "$stage/cr.hosts" >"$stage/cr.lines"
+        _cr_line=$(cat "$stage/cr.cur")
+        _cr_count=$(wc -l <"$stage/cr.lines" | tr -d ' ')
+
+        if [ "$_cr_line" -le "$_cr_top" ]; then
+            _cr_top=$((_cr_line - 1))
+        elif [ "$_cr_line" -gt $((_cr_top + _cr_page)) ]; then
+            _cr_top=$((_cr_line - _cr_page))
+        fi
+
+        ui_rows_reset
+        ui_row_set 1 "$_cr_sum"
+        _cr_slot=3
+
+        while IFS= read -r _cr_l; do
+            ui_row_set "$_cr_slot" "$_cr_l"
+            _cr_slot=$((_cr_slot + 1))
+        done <<EOF
+$(sed -n "$((_cr_top + 1)),$((_cr_top + _cr_page - 2))p" "$stage/cr.lines")
+EOF
+
+        if [ -n "$_cr_msg" ]; then
+            ui_row_set $((TERM_ROWS - 4)) "$_cr_msg"
+        elif [ "$_cr_count" -gt $((_cr_page - 2)) ]; then
+            ui_row_set $((TERM_ROWS - 4)) "lines $((_cr_top + 1))-$((_cr_top + _cr_page - 2)) of $_cr_count"
+        fi
+
+        _cr_msg=""
+        ui_flush "How it went: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
+            "Up/Down move, Right/Enter open, Left close, * open all with something, c close all, l all it said, q back"
+        _cr_id=$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 1)
+
+        case "$(tui_key)" in
+        up | k)
+            if [ "$_cr_at" -gt 1 ]; then
+                _cr_at=$((_cr_at - 1))
+            fi
+            ;;
+        down | j)
+            if [ "$_cr_at" -lt "$_cr_n" ]; then
+                _cr_at=$((_cr_at + 1))
+            fi
+            ;;
+        home) _cr_at=1 ;;
+        end) _cr_at=$_cr_n ;;
+        pgup)
+            _cr_at=$((_cr_at - _cr_page))
+
+            if [ "$_cr_at" -lt 1 ]; then
+                _cr_at=1
+            fi
+            ;;
+        pgdn)
+            _cr_at=$((_cr_at + _cr_page))
+
+            if [ "$_cr_at" -gt "$_cr_n" ]; then
+                _cr_at=$_cr_n
+            fi
+            ;;
+        right | enter | + | ' ')
+            case "$_cr_open" in
+            *" $_cr_id "*)
+                # Enter and Space close an open one again
+                _cr_open=$(printf '%s' "$_cr_open" | sed "s/ $_cr_id / /")
+                ;;
+            *)
+                if [ -s "$_cr_d/$_cr_id" ]; then
+                    _cr_open="$_cr_open$_cr_id "
+                else
+                    _cr_msg="nothing more to say about this one; l shows all it said"
+                fi
+                ;;
+            esac
+            ;;
+        left | -) _cr_open=$(printf '%s' "$_cr_open" | sed "s/ $_cr_id / /") ;;
+        '*')
+            _cr_open=" "
+
+            for _cr_i in $(cut -f 1 "$stage/cr.hosts"); do
+                if [ -s "$_cr_d/$_cr_i" ]; then
+                    _cr_open="$_cr_open$_cr_i "
+                fi
+            done
+            ;;
+        c) _cr_open=" " ;;
+        l)
+            if [ -s "$_cr_d/$_cr_id.out" ]; then
+                ui_pager "$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 2)" "$_cr_d/$_cr_id.out"
+            else
+                _cr_msg="it said nothing"
+            fi
+            ;;
+        q | Q | esc | eof) return 0 ;;
+        esac
+    done
 }
 
 # center_runs_note - a run that ended unseen in the background: say so
@@ -14074,6 +14292,17 @@ if [ "$gate_setup" = 1 ] && cat "$stage"/deploy-jobs/*/activation >"$stage/activ
 fi
 
 _dj_i=1
+
+# Everything the hosts that did not get through said: they had a line
+# each among the others, so it comes here, after all of them
+if [ -s "$stage/deploy.failed" ]; then
+    echo
+    echo "What the hosts that did not get through said:"
+
+    while IFS= read -r _dj_dir; do
+        cat "$_dj_dir/out"
+    done <"$stage/deploy.failed"
+fi
 
 # The items were only on the hosts' one-line view when the deploys ran in
 # parallel without -v; otherwise their whole output was shown

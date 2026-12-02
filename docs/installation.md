@@ -257,7 +257,9 @@ commit, checking) and for how long. A host that went well then gets one
 line (`done, updated from 0.4.67 (3e95380), check ok`). One whose check or
 run found something gets its line in yellow or red with the failures and
 warnings under it and the path of the log on the host; one that failed
-gets its whole output. A count ends the run (`9 host(s): 9 done`). `-v`
+gets a red line with the last thing it said, and everything it said comes
+after all hosts ("What the hosts that did not get through said:"). A
+count ends the run (`9 host(s): 9 done`). `-v`
 shows every host's whole output and a summary instead. In
 parallel ssh runs with `BatchMode=yes`: it cannot ask for a password or
 accept a new host key, so connect to a new host once on its own (or with
@@ -329,7 +331,7 @@ refresh; `r` asks again.
 | `O` | reboot the row's host now (`autoupgrade --reboot` over ssh, as `--reboot NAME`; nothing deployed). The box first names what goes down with it, as the last refresh knows it: a dom0's guests, or the guests on a storage driver domain's disks and on theirs, which its dom0 stops first and starts again after (see [xen-network](xen-network.md#reboot-of-a-storage-driver-domain)). The host reboots the way a run does it: boot target verified, hooks, `REBOOT_DELAY_MIN` (the prompt under the output counts down, `y` cancels, `r` reboots now); with guests to stop, right when they are down |
 | `W` | start the guests a Xen dom0 could not start again after a driver domain's reboot, on every dom0 that has some (`autoupgrade --xen-start-waiting` over ssh, as `--start-waiting DOM0`): after unlocking storage that waits for a passphrase, for example. The dom0's row says how many wait, its details (`i`) which |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
-| `v` | the output of the deploy or run going on (or of the last one). `d`, `D`, `u`, `b`, `U`, `B` and copying settings run in the background (state directory `runs/`): Ctrl-C while you watch goes back to the overview and the run goes on, and so it does when you quit the overview or the terminal closes. The title says how many go on; when one ends the line under the rows says so, with any reboot it left. ssh never asks anything in such a run, so accept a new host key with `s` first |
+| `v` | the output of the deploy or run going on (or of the last one). `d`, `D`, `u`, `b`, `U`, `B` and copying settings run in the background (state directory `runs/`): Ctrl-C while you watch goes back to the overview and the run goes on, and so it does when you quit the overview or the terminal closes. The title says how many go on; when one ends the line under the rows says so, with any reboot it left. ssh never asks anything in such a run, so accept a new host key with `s` first When a deploy or run is over, `v` (and Enter at the end of its output) shows how each host ended as a list, the ones that failed first, then those with warnings: Up and Down move, Right or Enter opens a host to what was found there (its failures and warnings, or all it said when it failed), Left closes it, `*` opens every host that has something, `c` closes them all, `l` shows everything the host said |
 | `p`, `P` | fetch a backup (`--backup`, see [Backups](#backups)); `P` from every host. A box shows how far it is, then a line says how many were saved and how many had nothing new; the pager shows it all when a host gave none |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |

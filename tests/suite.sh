@@ -4161,6 +4161,61 @@ assert_eq "parallel deploy one line each" 3 "$(printf '%s\n' "$dout" | grep -c '
 assert_not_contains "parallel deploy short no output" "$dout" "on the host:"
 assert_contains "parallel deploy count" "$dout" "3 host(s): 3 done"
 
+# A host that does not get through: one line with the last thing it said
+# among the others, everything it said after all of them; and for the
+# overview's list (DEPLOY_RESULTS) a line per host with what to open
+rm -rf "$work/p-results"
+dout=$(FAKESSH_DOWN="jump2" DEPLOY_RESULTS="$work/p-results" deploy_par --all --no-check)
+assert_eq "parallel deploy: a failed host has one line among the others" 1 "$(printf '%s\n' "$dout" | sed -n '1,/host(s): /p' | grep -c '^  pb  *FAILED (no tunnel): cannot open the tunnel to 10.99.0.1 via root@jump2$')"
+assert_eq "parallel deploy: nothing else of it there" 0 "$(printf '%s\n' "$dout" | sed -n '1,/host(s): /p' | grep -c '^==> pb')"
+assert_contains "parallel deploy: all it said after the hosts" "$(printf '%s\n' "$dout" | sed -n '/^What the hosts that did not get through said:/,$p')" "==> pb (root@10.99.0.1 via root@jump2)"
+assert_eq "results: a line a host, how it ended" "pa 0|pb 2|pc 0" "$(cut -f 2,3 "$work/p-results/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
+pb_n=$(awk -F '\t' '$2 == "pb" { print $1 }' "$work/p-results/hosts")
+assert_contains "results: what the failed one said, to open" "$(cat "$work/p-results/$pb_n")" "cannot open the tunnel"
+assert_contains "results: its line" "$(awk -F '\t' '$2 == "pb" { print $4 }' "$work/p-results/hosts")" "FAILED (no tunnel): cannot open the tunnel"
+
+# The overview's list of them: the failed one first, opened with Right
+cres() {
+    printf '%s\n' "$1" | tr ' ' '\n' >"$work/cres.keys"
+    : >"$work/cres.rows"
+    (
+        eval "$(sed -n '/^center_results() {/,/^}/p' "$top/tools/deploy.sh")"
+        stage=$work
+        TERM_ROWS=30
+        M_WARN=W
+        M_GOOD=G
+        M_BAD=B
+        mkdir -p "$work/cres-runs"
+        rm -rf "$work/cres-runs/r1.d"
+        cp -R "$work/p-results" "$work/cres-runs/r1.d"
+        echo "deploy.sh pa pb pc" >"$work/cres-runs/r1.cmd"
+        center_runs_dir() { echo "$work/cres-runs"; }
+        ui_term_raw() { :; }
+        ui_measure() { :; }
+        ui_rows_reset() { : >"$work/cres.rows"; }
+        ui_row_set() { printf '%s\n' "$2" >>"$work/cres.rows"; }
+        ui_flush() { cp "$work/cres.rows" "$work/cres.screen"; }
+        ui_pager() { echo "pager $1" >>"$work/cres.screen"; }
+        tui_key() {
+            head -n 1 "$work/cres.keys"
+            sed 1d "$work/cres.keys" >"$work/cres.keys.new"
+            mv "$work/cres.keys.new" "$work/cres.keys"
+        }
+        center_results r1
+    ) >/dev/null 2>&1
+    cat "$work/cres.screen"
+}
+cout=$(cres q)
+assert_contains "results list: how many of which" "$cout" "3 host(s): 1 failed, 0 with warnings, 2 fine"
+assert_contains "results list: the failed one first, with the cursor" "$(printf '%s\n' "$cout" | sed -n 2p)" "B>+ pb  FAILED (no tunnel): "
+assert_contains "results list: a fine one, nothing to open" "$cout" "G   pa  done"
+assert_not_contains "results list: closed at first" "$cout" "       deploy.sh: cannot open the tunnel"
+assert_contains "results list: opened with Right" "$(cres 'right q')" "       deploy.sh: cannot open the tunnel"
+assert_contains "results list: the marker of an open one" "$(cres 'right q')" "B>- pb  FAILED (no tunnel): "
+assert_not_contains "results list: closed with Left" "$(cres 'right left q')" "       deploy.sh: cannot open the tunnel"
+assert_contains "results list: * opens all that have something" "$(cres 'down * q')" "       deploy.sh: cannot open the tunnel"
+assert_contains "results list: nothing to open on a fine one" "$(cres 'down right q')" "nothing more to say about this one"
+
 # A check that finds something: the host's line, its items and the log
 cat >"$work/check-stub" <<'STUB'
 #!/bin/sh
