@@ -6536,8 +6536,18 @@ refresh_host() {
         _rh_ask=info
     fi
 
+    # What each route said is shown, and kept for the note of a host that
+    # none of them reached
+    _rh_up=0
+
+    if host_connect >"$_rh_dir/routes" 2>"$_rh_dir/err"; then
+        _rh_up=1
+    fi
+
+    cat "$_rh_dir/routes"
+
     # shellcheck disable=SC2086
-    if host_connect 2>"$_rh_dir/err" && limited $ssh_cmd $h_opts "$h_target" "$_rh_ask" \
+    if [ "$_rh_up" = 1 ] && limited $ssh_cmd $h_opts "$h_target" "$_rh_ask" \
         >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed ' "$_rh_dir/reply"; then
         status_of_reply "$_rh_dir/reply" >"$_rh_dir/status"
         _rh_ver=$(cut -f 4 "$_rh_dir/status")
@@ -6561,7 +6571,9 @@ refresh_host() {
         _rh_why=$(ssh_why "$_rh_why")
 
         if [ -z "$_rh_why" ] && [ -n "$h_dest2" ]; then
-            _rh_why="neither route answered, see above"
+            # Each route and why, as said above
+            _rh_why=$(sed -n 's/^route: \(.*\) does not answer (\(.*\))$/\1: \2/p' "$_rh_dir/routes" | paste -s -d '|' - | sed 's/|/; /g')
+            _rh_why="neither route answered${_rh_why:+: $_rh_why}"
         elif [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
             _rh_why="no answer within ${job_limit}s"
         fi

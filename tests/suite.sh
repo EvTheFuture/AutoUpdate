@@ -4754,6 +4754,15 @@ assert_contains "routes away alt via" "$dout" "route: the alternative, root@10.8
 assert_contains "routes away version" "$dout" "==> rb: $pbuild"
 assert_contains "routes alt host key" "$(cat "$work/ssh.log")" "-o HostKeyAlias=ra root@10.8.0.5"
 assert_eq "routes away cache" "ra alt rb alt" "$(sort "$work/routes.cache" | tr '\t\n' '  ' | sed 's/ $//')"
+# Neither route: the note of the host has each route and why, not only
+# the lines above it
+cp "$work/routes.cache" "$work/routes.keep"
+cp "$work/r-status.cache" "$work/r-status.keep"
+dout=$(FAKESSH_DOWN="10.99.0.2 relay" deploy_routes --refresh rb)
+cp "$work/routes.keep" "$work/routes.cache"
+cp "$work/r-status.keep" "$work/r-status.cache"
+assert_contains "routes: neither, each with its reason" "$dout" \
+    "==> rb: unreachable (neither route answered: root@10.8.0.6 via root@relay: ssh: connect to host jump port 22: Connection refused; root@10.99.0.2: ssh: connect to host 10.99.0.2 port 22: Connection timed out)"
 rm -f "$work/ssh.log"
 dout=$(FAKESSH_DOWN="jump1 10.99.0.2" deploy_routes --no-check -j 1 ra)
 rc=$?
