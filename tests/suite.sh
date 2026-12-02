@@ -6592,6 +6592,7 @@ cp "$ghome/laptop-hosts.conf" "$ghome/laptop-hosts.keep" 2>/dev/null || : >"$gho
 gout=$(GATE_CONF="$ghome/conf/laptop-any.conf" gate_laptop --no-check --gate jh)
 cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"
 assert_contains "gate of a jump host said" "$gout" "gate: a key runs the gate only and forwards to 10.1.1.1:22 10.2.2.2:2200 10.6.6.6:2022 (me@laptop)"
+assert_eq "gate of a jump host: what it forwards to is written down" "10.1.1.1:22,10.2.2.2:2200,10.6.6.6:2022" "$(cat "$groot/etc/autoupgrade/gate-open")"
 assert_eq "gate of a jump host: where its keys forward to" "2 2 2 2 0" \
     "$(f="$groot/etc/autoupgrade/gate/.ssh/authorized_keys"; echo "$(grep -c '^restrict,port-forwarding,' "$f") $(grep -c 'permitopen="10.1.1.1:22",permitopen="10.2.2.2:2200",permitopen="10.6.6.6:2022",command=' "$f") $(grep -c 'permitlisten="localhost:1"' "$f") $(grep -c 'command="/usr/local/libexec/autoupgrade-gate" ' "$f") $(grep -c '10.1.1.3' "$f")")"
 printf 'SIGN_KEY="%s"\nGATE_CLIENTS="%s"\n' "$ghome/sign_key" "$ghome/conf/clients" >"$ghome/conf/laptop3.conf"
@@ -6662,7 +6663,19 @@ mkdir -p "$work/gact"
     printf 'web\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 tz=UTC tzoff=+0000 gate=-\n'
     printf 'db\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 tz=UTC tzoff=+0000 gate=autoupgrade\n'
     printf 'old\tt\tok\t0.7.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 tz=UTC tzoff=+0000\n'
+    # Jump hosts: one whose gate forwards to what is behind it, one from
+    # before that was written down, one that forwards to less
+    printf 'j1\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 gate=autoupgrade gopen=10.1.1.1:22,10.2.2.2:2200\n'
+    printf 'j2\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 gate=autoupgrade gopen=?\n'
+    printf 'j3\tt\tok\t0.8.0 (abc)\tAlpine\t-\tdaily 03:15 UTC\tnext=1 gate=autoupgrade gopen=10.3.3.3:22\n'
 } >"$work/gact/c.rows"
+{
+    printf 'web root@10.0.0.2\ndb root@10.0.0.3\nold root@10.0.0.4\n'
+    printf 'j1 root@10.0.1.1 alt=10.9.1.1\nj2 root@10.0.1.2\nj3 root@10.0.1.3\n'
+    printf 'b1 root@10.1.1.1 via=root@10.0.1.1\nb2 root@10.2.2.2 port=2200 alt-via=root@10.9.1.1\n'
+    printf 'b3 root@10.1.1.3 via=root@10.0.1.2\n'
+    printf 'b4 root@10.3.3.3 via=root@10.0.1.3\nb5 root@10.3.3.4 via=root@10.0.1.3\n'
+} >"$work/gact/hostlines"
 # gact KEYS HOSTS ACT ACCESS CONF - center_act for ACT on HOSTS with the
 # keys pressed (a line each); the box in gact/box, the run in gact/bg
 # shellcheck disable=SC2317,SC2329
@@ -6670,7 +6683,7 @@ gact() {
     rm -f "$work/gact/box" "$work/gact/bg"
     printf '%s\n' "$1" | tr ' ' '\n' >"$work/gact/keys"
     (
-        eval "$(sed -n '/^center_act() {/,/^}/p;/^center_gate_lacking() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^ui_cut() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+        eval "$(sed -n '/^gate_opens_all() {/,/^}/p;/^center_act() {/,/^}/p;/^center_gate_lacking() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^ui_cut() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
         stage=$work/gact
         me=deploy.sh
         access=$4
@@ -6682,6 +6695,10 @@ gact() {
         deploy_conf=$5
         gact_hosts=$2
         center_hosts() { echo "$gact_hosts"; }
+        hosts_lines() { cat "$work/gact/hostlines"; }
+        c_act_hosts=${GACT_HOSTS:-}
+        c_act_note=${GACT_NOTE:-}
+        c_act_note2=""
         center_preflight() { :; }
         ui_term_raw() { :; }
         ui_measure() { :; }
@@ -6699,15 +6716,28 @@ gact() {
 }
 gact y "web db" d root "$ghome/conf/laptop4.conf"
 assert_contains "gate box ticked where a host lacks it" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
-assert_contains "gate box names the hosts without it" "$(cat "$work/gact/box" 2>/dev/null)" "(not there yet on: web)"
+assert_contains "gate box names the hosts without it" "$(cat "$work/gact/box" 2>/dev/null)" "(missing or to renew on: web)"
 assert_eq "gate box ticked: the deploy sets it up" "$top/tools/deploy.sh --gate web db" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" "web db" u root "$ghome/conf/laptop4.conf"
 assert_contains "gate box unticked with g" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
 assert_eq "gate box unticked: a plain run" "$top/tools/deploy.sh --run web db" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact y db d root "$ghome/conf/laptop4.conf"
 assert_contains "gate box not ticked where it is there" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
-assert_contains "gate box says it is there" "$(cat "$work/gact/box" 2>/dev/null)" "(there already on all of these)"
+assert_contains "gate box says it is there" "$(cat "$work/gact/box" 2>/dev/null)" "(there and as it should be on all of these)"
 assert_eq "gate box not ticked: a plain deploy" "$top/tools/deploy.sh db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# A jump host: its gate is to renew when it does not forward to what the
+# hosts file has behind it now, or never said what it forwards to
+gact y "db j1" d root "$ghome/conf/laptop4.conf"
+assert_contains "gate box: a jump host that forwards as it should" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
+gact y "db j1 j2 j3" d root "$ghome/conf/laptop4.conf"
+assert_contains "gate box: jump hosts to renew" "$(cat "$work/gact/box" 2>/dev/null)" "(missing or to renew on: j2 j3)"
+assert_contains "gate box: ticked for them" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
+# D asks the same, for the hosts it chose itself
+GACT_HOSTS="web j1" GACT_NOTE="Already there, left out: db" gact y "ignored" d root "$ghome/conf/laptop4.conf"
+assert_contains "D: the same box" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
+assert_contains "D: its hosts and what is left out" "$(cat "$work/gact/box" 2>/dev/null)" "web j1
+Already there, left out: db"
+assert_eq "D: the deploy with the gate" "$top/tools/deploy.sh --gate web j1" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" db b root "$ghome/conf/laptop4.conf"
 assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact y old d root "$ghome/conf/laptop4.conf"

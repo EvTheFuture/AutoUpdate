@@ -991,7 +991,13 @@ fi
 i_osver=$(printf '%s' "$i_osver" | tr -c 'A-Za-z0-9._~+-' '_')
 # The restricted way in (the gate), when it is set up: its user
 i_gate=$(head -n 1 "$ROOT/etc/autoupgrade/gate-user" 2>/dev/null | tr -c -d 'a-z0-9_-')
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--}"
+# What its gate forwards to, on a jump host; "?" when a gate from before
+# that was written down is there
+i_gopen=$(head -n 1 "$ROOT/etc/autoupgrade/gate-open" 2>/dev/null | tr -c -d 'A-Za-z0-9.:,_-')
+if [ -n "$i_gate" ] && [ ! -f "$ROOT/etc/autoupgrade/gate-open" ]; then
+    i_gopen="?"
+fi
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--}"
 SCRIPT
 }
 
@@ -9275,8 +9281,14 @@ center_backups_of() {
 # center_act KEY - what the key does to center_hosts: r refresh, d deploy,
 # u deploy and run, b the same with reboot-if-needed, t test notification
 center_act() {
-    # shellcheck disable=SC2046
-    set -- $(center_hosts)
+    # The hosts under the cursor or marked, or the ones a key chose
+    # itself (D: every host with an older version)
+    # shellcheck disable=SC2046,SC2086
+    if [ -n "${c_act_hosts:-}" ]; then
+        set -- $c_act_hosts
+    else
+        set -- $(center_hosts)
+    fi
 
     if [ $# = 0 ]; then
         c_msg="no host there: move to a host, or mark some with Space"
@@ -9357,7 +9369,7 @@ center_act() {
     _ca_n=$#
 
     while :; do
-        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_note:+"$_ca_note"}
+        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_note:+"$_ca_note"} ${c_act_note:+"$c_act_note"} ${c_act_note2:+"$c_act_note2"}
         _ca_foot="y to confirm, n or Esc to cancel"
 
         if [ -n "$_ca_gate" ]; then
@@ -9368,9 +9380,9 @@ center_act() {
             fi
 
             if [ -n "$_ca_lack" ]; then
-                _ca_has="not there yet on: $(ui_cut "$_ca_lack" 36)"
+                _ca_has="missing or to renew on: $(ui_cut "$_ca_lack" 30)"
             else
-                _ca_has="there already on all of these"
+                _ca_has="there and as it should be on all of these"
             fi
 
             set -- "$@" "" "$_ca_box Set up the gate on the host: the restricted" \
@@ -9872,12 +9884,106 @@ center_access_toggle() {
 # center_gate_lacking NAME... - those of the hosts that do not have the
 # gate, as the cache has it; with spaces
 center_gate_lacking() {
+    gate_opens_all >"$stage/c.opens"
+
     for _cgl_h in "$@"; do
 
-        if ! awk -F '\t' -v n="$_cgl_h" '$1 == n && (" " $8 " ") ~ / gate=[a-z_][a-z0-9_-]* / { f = 1 } END { exit !f }' "$stage/c.rows"; then
+        # No gate there, or a jump host whose gate does not forward to
+        # what the hosts file has behind it now
+        if ! awk -F '\t' -v n="$_cgl_h" '
+            FILENAME == ARGV[1] { want[$1] = $2; next }
+            $1 == n && (" " $8 " ") ~ / gate=[a-z_][a-z0-9_-]* / {
+                has = "-"
+                c = split($8, w, " ")
+
+                for (i = 1; i <= c; i++)
+                    if (w[i] ~ /^gopen=/)
+                        has = substr(w[i], 7)
+
+                if ((n in want) ? has == want[n] : 1)
+                    f = 1
+            }
+            END { exit !f }' "$stage/c.opens" "$stage/c.rows"; then
             printf '%s ' "$_cgl_h"
         fi
     done
+}
+
+# gate_opens_all - every jump host of the hosts file with what its gate
+# has to forward to, as gate_opens says it: "NAME LIST", a tab between
+gate_opens_all() {
+    hosts_lines | awk '
+        function addr(s) {
+            sub(/^.*@/, "", s)
+            return s
+        }
+        # One route: each jump host of it and what that one forwards to
+        function route(via, dest, port,   c, h, i, a, t) {
+            c = split(via, h, ",")
+
+            for (i = 1; i <= c; i++) {
+                a = addr(h[i])
+                sub(/:[0-9]+$/, "", a)
+
+                if (i < c) {
+                    t = addr(h[i + 1])
+
+                    if (t !~ /:[0-9]+$/)
+                        t = t ":22"
+                } else
+                    t = dest ":" port
+
+                pair_at[++pairs] = a
+                pair_to[pairs] = t
+            }
+        }
+        {
+            name[NR] = $1
+            first[NR] = addr($2)
+            second[NR] = ""
+            port = 22
+            via = ""
+            alt = ""
+            altvia = ""
+
+            for (k = 3; k <= NF; k++) {
+                if ($k ~ /^port=/)
+                    port = substr($k, 6)
+                else if ($k ~ /^via=/)
+                    via = substr($k, 5)
+                else if ($k ~ /^alt=/)
+                    alt = addr(substr($k, 5))
+                else if ($k ~ /^alt-via=/)
+                    altvia = substr($k, 9)
+            }
+
+            second[NR] = alt
+
+            if (via != "")
+                route(via, addr($2), port)
+
+            if (altvia != "")
+                route(altvia, (alt != "" ? alt : addr($2)), port)
+        }
+        END {
+            for (r = 1; r <= NR; r++) {
+                out = ""
+                split("", seen)
+
+                for (p = 1; p <= pairs; p++) {
+                    if (pair_at[p] != first[r] && (second[r] == "" || pair_at[p] != second[r]))
+                        continue
+
+                    if (!(pair_to[p] in seen)) {
+                        seen[pair_to[p]] = 1
+                        out = out (out == "" ? "" : ",") pair_to[p]
+                    }
+                }
+
+                if (out != "")
+                    print name[r] "\t" out
+            }
+        }'
 }
 
 # center_gate_ready - true when this machine has what a deploy with --gate
@@ -12218,6 +12324,9 @@ center_main() {
     c_msg=""
     c_marks=""
     c_act=""
+    c_act_hosts=""
+    c_act_note=""
+    c_act_note2=""
     c_gen=0
     eol_fetch >/dev/null 2>&1 </dev/null &
     _cm_eol=$!
@@ -12495,20 +12604,16 @@ center_main() {
                 _cm_new=$(awk -F '\t' -v b="$c_build" '$3 == "ok" && $4 == b { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
                 _cm_off=$(awk -F '\t' '$3 != "ok" { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
 
-                _cm_all=$*
-                center_preflight || continue
-                # shellcheck disable=SC2086
-                set -- $_cm_all
-
-                if [ -z "$_cm_new" ]; then
-                    _cm_q="Deploy $(cat "$top/VERSION") to all $# hosts?"
-                else
-                    _cm_q="Deploy $(cat "$top/VERSION") to the $# hosts without it? Already there: $_cm_new"
-                fi
-
-                if ui_modal_confirm Deploy "$_cm_q" ${_cm_off:+"Not reached last time, left out: $_cm_off"}; then
-                    center_bg "$top/tools/deploy.sh" "$@"
-                fi
+                # The same question as d asks, with the gate to tick
+                c_act=d
+                c_act_hosts=$*
+                c_act_note=${_cm_new:+"Already there, left out: $_cm_new"}
+                c_act_note2=${_cm_off:+"Not reached last time, left out: $_cm_off"}
+                center_act
+                c_act=""
+                c_act_hosts=""
+                c_act_note=""
+                c_act_note2=""
             fi
             ;;
         v)

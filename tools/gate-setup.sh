@@ -93,7 +93,7 @@ if [ "${1:-}" = --remove ]; then
 
     rule_remove
     rm -rf "$home"
-    rm -f "$marker" "$conf_dir/gate-root" "$conf_dir/allowed_signers" "$conf_dir/gate-build"
+    rm -f "$marker" "$conf_dir/gate-open" "$conf_dir/gate-root" "$conf_dir/allowed_signers" "$conf_dir/gate-build"
 
     case "$old" in
     '' | *[!a-z0-9_-]*) ;;
@@ -252,6 +252,9 @@ if ! user_exists "$user" && [ -z "$DESTDIR" ]; then
 fi
 
 printf '%s\n' "$user" >"$marker"
+# What the keys may forward to (a jump host), for the control center to
+# see whether that is still what its hosts file wants
+printf '%s\n' "$open" >"$conf_dir/gate-open"
 chmod 644 "$marker"
 
 # The keys: nothing but the gate, and from its own addresses only where
