@@ -76,6 +76,8 @@
             [["v"], "the runs"],
             [["k"], "the host keys"],
             [["g"], "the signed build"],
+            [["e"], "edit the host's line of the hosts file"],
+            [["E"], "the hosts file"],
             [["?"], "these keys"],
         ]],
         ["Picking", [
@@ -714,6 +716,9 @@
     function openPanel(panel) {
         stopFollow();
 
+        // The form of a host starts anew with each panel
+        edit.dirty = false;
+
         // A host's key is looked at anew each time its panel opens
         if (panel.type === "host") {
             delete looked[panel.key];
@@ -746,7 +751,14 @@
         $("panel-back").hidden = panel.type !== "run";
 
         if (panel.type === "host") {
-            renderHost(panel.key);
+            // What is being typed into its line is not undone by news
+            if (changed || !edit.dirty) {
+                renderHost(panel.key);
+            }
+        } else if (panel.type === "hosts") {
+            if (changed) {
+                renderHostsFile();
+            }
         } else if (panel.type === "keys") {
             renderKeys(changed);
         } else if (panel.type === "build") {
@@ -839,6 +851,7 @@
         fact(facts, "Runs on", opts.on || "");
         fact(facts, "Asked", row.asof !== "-" ? row.asof : "never");
         body.appendChild(facts);
+        body.appendChild(hostEditPart(row));
         body.appendChild(hostKeyPart(row));
 
         const keys = Object.keys(row.info).sort();
@@ -1149,6 +1162,145 @@
                 toast(answer.data.ok ? "Trusted" : (answer.data.output || "Not all of them were taken").split("\n").pop(),
                     !answer.data.ok, "Refresh them", () => send("refresh", hosts, ""));
                 checkAll();
+            },
+        });
+    }
+
+    // --- the hosts file --------------------------------------------------------------------
+
+    // The line of a host as the form has it: what each field is for
+    const HOST_FIELDS = [
+        ["dest", "Address", "[user@]address, as ssh takes it"],
+        ["port", "Port", "of its sshd, when not 22"],
+        ["wait", "Wait", "seconds to wait for it to answer"],
+        ["via", "Jump host", "[user@]jump[:port]; several with commas"],
+        ["alt", "Second address", "tried when the first does not answer"],
+        ["alt-via", "Second jump host", "the jump host of the second route"],
+        ["alt-wait", "Second wait", "seconds to wait on the second route"],
+        ["gate-user", "Gate user", "restricted user, if not the usual"],
+        ["on", "On", "the host it runs on (its dom0)"],
+        ["group", "Group", "the group it is shown under"],
+        ["snap", "Snapshots", "host:dataset[,dataset] (ZFS)"],
+    ];
+
+    // The form of the host in the panel: open, and typed into
+    const edit = { open: false, dirty: false };
+
+    function hostEditPart(row) {
+        const part = el("details", "host-edit");
+        part.open = edit.open;
+        part.appendChild(el("summary", "", "Edit its line of the hosts file"));
+        const form = el("div", "fields");
+
+        for (const [id, label, hint] of HOST_FIELDS) {
+            const field = el("label", "field");
+            field.appendChild(el("span", "field-name", label));
+            const input = el("input");
+            input.type = "text";
+            input.dataset.opt = id;
+            input.dataset.fid = "edit:" + id;
+            input.value = id === "dest" ? (row.dest || "") : ((row.opts || {})[id] || "");
+            input.placeholder = hint;
+            input.autocomplete = "off";
+            input.spellcheck = false;
+            field.appendChild(input);
+            form.appendChild(field);
+        }
+
+        part.appendChild(form);
+        const save = el("button", "btn primary", "Save its line");
+        save.type = "button";
+        save.id = "edit-save";
+        save.dataset.host = row.key;
+        part.appendChild(save);
+        part.appendChild(el("p", "dim", "An empty field leaves that option out. The name stays: the hosts file itself, "
+            + "or --rename in the terminal, changes it. What the host itself is set to do (its autoupgrade.conf) is not here."));
+        return part;
+    }
+
+    function saveHostLine(key) {
+        const opts = {};
+        let dest = "";
+
+        for (const input of $("panel-body").querySelectorAll(".host-edit input")) {
+            const value = input.value.trim();
+
+            if (input.dataset.opt === "dest") {
+                dest = value;
+            } else if (value) {
+                opts[input.dataset.opt] = value;
+            }
+        }
+
+        const words = [dest, ...Object.entries(opts).map(([k, v]) => `${k}=${v}`)].join(" ");
+        ask({
+            title: "Save the line of this host",
+            text: `Write this as the line of ${(rowOf(key) || {}).name || key} into the hosts file?`,
+            items: [words],
+            note: "It is saved only when it would do; the file before is kept next to it.",
+            ok: "Save it",
+            run: (password) => api("/api/hosts/line", password ? { host: key, dest, opts, password } : { host: key, dest, opts }),
+            done: (answer) => {
+                edit.dirty = false;
+                toast(answer.data.message || "saved", false, "Refresh it", () => send("refresh", [key], ""));
+            },
+        });
+    }
+
+    // The whole file: its text and the checksum it was loaded with
+    const file = { sum: "", path: "" };
+
+    async function renderHostsFile() {
+        const body = $("panel-body");
+        $("panel-title").textContent = "Hosts file";
+        body.replaceChildren(el("p", "dim", "Loading the hosts file..."));
+        const answer = await api("/api/hosts", {});
+
+        if (!answer.ok || !state.panel || state.panel.type !== "hosts") {
+            if (answer.status !== 401 && !answer.ok) {
+                body.replaceChildren(el("p", "t-2", answer.data.error || "the hosts file could not be read"));
+            }
+
+            return;
+        }
+
+        file.sum = answer.data.sum;
+        file.path = answer.data.path;
+        body.replaceChildren();
+        const part = el("section", "hostkeys");
+        part.appendChild(el("p", "dim", `${file.path}: a host a line, NAME [USER@]ADDRESS and its options `
+            + "(port= wait= via= alt= alt-via= alt-wait= gate-user= on= group= snap=); # starts a comment."));
+        const area = el("textarea", "paste hosts-text");
+        area.id = "hosts-text";
+        area.rows = 24;
+        area.wrap = "off";
+        area.spellcheck = false;
+        area.value = answer.data.text;
+        area.setAttribute("aria-label", "The hosts file");
+        part.appendChild(area);
+        const save = el("button", "btn primary", "Save the hosts file");
+        save.type = "button";
+        save.id = "hosts-save";
+        part.appendChild(save);
+        part.appendChild(el("p", "dim", "It is saved only when every line would do, and put in columns. "
+            + "The file before is kept next to it (.bak). A new host still needs its host key (Host keys) and, "
+            + "for the gate, a deploy from the machine with root."));
+        body.appendChild(part);
+    }
+
+    function saveHostsFile() {
+        const text = $("hosts-text").value;
+        ask({
+            title: "Save the hosts file",
+            text: "Put this text in the place of the hosts file?",
+            items: [],
+            note: "It is saved only when every line would do; the file before is kept next to it.",
+            ok: "Save it",
+            run: (password) => api("/api/hosts", password ? { text, sum: file.sum, password } : { text, sum: file.sum }),
+            done: (answer) => {
+                file.sum = answer.data.sum;
+                $("hosts-text").value = answer.data.text;
+                toast("Hosts file saved");
             },
         });
     }
@@ -1609,6 +1761,17 @@
         $("btn-runs").addEventListener("click", () => openPanel({ type: "runs" }));
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
+        $("btn-hosts").addEventListener("click", () => openPanel({ type: "hosts" }));
+        $("panel-body").addEventListener("input", (event) => {
+            if (event.target.closest(".host-edit")) {
+                edit.dirty = true;
+            }
+        });
+        $("panel-body").addEventListener("toggle", (event) => {
+            if (event.target.classList && event.target.classList.contains("host-edit")) {
+                edit.open = event.target.open;
+            }
+        }, true);
         $("panel-close").addEventListener("click", closePanel);
         $("panel-back").addEventListener("click", () => openPanel({ type: "runs" }));
         $("tray-clear").addEventListener("click", () => {
@@ -1750,6 +1913,18 @@
 
             if (event.target.closest("#add-go")) {
                 addHosts();
+                return;
+            }
+
+            const save = event.target.closest("#edit-save");
+
+            if (save) {
+                saveHostLine(save.dataset.host);
+                return;
+            }
+
+            if (event.target.closest("#hosts-save")) {
+                saveHostsFile();
                 return;
             }
 
@@ -1994,6 +2169,20 @@
             openPanel({ type: "keys" });
         } else if (key === "g") {
             openPanel({ type: "build" });
+        } else if (key === "E") {
+            openPanel({ type: "hosts" });
+        } else if (key === "e") {
+            const host = cursorHost();
+
+            if (host) {
+                edit.open = true;
+                openPanel({ type: "host", key: host });
+                const first = $("panel-body").querySelector(".host-edit input");
+
+                if (first) {
+                    first.focus();
+                }
+            }
         } else if (key === "R") {
             $("btn-refresh-all").click();
         } else if (KEY_ACTIONS[key]) {

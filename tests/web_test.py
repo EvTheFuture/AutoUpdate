@@ -38,6 +38,19 @@ case "$1" in
     printf 'as\t10.0.0.2\nstate\tunknown\naddress\t10.0.0.2\nport\t22\n'
     printf 'key\tssh-ed25519\tSHA256:Ve8WzEMcaipBnS23DyLegoA4XF7OpbXrIQqI1owVhYo\tscan\n'
     ;;
+--hosts-get)
+    printf 'hosts\t4242\t/x/hosts.conf\n# mine\nweb root@10.0.0.2\n'
+    ;;
+--hosts-put)
+    cat >"$AU_T/hosts-put"
+    echo "sum $2" >>"$AU_T/started"
+    if grep -q colour "$AU_T/hosts-put"; then echo "deploy.sh: --hosts-put: not saved: the hosts file: unknown option 'colour=red' for web" >&2; exit 1; fi
+    echo "saved /x/hosts.conf: 1 host(s); the file before is /x/hosts.conf.bak"
+    ;;
+--host-put)
+    echo "line $2 $(cat)" >>"$AU_T/started"
+    echo "saved the line of $2 in /x/hosts.conf; the file before is /x/hosts.conf.bak"
+    ;;
 --build-show)
     if [ -f "$AU_T/build" ]; then printf 'build\tautoupgrade-1.2.3-abc.tar\t1.2.3\tabc\t1700000000\n'; else printf 'build\t-\t-\t-\t0\n'; fi
     ;;
@@ -312,6 +325,45 @@ class WebTest(unittest.TestCase):
 
         self.assertIn(f"hostkey host=web key={fp} trusted", log)
         self.assertIn("hostkeys asked=1 exit=0", log)
+
+    def test_hosts_file(self):
+        session = self.login()
+        post = lambda path, body: self.ask("POST", path, body, session)
+        status, _, data = post("/api/hosts", {})
+        self.assertEqual((status, data["sum"], data["path"], data["text"]), (200, "4242", "/x/hosts.conf", "# mine\nweb root@10.0.0.2\n"))
+        self.assertEqual(post("/api/hosts", {"text": "web 10.0.0.2\n"})[0], 400)
+        status, _, data = post("/api/hosts", {"text": "web 10.0.0.2\n", "sum": "4242"})
+        self.assertEqual((status, data.get("stepup")), (403, True))
+        status, _, data = post("/api/hosts", {"text": "web 10.0.0.2 colour=red\n", "sum": "4242", "password": PASSWORD})
+        self.assertEqual(status, 409)
+        self.assertIn("unknown option 'colour=red'", data["error"])
+        status, _, data = post("/api/hosts", {"text": "web 10.0.0.2\n", "sum": "4242", "password": PASSWORD})
+        self.assertEqual((status, data["saved"]), (200, True))
+
+        with open(os.path.join(self.dir, "hosts-put"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "web 10.0.0.2\n")
+
+        # The line of one host: the options of the hosts file, no others
+        line = lambda body: post("/api/hosts/line", dict(body, password=PASSWORD))
+        self.assertEqual(line({"host": "nothere", "dest": "10.0.0.2", "opts": {}})[0], 400)
+        self.assertEqual(line({"host": "web", "dest": "10.0.0.2 x=1", "opts": {}})[0], 400)
+        self.assertEqual(line({"host": "web", "dest": "10.0.0.2", "opts": {"colour": "red"}})[0], 400)
+        self.assertEqual(line({"host": "web", "dest": "10.0.0.2", "opts": {"via": "a b"}})[0], 400)
+        status, _, data = line({"host": "web", "dest": "root@10.0.0.2", "opts": {"on": "db", "port": "2200", "alt": ""}})
+        self.assertEqual(status, 200)
+        self.assertIn("saved the line of web", data["message"])
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            started = handle.read()
+
+        self.assertIn("sum 4242", started)
+        self.assertIn("line web root@10.0.0.2 port=2200 on=db", started)
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            log = handle.read()
+
+        self.assertIn("hosts file exit=0 saved", log)
+        self.assertIn("host line host=web exit=0 line=root@10.0.0.2 port=2200 on=db", log)
 
     def test_build(self):
         session = self.login()

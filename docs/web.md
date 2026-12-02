@@ -126,6 +126,17 @@ The machine with the page does not need root on the hosts:
   its state and what it is doing first among its notes ("refreshing",
   "deploying"); the bar counts the runs going on, and a line says how
   each ended, with its log one press away when it failed.
+- Hosts file (`E`) is the hosts file as a text to edit; a host's details
+  have Edit its line of the hosts file (`e`): its address and every
+  option (`port= wait= via= alt= alt-via= alt-wait= gate-user= on=
+  group= snap=`) as a field. Either is saved with the password again and
+  only when it would do as a hosts file (`--hosts-put`, `--host-put`
+  check every line as the terminal does, and the whole file is refused
+  when someone else changed it meanwhile); the file before is kept as
+  `hosts.conf.bak`, and the audit log has the line that was written. A
+  host's name is changed in the file itself or with `--rename`. What a
+  host is set to do (its `autoupgrade.conf`, `e` in the terminal) is not
+  edited on the page.
 - Build (`g`) shows the signed build that a deploy from the page
   installs, and takes a new one: where the signing key is, `Y` in the
   overview of the terminal (or `autoupgrade-deploy --bundle`) signs this
@@ -167,6 +178,8 @@ The machine with the page does not need root on the hosts:
 | Add hosts by their texts | `--activate -` | yes |
 | Trust host keys | `--host-key-trust` | yes |
 | Take a build | `--build-take -` | yes |
+| Save the hosts file | `--hosts-put` | yes |
+| Save a host's line | `--host-put` | yes |
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked

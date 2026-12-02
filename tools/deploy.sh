@@ -148,6 +148,15 @@
 #   --host-key-scan HOST   the host keys HOST shows now (ssh-keyscan),
 #                          with their fingerprints, and whether they are
 #                          known here, not known yet, or changed
+#   --hosts-get            the hosts file as it is, after a line with its
+#                          checksum and where it is (for the web page)
+#   --hosts-put SUM|-      the hosts file from standard input in its
+#                          place, when every line of it would do and the
+#                          file still has that checksum; the one before
+#                          is kept as hosts.conf.bak
+#   --host-put NAME        the line of one host: its address and options
+#                          from standard input, the name and a comment
+#                          on the line stay
 #   --jump-setup [[USER@]ADDRESS[:PORT]...]
 #                          from the machine with root: on a jump host that
 #                          is no host of the hosts file (a router), a user
@@ -453,6 +462,8 @@ host_key_scan=""
 host_key_trust=""
 host_keys_check=0
 jump_mode=""
+hosts_mode=""
+hosts_arg=""
 host_key_fp=""
 reboot_now=0
 start_waiting=0
@@ -4228,6 +4239,119 @@ hosts_tidy_file() {
     cp "$_ht_file" "$_ht_file.bak"
     cat "$stage/hosts.tidy" >"$_ht_file"
     echo "hosts file tidied ($_ht_file.bak is the one before)"
+}
+
+# hosts_sum - the checksum of the hosts file as it is (0: there is none)
+hosts_sum() {
+    if [ -f "$(hosts_file)" ]; then
+        cksum <"$(hosts_file)" | cut -d ' ' -f 1
+    else
+        echo 0
+    fi
+}
+
+# hosts_check FILE - whether FILE would do as the hosts file; says the
+# first thing that is wrong with it otherwise, and fails
+hosts_check() {
+    if _hc_out=$(
+        (
+            DEPLOY_HOSTS=$1
+            _hc_bad=$(sed 's/#.*//' "$1" | awk '
+                NF == 1 { print "line " NR ": " $1 " has no address"; exit }
+                NF > 1 && $1 ~ /[^A-Za-z0-9._-]/ { print "line " NR ": the name " $1 " has a character no name has (letters, digits, . _ -)"; exit }
+                NF > 1 && $2 ~ /=/ { print "line " NR ": " $1 " has no address before its options"; exit }
+                NF > 1 && $2 ~ /[^A-Za-z0-9._@:\[\]-]/ { print "line " NR ": the address of " $1 " has a character no address has"; exit }')
+
+            if [ -n "$_hc_bad" ]; then
+                fail "$_hc_bad"
+            fi
+
+            _hc_twice=$(hosts_twice | head -n 1)
+
+            if [ -n "$_hc_twice" ]; then
+                fail "${_hc_twice%%	*} is there ${_hc_twice##*	} times: each needs its own on=, or another name"
+            fi
+
+            for _hc_n in $(hosts_names); do
+                host_resolve "$_hc_n"
+            done
+        ) 2>&1 >/dev/null
+    ); then
+        return 0
+    fi
+
+    printf '%s\n' "$_hc_out" | tail -n 1 | sed "s|^[a-z.-]*: ||; s|$1|the hosts file|g" >&2
+    return 1
+}
+
+# hosts_store FILE WHAT - FILE in the place of the hosts file, in columns
+# when that says the same; the one before is kept next to it
+hosts_store() {
+    if ! _hs_why=$(hosts_check "$1" 2>&1); then
+        fail "$2: not saved: $_hs_why"
+    fi
+
+    _hs_file=$(hosts_file)
+    hosts_tidy "$1" >"$stage/hosts.tidied"
+
+    if [ "$(hosts_norm "$1")" != "$(hosts_norm "$stage/hosts.tidied")" ]; then
+        cp "$1" "$stage/hosts.tidied"
+    fi
+
+    mkdir -p "${_hs_file%/*}"
+
+    if [ -f "$_hs_file" ]; then
+        cp "$_hs_file" "$_hs_file.bak"
+    fi
+
+    cat "$stage/hosts.tidied" >"$_hs_file"
+}
+
+# hosts_put SUM|- - --hosts-put: the hosts file from standard input
+hosts_put() {
+    tr -d '\r' >"$stage/hosts.put"
+
+    if [ "$1" != - ] && [ "$(hosts_sum)" != "$1" ]; then
+        fail "--hosts-put: not saved: the hosts file was changed by someone else meanwhile: load it again"
+    fi
+
+    # A last line without its end still counts
+    if [ -n "$(tail -c 1 "$stage/hosts.put")" ]; then
+        echo >>"$stage/hosts.put"
+    fi
+
+    hosts_store "$stage/hosts.put" "--hosts-put"
+    echo "saved $(hosts_file): $(hosts_names | wc -l | tr -d ' ') host(s); the file before is $(hosts_file).bak"
+}
+
+# host_put NAME - --host-put: the address and options of one host from
+# standard input, in the place of the ones on its line
+host_put() {
+    _hp_line=$(tr -d '\r' | sed -n '1p')
+    _hp_at=$(hosts_scan keys | awk -F '\t' -v n="$1" '$2 == n { print $1; exit }')
+    [ -n "$_hp_at" ] || fail "--host-put: $1 is not in $(hosts_file)"
+
+    case "$_hp_line" in
+    *"#"*) fail "--host-put: not saved: no # in the line of a host" ;;
+    esac
+
+    # shellcheck disable=SC2086
+    set -- "$1" $_hp_line
+    [ $# -ge 2 ] || fail "--host-put: not saved: $1 needs its address"
+    shift
+    awk -v at="$_hp_at" -v rest="$*" '
+        FNR == at {
+            note = ""
+
+            if (match($0, /[ \t]*#.*/))
+                note = substr($0, RSTART)
+
+            print $1 " " rest note
+            next
+        }
+        { print }' "$(hosts_file)" >"$stage/hosts.put"
+    hosts_store "$stage/hosts.put" "--host-put"
+    echo "saved the line of ${hosts_arg} in $(hosts_file); the file before is $(hosts_file).bak"
 }
 
 # hosts_dups - hosts of the hosts file that share their address (without
@@ -12189,6 +12313,19 @@ while [ $# -gt 0 ]; do
     --host-keys) host_keys_list=1 ;;
     --host-key-check) host_keys_check=1 ;;
     --jump-setup) jump_mode=setup ;;
+    --hosts-get) hosts_mode="get" ;;
+    --hosts-put)
+        [ $# -ge 2 ] || fail "--hosts-put needs the checksum --hosts-get gave (or - for any); the new hosts file comes on standard input"
+        hosts_mode=put
+        hosts_arg=$2
+        shift
+        ;;
+    --host-put)
+        [ $# -ge 2 ] || fail "--host-put needs the name of a host; its new line, without the name, comes on standard input"
+        hosts_mode=line
+        hosts_arg=$2
+        shift
+        ;;
     --jump-remove) jump_mode=remove ;;
     --host-key-scan)
         [ $# -ge 2 ] || fail "--host-key-scan needs the name of a host"
@@ -12407,6 +12544,27 @@ if [ "$host_keys_list" = 1 ]; then
     host_keys_export "$@"
     exit 0
 fi
+
+# --hosts-get, --hosts-put, --host-put: the hosts file, for the web page
+case "$hosts_mode" in
+get)
+    printf 'hosts\t%s\t%s\n' "$(hosts_sum)" "$(hosts_file)"
+
+    if [ -f "$(hosts_file)" ]; then
+        cat "$(hosts_file)"
+    fi
+
+    exit 0
+    ;;
+put)
+    hosts_put "$hosts_arg"
+    exit 0
+    ;;
+line)
+    host_put "$hosts_arg"
+    exit 0
+    ;;
+esac
 
 if [ -n "$jump_mode" ]; then
     # shellcheck disable=SC2086

@@ -56,6 +56,11 @@ ACTIONS = {
 
 USER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,31}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$")
+# What the line of a host may hold besides its address, as the page
+# edits it: the options of the hosts file, in the order they are written
+HOST_OPTS = ("port", "wait", "via", "alt", "alt-via", "alt-wait", "gate-user", "on", "group", "snap")
+DEST_RE = re.compile(r"^[A-Za-z0-9._@:\[\]-]{1,200}$")
+OPT_RE = re.compile(r"^[A-Za-z0-9._:/@,+\[\]-]{1,300}$")
 RUN_RE = re.compile(r"^\d{8}-\d{6}-\d+$")
 
 # Words of the overview's notes that name a key of the terminal
@@ -915,6 +920,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hostkeys(session, data)
         elif path == "/api/build":
             self.build(session, data)
+        elif path == "/api/hosts":
+            self.hosts_file(session, data)
+        elif path == "/api/hosts/line":
+            self.host_line(session, data)
         elif path == "/api/hostkeys/trust":
             self.hostkeys_trust(session, data)
         elif path == "/api/activate":
@@ -1062,6 +1071,100 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"hostkeys asked={len(lines)} exit={code}")
         self.say(200, {"ok": code == 0, "output": (out + err).strip()})
+
+    def hosts_file(self, session, data):
+        """The hosts file; with a text, that text in its place."""
+        text = data.get("text")
+
+        if text is not None:
+            base = data.get("sum")
+
+            if not isinstance(text, str) or not isinstance(base, str) or not re.fullmatch(r"[0-9]{1,12}", base):
+                self.refuse(400, "the text of the hosts file, and the checksum it was loaded with")
+                return
+
+            if not self.stepped(session, data, "hosts file"):
+                return
+
+            try:
+                code, out, err = self.app.fleet.call(["--hosts-put", base], stdin=text, timeout=60)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                self.refuse(500, str(error))
+                return
+
+            words = last_words(out, err)
+            self.app.audit(session["user"], self.client_address[0], f"hosts file exit={code} {words[:200]}")
+
+            if code != 0:
+                self.refuse(409, words or "the hosts file was not saved")
+                return
+
+        try:
+            code, out, err = self.app.fleet.call(["--hosts-get"], timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        head, _, rest = out.partition("\n")
+        part = head.split("\t")
+
+        if code != 0 or len(part) != 3 or part[0] != "hosts":
+            self.refuse(502, last_words(err, out) or "the hosts file could not be read")
+            return
+
+        self.say(200, {"sum": part[1], "path": part[2], "text": rest, "saved": text is not None})
+
+    def host_line(self, session, data):
+        """The address and options of one host, into its line."""
+        host = self.known_host(data)
+
+        if host is None:
+            return
+
+        dest = data.get("dest")
+        opts = data.get("opts")
+
+        if not isinstance(dest, str) or not DEST_RE.match(dest):
+            self.refuse(400, "the address of the host: [USER@]ADDRESS")
+            return
+
+        if not isinstance(opts, dict) or any(key not in HOST_OPTS for key in opts):
+            self.refuse(400, "an option the hosts file does not have")
+            return
+
+        words = [dest]
+
+        for key in HOST_OPTS:
+            value = opts.get(key, "")
+
+            if value == "":
+                continue
+
+            if not isinstance(value, str) or not OPT_RE.match(value):
+                self.refuse(400, f"{key}= has a character it does not take")
+                return
+
+            words.append(f"{key}={value}")
+
+        line = " ".join(words)
+
+        if not self.stepped(session, data, f"host line {host}"):
+            return
+
+        try:
+            code, out, err = self.app.fleet.call(["--host-put", host], stdin=line + "\n", timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        words = last_words(out, err)
+        self.app.audit(session["user"], self.client_address[0], f"host line host={host} exit={code} line={line}")
+
+        if code != 0:
+            self.refuse(409, words or "the line was not saved")
+            return
+
+        self.say(200, {"message": words})
 
     def build(self, session, data):
         """The signed build here; with a text, a newer one taken."""
@@ -1243,7 +1346,7 @@ def last_words(*texts):
         lines = [line for line in (words or "").strip().split("\n") if line.strip()]
 
         if lines:
-            return re.sub(r"^(deploy\.sh|autoupgrade-deploy|--[a-z-]+): ", "", lines[-1])
+            return re.sub(r"^((deploy\.sh|autoupgrade-deploy|--[a-z-]+): )+", "", lines[-1])
 
     return ""
 

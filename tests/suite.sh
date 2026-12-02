@@ -6308,6 +6308,30 @@ assert_contains "gate setup key without addresses" "$gout" "gate: a key runs the
 assert_eq "gate setup keys without from=" \
     "restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $(cat "$ghome/conf/gate_key.pub")|restrict,command=\"/usr/local/libexec/autoupgrade-gate\" $gkey2" \
     "$(paste -s -d '|' "$groot/etc/autoupgrade/gate/.ssh/authorized_keys")"
+# --hosts-get, --hosts-put, --host-put: the hosts file for the web page;
+# nothing is saved that would not do as a hosts file
+mkdir -p "$work/hp"
+hp() {
+    HOME="$work/hp" DEPLOY_HOSTS="$work/hp/hosts.conf" DEPLOY_CONF="$work/hp/deploy.conf" XDG_STATE_HOME="$work/hp/state" EOL_CHECK=no \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+printf '# mine\nd0 root@10.4.0.1\ng1 root@10.4.0.2 on=d0 # the mail\n' >"$work/hp/hosts.conf"
+hout=$(hp --hosts-get)
+hsum=$(printf '%s\n' "$hout" | sed -n '1s/^hosts	\([0-9]*\)	.*/\1/p')
+assert_eq "hosts get" "hosts	$hsum	$work/hp/hosts.conf|# mine|d0 root@10.4.0.1" "$(printf '%s\n' "$hout" | sed -n '1,3p' | paste -s -d '|' -)"
+assert_contains "hosts put: an option nobody knows" "$(printf 'd0 root@10.4.0.1 colour=red\n' | hp --hosts-put "$hsum")" "not saved: the hosts file: unknown option 'colour=red' for d0"
+assert_contains "hosts put: no address" "$(printf 'd0 root@10.4.0.1\nlonely\n' | hp --hosts-put "$hsum")" "not saved: line 2: lonely has no address"
+assert_contains "hosts put: a name twice" "$(printf 'd0 root@10.4.0.1\nd0 root@10.4.0.9\n' | hp --hosts-put "$hsum")" "not saved: d0 is there 2 times"
+assert_contains "hosts put: changed meanwhile" "$(printf 'd0 root@10.4.0.1\n' | hp --hosts-put 12345)" "was changed by someone else meanwhile"
+assert_eq "hosts put: nothing saved so far" "$hsum" "$(cksum <"$work/hp/hosts.conf" | cut -d ' ' -f 1)"
+assert_contains "hosts put" "$(printf '# mine\r\nd0 root@10.4.0.1\r\ng1 root@10.4.0.2 on=d0\r\ng2 10.4.0.3 port=2200 on=d0' | hp --hosts-put "$hsum")" "saved $work/hp/hosts.conf: 3 host(s)"
+assert_eq "hosts put: the file, and the one before" "g2 10.4.0.3 port=2200 on=d0|g1 root@10.4.0.2 on=d0 # the mail" \
+    "$(tail -n 1 "$work/hp/hosts.conf" | tr -s ' ')|$(tail -n 1 "$work/hp/hosts.conf.bak")"
+assert_contains "host put" "$(printf 'admin@10.4.0.22 wait=5 alt=10.5.0.22\n' | hp --host-put g1)" "saved the line of g1"
+assert_eq "host put: its line" "g1 admin@10.4.0.22 wait=5 alt=10.5.0.22" "$(grep '^g1 ' "$work/hp/hosts.conf" | tr -s ' ' | sed 's/ *$//')"
+assert_contains "host put: what would not do" "$(printf '10.4.0.22 port=ssh\n' | hp --host-put g1)" "not saved: the hosts file: 'port=ssh' for g1 takes a number"
+assert_contains "host put: no such host" "$(printf '10.4.0.22\n' | hp --host-put nobody)" "nobody is not in"
+assert_eq "host put: the line as it was" "g1 admin@10.4.0.22 wait=5 alt=10.5.0.22" "$(grep '^g1 ' "$work/hp/hosts.conf" | tr -s ' ' | sed 's/ *$//')"
 # --jump-setup: on a jump host that is no host of the hosts file, a user
 # the keys of the gate forward through to the hosts behind it, no more
 jroot="$work/jroot"
