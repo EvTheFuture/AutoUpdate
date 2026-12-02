@@ -186,7 +186,9 @@ XEN_BACKEND_BROKER="yes"
 #   auto        on PV and PVH guests, not HVM or bare metal, and not a PVH
 #               guest booted by grub (grub loads only the packaged
 #               bzImage; one unpacked earlier is reinstalled before a
-#               reboot)
+#               reboot). A kernel stays as packaged when the control
+#               center told at a deploy that the dom0 unpacks its
+#               compression itself (/etc/autoupgrade/xen-dom0)
 #   decompress  always
 #   keep        never
 XEN_GUEST_KERNEL="auto"

@@ -157,6 +157,31 @@ check_diskless_xen_hypervisor() {
     check_item warn "xen-hypervisor is not installed, so xen.gz on the boot media is never updated: apk add xen-hypervisor && lbu commit (or DISKLESS_XEN_HYPERVISOR=install)"
 }
 
+# A guest that unpacks its kernels: for which ones, and why. With auto,
+# what the control center told about the dom0 counts (xen_kernel_dom0_loads)
+check_xen_guest_kernel() {
+    _cg_base="Xen guest: new kernels are unpacked so the dom0 can load them (XEN_GUEST_KERNEL=$XEN_GUEST_KERNEL)"
+
+    if [ "$XEN_GUEST_KERNEL" != auto ] || ! _cg_told=$(xen_dom0_told); then
+        check_item info "$_cg_base"
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $_cg_told
+    _cg_fmt=$(printf '%s' "$2" | sed 's/,/, /g')
+
+    if xen_guest_grub; then
+        check_item info "$_cg_base; grub in the guest loads them, so what the dom0 $1 unpacks ($_cg_fmt) does not count"
+    elif ! xen_dom0_current; then
+        check_item info "$_cg_base; the hypervisor here ($(xen_hv_id || echo unknown)) is not the one the control center told about ($1: $3), so nothing is kept as packaged until a deploy tells again"
+    elif [ "$2" = none ]; then
+        check_item info "$_cg_base; its dom0 $1 unpacks none itself"
+    else
+        check_item info "Xen guest: its dom0 $1 unpacks $_cg_fmt kernels itself (told by the control center), a new kernel of such a compression stays as packaged; others are unpacked (XEN_GUEST_KERNEL=auto)"
+    fi
+}
+
 # Xen dom0 or guest: what that means for kernel updates
 check_xen() {
     case "$(xen_role)" in
@@ -171,6 +196,14 @@ check_xen() {
             check_diskless_xen_hypervisor
         fi
 
+        # What its loader unpacks; the control center tells the guests
+        if _cx_fmt=$(xen_loader_formats); then
+            _cx_lib=$(xen_loader_lib)
+            check_item info "Xen dom0: guest kernels its loader unpacks itself: $(printf '%s' "$_cx_fmt" | sed 's/,/, /g') (${_cx_lib#"$AU_ROOT"}, hypervisor $(xen_hv_id || echo unknown)); a guest that the control center told so at a deploy keeps such a kernel as packaged"
+        else
+            check_item info "Xen dom0: libxenguest was not found, so which guest kernels its loader unpacks itself is not known; its guests unpack theirs"
+        fi
+
         xen_check_auto
         xen_check_shutdown
         ;;
@@ -180,7 +213,7 @@ check_xen() {
         if xen_guest_pvh_grub; then
             check_item info "Xen guest: PVH booted by grub, kernels stay as packaged (grub loads only a bzImage)"
         elif xen_kernel_wanted; then
-            check_item info "Xen guest: new kernels are unpacked so the dom0 can load them (XEN_GUEST_KERNEL=$XEN_GUEST_KERNEL)"
+            check_xen_guest_kernel
         fi
         ;;
     esac

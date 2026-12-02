@@ -997,7 +997,44 @@ i_gopen=$(head -n 1 "$ROOT/etc/autoupgrade/gate-open" 2>/dev/null | tr -c -d 'A-
 if [ -n "$i_gate" ] && [ ! -f "$ROOT/etc/autoupgrade/gate-open" ]; then
     i_gopen="?"
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--}"
+# Xen: the hypervisor as it is seen here (a guest sees the same as its
+# dom0): its version and a sum over its build. On a dom0 the kernel
+# compressions its loader unpacks itself, by the libraries libxenguest is
+# linked against ("none"; "?" when the library is not found). On a guest
+# what it was told about its dom0 at a deploy (NAME/FORMATS/HYPERVISOR).
+# The same tests as in autoupgrade (src/lib/xenkernel.sh)
+i_xhv=""
+i_xload=""
+i_xtold=""
+if [ "$xen" = dom0 ] || [ "$xen" = domU ]; then
+    i_v="$(cat "$ROOT/sys/hypervisor/version/major" 2>/dev/null).$(cat "$ROOT/sys/hypervisor/version/minor" 2>/dev/null)$(cat "$ROOT/sys/hypervisor/version/extra" 2>/dev/null)"
+    if [ "$i_v" != . ]; then
+        i_xhv="$(printf '%s' "$i_v" | tr -c 'A-Za-z0-9._' '_')-$(cat "$ROOT/sys/hypervisor/compilation/compile_date" "$ROOT/sys/hypervisor/properties/changeset" 2>/dev/null | cksum | awk '{ print $1 }')"
+    fi
+fi
+if [ "$xen" = dom0 ]; then
+    i_xfound=0
+    for i_f in "$ROOT"/usr/lib/libxenguest.so.* "$ROOT"/usr/lib/*-linux-gnu/libxenguest.so.* "$ROOT"/usr/lib64/libxenguest.so.* "$ROOT"/usr/local/lib/libxenguest.so.*; do
+        if [ -f "$i_f" ]; then
+            for i_p in libz.so:gzip libbz2.so:bzip2 liblzma.so:xz liblzma.so:lzma liblzo2.so:lzo libzstd.so:zstd; do
+                if LC_ALL=C grep -qF "${i_p%%:*}" "$i_f" 2>/dev/null; then
+                    i_xload="$i_xload,${i_p#*:}"
+                fi
+            done
+            i_xload=${i_xload#,}
+            i_xload=${i_xload:-none}
+            i_xfound=1
+            break
+        fi
+    done
+    if [ "$i_xfound" = 0 ]; then
+        i_xload="?"
+    fi
+fi
+if [ "$xen" = domU ]; then
+    i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
+fi
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--}"
 SCRIPT
 }
 
@@ -5640,6 +5677,57 @@ snapshot_before() {
     echo
 }
 
+# xen_dom0_facts - for every host that a dom0 of the hosts file reported
+# as its guest, as the cache has it: NAME, that dom0, the kernel
+# compressions the dom0's loader unpacks itself and the hypervisor there
+# (xload= and xhv= of the dom0's "#info" line), tab separated. A dom0 that
+# did not say (not asked yet, an autoupgrade from before, no libxenguest)
+# is left out, and its guests go on unpacking their kernels
+xen_dom0_facts() {
+    # shellcheck disable=SC2046
+    hosts_tree $(all_targets) >"$stage/xd.tree"
+    : >"$stage/xd.cache"
+
+    if status_used && [ -f "$(status_file)" ]; then
+        cp "$(status_file)" "$stage/xd.cache"
+    fi
+
+    awk -F '\t' -v OFS='\t' -v tf="$stage/xd.tree" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+
+            return ""
+        }
+
+        FILENAME == tf {
+            if ($1 == "host" && $7 != "")
+                of[$4] = substr($7, 1, index($7, ":") - 1)
+
+            next
+        }
+
+        { info[$1] = $7 }
+
+        END {
+            for (h in of) {
+                l = val(info[of[h]], "xload")
+                x = val(info[of[h]], "xhv")
+
+                if (l !~ /^[a-z0-9,]+$/ || x !~ /^[A-Za-z0-9._-]+$/ || x == "-")
+                    continue
+
+                d = of[h]
+                sub(/^.*@/, "", d)
+                gsub(/[^A-Za-z0-9._-]/, "_", d)
+                print h, d, l, x
+            }
+        }' "$stage/xd.tree" "$stage/xd.cache"
+}
+
 # deploy_host NAME DIR - deploy to one host: the output on stdout, what it
 # does now in DIR/phase; DIR/rc, DIR/status and DIR/problem for the end
 # shellcheck disable=SC2317,SC2329
@@ -5688,6 +5776,21 @@ deploy_host() {
         esac
     fi
 
+    # A guest of a Xen dom0: what that dom0 loads itself, as it said when
+    # it was last asked; the guest keeps such kernels as packaged
+    _dh_dom0=$(awk -F '\t' -v n="$h_name" '$1 == n { print $2 " " $3 " " $4; exit }' "$stage/xen.dom0" 2>/dev/null || true)
+    _dh_dom0_word=""
+
+    _dh_dom0_env=""
+
+    if [ -n "$_dh_dom0" ]; then
+        _dh_dom0_env=" HD_XEN_DOM0='$_dh_dom0'"
+
+        if [ "${gate_dom0:-0}" = 1 ]; then
+            _dh_dom0_word=" dom0=$(printf '%s' "$_dh_dom0" | tr ' ' ':')"
+        fi
+    fi
+
     # The output is shown as it comes, the "#host" and "#phase" lines kept
     # aside; the exit status of ssh is kept in a file, a pipe would lose it
     {
@@ -5696,14 +5799,14 @@ deploy_host() {
             # The signed build as it came, the settings as text, and
             # what to do in words: the host checks all three
             if (cd "$stage/gate" && tar -cf - build.tar build.tar.sig settings) |
-                limited $ssh_cmd $h_opts "$h_target" "install $gate_words host=$(tag_safe "$(tag_host "$h_name")") fqdn=$(tag_safe "${h_name#*@}") address=$(tag_safe "${h_dest#*@}")" 2>"$_dh_dir/gate.err"; then
+                limited $ssh_cmd $h_opts "$h_target" "install $gate_words host=$(tag_safe "$(tag_host "$h_name")") fqdn=$(tag_safe "${h_name#*@}") address=$(tag_safe "${h_dest#*@}")$_dh_dom0_word" 2>"$_dh_dir/gate.err"; then
                 echo 0 >"$_dh_dir/ssh.rc"
             else
                 echo "$?" >"$_dh_dir/ssh.rc"
                 cat "$_dh_dir/gate.err"
             fi
         elif (cd "$stage" && tar -cf - dist etc tools deploy extras) |
-            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "$(tag_host "$h_name")")' AU_TAG_FQDN='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'$_dh_gate_user
+            limited $ssh_cmd $h_opts "$h_target" "AU_TAG_HOST='$(tag_safe "$(tag_host "$h_name")")' AU_TAG_FQDN='$(tag_safe "${h_name#*@}")' AU_TAG_ADDRESS='$(tag_safe "${h_dest#*@}")'$_dh_gate_user$_dh_dom0_env
 $remote_script"; then
             echo 0 >"$_dh_dir/ssh.rc"
         else
@@ -8253,9 +8356,11 @@ center_info() {
     esac
 
     _ci_os=$(center_os_line)
+    _ci_xen=$(center_xen_line)
     set -- "$@" "$(center_line System "$(printf '%s\n' "$_ci_row" | cut -f 5)")" \
         ${_ci_os:+"$(center_line Release "$_ci_os")"} \
-        "$(center_line Kernel "$(center_info_v kernel)")"
+        "$(center_line Kernel "$(center_info_v kernel)")" \
+        ${_ci_xen:+"$(center_line "Xen loader" "$_ci_xen")"}
 
     _ci_boot=$(center_info_v boot)
 
@@ -8529,6 +8634,38 @@ center_os_line() {
     else
         printf '%s  %ssupported%s%s; newest %s' "$_col_label" "$S_INFO" "$S_OFF" "$_col_until" "$_col_new"
     fi
+}
+
+# center_xen_line - for the details of a Xen dom0: the guest kernel
+# compressions its loader unpacks itself (xload= of $_ci_info); of a guest:
+# what it was told about its dom0 at a deploy (xtold=), and whether the
+# hypervisor it sees (xhv=) is still the one it was told for
+center_xen_line() {
+    _cx_load=$(center_info_v xload)
+    _cx_told=$(center_info_v xtold)
+    _cx_hv=$(center_info_v xhv)
+
+    case "$_cx_load" in
+    '' | -) ;;
+    '?') echo "not known which guest kernels it unpacks itself (libxenguest not found); guests unpack theirs" ;;
+    none) echo "unpacks no guest kernel itself; guests unpack theirs" ;;
+    *) echo "unpacks $(printf '%s' "$_cx_load" | sed 's/,/, /g') guest kernels itself (Xen ${_cx_hv%-*}); guests keep those as packaged" ;;
+    esac
+
+    case "$_cx_told" in
+    */*/*)
+        _cx_name=${_cx_told%%/*}
+        _cx_fmt=${_cx_told#*/}
+        _cx_was=${_cx_fmt#*/}
+        _cx_fmt=$(printf '%s' "${_cx_fmt%%/*}" | sed 's/,/, /g')
+
+        if [ "$_cx_was" = "$_cx_hv" ]; then
+            echo "of $_cx_name unpacks $_cx_fmt: such kernels stay as packaged here"
+        else
+            echo "of $_cx_name was Xen ${_cx_was%-*} when a deploy told, it is ${_cx_hv%-*} now: kernels are unpacked here until the next deploy"
+        fi
+        ;;
+    esac
 }
 
 # center_line LABEL VALUE - a line of the details: the label in a column
@@ -14069,9 +14206,17 @@ if [ "$run_now" = 1 ]; then
     esac
 fi
 
+# What the dom0s said they load themselves, for the guests among the hosts
+: >"$stage/xen.dom0"
+
+if [ "$uninstall" = 0 ]; then
+    xen_dom0_facts >"$stage/xen.dom0" 2>/dev/null || true
+fi
+
 # Through the gate: what to do in words, the settings as plain text; the
 # host checks both and does the quoting itself
 gate_words=""
+gate_dom0=0
 
 if [ "$access" = gate ]; then
 
@@ -14104,6 +14249,11 @@ if [ "$access" = gate ]; then
 
     gate_words=${gate_words# }
     : >"$stage/gate/settings"
+
+    # A signed build from before 0.9.25 takes no dom0= word
+    if tar -xOf "$stage/gate/build.tar" tools/gate-install.sh 2>/dev/null | grep -q 'dom0=\*'; then
+        gate_dom0=1
+    fi
 
     for _gw in settings:setting secret:secret defaults:default; do
 
@@ -14162,7 +14312,7 @@ tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
 cd \"\$tmp\"
-export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS HD_GATE_USER HD_GATE_OPEN
+export AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS HD_GATE_USER HD_GATE_OPEN HD_XEN_DOM0
 $(host_deploy_env) sh tools/host-deploy.sh"
 
 rc=0

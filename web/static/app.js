@@ -793,6 +793,38 @@
 
     // --- the panel at the side ---------------------------------------------------------
 
+    // A Xen dom0: the guest kernel compressions its loader unpacks itself;
+    // a guest: what a deploy told it about its dom0, and whether the
+    // hypervisor is still the one it was told for
+    function xenLoader(info) {
+        const spaced = (list) => list.split(",").join(", ");
+        const version = (id) => (id || "").replace(/-[^-]*$/, "");
+        const load = info.xload || "-";
+        const told = (info.xtold || "-").split("/");
+
+        if (load === "?") {
+            return "not known which guest kernels it unpacks itself (libxenguest not found); guests unpack theirs";
+        }
+
+        if (load === "none") {
+            return "unpacks no guest kernel itself; guests unpack theirs";
+        }
+
+        if (load !== "-") {
+            return `unpacks ${spaced(load)} guest kernels itself (Xen ${version(info.xhv)}); guests keep those as packaged`;
+        }
+
+        if (told.length !== 3) {
+            return "";
+        }
+
+        if (told[2] === info.xhv) {
+            return `of ${told[0]} unpacks ${spaced(told[1])}: such kernels stay as packaged here`;
+        }
+
+        return `of ${told[0]} was Xen ${version(told[2])} when a deploy told, it is ${version(info.xhv)} now: kernels are unpacked here until the next deploy`;
+    }
+
     function fact(list, label, value, mono) {
         if (!value) {
             return;
@@ -927,6 +959,7 @@
         fact(facts, "Up since", row.boot ? `${stamp(row.boot)} (${age(row.boot)})` : "");
         fact(facts, "Packages changed", row.pkgs ? `${stamp(row.pkgs)} (${age(row.pkgs)} ago)` : "");
         fact(facts, "Backup here", row.bk_at ? `${stamp(row.bk_at)} (${age(row.bk_at)} old)` : row.bk_txt);
+        fact(facts, "Xen loader", xenLoader(row.info));
         fact(facts, "Time zone", row.info.tz ? `${row.info.tz}${row.info.tzoff ? " (" + row.info.tzoff + ")" : ""}` : "");
         const gateWords = {
             ok: "works (its last test from here went through)",

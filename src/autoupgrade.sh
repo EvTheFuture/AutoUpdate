@@ -23,6 +23,7 @@ AU_ROOT=${AU_ROOT:-}
 AU_CONFIG=${AU_CONFIG:-/etc/autoupgrade/autoupgrade.conf}
 AU_SECRETS=${AU_SECRETS:-/etc/autoupgrade/secrets}
 AU_HOOKS_DIR=${AU_HOOKS_DIR:-/etc/autoupgrade/hooks}
+AU_XEN_DOM0=${AU_XEN_DOM0:-$AU_ROOT/etc/autoupgrade/xen-dom0}
 AU_STATE_DIR=${AU_STATE_DIR:-/var/lib/autoupgrade}
 AU_LOG_DIR=${AU_LOG_DIR:-/var/log/autoupgrade}
 AU_RUN_DIR=${AU_RUN_DIR:-/run/autoupgrade}

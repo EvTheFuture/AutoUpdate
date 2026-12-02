@@ -8,6 +8,11 @@
 # kernel (ELF) always loads, so the guest unpacks its own kernel image:
 # from the kernel install hook and again before a reboot into it.
 #
+# A dom0 knows what its loader unpacks (the libraries libxenguest is
+# linked against). The control center reads that from the dom0 and tells
+# its guests at a deploy; a guest that was told keeps a kernel of such a
+# compression as it is packaged (xen_kernel_dom0_loads).
+#
 # Only standard tools are used: od, head, tail and the unpacker of the
 # payload (gzip, xz, bzip2, lzop, lz4 or zstd).
 #
@@ -65,6 +70,101 @@ xen_kernel_wanted() {
     # PV, and old PV kernels without guest_type
     *) return 0 ;;
     esac
+}
+
+# xen_loader_lib - the library the dom0's tools load a guest kernel with
+# (xl and pygrub): libxenguest
+xen_loader_lib() {
+    for _xl_f in "$AU_ROOT"/usr/lib/libxenguest.so.* "$AU_ROOT"/usr/lib/*-linux-gnu/libxenguest.so.* \
+        "$AU_ROOT"/usr/lib64/libxenguest.so.* "$AU_ROOT"/usr/local/lib/libxenguest.so.*; do
+
+        if [ -f "$_xl_f" ]; then
+            echo "$_xl_f"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# xen_loader_formats - the kernel compressions that library unpacks itself,
+# comma separated ("none" for none of them), by the libraries it is linked
+# against (their names are in the file): gzip with libz, bzip2 with
+# libbz2, xz and lzma with liblzma, lzo with liblzo2, zstd with libzstd.
+# Returns 1 when the library is not found. The same test is in the
+# "#info" line of tools/deploy.sh
+xen_loader_formats() {
+    _xf_lib=$(xen_loader_lib) || return 1
+    _xf_out=""
+
+    for _xf_p in libz.so:gzip libbz2.so:bzip2 liblzma.so:xz liblzma.so:lzma liblzo2.so:lzo libzstd.so:zstd; do
+
+        if LC_ALL=C grep -qF "${_xf_p%%:*}" "$_xf_lib" 2>/dev/null; then
+            _xf_out="$_xf_out,${_xf_p#*:}"
+        fi
+    done
+
+    _xf_out=${_xf_out#,}
+    echo "${_xf_out:-none}"
+}
+
+# xen_hv_id - the hypervisor as this system sees it: its version, and a
+# sum over when and from which source it was built. A guest sees the same
+# as its dom0, so it can tell the dom0 it was told about from another one.
+# The same is in the "#info" line of tools/deploy.sh
+xen_hv_id() {
+    _xi_d="$AU_ROOT/sys/hypervisor"
+    _xi_v="$(cat "$_xi_d/version/major" 2>/dev/null).$(cat "$_xi_d/version/minor" 2>/dev/null)$(cat "$_xi_d/version/extra" 2>/dev/null)"
+
+    if [ "$_xi_v" = . ]; then
+        return 1
+    fi
+
+    printf '%s-%s\n' "$(printf '%s' "$_xi_v" | tr -c 'A-Za-z0-9._' '_')" \
+        "$(cat "$_xi_d/compilation/compile_date" "$_xi_d/properties/changeset" 2>/dev/null | cksum | awk '{ print $1 }')"
+}
+
+# xen_dom0_told - what the control center told this guest about its dom0
+# at a deploy (AU_XEN_DOM0, /etc/autoupgrade/xen-dom0): "NAME FORMATS HV",
+# the kernel compressions the dom0's loader unpacks itself and the
+# hypervisor as the dom0 saw it. Returns 1 without it, and for a file that
+# is not root's own
+xen_dom0_told() {
+    if [ ! -s "$AU_XEN_DOM0" ] || ! file_is_trusted "$AU_XEN_DOM0"; then
+        return 1
+    fi
+
+    awk 'NR == 1 && NF == 3 && $0 !~ /[^A-Za-z0-9._, -]/ { print; ok = 1 } END { exit !ok }' "$AU_XEN_DOM0"
+}
+
+# xen_dom0_current - true when the hypervisor is still the one the dom0
+# was told about with: a guest that was moved, or a dom0 with another Xen,
+# is not taken at the old word
+xen_dom0_current() {
+    _xc_told=$(xen_dom0_told) || return 1
+    [ "${_xc_told##* }" = "$(xen_hv_id)" ]
+}
+
+# xen_kernel_dom0_loads IMAGE - true when the dom0 loads IMAGE as it is
+# packaged, so it need not be unpacked: XEN_GUEST_KERNEL=auto, the dom0
+# loads the kernel (pygrub or kernel= in the guest's configuration; grub
+# in the guest loads it itself), it said it unpacks the compression of
+# IMAGE, and the hypervisor is still the one it said that for
+xen_kernel_dom0_loads() {
+    if [ "$XEN_GUEST_KERNEL" != auto ] || xen_guest_grub || ! xen_dom0_current; then
+        return 1
+    fi
+
+    _xd_info=$(kimg_payload "$1") || return 1
+    _xd_told=$(xen_dom0_told) || return 1
+    _xd_fmt=$(printf '%s\n' "$_xd_info" | awk '{ print $3 }')
+    _xd_told=${_xd_told#* }
+
+    case ",${_xd_told%% *}," in
+    *",$_xd_fmt,"*) return 0 ;;
+    esac
+
+    return 1
 }
 
 # kimg_bytes FILE OFFSET COUNT - bytes as lowercase hex without spaces
@@ -337,6 +437,13 @@ xen_kernel_verify() {
         return 0
     fi
 
+    # The dom0 said it unpacks this compression itself
+    if xen_kernel_dom0_loads "$2"; then
+        _xv_told=$(xen_dom0_told)
+        check_item ok "$_xv_label stays as packaged ($(kimg_payload "$2" | awk '{ print $3 }')): its dom0 ${_xv_told%% *} loads that itself"
+        return 0
+    fi
+
     if [ "$AU_MODE" = check ] || [ "${AU_DRY_RUN:-0}" = 1 ]; then
         if _xv_info=$(kimg_payload "$2"); then
             check_item info "$_xv_label is ${_xv_info##* } compressed, it is unpacked before a reboot"
@@ -371,6 +478,14 @@ xen_kernel_hook() {
     if [ ! -s "$1" ]; then
         printf 'autoupgrade: %s missing\n' "$1" >&2
         return 1
+    fi
+
+    # The dom0 said it unpacks this compression itself
+    if ! kimg_is_elf "$1" && xen_kernel_dom0_loads "$1"; then
+        _xh_told=$(xen_dom0_told)
+        printf 'autoupgrade: %s stays as packaged (%s): the dom0 %s loads that itself\n' "$1" \
+            "$(kimg_payload "$1" | awk '{ print $3 }')" "${_xh_told%% *}" >&2
+        return 0
     fi
 
     if _xh_out=$(kimg_decompress "$1"); then

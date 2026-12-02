@@ -20,6 +20,9 @@
 #                             release-upgrade, no-notify, verbose; "now"
 #                             for a run without flags
 #   host=NAME fqdn=NAME address=ADDR   for <host>, <fqdn>, <address>
+#   dom0=NAME:FORMATS:HV      a Xen guest: its dom0, the kernel
+#                             compressions that one loads itself (comma
+#                             separated) and the hypervisor it saw
 #
 # SETTINGS, a line each:
 #   setting KEY VALUE         a setting of autoupgrade.conf
@@ -69,6 +72,7 @@ HD_RUN_FLAGS=""
 AU_TAG_HOST=""
 AU_TAG_FQDN=""
 AU_TAG_ADDRESS=""
+HD_XEN_DOM0=""
 
 # is_time TEXT - HH:MM
 is_time() {
@@ -123,6 +127,13 @@ for word in "$@"; do
     host=*) AU_TAG_HOST=${word#host=} ;;
     fqdn=*) AU_TAG_FQDN=${word#fqdn=} ;;
     address=*) AU_TAG_ADDRESS=${word#address=} ;;
+    dom0=*)
+        case "${word#dom0=}" in
+        *[!A-Za-z0-9._,:-]* | *:*:*:* | :* | *: | *::*) refuse "dom0 takes NAME:FORMATS:HV" ;;
+        *:*:*) HD_XEN_DOM0=$(printf '%s' "${word#dom0=}" | tr ':' ' ') ;;
+        *) refuse "dom0 takes NAME:FORMATS:HV" ;;
+        esac
+        ;;
     *) refuse "not a word of an install" ;;
     esac
 done
@@ -190,7 +201,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$settings"
 
 export HD_UNINSTALL HD_INSTALL_ARGS HD_SCHED_DEFAULT HD_CONFIGURE HD_DEFAULTS HD_INSTALL_DEPS HD_XEN_NET
-export HD_LBU_COMMIT HD_RUN_CHECK HD_TEST_NOTIFY HD_RUN_NOW HD_RUN_FLAGS AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS
+export HD_LBU_COMMIT HD_RUN_CHECK HD_TEST_NOTIFY HD_RUN_NOW HD_RUN_FLAGS AU_TAG_HOST AU_TAG_FQDN AU_TAG_ADDRESS HD_XEN_DOM0
 # Stand-ins and a set-up of the gate are a root deploy's
 unset HD_DEPS_CMD HD_ENTRY_CMD HD_CHECK_CMD HD_NOTIFY_CMD HD_RUN_CMD HD_GATE
 

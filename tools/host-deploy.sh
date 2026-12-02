@@ -26,6 +26,8 @@
 #                          HD_GATE_USER, HD_GATE_KEYS, HD_GATE_SIGNER
 #                          and, on a jump host, HD_GATE_OPEN): a root
 #                          deploy only
+#   HD_XEN_DOM0            a Xen guest: "NAME FORMATS HV" of its dom0,
+#                          kept in /etc/autoupgrade/xen-dom0
 #   AU_TAG_HOST, AU_TAG_FQDN, AU_TAG_ADDRESS   for the common settings
 #
 # For tests: DESTDIR and INIT (a staged install), HD_ROOT (the root the
@@ -120,6 +122,30 @@ elif [ "${HD_GATE:-0}" = 1 ]; then
     env_root "HD_GATE_USER=${HD_GATE_USER:-}" "HD_GATE_KEYS=${HD_GATE_KEYS:-}" \
         "HD_GATE_SIGNER=${HD_GATE_SIGNER:-}" "HD_GATE_HOW=${HD_GATE_HOW:-}" \
         "HD_GATE_OPEN=${HD_GATE_OPEN:-}" sh tools/gate-setup.sh
+fi
+
+# A Xen guest: what the control center knows of its dom0, "NAME FORMATS
+# HV" (the kernel compressions the dom0 loads itself and the hypervisor
+# it saw). autoupgrade keeps a kernel of such a compression as packaged
+# (XEN_GUEST_KERNEL=auto); gone with autoupgrade
+xen_dom0="$DESTDIR/etc/autoupgrade/xen-dom0"
+
+if [ "$uninstall" = 1 ]; then
+    $as_root rm -f "$xen_dom0"
+elif [ -n "${HD_XEN_DOM0:-}" ]; then
+
+    case "$HD_XEN_DOM0" in
+    *[!A-Za-z0-9._,\ -]*) echo "what its dom0 loads has a character it cannot have: left out" >&2 ;;
+    *)
+        if [ "$(cat "$xen_dom0" 2>/dev/null || true)" != "$HD_XEN_DOM0" ]; then
+            printf '%s\n' "$HD_XEN_DOM0" >"$top/xen-dom0.new"
+            $as_root cp "$top/xen-dom0.new" "$xen_dom0"
+            $as_root chmod 644 "$xen_dom0"
+            rm -f "$top/xen-dom0.new"
+            echo "Xen guest: its dom0 ${HD_XEN_DOM0%% *} loads $(printf '%s' "$HD_XEN_DOM0" | awk '{ gsub(/,/, ", ", $2); print $2 }') kernels itself; noted in /etc/autoupgrade/xen-dom0"
+        fi
+        ;;
+    esac
 fi
 
 # A signed build: its stamp is kept, the gate takes no older one after it

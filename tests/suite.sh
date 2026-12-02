@@ -2950,6 +2950,130 @@ if command -v xz >/dev/null 2>&1; then
     assert_eq "xen hook unpacked" "$(cksum <"$work/kimg.elf")" "$(cksum <"$work/vmlinuz-hook")"
 fi
 
+# A dom0 knows which kernel compressions its loader unpacks: the libraries
+# libxenguest is linked against
+xd="$work/xendom0"
+mkdir -p "$xd/proc/xen" "$xd/usr/lib" "$xd/sys/hypervisor/version" "$xd/sys/hypervisor/compilation" "$xd/sys/hypervisor/properties"
+echo control_d >"$xd/proc/xen/capabilities"
+assert_eq "xen loader: no libxenguest" "rc 1" "$(AU_ROOT=$xd xen_loader_formats; echo "rc $?")"
+printf 'ELF\0libxenctrl.so.4.19\0libz.so.1\0liblzma.so.5\0libzstd.so.1\0libc.musl-x86_64.so.1\0' >"$xd/usr/lib/libxenguest.so.4.19"
+assert_eq "xen loader formats" "gzip,xz,lzma,zstd" "$(AU_ROOT=$xd xen_loader_formats)"
+printf 'ELF\0libxenctrl.so.4.17\0libc.so.6\0' >"$xd/usr/lib/libxenguest.so.4.19"
+assert_eq "xen loader: linked against none" "none" "$(AU_ROOT=$xd xen_loader_formats)"
+printf 'ELF\0libz.so.1\0libbz2.so.1.0\0liblzo2.so.2\0' >"$xd/usr/lib/libxenguest.so.4.19"
+assert_eq "xen loader: without zstd" "gzip,bzip2,lzo" "$(AU_ROOT=$xd xen_loader_formats)"
+printf 'ELF\0libz.so.1\0liblzma.so.5\0libzstd.so.1\0' >"$xd/usr/lib/libxenguest.so.4.19"
+assert_eq "xen hypervisor: not known" "rc 1" "$(AU_ROOT=$xd xen_hv_id; echo "rc $?")"
+echo 4 >"$xd/sys/hypervisor/version/major"
+echo 19 >"$xd/sys/hypervisor/version/minor"
+echo .1 >"$xd/sys/hypervisor/version/extra"
+echo 'Tue Oct 14 10:00:00 UTC 2026' >"$xd/sys/hypervisor/compilation/compile_date"
+echo 'Mon Oct 13 git:abcdef' >"$xd/sys/hypervisor/properties/changeset"
+xd_id=$(AU_ROOT=$xd xen_hv_id)
+assert_eq "xen hypervisor id" "4.19.1-$(cat "$xd/sys/hypervisor/compilation/compile_date" "$xd/sys/hypervisor/properties/changeset" | cksum | awk '{ print $1 }')" "$xd_id"
+out=$(
+    AU_ROOT=$xd
+    AU_BACKEND=alpine
+    AU_MODE=check
+    # shellcheck disable=SC2317,SC2329
+    xen_check_auto() { :; }
+    # shellcheck disable=SC2317,SC2329
+    xen_check_shutdown() { :; }
+    check_xen
+)
+assert_contains "check on a dom0: what its loader unpacks" "$out" "Xen dom0: guest kernels its loader unpacks itself: gzip, xz, lzma, zstd (/usr/lib/libxenguest.so.4.19, hypervisor $xd_id)"
+
+# A guest that was told so keeps a kernel of such a compression as it is
+# packaged: only with auto, not when grub in the guest loads it, and only
+# while the hypervisor is the one it was told for
+if command -v xz >/dev/null 2>&1; then
+    cp -r "$xd/sys/hypervisor/version" "$xd/sys/hypervisor/compilation" "$xd/sys/hypervisor/properties" "$xg/sys/hypervisor/"
+    echo PV >"$xg/sys/hypervisor/guest_type"
+    mkdir -p "$xg/etc/autoupgrade"
+    xt="$xg/etc/autoupgrade/xen-dom0"
+    # dom0_loads MODE - yes when the xz kernel stays as packaged
+    dom0_loads() {
+        (
+            AU_ROOT=$xg
+            AU_XEN_DOM0=$xt
+            XEN_GUEST_KERNEL=$1
+            xen_kernel_dom0_loads "$work/vmlinuz-told" && echo yes || echo no
+        )
+    }
+    make_bzimage xz "$work/vmlinuz-told"
+    rm -f "$xt"
+    assert_eq "xen guest not told: unpacks" no "$(dom0_loads auto)"
+    echo "dabomb gzip,xz,lzma,zstd $xd_id" >"$xt"
+    chmod 644 "$xt"
+    assert_eq "xen guest told: the dom0 loads it" yes "$(dom0_loads auto)"
+    assert_eq "xen guest told, decompress says always" no "$(dom0_loads decompress)"
+    echo 'BOOT_IMAGE=/boot/vmlinuz root=/dev/xvda2' >"$xg/proc/cmdline"
+    assert_eq "xen guest told, grub in the guest loads it" no "$(dom0_loads auto)"
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        XEN_GUEST_KERNEL=auto
+        check_xen_guest_kernel
+    )
+    assert_contains "check: grub in the guest" "$out" "grub in the guest loads them, so what the dom0 dabomb unpacks (gzip, xz, lzma, zstd) does not count"
+    rm -f "$xg/proc/cmdline"
+    echo "dabomb gzip,zstd $xd_id" >"$xt"
+    assert_eq "xen guest told, not this compression" no "$(dom0_loads auto)"
+    echo "dabomb gzip,xz,lzma,zstd 4.17.5-1" >"$xt"
+    assert_eq "xen guest told for another hypervisor" no "$(dom0_loads auto)"
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        XEN_GUEST_KERNEL=auto
+        check_xen_guest_kernel
+    )
+    assert_contains "check: another hypervisor" "$out" "the hypervisor here ($xd_id) is not the one the control center told about (dabomb: 4.17.5-1), so nothing is kept as packaged until a deploy tells again"
+    echo "dabomb gzip,xz \$(touch $work/told-pwned) $xd_id" >"$xt"
+    assert_eq "xen guest told: a line that is not one" no "$(dom0_loads auto)"
+    assert_eq "xen guest told: nothing ran" no "$([ -e "$work/told-pwned" ] && echo yes || echo no)"
+    echo "dabomb gzip,xz,lzma,zstd $xd_id" >"$xt"
+    chmod 666 "$xt"
+    assert_eq "xen guest told by a file others can write" no "$(dom0_loads auto)"
+    chmod 644 "$xt"
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        XEN_GUEST_KERNEL=auto
+        check_xen_guest_kernel
+    )
+    assert_contains "check: told" "$out" "Xen guest: its dom0 dabomb unpacks gzip, xz, lzma, zstd kernels itself (told by the control center), a new kernel of such a compression stays as packaged"
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        XEN_GUEST_KERNEL=decompress
+        check_xen_guest_kernel
+    )
+    assert_contains "check: decompress" "$out" "new kernels are unpacked so the dom0 can load them (XEN_GUEST_KERNEL=decompress)"
+    # The verification before a reboot leaves it, and so does the hook
+    before=$(cksum <"$work/vmlinuz-told")
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        AU_MODE=run
+        XEN_GUEST_KERNEL=auto
+        xen_kernel_verify 6.12.0-1-amd64 "$work/vmlinuz-told"
+    )
+    assert_contains "xen verify: stays as packaged" "$out" "stays as packaged (xz): its dom0 dabomb loads that itself"
+    assert_eq "xen verify: the image is untouched" "$before" "$(cksum <"$work/vmlinuz-told")"
+    printf 'MAIL_TO=""\n' >"$work/told.conf"
+    chmod 644 "$work/told.conf"
+    out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 AU_ROOT=$xg $AU_TEST_SHELL "$AU_BIN" --config "$work/told.conf" --decompress-kernel "$work/vmlinuz-told" 2>&1)
+    rc=$?
+    assert_rc "xen hook told exit" 0
+    assert_contains "xen hook told message" "$out" "stays as packaged (xz): the dom0 dabomb loads that itself"
+    assert_eq "xen hook told: the image is untouched" "$before" "$(cksum <"$work/vmlinuz-told")"
+    # Told for another hypervisor: unpacked as before
+    echo "dabomb gzip,xz,lzma,zstd 4.17.5-1" >"$xt"
+    out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 AU_ROOT=$xg $AU_TEST_SHELL "$AU_BIN" --config "$work/told.conf" --decompress-kernel "$work/vmlinuz-told" 2>&1)
+    assert_contains "xen hook told for another hypervisor" "$out" "unpacked (xz) for Xen"
+    rm -f "$xt"
+fi
+
 unset -f uname
 
 # DISKLESS_STAGING takes auto, ram, media or an absolute path
@@ -4450,6 +4574,24 @@ assert_contains "info waiting guests" "$(info_of none dom0)" " waiting=app,web"
 assert_contains "info waiting only on a dom0" "$(info_of none domU)" " waiting=-"
 rm -f "$iroot/var/lib/autoupgrade/state/xen_waiting"
 assert_contains "info nothing waits" "$(info_of none dom0)" " waiting=-"
+# Xen: the hypervisor as it is seen, on a dom0 what its loader unpacks
+# itself, on a guest what a deploy told it about its dom0
+assert_contains "info of a dom0 without libxenguest" "$(info_of none dom0)" " xhv=- xload=? xtold=-"
+assert_contains "info of a host without Xen" "$(info_of none none)" " xhv=- xload=- xtold=-"
+mkdir -p "$iroot/usr/lib/x86_64-linux-gnu" "$iroot/sys/hypervisor/version" "$iroot/sys/hypervisor/compilation" "$iroot/sys/hypervisor/properties" "$iroot/etc/autoupgrade"
+printf 'ELF\0libz.so.1\0liblzma.so.5\0libzstd.so.1\0' >"$iroot/usr/lib/x86_64-linux-gnu/libxenguest.so.4.17"
+echo 4 >"$iroot/sys/hypervisor/version/major"
+echo 17 >"$iroot/sys/hypervisor/version/minor"
+echo '.5-pre' >"$iroot/sys/hypervisor/version/extra"
+echo 'Tue Oct 14 10:00:00 UTC 2026' >"$iroot/sys/hypervisor/compilation/compile_date"
+echo 'git:abcdef' >"$iroot/sys/hypervisor/properties/changeset"
+ihv="4.17.5_pre-$(cat "$iroot/sys/hypervisor/compilation/compile_date" "$iroot/sys/hypervisor/properties/changeset" | cksum | awk '{ print $1 }')"
+assert_contains "info of a dom0: what its loader unpacks" "$(info_of none dom0)" " xhv=$ihv xload=gzip,xz,lzma,zstd xtold=-"
+assert_eq "info: the hypervisor as autoupgrade names it" "$ihv" "$(AU_ROOT=$iroot xen_hv_id)"
+assert_eq "info: the formats as autoupgrade names them" "gzip,xz,lzma,zstd" "$(AU_ROOT=$iroot xen_loader_formats)"
+echo "dabomb gzip,zstd $ihv" >"$iroot/etc/autoupgrade/xen-dom0"
+assert_contains "info of a guest: what it was told" "$(info_of none domU)" " xhv=$ihv xload=- xtold=dabomb/gzip,zstd/$ihv"
+rm -rf "$iroot/usr/lib/x86_64-linux-gnu" "$iroot/sys/hypervisor" "$iroot/etc/autoupgrade/xen-dom0"
 # A reboot that waits in autoupgrade's own script: when it comes
 mkdir -p "$iroot/run/autoupgrade"
 echo "$$" >"$iroot/run/autoupgrade/reboot.pid"
@@ -4729,6 +4871,20 @@ printf 'host\t0\tminibomb\tminibomb\t\t1\t\nhost\t3\tha-minibomb\tha-minibomb\tm
 printf 'minibomb\t-\tok\t-\t-\tcache\t-\tnext=- domus=nvmehost,netdriver,ha deps=netdriver:nvmehost,ha:nvmehost+~netdriver waiting=-\t\n' >"$work/cg/c.rows"
 assert_eq "center guest line" "minibomb as ha; disks from nvmehost; network through netdriver" "$(stage="$work/cg" center_guest_line ha-minibomb)"
 assert_eq "center guest line of a dom0" "" "$(stage="$work/cg" center_guest_line minibomb)"
+# The details of a dom0 say which guest kernels its loader unpacks itself,
+# the details of a guest what it was told
+eval "$(sed -n '/^center_xen_line() {/,/^}/p; /^center_info_v() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_eq "center: what a dom0 loads itself" "unpacks gzip, xz, lzma, zstd guest kernels itself (Xen 4.19.1); guests keep those as packaged" \
+    "$(_ci_info='next=- xhv=4.19.1-77 xload=gzip,xz,lzma,zstd xtold=-' center_xen_line)"
+assert_eq "center: a dom0 without libxenguest" "not known which guest kernels it unpacks itself (libxenguest not found); guests unpack theirs" \
+    "$(_ci_info='next=- xhv=4.19.1-77 xload=? xtold=-' center_xen_line)"
+assert_eq "center: a dom0 that unpacks none" "unpacks no guest kernel itself; guests unpack theirs" "$(_ci_info='xhv=4.19.1-77 xload=none xtold=-' center_xen_line)"
+assert_eq "center: what a guest was told" "of dabomb unpacks gzip, zstd: such kernels stay as packaged here" \
+    "$(_ci_info='next=- xhv=4.19.1-77 xload=- xtold=dabomb/gzip,zstd/4.19.1-77' center_xen_line)"
+assert_eq "center: a guest told for another hypervisor" "of dabomb was Xen 4.17.5 when a deploy told, it is 4.19.1 now: kernels are unpacked here until the next deploy" \
+    "$(_ci_info='next=- xhv=4.19.1-77 xload=- xtold=dabomb/gzip,zstd/4.17.5-3' center_xen_line)"
+assert_eq "center: no Xen, no line" "" "$(_ci_info='next=- xhv=- xload=- xtold=-' center_xen_line)"
+assert_eq "center: a host from before, no line" "" "$(_ci_info='next=- domus=a' center_xen_line)"
 # --reboot: autoupgrade --reboot on the host, nothing deployed; what goes
 # down with it is named first: the guests on a driver domain's disks and
 # on theirs (not one with only a vif there), a dom0's guests
@@ -7027,6 +7183,39 @@ chmod +x "$groot/gate-test-bin/autoupgrade-run"
 gout=$(gate_server --no-check --run=dry-run,no-notify gw)
 assert_contains "gate run flags" "$gout" "stand-in run --dry-run --no-notify"
 assert_contains "gate run done" "$gout" "==> gw: done, autoupgrade: "
+# A guest of a Xen dom0: what the dom0 said its loader unpacks goes along
+# with the deploy, and the host writes it down for autoupgrade
+cp "$ghome/server-hosts.conf" "$ghome/server-hosts.keep"
+cp "$ghome/server-status" "$ghome/server-status.keep"
+printf 'xd0 10.0.0.1\ngw 10.0.0.7\n' >"$ghome/server-hosts.conf"
+printf 'xd0\t2026-12-02 01:00 UTC\tok\t0.9.25 (abc)\tAlpine, Xen dom0\tnone\tnext=- domus=gw xhv=4.19.1-123456 xload=gzip,xz,lzma,zstd xtold=-\n' >>"$ghome/server-status"
+gout=$(gate_server --no-check gw)
+assert_contains "gate deploy to a guest: told what its dom0 loads" "$gout" "Xen guest: its dom0 xd0 loads gzip, xz, lzma, zstd kernels itself; noted in /etc/autoupgrade/xen-dom0"
+assert_eq "gate deploy to a guest: written down" "xd0 gzip,xz,lzma,zstd 4.19.1-123456" "$(cat "$groot/etc/autoupgrade/xen-dom0")"
+assert_contains "gate deploy to a guest: the word" "$(cat "$work/gate-ssh.log")" " dom0=xd0:gzip,xz,lzma,zstd:4.19.1-123456"
+gout=$(gate_server --no-check gw)
+assert_eq "gate deploy to a guest again: nothing new to note" 0 "$(printf '%s\n' "$gout" | grep -c 'Xen guest: its dom0')"
+# A dom0 that did not say (an autoupgrade from before): nothing goes along
+sed 's/ xhv=4.19.1-123456 xload=gzip,xz,lzma,zstd xtold=-//' "$ghome/server-status" >"$ghome/server-status.new"
+mv "$ghome/server-status.new" "$ghome/server-status"
+: >"$work/gate-ssh.log"
+gout=$(gate_server --no-check gw)
+assert_contains "gate deploy to a guest of a dom0 that did not say" "$gout" "==> gw: done"
+assert_eq "gate deploy to a guest of a dom0 that did not say: no word" 0 "$(grep -c 'dom0=' "$work/gate-ssh.log")"
+assert_eq "gate deploy: what was noted before stays" "xd0 gzip,xz,lzma,zstd 4.19.1-123456" "$(cat "$groot/etc/autoupgrade/xen-dom0")"
+cp "$ghome/server-hosts.keep" "$ghome/server-hosts.conf"
+cp "$ghome/server-status.keep" "$ghome/server-status"
+# The same with a root deploy, in its environment
+cp "$ghome/laptop-hosts.conf" "$ghome/laptop-hosts.keep" 2>/dev/null || : >"$ghome/laptop-hosts.keep"
+cp "$ghome/laptop-status" "$ghome/laptop-status.keep" 2>/dev/null || : >"$ghome/laptop-status.keep"
+printf 'xd0 root@10.0.0.1\ngw root@10.0.0.7\n' >"$ghome/laptop-hosts.conf"
+printf 'xd0\t2026-12-02 01:00 UTC\tok\t0.9.25 (abc)\tAlpine, Xen dom0\tnone\tnext=- domus=gw xhv=4.20.0-9 xload=gzip,zstd xtold=-\n' >"$ghome/laptop-status"
+gout=$(gate_laptop --no-check gw)
+assert_contains "root deploy to a guest: told what its dom0 loads" "$gout" "Xen guest: its dom0 xd0 loads gzip, zstd kernels itself"
+assert_eq "root deploy to a guest: written down" "xd0 gzip,zstd 4.20.0-9" "$(cat "$groot/etc/autoupgrade/xen-dom0")"
+cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"
+cp "$ghome/laptop-status.keep" "$ghome/laptop-status"
+
 # Settings the gate does not take, asked for directly
 # gate_install SETTINGS WORDS - an install with these settings and words
 gate_install() {
@@ -7051,6 +7240,10 @@ gate_install "" "uninstall=1"
 assert_contains "gate install no uninstall" "$out" "not a word of an install"
 gate_install "" "run=dry-run,config=/tmp/x"
 assert_contains "gate install bad run flag" "$out" "not a flag of a run"
+gate_install "" "dom0=xd0:gzip"
+assert_contains "gate install: a dom0 word that is not one" "$out" "dom0 takes NAME:FORMATS:HV"
+gate_install "" "dom0=xd0:gzip:4.19.1-1:more"
+assert_contains "gate install: a dom0 word with more" "$out" "dom0 takes NAME:FORMATS:HV"
 gate_install "" "sched=25:00"
 assert_contains "gate install bad time" "$out" "sched takes HH:MM, on or off"
 gate_install "" "sched=04:30"
@@ -7082,7 +7275,8 @@ assert_contains "gate removed with autoupgrade" "$gout" "gate: removed (the user
 gleft=""
 
 for gf in usr/local/libexec/autoupgrade-gate usr/local/libexec/autoupgrade-gate-root usr/local/libexec/autoupgrade-host-info \
-    etc/autoupgrade/gate etc/sudoers.d/autoupgrade-gate etc/autoupgrade/allowed_signers etc/autoupgrade/gate-user; do
+    etc/autoupgrade/gate etc/sudoers.d/autoupgrade-gate etc/autoupgrade/allowed_signers etc/autoupgrade/gate-user \
+    etc/autoupgrade/xen-dom0; do
 
     if [ -e "$groot/$gf" ]; then
         gleft="$gleft $gf"
