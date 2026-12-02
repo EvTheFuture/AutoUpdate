@@ -1004,6 +1004,14 @@ i_gopen=$(head -n 1 "$ROOT/etc/autoupgrade/gate-open" 2>/dev/null | tr -c -d 'A-
 if [ -n "$i_gate" ] && [ ! -f "$ROOT/etc/autoupgrade/gate-open" ]; then
     i_gopen="?"
 fi
+# Snapshots: whether a release upgrade takes one here (SNAPSHOT of the
+# settings), how many datasets of its own the host names for it, and the
+# ZFS snapshots autoupgrade has here (its list in the state directory, the
+# newest 100)
+i_conf=$($i_sudo cat "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null)
+i_snap=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT="\{0,1\}\([a-z]*\).*/\1/p' | tail -n 1)
+i_snapown=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT_DATASETS=//p' | tail -n 1 | tr -d '"' | wc -w | tr -d ' ')
+i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
 # Xen: the hypervisor as it is seen here (a guest sees the same as its
 # dom0): its version and a sum over its build. On a dom0 the kernel
 # compressions its loader unpacks itself, by the libraries libxenguest is
@@ -1041,7 +1049,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--}"
 SCRIPT
 }
 
@@ -5620,6 +5628,7 @@ snapshot_elsewhere() {
             echo "${_se_line#snapshot } (on $_se_host)"
             _se_made=1
             ;;
+        "skipped "*) echo "${_se_line#skipped } left out (SNAPSHOT_EXCLUDE on $_se_host)" ;;
         "elsewhere "*)
             # A driver domain serves that disk: the host it is here
             _se_dom=${_se_line#elsewhere }
@@ -5630,9 +5639,13 @@ snapshot_elsewhere() {
             if [ -z "$_se_dh" ]; then
                 echo "the disk $_se_dev is served by $_se_dom on $_se_host, which is no host of the hosts file: snap=NAME:DATASET on the line of $1 says where it is"
                 _se_bad=1
-            elif _se_o2=$(snapshot_ask "$_se_dh" "$_se_dev") && printf '%s\n' "$_se_o2" | grep -q '^snapshot '; then
-                printf '%s\n' "$_se_o2" | sed -n "s/^snapshot \(.*\)/\1 (on $_se_dh)/p"
-                _se_made=1
+            elif _se_o2=$(snapshot_ask "$_se_dh" "$_se_dev") && printf '%s\n' "$_se_o2" | grep -q '^snapshot \|^skipped '; then
+                printf '%s\n' "$_se_o2" | sed -n "s/^snapshot \(.*\)/\1 (on $_se_dh)/p; s/^skipped \(.*\)/\1 left out (SNAPSHOT_EXCLUDE on $_se_dh)/p"
+
+                # Swap and the like are left out there: no snapshot, no failure
+                if printf '%s\n' "$_se_o2" | grep -q '^snapshot '; then
+                    _se_made=1
+                fi
             else
                 printf '%s\n' "$_se_o2" | grep -v '^$' || true
                 _se_bad=1
@@ -5645,6 +5658,35 @@ snapshot_elsewhere() {
 
     rm -f "$_se_tmp"
     [ "$_se_made" = 1 ] && [ "$_se_bad" = 0 ]
+}
+
+# snapshots_file - what this control center had snapshotted for hosts
+# whose disks another host holds, a line each: when (seconds since 1970),
+# the host, the host that holds the snapshot, the snapshot. Next to the
+# status cache
+snapshots_file() {
+    printf '%s.snapshots' "$(status_file)"
+}
+
+# snapshots_note NAME MADE - the snapshots of MADE ("SNAPSHOT (on HOST)" a
+# line, as snapshot_elsewhere prints them) noted for the host NAME; of
+# each host the latest 30 lines stay
+snapshots_note() {
+    if ! status_used; then
+        return 0
+    fi
+
+    _sn_f=$(snapshots_file)
+    mkdir -p "$(dirname "$_sn_f")"
+    printf '%s\n' "$2" | awk -v OFS='\t' -v now="$(date +%s)" -v h="$1" '
+        / \(on [^ ]*\)$/ && !/ left out \(/ {
+            on = $NF
+            sub(/\)$/, "", on)
+            sub(/ \(on [^ ]*\)$/, "")
+            print now, h, on, $0
+        }' >>"$_sn_f"
+    awk -F '\t' '{ n[$2]++; l[NR] = $0; k[NR] = $2 } END { for (i = 1; i <= NR; i++) if (c[k[i]]++ >= n[k[i]] - 30) print l[i] }' "$_sn_f" >"$_sn_f.tmp.$$" &&
+        mv "$_sn_f.tmp.$$" "$_sn_f"
 }
 
 # snapshot_before - before the release upgrade of the host in h_*: when
@@ -5672,6 +5714,7 @@ snapshot_before() {
 
     if _sb_made=$(snapshot_elsewhere "$h_name" "$h_snap"); then
         printf '%s\n' "$_sb_made" | sed 's/^/  /'
+        snapshots_note "$h_name" "$_sb_made"
         # shellcheck disable=SC2086
         printf '%s\n' "$_sb_made" | limited $ssh_cmd $h_opts "$h_target" \
             "$(remote_root_cmd "mkdir -p '${DEPLOY_REMOTE_ROOT:-}/run' && cat >'${DEPLOY_REMOTE_ROOT:-}/run/autoupgrade-snapshot-done'")" >/dev/null 2>&1 ||
@@ -6092,6 +6135,32 @@ top_rev() {
     else
         git -C "$top" rev-parse --short HEAD 2>/dev/null || echo nogit
     fi
+}
+
+# awk: newer(A, B) - true when the version A ("0.9.26 (17ae2fc)") is
+# above B, number by number. A host with a newer version than the build
+# that is deployed from here is not one with an older version
+awk_newer='
+function newer(a, b,    x, y, i, n, m) {
+    sub(/ .*/, "", a)
+    sub(/ .*/, "", b)
+    n = split(a, x, ".")
+    m = split(b, y, ".")
+
+    for (i = 1; i <= n || i <= m; i++) {
+        if (x[i] + 0 > y[i] + 0)
+            return 1
+
+        if (x[i] + 0 < y[i] + 0)
+            return 0
+    }
+
+    return 0
+}'
+
+# version_newer A B - the same for the shell
+version_newer() {
+    awk -v a="$1" -v b="$2" "$awk_newer"'BEGIN { exit !newer(a, b) }'
 }
 
 # checkout_build - the version that a deploy from here installs, as a
@@ -7646,6 +7715,17 @@ center_view() {
 
     cat "$(gate_tests_file)" >"$stage/c.gates" 2>/dev/null || : >"$stage/c.gates"
 
+    # SNAP: where a host has said whether a release upgrade takes a
+    # snapshot first
+    _cv_sw=0
+
+    if grep -q '[[:space:]]snap=[a-z]' "$stage/c.rows" 2>/dev/null; then
+        _cv_sw=5
+    fi
+
+    # The hosts whose line of the hosts file says where their disks are
+    _cv_so=$(hosts_scan lines 2>/dev/null | awk '/ snap=/ { printf "%s ", $1 }' || true)
+
     # As wide as the longest name with its indent, if the screen has room
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
 
@@ -7670,7 +7750,7 @@ center_view() {
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw))" -v gw="$_cv_gw" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw - _cv_sw))" -v gw="$_cv_gw" -v sw="$_cv_sw" -v so=" $_cv_so" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
         # rebooting NAME - when a host that reboots now was told to (the
         # hosts of rbt, NAME=TIME each), 0 for a host that does not
@@ -7684,6 +7764,19 @@ center_view() {
                 }
             }
             return (name in rb_at ? rb_at[name] : 0)
+        }
+        function newer(a, b,    x, y, i, k, m) {
+            sub(/ .*/, "", a)
+            sub(/ .*/, "", b)
+            k = split(a, x, ".")
+            m = split(b, y, ".")
+            for (i = 1; i <= k || i <= m; i++) {
+                if (x[i] + 0 > y[i] + 0)
+                    return 1
+                if (x[i] + 0 < y[i] + 0)
+                    return 0
+            }
+            return 0
         }
         function cell(s, n) {
             if (length(s) > n)
@@ -7803,7 +7896,7 @@ center_view() {
         }
         BEGIN {
             print "-", "head", 0, "", "", cell(" HOST", nw) " " cell("OS", 11) "  " cell("VERSION", 8) " " (gw ? cell("GATE", 4) " " : "") cell("NEXT", 7) " " \
-                cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) " NOTES", ""
+                cell("RUN AT", 6) " " cell("LAST RUN", 15) " " cell("UP", 5) " " cell("PKGS", 5) " " cell("BACKUP", 6) (sw ? " " cell("SNAP", 4) : "") " NOTES", ""
         }
         FILENAME == rf { row[$1] = $0; next }
         FILENAME == df {
@@ -7880,6 +7973,10 @@ center_view() {
                 note("never asked", 1)
                 ver = "?"
                 vsev = 1
+            } else if (newer(f[4], build)) {
+                # Nothing to do on the host: the build here is the old one
+                note("newer version than the one deployed from here", 0)
+                vsev = 0
             } else if (f[4] != build) {
                 note("older version", 1)
                 vsev = 1
@@ -7952,6 +8049,21 @@ center_view() {
             }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
+            # A snapshot before a release upgrade: on, off, or not said
+            # (-). On is green when it is known who takes it: the host
+            # itself (datasets of its own), the host it is a guest of, or
+            # the one its line of the hosts file names (snap=)
+            snp = "-"
+            ssev = 0
+            if (inf["snap"] == "release") {
+                snp = "on"
+                ssev = -1
+                if (inf["snapown"] + 0 == 0 && $7 == "" && !index(so, " " $4 " ")) {
+                    ssev = 1
+                    note("snapshot is on, but no host is known that holds its disks: SNAPSHOT_DATASETS there, or snap= on its line", 1)
+                }
+            } else if (inf["snap"] == "no")
+                snp = "off"
             if (f[8] == "-" && f[3] == "ok")
                 note("r asks for the times", 0)
 
@@ -8010,9 +8122,10 @@ center_view() {
                 gsev = 1
             }
             gatez[n] = gate OFS gsev
+            snapz[n] = snp OFS ssev
             pre[n] = paint(cell(os, 11), ossev) "  " paint(cell(ver, 8), vsev) " " (gw ? paint(cell(gate, 4), gsev) " " : "") paint(cell(nxt, 7), nsev)
             asev[n] = nsev
-            post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) " " notes
+            post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) (sw ? " " paint(cell(snp, 4), ssev) : "") " " notes
             idx[$3] = n
         }
         END {
@@ -8046,10 +8159,10 @@ center_view() {
             if (raw) {
                 print "fields", "key", "kind", "depth", "name", "path", "sub", "state", "os", "ossev", "ver", "vsev", "next", "nsev", \
                     "sched", "runat", "run_at", "run_res", "rsev", "boot", "pkgs", "bk_at", "bk_txt", "bsev", "sev", "notes", "info", \
-                    "system", "version", "asof", "groups", "gate", "gsev"
+                    "system", "version", "asof", "groups", "gate", "gsev", "snap", "ssev"
                 for (i = 1; i <= n; i++) {
                     if (kind[i] == "host")
-                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i], gatez[i]
+                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i], gatez[i], snapz[i]
                     else
                         print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i]
                 }
@@ -8411,6 +8524,8 @@ center_info() {
 
     if [ "$_ci_ver" = "$c_build" ]; then
         set -- "$@" "$(center_line Version "$S_GOOD$_ci_ver$S_OFF  ${_ci_dim}the same as here$S_OFF")"
+    elif [ "$_ci_state" = ok ] && version_newer "$_ci_ver" "$c_build"; then
+        set -- "$@" "$(center_line Version "$_ci_ver  ${_ci_dim}newer than the one deployed from here: $c_build$S_OFF")"
     elif [ "$_ci_state" = ok ]; then
         set -- "$@" "$(center_line Version "$S_WARN$_ci_ver$S_OFF  ${_ci_dim}older, here: $c_build$S_OFF")"
     else
@@ -8532,6 +8647,18 @@ center_info() {
         fi
 
         set -- "$@" "$(center_line In "${_ci_dim}$(backup_store "$_ci_key")$S_OFF")"
+    fi
+
+    # Snapshots: whether a release upgrade takes one, the latest, the
+    # way back
+    center_snap_table | awk -F '\t' -v n="$_ci_key" '$1 == n { print $2 "\t" $3 }' >"$stage/c.snaps"
+
+    if [ -s "$stage/c.snaps" ]; then
+        set -- "$@" "" "${S_ID}${S_BOLD}Snapshots$S_OFF"
+
+        while IFS='	' read -r _ci_sl _ci_st; do
+            set -- "$@" "$(center_line "$_ci_sl" "$_ci_st")"
+        done <"$stage/c.snaps"
     fi
 
     _ci_domus=$(center_info_v domus)
@@ -8671,6 +8798,108 @@ center_os_line() {
     else
         printf '%s  %ssupported%s%s; newest %s' "$_col_label" "$S_INFO" "$S_OFF" "$_col_until" "$_col_new"
     fi
+}
+
+# center_snap_table - what is known of the snapshots of every host of
+# c.rows, a line each: host, label, text. Whether a release upgrade takes
+# one (snap= and snapown= of its "#info" line), the latest ones this
+# control center had taken for it on the host that holds its disks
+# (snapshots_file; one that the holder no longer lists says so), how to go
+# back to one, and the ones autoupgrade holds on the host itself (snaps=)
+center_snap_table() {
+    : >"$stage/c.snaplog"
+
+    if status_used && [ -f "$(snapshots_file)" ]; then
+        cp "$(snapshots_file)" "$stage/c.snaplog"
+    fi
+
+    awk -F '\t' -v OFS='\t' -v lf="$stage/c.snaplog" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+
+            return ""
+        }
+
+        # The time in the name of a snapshot of autoupgrade (UTC)
+        function stamp(name,    t) {
+            if (!match(name, /autoupgrade[-_][0-9]+[-_][0-9]+/))
+                return ""
+
+            t = substr(name, RSTART + 12, RLENGTH - 12)
+            return substr(t, 1, 4) "-" substr(t, 5, 2) "-" substr(t, 7, 2) " " substr(t, 10, 2) ":" substr(t, 12, 2) " UTC"
+        }
+
+        FILENAME == lf {
+            if ($1 + 0 > last[$2] + 0)
+                last[$2] = $1
+
+            le[++n] = $1
+            lh[n] = $2
+            lo[n] = $3
+            ls[n] = $4
+            next
+        }
+
+        {
+            name[++m] = $1
+            info[$1] = $8
+        }
+
+        END {
+            for (i = 1; i <= m; i++) {
+                h = name[i]
+                set = val(info[h], "snap")
+                own = val(info[h], "snapown") + 0
+                here = val(info[h], "snaps")
+
+                if (set == "release")
+                    print h, "Taken", "before a release upgrade, " (own > 0 ? "of its own datasets (" own ")" : "on the host that holds its disks")
+                else if (set == "no")
+                    print h, "Taken", "not before a release upgrade (SNAPSHOT=no in its settings)"
+
+                # The latest ones taken for it elsewhere, of one go
+                back = ""
+                shown = 0
+
+                for (j = 1; (h in last) && j <= n; j++) {
+                    if (lh[j] != h || le[j] + 300 < last[h])
+                        continue
+
+                    gone = ""
+                    hl = val(info[lo[j]], "snaps")
+
+                    if (ls[j] ~ /@/ && hl != "" && hl != "-" && split(hl, tmp, ",") < 100 && index("," hl ",", "," ls[j] ",") == 0)
+                        gone = " (no longer there)"
+
+                    print h, (shown++ ? "" : "Latest"), stamp(ls[j]) "  " ls[j] " on " lo[j] gone
+
+                    if (back == "" && gone == "" && ls[j] ~ /@/)
+                        back = "on " lo[j] ", with " h " stopped: zfs rollback " ls[j]
+                }
+
+                # The ones autoupgrade holds on this host
+                if (here != "" && here != "-") {
+                    c = split(here, a, ",")
+                    print h, "Held here", c (c >= 100 ? " or more" : "") " of autoupgrade, the newest of " stamp(a[c])
+
+                    # Its own: the newest ones, taken together
+                    for (j = 1; own > 0 && j <= c; j++)
+                        if (stamp(a[j]) == stamp(a[c])) {
+                            print h, (shown++ ? "" : "Latest"), stamp(a[j]) "  " a[j]
+
+                            if (back == "")
+                                back = "on " h ": zfs rollback " a[j]
+                        }
+                }
+
+                if (back != "")
+                    print h, "Roll back", back
+            }
+        }' "$stage/c.snaplog" "$stage/c.rows"
 }
 
 # center_xen_line - for the details of a Xen dom0: the guest kernel
@@ -8957,7 +9186,7 @@ export_overview() {
     c_raw=1
     TERM_COLS=200
     center_load
-    printf 'meta\t%s\t%s\n' version "$c_build" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
+    printf 'meta\t%s\t%s\n' version "$c_build" program "$(cat "$top/VERSION" 2>/dev/null) ($(top_rev))" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
         hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
@@ -10522,6 +10751,64 @@ center_gate() {
     fi
 }
 
+# center_snapshot - z: the snapshot before a release upgrade (SNAPSHOT of
+# the settings) on or off on the marked hosts, or the row's: off when all
+# of them have it on, else on. A deploy that changes that one setting
+center_snapshot() {
+    # shellcheck disable=SC2046
+    set -- $(center_hosts)
+
+    if [ $# = 0 ]; then
+        c_msg="no host there: move to a host, or mark some with Space"
+        return 0
+    fi
+
+    _cz_hosts=$*
+    _cz_n=$#
+    _cz_on=$(awk -F '\t' -v l=" $_cz_hosts " 'index(l, " " $1 " ") && (" " $8 " ") ~ / snap=release / { c++ } END { print c + 0 }' "$stage/c.rows")
+    center_preflight || return 0
+
+    {
+        if [ "$_cz_on" = "$_cz_n" ]; then
+            _cz_to=no
+            printf '%s\n' "Turn the snapshot before a release upgrade off on $_cz_n host(s)?"
+        else
+            _cz_to=release
+            printf '%s\n' "Turn the snapshot before a release upgrade on on $_cz_n host(s)?"
+        fi
+
+        printf '%s\n' "$_cz_hosts" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
+        printf '%s\n' "" "A deploy that sets SNAPSHOT=$_cz_to in their settings."
+
+        if [ "$_cz_to" = release ]; then
+            printf '%s\n' "A guest is snapshotted on the host that holds its" \
+                "disks, when U or B starts its release upgrade here." \
+                "A host with ZFS of its own also names its datasets" \
+                "in SNAPSHOT_DATASETS (e, Configure)." \
+                "The SNAP column says on in green when it is known" \
+                "who takes the snapshot."
+        fi
+    } >"$stage/c.snaptext"
+
+    _cz_to=release
+
+    if [ "$_cz_on" = "$_cz_n" ]; then
+        _cz_to=no
+    fi
+
+    set --
+
+    while IFS= read -r _cz_l; do
+        set -- "$@" "$_cz_l"
+    done <"$stage/c.snaptext"
+
+    if ui_modal_confirm "Snapshot before a release upgrade" "$@"; then
+        : >"$stage/c.reboots"
+        # shellcheck disable=SC2086
+        center_bg "$top/tools/deploy.sh" --set "SNAPSHOT=$_cz_to" $_cz_hosts
+    fi
+}
+
 # center_reboot_down NAME - what a reboot of NAME takes down, as the
 # cache has it: "dom0<TAB>guests" for a host with guests of its own,
 # "driver<TAB>guests<TAB>its dom0" for a Xen guest with other guests on
@@ -10850,7 +11137,8 @@ center_menu() {
         "t	Test notification	(t) email, webhook" \
         "p	Backup	(p) fetch /etc or the apkovl, kept here" \
         "copy	Copy settings from	another host, then deploy" \
-        "cancel	Cancel the reboot	(C) autoupgrade waits to do" >>"$stage/items"
+        "cancel	Cancel the reboot	(C) autoupgrade waits to do" \
+        "snap	Snapshot on or off	(z) before a release upgrade" >>"$stage/items"
 
     # The first deploy of a host for a control center without root
     if [ "$access" = root ]; then
@@ -10914,6 +11202,7 @@ center_menu() {
     gate) center_gate ;;
     gtest) center_gate_test ;;
     cancel) center_cancel "$@" ;;
+    snap) center_snapshot ;;
     reboot) center_reboot "$1" ;;
     startw) center_start_waiting ;;
     esac
@@ -13007,7 +13296,7 @@ center_main() {
             _cm_way="as root"
         fi
 
-        _cm_title="autoupgrade hosts, $_cm_way"
+        _cm_title="autoupgrade $(cat "$top/VERSION" 2>/dev/null) hosts, $_cm_way"
 
         if [ $# -gt 0 ]; then
             _cm_title="$_cm_title, $# marked"
@@ -13100,6 +13389,7 @@ center_main() {
             fi
             ;;
         W) center_start_waiting ;;
+        z) center_snapshot ;;
         '*')
             c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
             c_dirty=1
@@ -13169,6 +13459,8 @@ center_main() {
                 "             driver domain's disks) is named first" \
                 "W            start the guests a dom0 could not start" \
                 "             again after a driver domain's reboot" \
+                "z            the snapshot before a release upgrade on or" \
+                "             off (the SNAP column; i says who takes it)" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
                 "Y            sign this version and make it one text" \
@@ -13205,7 +13497,7 @@ center_main() {
         D)
             # Every host with an older version, as --outdated takes them
             # shellcheck disable=SC2046
-            set -- $(awk -F '\t' -v b="$c_build" '$3 == "ok" && $4 != b { print $1 }' "$stage/c.rows")
+            set -- $(awk -F '\t' -v b="$c_build" "$awk_newer"'$3 == "ok" && $4 != b && !newer($4, b) { print $1 }' "$stage/c.rows")
 
             if [ $# = 0 ]; then
                 c_msg="Every host the cache knows has $c_build; R asks them again"
@@ -14304,7 +14596,12 @@ if [ "$outdated" = 1 ]; then
 
     _od_build=$(checkout_build)
     status_table "$@" >"$stage/outdated"
-    hosts=$(awk -F '\t' -v b="$_od_build" '$3 == "ok" && $4 != b { print $1 }' "$stage/outdated" | tr '\n' ' ')
+    hosts=$(awk -F '\t' -v b="$_od_build" "$awk_newer"'$3 == "ok" && $4 != b && !newer($4, b) { print $1 }' "$stage/outdated" | tr '\n' ' ')
+    _od_newer=$(awk -F '\t' -v b="$_od_build" "$awk_newer"'$3 == "ok" && newer($4, b) { printf "%s%s", s, $1; s = ", " }' "$stage/outdated")
+
+    if [ -n "$_od_newer" ]; then
+        printf 'Left out, they have a newer version than %s: %s\n' "$_od_build" "$_od_newer"
+    fi
     _od_skip=$(awk -F '\t' '$3 != "ok" { printf "%s%s (%s)", s, $1, ($3 == "none" ? "not installed" : $3); s = ", " }' "$stage/outdated")
 
     if [ -n "$_od_skip" ]; then

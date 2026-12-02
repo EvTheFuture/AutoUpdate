@@ -338,7 +338,14 @@
 
         const meta = state.data.meta;
         const way = meta.access === "gate" ? `through the gate as ${meta.gate_user}` : "as root";
-        $("bar-way").textContent = meta.machine ? `${meta.machine}, hosts reached ${way}, deploys ${meta.version || "nothing yet"}` : "";
+        // The control center's own version, and the one a deploy installs:
+        // through the gate that is the signed build in use, which may be
+        // an older one
+        const own = meta.program ? " " + meta.program.replace(/ .*/, "") : "";
+        const behind = meta.program && meta.version && newerVersion(meta.program, meta.version)
+            ? ", older than this control center: sign a build and take it in Builds" : "";
+        $("bar-way").textContent = meta.machine
+            ? `${meta.machine}${own}, hosts reached ${way}, deploys ${meta.version || "nothing yet"}${behind}` : "";
         $("notice").hidden = !state.data.error;
         $("notice").textContent = state.data.error ? "deploy.sh says: " + state.data.error : "";
         const active = state.data.runs.filter((run) => run.alive).length;
@@ -381,6 +388,20 @@
             all.title = "Deploy " + ((state.data.meta.version || "").split(" ")[0] || "the build in use") + " to them (D)";
             chips.appendChild(all);
         }
+    }
+
+    // True when the version of a ("0.9.26 (17ae2fc)") is above the one of b
+    function newerVersion(a, b) {
+        const x = a.split(" ")[0].split(".").map(Number);
+        const y = b.split(" ")[0].split(".").map(Number);
+
+        for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+            if ((x[i] || 0) !== (y[i] || 0)) {
+                return (x[i] || 0) > (y[i] || 0);
+            }
+        }
+
+        return false;
     }
 
     // The hosts with an older version than the one a deploy installs
@@ -1010,7 +1031,8 @@
 
         fact(facts, "Address", where + (opts.port ? " port " + opts.port : "") + (opts.via ? " via " + opts.via : ""), true);
         fact(facts, "System", row.system !== "-" ? row.system : "");
-        fact(facts, "autoupgrade", row.version !== "-" ? row.version + (row.vsev === 1 ? `, older than ${meta.version} here` : "") : "not installed");
+        fact(facts, "autoupgrade", row.version !== "-" ? row.version + (row.vsev === 1 ? `, older than ${meta.version} here`
+            : (meta.version && newerVersion(row.version, meta.version) ? `, newer than ${meta.version}, the one deployed from here` : "")) : "not installed");
         const next = nextRun(row);
         fact(facts, "Daily run", row.sched && row.sched !== "-" ? row.sched + (next ? `, which is ${clock(next)} here, in ${span(next - now())}` : "") : "");
         fact(facts, "Last run", row.run_at ? `${stamp(row.run_at)}, ${row.run_res}` : row.run_res);

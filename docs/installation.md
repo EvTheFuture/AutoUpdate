@@ -327,6 +327,7 @@ refresh; `r` asks again.
 | the gate box | the question of `d`, `D`, `u`, `b`, `U` and `B` has a box `[x] Set up the gate on the host` where this machine has root on the hosts: ticked when a host of these does not have the gate yet, or is a jump host whose gate does not forward to what the hosts file has behind it now (the box names them: "missing or to renew on: ..."), `g` changes it; with it the deploy runs with `--gate`. `D` has it too |
 | `A` | deploy and set up the gate (`--gate`): the restricted way in for a control center that has no root on the hosts. The question names the keys that get in; the run ends with a text per host for `--activate` there. What this machine still lacks for it (keys, the control center's addresses) is named, and gone through on the plain terminal on a yes (`--gate-setup`), where keys are made when wanted. See [gate.md](gate.md) |
 | before a deploy | what would stop it at once is said in a box with what to do, before it starts: a key in the common settings that autoupgrade does not know, or a setting of the program itself (`RUN_NEAR_MIN`, `JOBS` and the like, which belong in `deploy.conf`) that got into them. Such a line is moved to `deploy.conf` on a yes; a deploy on a terminal asks the same |
+| `z` | the snapshot before a release upgrade on or off on the row's host or the marked ones (a deploy that sets `SNAPSHOT`); the SNAP column and the details (`i`) show it, see [snapshots](#snapshots-before-a-release-upgrade) |
 | `C` | cancel the reboot autoupgrade waits to do (`autoupgrade --cancel-reboot` over ssh, as `--cancel-reboot`); after a run (`u`, `b`, `U`, `B`) that left such a reboot, the prompt under its output counts down to it: `y` cancels it, `r` reboots now instead of after the delay (`autoupgrade --reboot-now` over ssh, as `--reboot-now NAME`), Enter lets it wait; on one host whose reboot waits, the menu (Enter) has it first and the details (`i`) take `C`. A host that was told to reboot now (`r` there, `O`, or `--reboot`) shows "rebooting..." with the seconds since instead of a countdown; the overview asks it again every 10 s in the background (`--reboots-check`) until it answers with another boot time, says "back after ..." under the rows, and gives up after 15 min |
 | `O` | reboot the row's host now (`autoupgrade --reboot` over ssh, as `--reboot NAME`; nothing deployed). The box first names what goes down with it, as the last refresh knows it: a dom0's guests, or the guests on a storage driver domain's disks and on theirs, which its dom0 stops first and starts again after (see [xen-network](xen-network.md#reboot-of-a-storage-driver-domain)). The host reboots the way a run does it: boot target verified, hooks, `REBOOT_DELAY_MIN` (the prompt under the output counts down, `y` cancels, `r` reboots now); with guests to stop, right when they are down |
 | `W` | start the guests a Xen dom0 could not start again after a driver domain's reboot, on every dom0 that has some (`autoupgrade --xen-start-waiting` over ssh, as `--start-waiting DOM0`): after unlocking storage that waits for a passphrase, for example. The dom0's row says how many wait, its details (`i`) which |
@@ -572,6 +573,28 @@ ever removed. When no snapshot could be taken the output says why, and
 release upgrade, `no` goes on with a warning. `autoupgrade
 --release-upgrade` typed on a guest in a terminal says that no snapshot
 will be taken and asks `Continue anyway? [Y/n]`.
+
+Swap is left out: a volume found as a guest's disk whose dataset name
+has `swap` in it gets no snapshot, and the output says "left out
+(SNAPSHOT_EXCLUDE on HOST)". `SNAPSHOT_EXCLUDE` on the host that holds
+the disks changes the patterns (`*swap*` by default, empty for none). A
+dataset named as such, in `SNAPSHOT_DATASETS` or with `snap=`, is always
+taken.
+
+In the overview:
+
+- The SNAP column says `on`, `off` or `-` (the host has not said yet). On
+  is green when it is known who takes the snapshot: the host itself (it
+  names datasets), the host it is a guest of, or the one `snap=` names.
+  It is yellow, with a note, when nobody is.
+- `z` turns it on or off on the row's host or the marked ones (a deploy
+  that sets `SNAPSHOT`): off when all of them have it on, else on.
+- The details (`i`) have a Snapshots part: whether a release upgrade
+  takes one, the latest ones with their time (those this control center
+  had taken for a guest, with the host they are on, or the host's own),
+  the command that goes back to it, and on a host that holds snapshots
+  how many of autoupgrade it has. A snapshot the holder no longer lists
+  says so.
 
 Rolling back is done by hand, on the host with the snapshot: `zfs rollback
 tank/vm/web@autoupgrade-...` with the guest stopped, or `qm rollback`.

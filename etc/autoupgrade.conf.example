@@ -421,6 +421,14 @@ SNAPSHOT_DATASETS=""
 # (autoupgrade-YYYYMMDD-HHMMSS) are removed, nothing else ever is
 SNAPSHOT_KEEP=3
 
+# Volumes left out when the disks of a guest are snapshotted here (this
+# host is the Xen dom0 or driver domain that holds them): patterns for
+# their dataset names, separated by spaces, upper and lower case the
+# same. Swap by default: there is nothing in it to go back to. Empty
+# leaves none out. A dataset named as such (SNAPSHOT_DATASETS, snap= in
+# the hosts file) is always taken
+SNAPSHOT_EXCLUDE="*swap*"
+
 # When the snapshot cannot be taken: yes stops the release upgrade, no
 # goes on with a warning
 SNAPSHOT_REQUIRED="yes"

@@ -221,6 +221,7 @@ config_defaults() {
     SNAPSHOT="no"
     SNAPSHOT_DATASETS=""
     SNAPSHOT_KEEP=3
+    SNAPSHOT_EXCLUDE="*swap*"
     SNAPSHOT_REQUIRED="yes"
     RESTART_SERVICES="yes"
     RESTART_DENY=""
@@ -340,6 +341,10 @@ config_validate() {
 
     case "$SNAPSHOT_KEEP" in
     '' | *[!0-9]* | 0) die "SNAPSHOT_KEEP must be a whole number above 0, got '$SNAPSHOT_KEEP'" ;;
+    esac
+
+    case "$SNAPSHOT_EXCLUDE" in
+    *[!A-Za-z0-9._*?/:+\ -]*) die "SNAPSHOT_EXCLUDE takes patterns for dataset names separated by spaces (*swap*), got '$SNAPSHOT_EXCLUDE'" ;;
     esac
 
     for _cv_val in $SNAPSHOT_DATASETS; do

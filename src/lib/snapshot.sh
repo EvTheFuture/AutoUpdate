@@ -11,6 +11,12 @@
 # as "snapshot NAME"; of the ones made here the newest SNAPSHOT_KEEP stay
 # per dataset or guest. Only names with autoupgrade in them are removed.
 #
+# A volume found as the disk of a guest, or behind a device, whose name
+# matches SNAPSHOT_EXCLUDE (swap by default) is left out and printed as
+# "skipped NAME"; a dataset named as such is always taken. The ZFS
+# snapshots autoupgrade has here are kept as a list in the state
+# directory (snapshots), for the overview of tools/deploy.sh.
+#
 # A release upgrade takes the host's own snapshot first. A host whose
 # disks are held elsewhere (a guest) cannot: tools/deploy.sh has the
 # snapshot taken on that host and leaves a note here; without it the
@@ -71,6 +77,47 @@ snapshot_path_dataset() {
     printf '%s\n' "$_sp_ds"
 }
 
+# snapshot_excluded DATASET - true when SNAPSHOT_EXCLUDE leaves DATASET
+# out: its name matches one of the patterns (* and ? as in a shell), upper
+# and lower case the same
+snapshot_excluded() {
+    _se_name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    _se_hit=1
+    # The patterns as they are, not as the names of files here
+    set -f
+
+    for _se_pat in $(printf '%s' "$SNAPSHOT_EXCLUDE" | tr '[:upper:]' '[:lower:]'); do
+
+        # shellcheck disable=SC2254
+        case "$_se_name" in
+        $_se_pat) _se_hit=0 ;;
+        esac
+    done
+
+    set +f
+    return "$_se_hit"
+}
+
+# snapshot_record DATASET - the autoupgrade snapshots DATASET has now, in
+# the list of this host's (the state directory, a snapshot a line, the
+# oldest first): what tools/deploy.sh shows for it
+snapshot_record() {
+    _sr_f="$AU_STATE_DIR/state/snapshots"
+
+    if [ ! -d "$AU_STATE_DIR/state" ]; then
+        return 0
+    fi
+
+    {
+        if [ -f "$_sr_f" ]; then
+            awk -v p="$1@" 'index($0, p) != 1' "$_sr_f"
+        fi
+
+        zfs list -H -t snapshot -o name -s creation -d 1 "$1" 2>/dev/null |
+            awk -v p="$1@autoupgrade-" 'index($0, p) == 1'
+    } >"$_sr_f.tmp" 2>/dev/null && mv -f -- "$_sr_f.tmp" "$_sr_f"
+}
+
 # snapshot_zfs_prune DATASET - of its autoupgrade snapshots the newest
 # SNAPSHOT_KEEP stay
 snapshot_zfs_prune() {
@@ -117,6 +164,7 @@ snapshot_zfs() {
         printf 'snapshot %s@%s\n' "$_sz_ds" "$_sz_tag"
         log DEBUG "snapshot $_sz_ds@$_sz_tag"
         snapshot_zfs_prune "$_sz_ds"
+        snapshot_record "$_sz_ds" || true
     done
 }
 
@@ -207,6 +255,13 @@ snapshot_xen() {
 
         if _sx_ds=$(snapshot_path_dataset "$_sx_dev") && [ -n "$_sx_ds" ]; then
 
+            # Swap and the like: nothing to go back to
+            if snapshot_excluded "$_sx_ds"; then
+                printf 'skipped %s\n' "$_sx_ds"
+                log INFO "$_sx_ds of $1 left out (SNAPSHOT_EXCLUDE)"
+                continue
+            fi
+
             case " $_sx_list " in
             *" $_sx_ds "*) ;;
             *) _sx_list="$_sx_list $_sx_ds" ;;
@@ -250,7 +305,11 @@ snapshot_main() {
 
         case "$_sm_w" in
         /*)
-            if _sm_ds=$(snapshot_path_dataset "$_sm_w") && [ -n "$_sm_ds" ]; then
+            if _sm_ds=$(snapshot_path_dataset "$_sm_w") && [ -n "$_sm_ds" ] && snapshot_excluded "$_sm_ds"; then
+                # Swap and the like: nothing to go back to
+                printf 'skipped %s\n' "$_sm_ds"
+                log INFO "$_sm_ds left out (SNAPSHOT_EXCLUDE)"
+            elif [ -n "$_sm_ds" ]; then
                 _sm_list="$_sm_list $_sm_ds"
             else
                 log ERROR "$_sm_w is not on ZFS here, no snapshot of it"
