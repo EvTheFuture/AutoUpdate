@@ -267,9 +267,17 @@ gate too, with the same key on every hop:
   jump host or a key of the gate changed; `--jump-remove` takes the user
   away.
 
-  On the control center the router's host key is trusted by its address:
-  `autoupgrade-deploy --host-key-scan ADDRESS`, compare, then
-  `--host-key-trust ADDRESS SHA256:...`.
+  It ends with every file it changed on the router and how (the lines
+  added to `/etc/passwd`, `/etc/group`, `/etc/shadow` and
+  `/etc/sysupgrade.conf`, the `authorized_keys` it wrote), or says that
+  nothing had to be changed; no service is restarted, nothing installed.
+
+  The router's host key gets to the control center as a text: on the
+  machine that knows it, `autoupgrade-deploy --host-key-scan ADDRESS` ends
+  with a command to paste into the terminal of the control center
+  (`autoupgrade-deploy --activate 'au-key v=1 ...'`) and the same text
+  alone for its web page (Host keys, Add hosts and keys by their texts).
+  `--host-keys` has the texts of all such jump hosts next to the hosts'.
 
 ## Host keys
 
@@ -282,6 +290,9 @@ ask it anything (it never accepts one by itself). Two ways:
   autoupgrade-deploy --host-keys [HOST...] | ssh auweb@vm autoupgrade-deploy --activate -
   ```
 
+  A host key alone travels as an `au-key` text (`as=` the name ssh looks
+  it up by, the key, a checksum); `--activate` takes it unless another
+  key of that kind is known for the name.
   `--host-keys` writes an `au-host` text per host with the key that
   `known_hosts` there has for it, under the name ssh looks it up by
   (`as=` when that is not the address: a host with `alt=`, a host behind

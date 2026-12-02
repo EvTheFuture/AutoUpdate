@@ -1137,7 +1137,7 @@
         // Hosts by their texts, from the laptop or a deploy with the gate
         const add = el("details", "add-hosts");
         add.open = Boolean(pasted);
-        add.appendChild(el("summary", "", "Add hosts by their texts"));
+        add.appendChild(el("summary", "", "Add hosts and keys by their texts"));
         renderAdd(add);
         body.appendChild(add);
         $("add-text").value = pasted;
@@ -1388,9 +1388,11 @@
     // --- adding hosts ----------------------------------------------------------------------
 
     function renderAdd(body) {
-        body.appendChild(el("p", "", "Paste the texts of the hosts (au-host v=1 ...), one or many. "
-            + "A deploy with the gate ends with one per host; on the laptop, autoupgrade-deploy --host-keys gives one for every host it knows."));
-        body.appendChild(el("p", "dim", "Each adds the host to the hosts file here (a host that is there keeps its line) and trusts the key in its text."));
+        body.appendChild(el("p", "", "Paste the texts of hosts (au-host v=1 ...) or of host keys alone (au-key v=1 ...), one or many. "
+            + "A deploy with the gate ends with one per host; on the laptop, autoupgrade-deploy --host-keys gives one for every host "
+            + "and router it knows, and --host-key-scan ADDRESS the one of a single machine."));
+        body.appendChild(el("p", "dim", "A text of a host adds it to the hosts file here (a host that is there keeps its line) and trusts the key in it; "
+            + "a text of a key trusts that key, unless another one is known for the name."));
         const area = el("textarea", "paste");
         area.id = "add-text";
         area.rows = 8;
@@ -1409,17 +1411,17 @@
 
     function addHosts() {
         const text = $("add-text").value;
-        const count = (text.match(/au-host v=1 /g) || []).length;
+        const count = (text.match(/au-(host|key) v=1 /g) || []).length;
 
         if (!count) {
-            toast("No text of a host there: they start with au-host v=1.", true);
+            toast("No text of a host or a host key there: they start with au-host v=1 or au-key v=1.", true);
             return;
         }
 
-        const found = [...text.matchAll(/au-host v=1 name=([^\s]+)/g)].map((m) => m[1]);
+        const found = [...text.matchAll(/au-(?:host v=1 name|key v=1 as)=([^\s]+)/g)].map((m) => m[1]);
         ask({
             title: "Add hosts",
-            text: `Add ${count === 1 ? "this host" : "these " + count + " hosts"} and trust the host key in each text?`,
+            text: `Take ${count === 1 ? "this text" : "these " + count + " texts"} and trust the host key in each?`,
             items: found,
             note: "",
             ok: "Add them",

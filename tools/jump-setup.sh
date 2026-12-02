@@ -22,6 +22,8 @@
 #   - a line per key in its authorized_keys: a command that does nothing,
 #     no terminal, no agent or X11 forwarding, a permitopen= per host
 #   - on OpenWrt: the home in /etc/sysupgrade.conf, kept over an upgrade
+# and ends with every file it changed on this machine and how, or says
+# that nothing had to be changed.
 # DESTDIR stages it for tests: no user tool is run, the files are written.
 set -eu
 LC_ALL=C
@@ -39,6 +41,24 @@ passwd="$DESTDIR/etc/passwd"
 die() {
     echo "jump-setup: $*" >&2
     exit 1
+}
+
+# did TEXT - one more thing that was changed here, for the list at the end
+changes=""
+
+did() {
+    changes="$changes
+jump:   $*"
+}
+
+# did_show WHAT - the list of what was changed, or that nothing was
+did_show() {
+    if [ -z "$changes" ]; then
+        echo "jump: nothing had to be changed on this machine: it is all as it was"
+    else
+        echo "jump: changed on this machine, and nothing else:$changes"
+        echo "jump: $1"
+    fi
 }
 
 # have COMMAND - it is installed (never in a staged run)
@@ -65,7 +85,10 @@ fi
 
 # JS_REMOVE=1: the keys first, then the user
 if [ "${JS_REMOVE:-}" = 1 ]; then
-    rm -rf "$home"
+    if [ -d "$home" ]; then
+        rm -rf "$home"
+        did "$home_dir/: removed, with the keys in it"
+    fi
 
     if [ -n "$has_home" ]; then
         if have userdel; then
@@ -76,6 +99,7 @@ if [ "${JS_REMOVE:-}" = 1 ]; then
 
         for f in passwd shadow group; do
             if [ -f "$DESTDIR/etc/$f" ] && grep -q "^$user:" "$DESTDIR/etc/$f"; then
+                did "/etc/$f: removed the line: $(grep "^$user:" "$DESTDIR/etc/$f" | head -n 1)"
                 grep -v "^$user:" "$DESTDIR/etc/$f" >"$DESTDIR/etc/$f.jump" || true
                 cat "$DESTDIR/etc/$f.jump" >"$DESTDIR/etc/$f"
                 rm -f "$DESTDIR/etc/$f.jump"
@@ -83,13 +107,15 @@ if [ "${JS_REMOVE:-}" = 1 ]; then
         done
     fi
 
-    if [ -f "$DESTDIR/etc/sysupgrade.conf" ]; then
+    if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && grep -qxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf"; then
+        did "/etc/sysupgrade.conf: removed the line: $home_dir/"
         grep -vxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf" >"$DESTDIR/etc/sysupgrade.conf.jump" || true
         cat "$DESTDIR/etc/sysupgrade.conf.jump" >"$DESTDIR/etc/sysupgrade.conf"
         rm -f "$DESTDIR/etc/sysupgrade.conf.jump"
     fi
 
     echo "jump: user $user and its keys removed"
+    did_show "--jump-setup makes it again"
     exit 0
 fi
 
@@ -209,9 +235,19 @@ if [ -z "$has_home" ]; then
     fi
 
     echo "jump: user $user created"
+
+    for f in passwd group shadow; do
+        if [ -f "$DESTDIR/etc/$f" ] && grep -q "^$user:" "$DESTDIR/etc/$f"; then
+            did "/etc/$f: added the line: $(grep "^$user:" "$DESTDIR/etc/$f" | head -n 1)"
+        fi
+    done
 fi
 
 # Its home and keys belong to root: the user reads them, no more
+if [ ! -d "$home/.ssh" ]; then
+    did "$home_dir/ and $home_dir/.ssh/: created, owned by root, for all to read"
+fi
+
 mkdir -p "$home/.ssh"
 : >"$home/.ssh/authorized_keys.new"
 
@@ -221,6 +257,20 @@ while read -r k_line; do
 done <<KEYS
 $(keys_lines)
 KEYS
+
+if [ -f "$home/.ssh/authorized_keys" ] && cmp -s "$home/.ssh/authorized_keys.new" "$home/.ssh/authorized_keys"; then
+    :
+else
+    if [ -f "$home/.ssh/authorized_keys" ]; then
+        did "$home_dir/.ssh/authorized_keys: written anew, with these lines:"
+    else
+        did "$home_dir/.ssh/authorized_keys: created, with these lines:"
+    fi
+
+    while read -r k_line; do
+        did "    $k_line"
+    done <"$home/.ssh/authorized_keys.new"
+fi
 
 mv -f "$home/.ssh/authorized_keys.new" "$home/.ssh/authorized_keys"
 chmod 755 "$home" "$home/.ssh"
@@ -234,6 +284,8 @@ fi
 if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && ! grep -qxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf"; then
     printf '%s/\n' "$home_dir" >>"$DESTDIR/etc/sysupgrade.conf"
     echo "jump: $home_dir is kept over a sysupgrade (/etc/sysupgrade.conf)"
+    did "/etc/sysupgrade.conf: added the line: $home_dir/"
 fi
 
 echo "jump: $user@this host forwards for $(keys_lines | wc -l | tr -d ' ') key(s), as $server lets it"
+did_show "no service was restarted and nothing was installed; --jump-remove takes all of it away again"

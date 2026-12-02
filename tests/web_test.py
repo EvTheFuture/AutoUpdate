@@ -394,6 +394,7 @@ class WebTest(unittest.TestCase):
         session = self.login()
         post = lambda body: self.ask("POST", "/api/activate", body, session)
         self.assertEqual(post({"text": "hello"})[0], 400)
+        self.assertEqual(post({"text": "au-key v=1 as=10.9.9.9 hostkey=ssh-ed25519:AAAA sum=1"})[0], 403)
         text = "pasted:\nau-host v=1 name=web addr=10.0.0.2 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAA sum=1\n"
         status, _, data = post({"text": text})
         self.assertEqual((status, data.get("stepup")), (403, True))

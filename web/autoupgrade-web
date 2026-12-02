@@ -1213,8 +1213,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Hosts added by their texts (au-host ...), with their host keys."""
         text = data.get("text")
 
-        if not isinstance(text, str) or "au-host v=1 " not in text:
-            self.refuse(400, "no text of a host (it starts with au-host v=1)")
+        if not isinstance(text, str) or not re.search(r"au-(host|key) v=1 ", text):
+            self.refuse(400, "no text of a host or of a host key (they start with au-host v=1 or au-key v=1)")
             return
 
         if not self.stepped(session, data, "activate"):
@@ -1226,7 +1226,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(500, str(error))
             return
 
-        names = ",".join(re.findall(r"au-host v=1 name=([A-Za-z0-9._-]+)", text)[:50])
+        names = ",".join(re.findall(r"au-(?:host v=1 name|key v=1 as)=([A-Za-z0-9._:\[\]-]+)", text)[:50])
         self.app.audit(session["user"], self.client_address[0], f"activate hosts={names} exit={code}")
         self.say(200, {"ok": code == 0, "output": (out + err).strip()})
 

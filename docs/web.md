@@ -152,8 +152,10 @@ The machine with the page does not need root on the hosts:
   picked keys takes them (password again), each host asked once more and
   only the key with the same fingerprint taken. A changed key is never
   taken from the page (see [gate.md](gate.md#host-keys)). Below it, Add
-  hosts by their texts takes the `au-host` texts of a deploy with the gate
-  or of `--host-keys`, pasted whole (`--activate -`).
+  hosts and keys by their texts takes the `au-host` texts of a deploy with
+  the gate or of `--host-keys`, and the `au-key` text that
+  `--host-key-scan` ends with (the key of a machine that is no host, a
+  router say), pasted whole (`--activate -`).
 - A host's details have Check host key, the same for that host alone.
 - The box in the head of the table picks every host shown (with the
   filter, the search and the folds), or none of them when all are; on a

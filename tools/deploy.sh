@@ -10950,6 +10950,91 @@ host_key_scan_show() {
             printf 'key\t%s\t%s\t%s\n' "$_hs_type" "$(key_fingerprint "$_hs_key")" "$_hs_f"
         done <"$stage/hk.$_hs_f"
     done
+
+    # The key to pass on to a control center: the one known here, else
+    # the one the host shows; none when they differ
+    case "$hk_state" in
+    known) _hs_from=known ;;
+    unknown) _hs_from=scan ;;
+    *)
+        echo
+        echo "The host shows another key than the one known here: nothing to pass on before that is cleared up."
+        return 0
+        ;;
+    esac
+
+    _hs_pick=$(awk '$1 == "ssh-ed25519" { print; f = 1; exit } { l[NR] = $0 } END { if (!f && NR) print l[1] }' "$stage/hk.$_hs_from")
+    _hs_text=$(key_text "$hk_as" "${_hs_pick%% *}" "${_hs_pick#* }")
+    echo
+
+    if [ "$hk_state" = known ]; then
+        echo "To trust this key (${_hs_pick%% *} $(key_fingerprint "${_hs_pick#* }"), the one known here) on a control center, paste one of these there."
+    else
+        echo "This key (${_hs_pick%% *} $(key_fingerprint "${_hs_pick#* }")) is not known here either: compare it before you pass it on. Then paste one of these on the control center."
+    fi
+
+    echo "In its terminal:"
+    echo "autoupgrade-deploy --activate '$_hs_text'"
+    echo "On its web page, Host keys, Add hosts and keys by their texts:"
+    echo "$_hs_text"
+}
+
+# key_text AS TYPE KEY - a host key alone as a text for --activate: the
+# name ssh looks it up by, the key, a checksum
+key_text() {
+    _kt="au-key v=1 as=$1 hostkey=$2:$3"
+    printf '%s sum=%s' "$_kt" "$(printf '%s' "$_kt" | cksum | cut -d ' ' -f 1)"
+}
+
+# key_take TEXT - the key of an au-key text into known_hosts under its
+# name; never next to another key of that kind for the same name
+key_take() {
+    _ky_body=${1% sum=*}
+    _ky_sum=${1##* sum=}
+
+    if [ "$(printf '%s' "$_ky_body" | cksum | cut -d ' ' -f 1)" != "$_ky_sum" ]; then
+        fail "--activate: the text of a host key is damaged (its checksum does not fit): copy it again"
+    fi
+
+    _ky_as=""
+    _ky_key=""
+
+    for _ky_w in $_ky_body; do
+        case "$_ky_w" in
+        as=*) _ky_as=${_ky_w#as=} ;;
+        hostkey=*) _ky_key=${_ky_w#hostkey=} ;;
+        esac
+    done
+
+    case "$_ky_as" in
+    "" | *[!A-Za-z0-9._:\[\]-]*) fail "--activate: the text of a host key names no host" ;;
+    esac
+
+    case "${_ky_key%%:*}" in
+    ssh-* | ecdsa-*) ;;
+    *) fail "--activate: the text of a host key has no key" ;;
+    esac
+
+    case "${_ky_key#*:}" in
+    "" | *[!A-Za-z0-9+/=]*) fail "--activate: the host key in the text is damaged" ;;
+    esac
+
+    _ky_kh=${HOME:-.}/.ssh/known_hosts
+    _ky_fp=$(key_fingerprint "${_ky_key#*:}")
+
+    if known_host_keys "$_ky_as" | grep -qxF "${_ky_key%%:*} ${_ky_key#*:}"; then
+        echo "the key of $_ky_as (${_ky_key%%:*} $_ky_fp) is known here already"
+        return 0
+    fi
+
+    if known_host_keys "$_ky_as" | grep -q "^${_ky_key%%:*} "; then
+        fail "another ${_ky_key%%:*} key is known here for $_ky_as: not taken. When the change is expected: ssh-keygen -R '$_ky_as', then again"
+    fi
+
+    mkdir -p "${_ky_kh%/*}"
+    chmod 700 "${_ky_kh%/*}" 2>/dev/null || true
+    printf '%s %s %s\n' "$_ky_as" "${_ky_key%%:*}" "${_ky_key#*:}" >>"$_ky_kh"
+    echo "the key of $_ky_as (${_ky_key%%:*} $_ky_fp) is trusted here now, kept in $_ky_kh"
 }
 
 # trust_host_key NAME FINGERPRINT - the key with that fingerprint, as the
@@ -11085,6 +11170,25 @@ host_keys_export() {
 
         printf '%s sum=%s\n' "$_hx_text" "$(printf '%s' "$_hx_text" | cksum | cut -d ' ' -f 1)"
         _hx_n=$((_hx_n + 1))
+    done
+
+    # The jump hosts that are no hosts of the hosts file (routers): their
+    # keys alone
+    for _hx_j in $(jumps_outside); do
+        _hx_as=${_hx_j#*@}
+
+        case "$_hx_as" in
+        *:*) _hx_as="[${_hx_as%:*}]:${_hx_as##*:}" ;;
+        esac
+
+        _hx_key=$(known_host_keys "$_hx_as" | awk '$1 == "ssh-ed25519" { print; f = 1; exit } { l[NR] = $0 } END { if (!f && NR) print l[1] }')
+
+        if [ -z "$_hx_key" ]; then
+            echo "# $_hx_as (a jump host): no host key for it in known_hosts here"
+        else
+            key_text "$_hx_as" "${_hx_key%% *}" "${_hx_key#* }"
+            echo
+        fi
     done
 
     echo "# $_hx_n of $# host(s); on the control center: $me --activate - (paste, then Ctrl-D), or Add hosts in the web page" >&2
@@ -12606,19 +12710,22 @@ if [ -n "$activate_text" ]; then
     fi
 
     # One text or several (the end of a deploy with --gate, pasted
-    # whole): each starts with au-host and ends with its sum, what is
-    # around them is left out
+    # whole): each starts with au-host (a host) or au-key (a host key
+    # alone) and ends with its sum, what is around them is left out
     printf '%s\n' "$activate_text" | tr -s ' \t\r\n' ' ' |
-        awk '{ gsub(/ *au-host v=1 /, "\nau-host v=1 "); print }' |
-        sed -n 's/^\(au-host v=1 .* sum=[0-9][0-9]*\).*/\1/p' >"$stage/activate.texts"
+        awk '{ gsub(/au-(host|key) v=1 /, "\n&"); print }' |
+        sed -n 's/^\(au-[a-z]* v=1 .* sum=[0-9][0-9]*\).*/\1/p' >"$stage/activate.texts"
     _at_bad=0
 
     while IFS= read -r _at_l; do
-        (activate "$_at_l") || _at_bad=$((_at_bad + 1))
+        case "$_at_l" in
+        "au-key "*) (key_take "$_at_l") || _at_bad=$((_at_bad + 1)) ;;
+        *) (activate "$_at_l") || _at_bad=$((_at_bad + 1)) ;;
+        esac
     done <"$stage/activate.texts"
 
     if [ ! -s "$stage/activate.texts" ]; then
-        fail "--activate: not a text of --gate (it starts with au-host v=1)"
+        fail "--activate: no text of a host or of a host key there (they start with au-host v=1 or au-key v=1)"
     fi
 
     [ "$_at_bad" = 0 ] || exit 1

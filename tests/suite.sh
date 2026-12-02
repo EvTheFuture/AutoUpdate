@@ -6362,19 +6362,33 @@ assert_contains "jump setup: the user" "$gout" "jump: user autoupgrade created"
 assert_contains "jump setup said" "$gout" "jump: a key forwards to 10.1.1.2:2200 10.1.1.3:22 and does nothing else (me@laptop)"
 assert_contains "jump setup: kept over an upgrade" "$gout" "jump: /etc/autoupgrade-jump is kept over a sysupgrade"
 assert_contains "jump setup: what follows" "$gout" "goes through 10.5.5.5 as autoupgrade now"
+# Every file it changed on the router, and how
+assert_contains "jump setup: what was changed" "$gout" "jump: changed on this machine, and nothing else:
+jump:   /etc/passwd: added the line: autoupgrade:x:201:201:autoupgrade jump:/etc/autoupgrade-jump:/bin/ash
+jump:   /etc/group: added the line: autoupgrade:x:201:
+jump:   /etc/shadow: added the line: autoupgrade:*:0:0:99999:7:::
+jump:   /etc/autoupgrade-jump/ and /etc/autoupgrade-jump/.ssh/: created, owned by root, for all to read
+jump:   /etc/autoupgrade-jump/.ssh/authorized_keys: created, with these lines:
+jump:       no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"10.1.1.2:2200\",permitopen=\"10.1.1.3:22\",command=\"/bin/false\" "
+assert_contains "jump setup: what was changed, the last of it" "$gout" "jump:   /etc/sysupgrade.conf: added the line: /etc/autoupgrade-jump/
+jump: no service was restarted and nothing was installed; --jump-remove takes all of it away again"
 assert_eq "jump setup: not the host of the hosts file" 0 "$(printf '%s\n' "$gout" | grep -c '10.0.0.7')"
 assert_eq "jump setup: the user's lines" "autoupgrade:x:201:201:autoupgrade jump:/etc/autoupgrade-jump:/bin/ash|autoupgrade:x:201:|autoupgrade:*:0:0:99999:7:::|/etc/autoupgrade-jump/" \
     "$(tail -n 1 "$jroot/etc/passwd")|$(tail -n 1 "$jroot/etc/group")|$(tail -n 1 "$jroot/etc/shadow")|$(tail -n 1 "$jroot/etc/sysupgrade.conf")"
 assert_eq "jump setup: a dropbear key that only forwards" \
     "no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"10.1.1.2:2200\",permitopen=\"10.1.1.3:22\",command=\"/bin/false\" $gkey2" \
     "$(tail -n 1 "$jroot/etc/autoupgrade-jump/.ssh/authorized_keys")"
-jump_laptop --jump-setup >/dev/null
+assert_contains "jump setup twice: nothing changed" "$(jump_laptop --jump-setup)" "jump: nothing had to be changed on this machine: it is all as it was"
 assert_eq "jump setup twice: one user, the keys once" "1 2" "$(grep -c '^autoupgrade:' "$jroot/etc/passwd") $(wc -l <"$jroot/etc/autoupgrade-jump/.ssh/authorized_keys" | tr -d ' ')"
 JS_SERVER=openssh jump_laptop --jump-setup admin@10.5.5.5:2022 >/dev/null
 assert_eq "jump setup: an openssh key that only forwards" 2 \
     "$(grep -c '^restrict,port-forwarding,.*permitopen="10.1.1.2:2200",permitopen="10.1.1.3:22",command="/bin/false" ' "$jroot/etc/autoupgrade-jump/.ssh/authorized_keys")"
 assert_contains "jump setup: nothing behind it" "$(jump_laptop --jump-setup root@10.7.7.7)" "no host of $ghome/laptop-hosts.conf is behind it"
-assert_contains "jump remove" "$(jump_laptop --jump-remove)" "jump: user autoupgrade and its keys removed"
+gout=$(jump_laptop --jump-remove)
+assert_contains "jump remove" "$gout" "jump: user autoupgrade and its keys removed"
+assert_contains "jump remove: what was changed" "$gout" "jump:   /etc/autoupgrade-jump/: removed, with the keys in it
+jump:   /etc/passwd: removed the line: autoupgrade:x:201:201:autoupgrade jump:/etc/autoupgrade-jump:/bin/ash"
+assert_contains "jump remove: the keep list too" "$gout" "jump:   /etc/sysupgrade.conf: removed the line: /etc/autoupgrade-jump/"
 assert_eq "jump remove: gone" "0 0 no" "$(grep -c '^autoupgrade:' "$jroot/etc/passwd") $(grep -c 'autoupgrade-jump' "$jroot/etc/sysupgrade.conf") $([ -d "$jroot/etc/autoupgrade-jump" ] && echo yes || echo no)"
 cp "$ghome/laptop-hosts.keep" "$ghome/laptop-hosts.conf"
 # --bundle: the signed build as one text; --build-take takes it on a
@@ -6616,7 +6630,7 @@ assert_eq "gate activate hosts line" "10.0.0.7 10.0.0.7" "$(awk '{ $1 = $1; prin
 assert_eq "gate activate known_hosts" "10.0.0.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheTestHostHostKeyOfTheTestHost01" "$(cat "$ghome/.ssh/known_hosts")"
 assert_contains "gate activate twice" "$(gate_server --activate "$gtext")" "is in $ghome/server-hosts.conf already"
 assert_contains "gate activate damaged" "$(gate_server --activate "$(printf '%s' "$gtext" | sed 's/addr=10.0.0.7/addr=10.0.0.8/')")" "the text is damaged"
-assert_contains "gate activate no text" "$(gate_server --activate "hello")" "not a text of --gate"
+assert_contains "gate activate no text" "$(gate_server --activate "hello")" "no text of a host or of a host key there"
 # A host that is in the hosts file already (a copy of the laptop's) keeps
 # its line and gets its ssh host key; another address under that name is
 # refused; several texts at once, also from standard input
@@ -6982,6 +6996,29 @@ rm -f "$work/kh/shown.down"
 # address that line makes ssh use, and under the name of the text too
 mkdir -p "$work/kh/home3"
 hk --host-keys kh3 2>/dev/null | KH_HOME="$work/kh/home3" KH_HOSTS="$work/kh/hosts3.conf" hk --activate - >/dev/null
+# A host key alone as a text: the scan ends with it, as a command for the
+# terminal of a control center and as the text for its page; --activate
+# takes it, and never next to another key for the name
+hk --host-key-trust 10.9.9.9 "$kh_fp" >/dev/null
+hout=$(hk --host-key-scan 10.9.9.9)
+ktext=$(printf '%s\n' "$hout" | grep '^au-key v=1 ')
+assert_contains "host key scan: a known key to pass on" "$hout" "To trust this key (ssh-ed25519 $kh_fp, the one known here) on a control center"
+assert_eq "host key scan: its text" "au-key v=1 as=10.9.9.9 hostkey=ssh-ed25519:$kh_a sum=" "$(printf '%s' "$ktext" | sed 's/sum=[0-9]*$/sum=/')"
+assert_contains "host key scan: the command with it" "$hout" "autoupgrade-deploy --activate '$ktext'"
+assert_contains "host key scan: a key not known here" "$(KH_HOME="$work/kh/home6" hk --host-key-scan 10.9.9.9)" "is not known here either: compare it before you pass it on"
+mkdir -p "$work/kh/home6"
+assert_contains "host key text taken" "$(KH_HOME="$work/kh/home6" hk --activate "junk $ktext more")" "the key of 10.9.9.9 (ssh-ed25519 $kh_fp) is trusted here now"
+assert_eq "host key text in known_hosts" "10.9.9.9 ssh-ed25519 $kh_a" "$(cat "$work/kh/home6/.ssh/known_hosts")"
+assert_contains "host key text twice" "$(printf '%s\n' "$ktext" | KH_HOME="$work/kh/home6" hk --activate -)" "is known here already"
+assert_contains "host key text damaged" "$(KH_HOME="$work/kh/home6" hk --activate "$(printf '%s' "$ktext" | sed 's/as=10.9.9.9/as=10.9.9.8/')")" "is damaged"
+ktext2="au-key v=1 as=10.9.9.9 hostkey=ssh-ed25519:$kh_b"
+ktext2="$ktext2 sum=$(printf '%s' "$ktext2" | cksum | cut -d ' ' -f 1)"
+assert_contains "host key text: another key is known" "$(KH_HOME="$work/kh/home6" hk --activate "$ktext2")" "another ssh-ed25519 key is known here for 10.9.9.9: not taken"
+assert_eq "host key text: known_hosts as it was" 1 "$(wc -l <"$work/kh/home6/.ssh/known_hosts" | tr -d ' ')"
+assert_contains "host keys: the router's too" "$(hk --host-keys 2>/dev/null)" "$ktext"
+printf '%s' "$kh_b" >"$work/kh/shown"
+assert_contains "host key scan: changed, nothing to pass on" "$(hk --host-key-scan 10.9.9.9)" "nothing to pass on before that is cleared up"
+printf '%s' "$kh_a" >"$work/kh/shown"
 assert_eq "host key of a new host under its address there" "10.9.0.3|kh3" "$(cut -d ' ' -f 1 "$work/kh/home3/.ssh/known_hosts" | paste -s -d '|')"
 
 # --bg: a run in the background as the overview starts them; its ID is
