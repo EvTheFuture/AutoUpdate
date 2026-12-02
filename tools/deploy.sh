@@ -4917,6 +4917,28 @@ gate_hop() {
         }'
 }
 
+# host_at ADDRESS - the name of the host of the hosts file that has this
+# address (its own, or alt=); nothing when none has
+host_at() {
+    hosts_lines | awk -v a="$1" '
+        function addr(s) {
+            sub(/^.*@/, "", s)
+            return s
+        }
+        {
+            hit = (addr($2) == a)
+
+            for (i = 3; i <= NF; i++)
+                if ($i ~ /^alt=/ && addr(substr($i, 5)) == a)
+                    hit = 1
+
+            if (hit) {
+                print $1
+                exit
+            }
+        }'
+}
+
 # jumps_outside - the jump hosts of the hosts file that are no hosts of
 # it (routers), as via= and alt-via= name them, a line each
 jumps_outside() {
@@ -4994,6 +5016,16 @@ jump_setup() {
         case "$_js_dest" in
         *@*) _js_target="${_js_dest%@*}@$_js_addr" ;;
         esac
+
+        # A host of the hosts file has its gate for this, not a user of
+        # its own next to it
+        _js_host=$(host_at "$_js_addr")
+
+        if [ -n "$_js_host" ]; then
+            echo "$_js_addr is $_js_host of the hosts file: a host forwards through its gate, set up by a deploy: $me --gate $_js_host" >&2
+            _js_bad=$((_js_bad + 1))
+            continue
+        fi
 
         _js_open=$(gate_opens "$_js_addr")
         _js_env="JS_USER='$(gate_user_default)' JS_KEYS='$_js_keys' JS_OPEN='$_js_open'"
@@ -5317,8 +5349,18 @@ tunnel_why() {
 
     case "$access:$_tw_err" in
     gate:*"administratively prohibited"*)
-        printf '%s does not let this control center through to %s port %s: deploy that jump host with the gate from the control center with root (its hosts file has to have this host behind it), and its sshd needs AllowTcpForwarding yes (or local)' \
-            "${_tw_name#*@}" "${h_dest#*@}" "${h_port:-22}"
+        # What lets it through: the gate of a host, or the user that
+        # --jump-setup makes on a router
+        _tw_host=$(host_at "${_tw_name#*@}")
+
+        if [ -n "$_tw_host" ]; then
+            _tw_fix="autoupgrade-deploy --gate $_tw_host"
+        else
+            _tw_fix="autoupgrade-deploy --jump-setup ${_tw_name#*@}"
+        fi
+
+        printf '%s does not let this control center through to %s port %s. On the control center with root: %s (its hosts file has to have this host behind that jump host); the sshd there needs AllowTcpForwarding yes (or local)' \
+            "${_tw_name#*@}" "${h_dest#*@}" "${h_port:-22}" "$_tw_fix"
         ;;
     *"administratively prohibited"*)
         printf '%s does not allow forwarding: AllowTcpForwarding yes (or local) in its /etc/ssh/sshd_config, Alpine has no there' "$_tw_name"

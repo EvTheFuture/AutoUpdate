@@ -6402,6 +6402,9 @@ assert_eq "jump setup twice: one user, the keys once" "1 2" "$(grep -c '^autoupg
 JS_SERVER=openssh jump_laptop --jump-setup admin@10.5.5.5:2022 >/dev/null
 assert_eq "jump setup: an openssh key that only forwards" 2 \
     "$(grep -c '^restrict,port-forwarding,.*permitopen="10.1.1.2:2200",permitopen="10.1.1.3:22",command="/bin/false" ' "$jroot/etc/autoupgrade-jump/.ssh/authorized_keys")"
+assert_contains "jump setup: a host of the hosts file has its gate for it" "$(jump_laptop --jump-setup root@10.9.9.7)" \
+    "10.9.9.7 is jh of the hosts file: a host forwards through its gate, set up by a deploy: "
+assert_contains "jump setup: and the command for it" "$(jump_laptop --jump-setup root@10.0.0.7)" " --gate jh"
 assert_contains "jump setup: nothing behind it" "$(jump_laptop --jump-setup root@10.7.7.7)" "no host of $ghome/laptop-hosts.conf is behind it"
 gout=$(jump_laptop --jump-remove)
 assert_contains "jump remove" "$gout" "jump: user autoupgrade and its keys removed"
