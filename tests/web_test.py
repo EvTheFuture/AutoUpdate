@@ -669,7 +669,10 @@ class WebTest(unittest.TestCase):
         meta = {"watch_step": "1", "watch_step_rows": "5", "watch_max": "2"}
         watch.want("tab00001", "", ["a", "b", "c"])
         watch.want("tab00002", "c", [])
-        self.assertEqual(watch.wanted(time.time(), meta), {"c": 1, "a": 5})
+        self.assertEqual(watch.wanted(time.time(), meta), {"c": 1, "a": 5, "b": 5})
+        # The hosts of a dashboard are all measured, WATCH_MAX is for the rows
+        watch.want("tab00004", "", ["x"], ["d1", "d2", "d3", "d4"])
+        self.assertEqual(watch.wanted(time.time(), meta), {"c": 1, "d1": 5, "d2": 5, "d3": 5, "d4": 5, "a": 5, "b": 5})
         self.assertEqual(watch.wanted(time.time() + 60, meta), {})
         self.assertEqual(watch.subs, {})
 
@@ -734,8 +737,17 @@ class WebTest(unittest.TestCase):
         numbers = [sample["seq"] for sample in samples]
         self.assertEqual(numbers, sorted(set(numbers)))
 
-        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
-            started = handle.read()
+        # The streams are opened within a second or two of the wish
+        started = ""
+
+        for _ in range(40):
+            with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+                started = handle.read()
+
+            if "watch web 1\n" in started and "watch db 3\n" in started:
+                break
+
+            time.sleep(0.1)
 
         # The panel's host at the fast step, a row at the slow one, and a
         # name that is no host not at all
@@ -751,6 +763,36 @@ class WebTest(unittest.TestCase):
         first = json.loads(response.fp.readline()[len(b"data: "):])
         self.assertGreaterEqual(len(first["samples"]), 3)
         connection.close()
+
+    def test_dashboard(self):
+        session = self.login()
+        # Nothing chosen yet; the session says what there is
+        _, _, data = self.ask("GET", "/api/session", headers=session)
+        self.assertEqual(data["dashboard"], {"hosts": [], "start": False})
+        self.assertEqual(self.ask("POST", "/api/dashboard", {"hosts": ["web"]})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/dashboard", {"hosts": "web"}, session)[0], 400)
+        status, _, data = self.ask("POST", "/api/dashboard", {"hosts": ["web", "nohost"]}, session)
+        self.assertEqual(status, 400)
+        self.assertIn("nohost", data["error"])
+        status, _, data = self.ask("POST", "/api/dashboard", {"hosts": ["db", "web", "db"], "start": True}, session)
+        self.assertEqual((status, data["dashboard"]), (200, {"hosts": ["db", "web"], "start": True}))
+        # Kept for the user: another session of theirs has it, a login says it
+        status, _, data = self.ask("POST", "/api/login", {"user": "ann", "password": PASSWORD})
+        self.assertEqual(data["dashboard"], {"hosts": ["db", "web"], "start": True})
+        path = os.path.join(self.dir, "config", "autoupgrade", "web-dashboards.json")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            self.assertIn("dashboard hosts=2 start=True", handle.read())
+
+        # Its hosts are measured for a page that shows it
+        tab = "tab0000000000009"
+        self.ask("POST", "/api/watch", {"tab": tab, "dash": ["web", "nohost"]}, session)
+        _, _, (connection, response) = self.ask("GET", "/api/metrics?tab=" + tab, headers=session, raw=True)
+        self.assertEqual(response.fp.readline(), b"event: metrics\n")
+        self.assertEqual(json.loads(response.fp.readline()[len(b"data: "):])["host"], "web")
+        connection.close()
+        self.ask("POST", "/api/dashboard", {"hosts": [], "start": False}, session)
 
     def test_logout(self):
         session = self.login()

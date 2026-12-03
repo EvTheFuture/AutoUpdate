@@ -193,6 +193,18 @@ The machine with the page does not need root on the hosts:
   it: through the gate the request `watch` is served as the restricted
   user. The host needs 0.9.34 or newer; the part says so otherwise, and
   "no measurements for 40s" when a host went silent.
+- The dashboard (Dashboard in the bar, `m`): a tile for each host you
+  chose, with its state, CPU and memory as lines that go back up to an
+  hour, the busiest network interface with what goes in and out, the
+  fullest disk with what is used and free, and its notes. Choose hosts
+  opens the list with a box per host; as many as you want, each has one
+  connection open while the dashboard is shown (`WATCH_MAX` is for the
+  rows of the live view only). They are measured every `WATCH_STEP_ROWS`
+  seconds. A click on a name opens the details of the host at the side,
+  with its actions. "Open it after logging in" makes it the first thing
+  shown. The choice is kept per user in
+  `~/.config/autoupgrade/web-dashboards.json`. The session rules are the
+  same as everywhere: it ends after 30 minutes without use.
 - After an update of the control center, a page that is still open has
   the old files. The server names the version of the page's files; a page
   that finds another one loads itself anew right after the next login,
@@ -238,7 +250,7 @@ The machine with the page does not need root on the hosts:
   Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
   `d` `u` `b` `p` `C` `W` `O` for the actions as in the overview of the
   terminal (on the picked hosts, else the one with the focus), `k` host
-  keys, `v` runs, `L` the live view.
+  keys, `v` runs, `L` the live view, `m` the dashboard.
 - On a phone every host is a card.
 
 | Action | What is started | Asks for the password |

@@ -39,6 +39,8 @@
         </div>
         <div class="bar-tools">
             <span id="live" class="live" title="Live updates">live</span>
+            <button id="btn-dash" class="btn quiet view-button" type="button" aria-pressed="false"
+                title="The dashboard: the hosts you chose, measured while it is shown (m)">Dashboard</button>
             <button id="btn-live" class="btn quiet live-button" type="button" aria-pressed="false"
                 title="Live view: CPU, memory and the fullest disk of the hosts on screen (L)">Live view</button>
             <button id="btn-refresh-all" class="btn quiet" type="button">Refresh all</button>
@@ -51,6 +53,7 @@
         </div>
     </header>
 
+    <div id="view-fleet">
     <section class="filters" aria-label="Which hosts to show">
         <div id="chips" class="chips"></div>
         <input id="search" class="search" type="search" placeholder="Find a host" aria-label="Find a host"
@@ -63,6 +66,18 @@
     <div id="fleet" class="fleet" role="table" aria-label="Hosts"></div>
 
     <p id="empty" class="empty" hidden></p>
+    </div>
+
+    <section id="view-dash" class="dash" aria-label="Dashboard" hidden>
+        <div class="dash-head">
+            <h2>Dashboard</h2>
+            <span id="dash-count" class="dim"></span>
+            <label class="dash-start"><input id="dash-start" type="checkbox"> Open it after logging in</label>
+            <button id="dash-choose" class="btn" type="button">Choose hosts</button>
+        </div>
+        <p id="dash-empty" class="empty" hidden>No hosts on the dashboard yet. Choose hosts puts them here: each is measured for as long as the dashboard is shown.</p>
+        <div id="dash-grid" class="dash-grid"></div>
+    </section>
 
     <div id="reboots" class="reboots" role="status" hidden>
         <span id="reboots-text" class="reboots-text"></span>
@@ -103,6 +118,23 @@
         <div class="confirm-buttons">
             <button id="confirm-cancel" class="btn quiet" type="button">Cancel</button>
             <button id="confirm-ok" class="btn primary" type="submit"></button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="dash-pick" class="confirm dash-pick">
+    <form id="dash-pick-form" method="dialog">
+        <h2>Hosts on the dashboard</h2>
+        <p class="dim">Each host on it has one connection open while the dashboard is shown.</p>
+        <div class="confirm-buttons dash-pick-tools">
+            <button id="dash-pick-all" class="btn quiet" type="button">All</button>
+            <button id="dash-pick-none" class="btn quiet" type="button">None</button>
+        </div>
+        <div id="dash-pick-list" class="dash-pick-list"></div>
+        <p id="dash-pick-error" class="form-error" role="alert" hidden></p>
+        <div class="confirm-buttons">
+            <button id="dash-pick-cancel" class="btn quiet" type="button">Cancel</button>
+            <button class="btn primary" type="submit">Save</button>
         </div>
     </form>
 </dialog>

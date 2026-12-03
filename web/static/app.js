@@ -18,6 +18,10 @@
         query: "",
         // What the side panel shows: {type: "host", key}, {type: "runs"} or {type: "run", id}
         panel: null,
+        // "fleet": the overview, "dash": the dashboard
+        view: "fleet",
+        // The hosts this user has on the dashboard, and whether a login opens it
+        dash: { hosts: [], start: false },
         moreOpen: false,
         events: null,
         follow: null,
@@ -88,6 +92,7 @@
             [["4"], "reboot waiting"],
             [["5"], "older version"],
             [["L"], "live view: CPU, memory and disk of the hosts on screen"],
+            [["m"], "the dashboard, and back to the overview"],
             [["v"], "the runs"],
             [["k"], "the host keys"],
             [["g"], "the signed builds"],
@@ -338,6 +343,10 @@
         $("login").hidden = true;
         $("app").hidden = false;
         $("btn-logout").replaceChildren("Log out", el("span", "who-name", " " + session.user));
+        state.dash = session.dashboard || { hosts: [], start: false };
+        // The dashboard first, for who set it so
+        state.view = state.dash.start && state.dash.hosts.length ? "dash" : "fleet";
+        showView();
         listen();
     }
 
@@ -426,6 +435,7 @@
         $("btn-runs").classList.toggle("is-busy", active > 0);
         renderChips();
         renderFleet();
+        renderDash();
         renderTray();
         renderPanel(false);
     }
@@ -1331,7 +1341,7 @@
     function liveRows() {
         const out = [];
 
-        if (!live.rows || narrow()) {
+        if (!live.rows || narrow() || state.view !== "fleet") {
             return out;
         }
 
@@ -1356,18 +1366,19 @@
         const seen = !document.hidden && state.data && !$("app").hidden;
         const panel = seen && state.panel && state.panel.type === "host" ? state.panel.key : "";
         const rows = seen ? liveRows() : [];
+        const dash = seen && state.view === "dash" ? state.dash.hosts : [];
 
-        if (!panel && !rows.length) {
+        if (!panel && !rows.length && !dash.length) {
             liveStop();
             return;
         }
 
-        const wish = JSON.stringify([panel, rows]);
+        const wish = JSON.stringify([panel, rows, dash]);
 
         if (wish !== live.wish || Date.now() - live.sent > 20000) {
             live.wish = wish;
             live.sent = Date.now();
-            api("/api/watch", { tab: live.tab, panel, rows }).then((answer) => {
+            api("/api/watch", { tab: live.tab, panel, rows, dash }).then((answer) => {
                 if (answer.ok && answer.data.max) {
                     live.max = answer.data.max;
                 }
@@ -1546,10 +1557,10 @@
 
     // One interface: its name, what goes in and out right now, and both
     // as lines of the last five minutes on a scale of its own
-    function netLine(list, sample, name) {
+    function netLine(list, sample, name, spanOf, gap) {
         const node = el("div", "net");
         const head = el("div", "net-head");
-        const from = now() - 300;
+        const from = now() - (spanOf || 300);
         let peak = 0;
 
         for (const one of list) {
@@ -1565,19 +1576,21 @@
         head.appendChild(going);
         head.appendChild(el("span", "mono dim net-peak", "top " + rate(peak)));
         node.appendChild(head);
-        const lines = graph(list, [[(one) => (one.rx || {})[name], "is-in"], [(one) => (one.tx || {})[name], "is-out"]], 300, Math.max(peak, 125), 15, false);
+        const lines = graph(list, [[(one) => (one.rx || {})[name], "is-in"], [(one) => (one.tx || {})[name], "is-out"]], spanOf || 300, Math.max(peak, 125), gap || 15, false);
         lines.classList.add("graph-net");
         node.appendChild(lines);
         return node;
     }
 
-    function gauge(label, value, list, pick, tone) {
+    // A percentage with its line of the last SPAN seconds (five minutes
+    // unless said)
+    function gauge(label, value, list, pick, tone, spanOf, gap) {
         const node = el("div", "gauge");
         const head = el("div", "gauge-head");
         head.appendChild(el("span", "gauge-name", label));
         head.appendChild(el("span", "gauge-value " + (tone || ""), percent(value)));
         node.appendChild(head);
-        node.appendChild(graph(list, [[pick, ""]], 300, 100, 15, true));
+        node.appendChild(graph(list, [[pick, ""]], spanOf || 300, 100, gap || 15, true));
         return node;
     }
 
@@ -1742,13 +1755,195 @@
         return node;
     }
 
-    // New measurements of a host: its panel and its row
+    // New measurements of a host: its panel, its row and its tile
     function paintLive(host) {
         if (state.panel && state.panel.type === "host" && state.panel.key === host) {
             paintPanel();
         }
 
         paintRow(host);
+        paintTile(host);
+    }
+
+    // --- the dashboard -------------------------------------------------------------------
+
+    // The hosts a user chose, a tile each, measured for as long as the
+    // dashboard is shown. A tile is one node per host, filled anew when
+    // there is news of the host
+    const tiles = new Map();
+
+    function showView() {
+        const dash = state.view === "dash";
+        $("view-fleet").hidden = dash;
+        $("view-dash").hidden = !dash;
+        $("btn-dash").setAttribute("aria-pressed", String(dash));
+        $("btn-live").hidden = dash;
+        renderDash();
+
+        if (state.data) {
+            liveWish();
+        }
+    }
+
+    function toggleView() {
+        state.view = state.view === "dash" ? "fleet" : "dash";
+        showView();
+    }
+
+    function renderDash() {
+        if (state.view !== "dash" || !state.data) {
+            return;
+        }
+
+        const shown = state.dash.hosts.filter((key) => rowOf(key));
+        const step = Number(state.data.meta.watch_step_rows) || 5;
+        $("dash-count").textContent = shown.length
+            ? `${shown.length} ${shown.length === 1 ? "host" : "hosts"}, measured every ${step} s, the lines go back up to an hour` : "";
+        $("dash-start").checked = state.dash.start;
+        $("dash-empty").hidden = shown.length > 0;
+
+        for (const key of [...tiles.keys()]) {
+            if (!shown.includes(key)) {
+                tiles.delete(key);
+            }
+        }
+
+        for (const key of shown) {
+            if (!tiles.has(key)) {
+                tiles.set(key, el("article", "tile"));
+            }
+        }
+
+        $("dash-grid").replaceChildren(...shown.map((key) => tiles.get(key)));
+        shown.forEach(paintTile);
+    }
+
+    function paintTile(key) {
+        const node = tiles.get(key);
+        const row = rowOf(key);
+
+        if (!node || !row || state.view !== "dash") {
+            return;
+        }
+
+        const step = Number(state.data.meta.watch_step_rows) || 5;
+        const list = live.samples.get(key) || [];
+        const sample = latest(key);
+        const busy = busyOf(key);
+        node.className = `tile sev-${row.sev}`;
+        node.classList.toggle("asked-never", row.state === "unknown");
+        node.classList.toggle("is-running", row.info.running === "1");
+        node.classList.toggle("is-busy", Boolean(busy));
+        const head = el("div", "tile-head");
+        head.appendChild(el("span", "node"));
+        const name = el("button", "name", row.name);
+        name.type = "button";
+        name.dataset.tile = key;
+        name.title = "The details of " + row.name;
+        head.appendChild(name);
+        const system = row.os && row.os !== "-" ? row.os : (row.system !== "-" ? row.system.replace(/ *[(,].*$/, "") : "");
+        // Two guests may have one name: the host it runs on tells them apart
+        const where = (row.opts || {}).on ? `on ${row.opts.on.replace(/\..*/, "")}` : "";
+        head.appendChild(el("span", "dim tile-system", [where, system, row.boot ? `up ${age(row.boot)}` : ""].filter(Boolean).join(", ")));
+        const parts = [head];
+
+        if (!sample) {
+            const old = row.version && row.version !== "-" && newerVersion(LIVE_SINCE, row.version);
+            parts.push(el("p", old ? "t-1 tile-words" : "dim tile-words",
+                old ? `needs autoupgrade ${LIVE_SINCE} or newer for measurements: a deploy brings it` : "no measurements yet"));
+        } else {
+            const quiet = now() - sample.at;
+            const silent = quiet > silentAfter(step);
+            const gauges = el("div", "gauges");
+            // The lines show what there is, from five minutes up to the
+            // hour that is kept (one sample in ten seconds of it: a gap
+            // is more than a few of those)
+            const shown = Math.min(3600, Math.max(300, now() - list[0].at));
+            gauges.appendChild(gauge("CPU", sample.cpu, list, (one) => one.cpu, "", shown, 45));
+            gauges.appendChild(gauge("Memory", sample.mem, list, (one) => one.mem, fullTone(sample.mem || 0, 90, 97), shown, 45));
+            gauges.classList.toggle("is-silent-part", silent);
+            parts.push(gauges);
+
+            if (silent) {
+                parts.push(el("p", "t-1 tile-words", `no measurements for ${span(quiet)}`));
+            }
+
+            const ifs = busyInterfaces(list);
+
+            if (ifs.length) {
+                parts.push(netLine(list, sample, ifs[0], shown, 45));
+            }
+
+            const disks = Object.entries(sample.disk || {}).sort((a, b) => b[1] - a[1]);
+
+            if (disks.length) {
+                const [mount, full] = disks[0];
+                const line = el("div", "live-line tile-disk");
+                line.appendChild(meter(full, fullTone(full, 90, 97)));
+                line.appendChild(el("span", "mono " + fullTone(full, 90, 97), percent(full)));
+                line.appendChild(el("span", "mono", mount));
+                const room = diskRoom(sample, mount);
+
+                if (room) {
+                    line.appendChild(el("span", "mono dim", room));
+                }
+
+                line.title = disks.length > 1 ? `the fullest of ${disks.length} file systems` : "";
+                parts.push(line);
+            }
+        }
+
+        const notes = el("div", "tile-notes");
+
+        if (busy) {
+            notes.appendChild(el("span", "note busy", busy));
+        }
+
+        for (const note of row.notes.filter((one) => one.sev > 0).slice(0, 4)) {
+            notes.appendChild(el("span", "note s" + note.sev, note.text));
+        }
+
+        if (notes.childElementCount) {
+            parts.push(notes);
+        }
+
+        node.replaceChildren(...parts);
+    }
+
+    async function saveDash(hosts, start) {
+        const answer = await api("/api/dashboard", { hosts, start });
+
+        if (answer.ok) {
+            state.dash = answer.data.dashboard;
+            // What was asked for the hosts before is told anew
+            live.wish = "";
+            renderDash();
+            liveWish();
+        }
+
+        return answer;
+    }
+
+    // The dialog that chooses the hosts: every host of the overview, in
+    // its order, with a box
+    function chooseDash() {
+        const list = $("dash-pick-list");
+        list.replaceChildren();
+        $("dash-pick-error").hidden = true;
+
+        for (const row of hosts()) {
+            const line = el("label", "dash-pick-host");
+            const box = el("input");
+            box.type = "checkbox";
+            box.value = row.key;
+            box.checked = state.dash.hosts.includes(row.key);
+            line.appendChild(box);
+            line.appendChild(el("span", "mono", row.name));
+            line.appendChild(el("span", "dim", row.os && row.os !== "-" ? row.os : ""));
+            list.appendChild(line);
+        }
+
+        $("dash-pick").showModal();
     }
 
     function paintRow(host) {
@@ -2856,6 +3051,42 @@
         });
         $("btn-runs").addEventListener("click", () => openPanel({ type: "runs" }));
         $("btn-live").addEventListener("click", toggleLive);
+        $("btn-dash").addEventListener("click", toggleView);
+        $("dash-choose").addEventListener("click", chooseDash);
+        $("dash-start").addEventListener("change", async () => {
+            const answer = await saveDash(state.dash.hosts, $("dash-start").checked);
+
+            if (!answer.ok && answer.status !== 401) {
+                toast(answer.data.error || "that was not saved", true);
+                $("dash-start").checked = state.dash.start;
+            }
+        });
+        $("dash-grid").addEventListener("click", (event) => {
+            const name = event.target.closest && event.target.closest("[data-tile]");
+
+            if (name) {
+                openPanel({ type: "host", key: name.dataset.tile });
+            }
+        });
+        $("dash-pick-all").addEventListener("click", () => $("dash-pick-list").querySelectorAll("input").forEach((box) => {
+            box.checked = true;
+        }));
+        $("dash-pick-none").addEventListener("click", () => $("dash-pick-list").querySelectorAll("input").forEach((box) => {
+            box.checked = false;
+        }));
+        $("dash-pick-cancel").addEventListener("click", () => $("dash-pick").close());
+        $("dash-pick-form").addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const picked = [...$("dash-pick-list").querySelectorAll("input:checked")].map((box) => box.value);
+            const answer = await saveDash(picked, state.dash.start);
+
+            if (answer.ok) {
+                $("dash-pick").close();
+            } else if (answer.status !== 401) {
+                $("dash-pick-error").hidden = false;
+                $("dash-pick-error").textContent = answer.data.error || "that was not saved";
+            }
+        });
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
         $("btn-hosts").addEventListener("click", () => openPanel({ type: "hosts" }));
@@ -3118,6 +3349,11 @@
         setInterval(() => {
             if (state.data && !$("app").hidden) {
                 liveWish();
+
+                // The lines of the tiles move on, and a silent host says so
+                if (state.view === "dash" && !document.hidden) {
+                    tiles.forEach((node, key) => paintTile(key));
+                }
             }
         }, 5000);
         window.addEventListener("scroll", () => {
@@ -3265,7 +3501,7 @@
 
     function onKey(event) {
         // Only Esc in a dialog; dialogs close themselves with it
-        if ($("app").hidden || $("confirm").open || $("keys").open) {
+        if ($("app").hidden || $("confirm").open || $("keys").open || $("dash-pick").open) {
             return;
         }
 
@@ -3348,7 +3584,11 @@
             state.picked.clear();
             render();
         } else if (key === "L") {
-            toggleLive();
+            if (state.view === "fleet") {
+                toggleLive();
+            }
+        } else if (key === "m") {
+            toggleView();
         } else if (key === "v") {
             openPanel({ type: "runs" });
         } else if (key === "k") {

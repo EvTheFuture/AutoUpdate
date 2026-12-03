@@ -376,6 +376,8 @@ WATCH_KEY = re.compile(r"^(ts|up|load1|cpu|mem|swap)$")
 WATCH_SUB = re.compile(r"^(disk|dsize|dused|dfree|rx|tx|wg):([A-Za-z0-9/._@-]{1,64})$")
 WATCH_VAL = re.compile(r"^[0-9]{1,15}(\.[0-9]{1,6})?$")
 TAB_RE = re.compile(r"^[A-Za-z0-9]{8,32}$")
+# No more hosts on a dashboard than a hosts file would have
+DASH_MOST = 500
 
 
 def parse_sample(line):
@@ -419,19 +421,22 @@ class Watch:
         self.seq = 0
         self.clock = time.time
 
-    def want(self, tab, panel, rows):
+    def want(self, tab, panel, rows, dash=()):
         """What the page TAB shows: the host of its panel (measured at the
-        fast step) and the rows of its live overview."""
+        fast step), the rows of its live overview and the hosts of its
+        dashboard."""
         with self.lock:
             # No more pages than anybody has open: the oldest one goes
             if tab not in self.subs and len(self.subs) >= 32:
                 del self.subs[min(self.subs, key=lambda one: self.subs[one]["at"])]
 
-            self.subs[tab] = {"panel": panel, "rows": rows, "at": time.time()}
+            self.subs[tab] = {"panel": panel, "rows": rows, "dash": list(dash), "at": time.time()}
 
     def wanted(self, now, meta):
-        """The hosts to measure with their step: the ones of a panel
-        first, no more than WATCH_MAX. Pages that went away are dropped."""
+        """The hosts to measure with their step: the ones of a panel and
+        all of a dashboard that is shown, and of the rows of a live
+        overview no more than WATCH_MAX. Pages that went away are
+        dropped."""
         fast = number(meta.get("watch_step", "")) or 2
         slow = number(meta.get("watch_step_rows", "")) or 5
         most = number(meta.get("watch_max", "")) or 8
@@ -448,11 +453,18 @@ class Watch:
                 steps[sub["panel"]] = fast
 
         for sub in subs:
-            for host in sub["rows"]:
-                if host not in steps and len(steps) < most:
-                    steps[host] = slow
+            for host in sub["dash"]:
+                steps.setdefault(host, slow)
 
-        return dict(list(steps.items())[:most])
+        rows = 0
+
+        for sub in subs:
+            for host in sub["rows"]:
+                if host not in steps and rows < most:
+                    steps[host] = slow
+                    rows += 1
+
+        return steps
 
     def tend(self, now, meta):
         """Once a second: streams opened for the hosts that are wanted,
@@ -603,7 +615,7 @@ class Watch:
 
         sub["at"] = time.time()
 
-        for host in ([sub["panel"]] if sub["panel"] else []) + list(sub["rows"]):
+        for host in ([sub["panel"]] if sub["panel"] else []) + list(sub["dash"]) + list(sub["rows"]):
             entry = self.hosts.get(host)
 
             if entry is None or host in out:
@@ -1080,6 +1092,53 @@ def read_line(path):
         return None
 
 
+class Dashboards:
+    """The hosts each user has on the dashboard, and whether a login opens
+    it: a small file next to the users, for its owner alone."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+
+    def read(self):
+        try:
+            with open(self.path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+
+        return data if isinstance(data, dict) else {}
+
+    def get(self, user, known=None):
+        """The dashboard of USER: its hosts (those still in the hosts
+        file when KNOWN is given) and whether it opens at a login."""
+        with self.lock:
+            mine = self.read().get(user)
+
+        if not isinstance(mine, dict):
+            mine = {}
+
+        hosts = [host for host in mine.get("hosts", []) if isinstance(host, str)]
+
+        if known is not None:
+            hosts = [host for host in hosts if host in known]
+
+        return {"hosts": hosts, "start": bool(mine.get("start"))}
+
+    def put(self, user, hosts, start):
+        with self.lock:
+            data = self.read()
+            data[user] = {"hosts": hosts, "start": bool(start)}
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            handle = os.fdopen(os.open(self.path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8")
+
+            with handle:
+                json.dump(data, handle, indent=1, sort_keys=True)
+                handle.write("\n")
+
+            os.replace(self.path + ".tmp", self.path)
+
+
 class App:
     """What the handlers share."""
 
@@ -1088,6 +1147,7 @@ class App:
         self.users = users
         self.sessions = Sessions()
         self.limiter = Limiter()
+        self.dashboards = Dashboards(os.environ.get("AU_WEB_DASHBOARDS") or os.path.join(config_dir(), "web-dashboards.json"))
         self.verbose = verbose
         self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
         self.origins = {"http://" + host for host in self.hosts}
@@ -1244,7 +1304,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # or comes back to the foreground: the hosts are asked when
             # their answers are old
             self.app.fleet.opened = True
-            self.say(200, {"user": session["user"], "csrf": session["csrf"]})
+            self.say(200, {
+                "user": session["user"], "csrf": session["csrf"],
+                "dashboard": self.app.dashboards.get(session["user"], self.app.fleet.hosts()),
+            })
         elif path == "/api/state":
             gen, state = self.app.fleet.snapshot()
             self.say(200, dict(state, gen=gen, actions=actions_list(), clock=time.time()))
@@ -1355,21 +1418,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
     def watch(self, session, data):
-        """What a page shows live: the host of its panel and the rows of
-        its overview. Hosts of the hosts file only."""
+        """What a page shows live: the host of its panel, the rows of its
+        overview and the hosts of its dashboard. Hosts of the hosts file
+        only."""
         tab = data.get("tab")
         panel = data.get("panel") or ""
         rows = data.get("rows") or []
+        dash = data.get("dash") or []
         _gen, state = self.app.fleet.snapshot()
         known = self.app.fleet.hosts()
 
-        if not isinstance(tab, str) or not TAB_RE.match(tab) or not isinstance(panel, str) or not isinstance(rows, list):
+        if (not isinstance(tab, str) or not TAB_RE.match(tab) or not isinstance(panel, str)
+                or not isinstance(rows, list) or not isinstance(dash, list)):
             self.refuse(400, "not a wish for measurements")
             return
 
         rows = [host for host in rows[:64] if isinstance(host, str) and host in known]
-        self.app.fleet.meters.want(tab, panel if panel in known else "", rows)
+        dash = [host for host in dash[:DASH_MOST] if isinstance(host, str) and host in known]
+        self.app.fleet.meters.want(tab, panel if panel in known else "", rows, dash)
         self.say(200, {"ok": True, "max": number(state["meta"].get("watch_max", "")) or 8})
+
+    def dashboard(self, session, data):
+        """The hosts a user wants on the dashboard, and whether a login
+        opens it. It changes nothing on a host."""
+        hosts = data.get("hosts")
+        known = self.app.fleet.hosts()
+
+        if not isinstance(hosts, list) or len(hosts) > DASH_MOST or not all(isinstance(host, str) for host in hosts):
+            self.refuse(400, "the hosts of the dashboard, as a list")
+            return
+
+        unknown = [host for host in hosts if host not in known]
+
+        if unknown:
+            self.refuse(400, "not in the hosts file: " + ", ".join(unknown[:5]))
+            return
+
+        # Each once, in the order given
+        hosts = list(dict.fromkeys(hosts))
+        self.app.dashboards.put(session["user"], hosts, data.get("start") is True)
+        self.app.audit(session["user"], self.client_address[0], f"dashboard hosts={len(hosts)} start={data.get('start') is True}")
+        self.say(200, {"dashboard": self.app.dashboards.get(session["user"], known)})
 
     def follow(self, run_id):
         """The log of a run as it grows, until the run has ended."""
@@ -1477,6 +1566,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.activate(session, data)
         elif path == "/api/watch":
             self.watch(session, data)
+        elif path == "/api/dashboard":
+            self.dashboard(session, data)
         else:
             self.refuse(404, "nothing here")
 
@@ -1889,7 +1980,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         session = self.app.sessions.get(token)
         self.app.audit(user, address, "login")
         self.say(
-            200, {"user": user, "csrf": session["csrf"]},
+            200, {"user": user, "csrf": session["csrf"], "dashboard": self.app.dashboards.get(user, self.app.fleet.hosts())},
             extra=[("Set-Cookie", f"au_session={token}; Path=/; HttpOnly; SameSite=Strict")],
         )
 

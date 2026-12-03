@@ -949,9 +949,153 @@ ul {
     min-width: 2.4rem;
 }
 
-.live-button[aria-pressed="true"] {
+.live-button[aria-pressed="true"],
+.view-button[aria-pressed="true"] {
     color: var(--ink);
     background: var(--kelp);
+}
+
+/* --- the dashboard: a tile for each host chosen ------------------------------ */
+
+.dash {
+    margin: 0 1rem 6rem;
+}
+
+.dash-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding: 1rem 0 0.9rem;
+}
+
+.dash-head h2 {
+    font: 600 1.15rem/1.2 var(--ui);
+}
+
+.dash-start {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-left: auto;
+    font-size: 0.9rem;
+    color: var(--fog);
+}
+
+.dash-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
+    gap: 0.9rem;
+}
+
+.tile {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 0.9rem 1rem 1rem;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.75rem;
+}
+
+.tile.sev-1 {
+    border-color: rgba(243, 193, 79, 0.45);
+}
+
+.tile.sev-2 {
+    border-color: rgba(255, 116, 104, 0.6);
+}
+
+.tile-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.tile-head .name {
+    flex: 0 1 auto;
+    min-width: 6rem;
+    padding: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 600 0.98rem/1.3 var(--mono);
+    color: var(--foam);
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+
+.tile-head .name:hover {
+    color: var(--ice);
+}
+
+.tile-system {
+    flex: 0 2 auto;
+    min-width: 0;
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.tile .graph {
+    height: 3rem;
+}
+
+.tile .graph-net {
+    height: 2.2rem;
+}
+
+.tile .gauge-value {
+    font-size: 1.15rem;
+}
+
+.tile-words {
+    font-size: 0.88rem;
+}
+
+.tile-disk {
+    font-size: 0.88rem;
+}
+
+.tile-notes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    padding: 0;
+}
+
+.is-silent-part {
+    opacity: 0.4;
+}
+
+.dash-pick-list {
+    display: grid;
+    gap: 0.1rem;
+    max-height: min(24rem, 55vh);
+    overflow: auto;
+    margin: 0.6rem 0;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+}
+
+.dash-pick-host {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.3rem 0.2rem;
+    cursor: pointer;
+}
+
+.dash-pick-tools {
+    justify-content: flex-start;
+    margin: 0.4rem 0 0;
 }
 
 .more summary {
@@ -1390,7 +1534,8 @@ kbd {
 /* A wide screen: the hosts move over for the panel */
 @media (min-width: 110rem) {
     .with-panel .fleet,
-    .with-panel .filters {
+    .with-panel .filters,
+    .with-panel .dash {
         margin-right: 37rem;
     }
 }
