@@ -1,0 +1,236 @@
+#!/bin/sh
+# autoupgrade-host-watch - the measurements of this host, a line every few
+# seconds, for the live view of the control center
+#
+# Usage: autoupgrade-host-watch [STEP]
+#   STEP   seconds between two lines, a whole number from 1 to 60 (2)
+#
+# Runs without root: the gate serves the request "watch STEP" as the
+# restricted user itself, and a control center with root starts it over
+# ssh. It only reads (/proc, df, a file of the WireGuard watchdog in /run)
+# and prints numbers, in the key=value form of the "#info" line:
+#
+#   ts=1796240000 up=86400 load1=0.42 cpu=12 mem=63 swap=0 disk:/=71
+#   rx:eth0=15360 tx:eth0=2048 wg:wg0=34
+#
+#   ts        the time here, seconds since 1970
+#   up        seconds since the boot
+#   load1     the load of the last minute
+#   cpu       percent busy since the line before
+#   mem swap  percent used
+#   disk:M    percent used of the file system at M (real ones, at most 8,
+#             looked at every 30 s)
+#   rx:IF     bytes a second received since the line before, tx:IF sent
+#             (not lo, nor the interfaces of guests and containers)
+#   wg:IF     seconds since the newest handshake of the WireGuard
+#             interface, as the watchdog last saw it (only where the
+#             watchdog is on: wg itself needs root)
+#
+# A new measurement is a new key; whoever reads the lines skips what it
+# does not know. It ends when nobody reads any more, and after ten minutes
+# (the control center asks again). ROOT prefixes the paths and
+# HOST_WATCH_LINES ends it after that many lines (tests).
+
+set -u
+
+ROOT=${ROOT:-}
+step=${1:-2}
+
+case "$step" in
+'' | *[!0-9]*) step=2 ;;
+esac
+
+if [ "$step" -lt 1 ] || [ "$step" -gt 60 ]; then
+    step=2
+fi
+
+exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now0="$(date +%s)" '
+    # first FILE - its first line
+    function first(file,    line) {
+        line = ""
+        getline line < file
+        close(file)
+        return line
+    }
+
+    # cpu_read - busy and all ticks of the processors so far
+    function cpu_read(    f, i) {
+        split(first(root "/proc/stat"), f, " ")
+        cpu_all = 0
+
+        for (i = 2; i <= 9; i++)
+            cpu_all += f[i]
+
+        cpu_idle = f[5] + f[6]
+    }
+
+    # net_read - the bytes of every interface so far, in rx[] and tx[]
+    function net_read(    line, name, f, file) {
+        file = root "/proc/net/dev"
+
+        while ((getline line < file) > 0) {
+            if (line !~ /:/)
+                continue
+
+            name = line
+            sub(/:.*/, "", name)
+            gsub(/ /, "", name)
+            sub(/^[^:]*:/, "", line)
+            split(line, f, " ")
+
+            if (name == "lo" || name ~ /^(vif|tap|veth|docker|fwbr|fwpr|fwln|br-)/ || name !~ /^[A-Za-z0-9_.@-]+$/)
+                continue
+
+            rx[name] = f[1]
+            tx[name] = f[9]
+        }
+
+        close(file)
+    }
+
+    # disks_read - how full the real file systems are, in the text disks
+    function disks_read(    cmd, line, f, n, seen, count) {
+        cmd = "df -P 2>/dev/null"
+        disks = ""
+        count = 0
+
+        while ((cmd | getline line) > 0) {
+            n = split(line, f, " ")
+
+            if (n < 6 || f[1] == "Filesystem" || f[1] ~ /^(tmpfs|devtmpfs|none|shm|overlay|udev|run|cgroup.*|efivarfs|dev|proc|sysfs)$/)
+                continue
+
+            if ((f[1] in seen) || f[6] !~ /^[A-Za-z0-9\/._-]+$/ || f[5] !~ /^[0-9]+%$/ || count >= 8)
+                continue
+
+            seen[f[1]] = 1
+            count++
+            disks = disks " disk:" f[6] "=" (f[5] + 0)
+        }
+
+        close(cmd)
+    }
+
+    # wg_read - the WireGuard interfaces the watchdog knows, with the time
+    # of their newest handshake, in hs[]
+    function wg_read(    cmd, file, line, name) {
+        cmd = "ls " root "/run/autoupgrade-wg-watch/ 2>/dev/null"
+
+        for (name in hs)
+            delete hs[name]
+
+        while ((cmd | getline file) > 0) {
+            if (file !~ /^[A-Za-z0-9_.-]+\.state$/)
+                continue
+
+            name = file
+            sub(/\.state$/, "", name)
+            file = root "/run/autoupgrade-wg-watch/" file
+
+            while ((getline line < file) > 0)
+                if (line ~ /^hs=[0-9]+$/)
+                    hs[name] = substr(line, 4) + 0
+
+            close(file)
+        }
+
+        close(cmd)
+    }
+
+    BEGIN {
+        split(first(root "/proc/uptime"), u, " ")
+        up0 = u[1] + 0
+        cpu_read()
+        net_read()
+
+        for (name in rx) {
+            rx_was[name] = rx[name]
+            tx_was[name] = tx[name]
+        }
+
+        all_was = cpu_all
+        idle_was = cpu_idle
+        up_was = up0
+        slow = -30
+
+        while (1) {
+            system("sleep " step)
+            split(first(root "/proc/uptime"), u, " ")
+            up = u[1] + 0
+            span = up - up_was
+
+            if (span <= 0)
+                span = step
+
+            # The slow ones: every half minute
+            if (up - slow >= 30) {
+                disks_read()
+                wg_read()
+                slow = up
+            }
+
+            cpu_read()
+            net_read()
+            split(first(root "/proc/loadavg"), l, " ")
+            total = 0
+            avail = -1
+            free = 0
+            swap_all = 0
+            swap_free = 0
+            file = root "/proc/meminfo"
+
+            while ((getline line < file) > 0) {
+                split(line, m, " ")
+
+                if (m[1] == "MemTotal:")
+                    total = m[2]
+                else if (m[1] == "MemAvailable:")
+                    avail = m[2]
+                else if (m[1] == "MemFree:" || m[1] == "Buffers:" || m[1] == "Cached:")
+                    free += m[2]
+                else if (m[1] == "SwapTotal:")
+                    swap_all = m[2]
+                else if (m[1] == "SwapFree:")
+                    swap_free = m[2]
+            }
+
+            close(file)
+
+            if (avail < 0)
+                avail = free
+
+            out = sprintf("ts=%d up=%d load1=%s", now0 + up - up0, up, (l[1] ~ /^[0-9.]+$/ ? l[1] : 0))
+
+            if (cpu_all > all_was)
+                out = out sprintf(" cpu=%d", 100 - 100 * (cpu_idle - idle_was) / (cpu_all - all_was))
+
+            if (total > 0)
+                out = out sprintf(" mem=%d swap=%d", 100 * (total - avail) / total, (swap_all > 0 ? 100 * (swap_all - swap_free) / swap_all : 0))
+
+            out = out disks
+
+            for (name in rx)
+                if (name in rx_was) {
+                    out = out sprintf(" rx:%s=%d tx:%s=%d", name, (rx[name] - rx_was[name]) / span, name, (tx[name] - tx_was[name]) / span)
+                }
+
+            for (name in hs)
+                out = out sprintf(" wg:%s=%d", name, now0 + up - up0 - hs[name])
+
+            print out
+            fflush()
+
+            for (name in rx) {
+                rx_was[name] = rx[name]
+                tx_was[name] = tx[name]
+            }
+
+            all_was = cpu_all
+            idle_was = cpu_idle
+            up_was = up
+            lines++
+
+            if ((most > 0 && lines >= most) || up - up0 >= 600)
+                exit 0
+        }
+    }'

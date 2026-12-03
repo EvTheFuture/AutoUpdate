@@ -7250,7 +7250,7 @@ assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf
 # The gate itself: a few words from a list, nothing else
 gate_ask caps
 assert_rc "gate caps exit" 0
-assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot" "$out"
+assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch" "$out"
 gate_ask info
 assert_rc "gate info exit" 0
 assert_contains "gate info installed" "$out" "#installed $AU_VERSION"
@@ -7488,6 +7488,43 @@ cp "$ghome/server-hosts.keep" "$ghome/server-hosts.conf"
 cp "$ghome/server-status.keep" "$ghome/server-status"
 cp "$work/gau.keep" "$groot/usr/local/sbin/autoupgrade"
 
+# The measurements for the live view: the gate serves "watch STEP" itself,
+# as the restricted user, and takes one number from 1 to 60 with it
+mkdir -p "$groot/proc/net" "$groot/run/autoupgrade-wg-watch"
+printf 'cpu  100 0 100 800 0 0 0 0 0 0\n' >"$groot/proc/stat"
+printf '5000.25 4000.00\n' >"$groot/proc/uptime"
+printf '0.42 0.30 0.20 1/100 999\n' >"$groot/proc/loadavg"
+printf 'MemTotal:       1000 kB\nMemFree:         100 kB\nMemAvailable:    370 kB\nSwapTotal:       200 kB\nSwapFree:        150 kB\n' >"$groot/proc/meminfo"
+printf 'Inter-|   Receive\n face |bytes\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth0: 1000 5 0 0 0 0 0 0 2000 5 0 0 0 0 0 0\nvif3.0: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n' >"$groot/proc/net/dev"
+printf 'status=ok\nhs=%s\n' "$(($(date +%s) - 34))" >"$groot/run/autoupgrade-wg-watch/wg0.state"
+HOST_WATCH_LINES=1 gate_ask "watch 1"
+assert_contains "gate watch: a line of measurements" "$out" " up=5000 load1=0.42 mem=63 swap=25 "
+assert_contains "gate watch: the network, not lo nor a guest's interface" "$out" " rx:eth0=0 tx:eth0=0"
+assert_not_contains "gate watch: no lo" "$out" "rx:lo="
+assert_not_contains "gate watch: no vif" "$out" "rx:vif"
+assert_contains "gate watch: the handshake the watchdog saw" "$(printf '%s' "$out" | grep -c ' wg:wg0=3[4-9]')" 1
+assert_contains "gate watch: a disk" "$(printf '%s' "$out" | grep -c ' disk:[^ ]*=[0-9]')" 1
+assert_contains "gate watch: the time" "$(printf '%s' "$out" | grep -c '^ts=[0-9][0-9]* ')" 1
+gate_ask "watch 0"
+assert_contains "gate watch: not zero" "$out" "watch takes the seconds between two lines, 1 to 60"
+gate_ask "watch 61"
+assert_contains "gate watch: not above 60" "$out" "watch takes the seconds between two lines, 1 to 60"
+gate_ask "watch 2x"
+assert_contains "gate watch: a number" "$out" "watch takes the seconds between two lines, 1 to 60"
+gate_ask "watch 2 /etc/shadow"
+assert_contains "gate watch: nothing else" "$out" "watch takes the seconds between two lines and nothing else"
+# CPU and rates come from two readings: here the files stand still
+assert_not_contains "watch: no CPU from one reading" "$out" " cpu="
+# deploy.sh --watch NAME STEP: the same lines through the control center
+gout=$(HOST_WATCH_LINES=1 gate_server --watch gw 1)
+assert_contains "watch through the gate" "$gout" " up=5000 load1=0.42 mem=63 swap=25 "
+assert_contains "watch through the gate: the request" "$(cat "$work/gate-ssh.log")" "watch 1"
+gout=$(HOST_WATCH_LINES=1 gate_laptop --watch gw 1)
+assert_contains "watch as root: the same script" "$gout" " up=5000 load1=0.42 mem=63 swap=25 "
+assert_contains "watch: the step is a number" "$(gate_server --watch gw soon)" "the seconds between two lines are a number from 1 to 60"
+assert_contains "watch: one host" "$(gate_server --watch)" "--watch takes one host"
+rm -rf "$groot/proc/stat" "$groot/proc/uptime" "$groot/proc/loadavg" "$groot/proc/meminfo" "$groot/proc/net" "$groot/run/autoupgrade-wg-watch"
+
 # Settings the gate does not take, asked for directly
 # gate_install SETTINGS WORDS - an install with these settings and words
 gate_install() {
@@ -7551,6 +7588,7 @@ assert_contains "gate removed with autoupgrade" "$gout" "gate: removed (the user
 gleft=""
 
 for gf in usr/local/libexec/autoupgrade-gate usr/local/libexec/autoupgrade-gate-root usr/local/libexec/autoupgrade-host-info \
+    usr/local/libexec/autoupgrade-host-watch \
     etc/autoupgrade/gate etc/sudoers.d/autoupgrade-gate etc/autoupgrade/allowed_signers etc/autoupgrade/gate-user \
     etc/autoupgrade/xen-dom0; do
 
@@ -7852,6 +7890,7 @@ wg_dump 5100 10 20 25
 wg_look 5120
 assert_contains "wg-watch: back" "$(cat "$ww/log")" "syslog: wg0 is back after"
 assert_eq "wg-watch: back, counted" "ok 0 1 5120" "$(wg_state status) $(wg_state tries) $(wg_state count) $(wg_state last)"
+assert_eq "wg-watch: the newest handshake is kept for the live view" 5100 "$(wg_state hs)"
 assert_eq "wg-watch: back is not told with notify=failed" 0 "$(grep -c '^event:' "$ww/log")"
 # It does not come: after the second step it says once that it failed, and
 # goes on at longer and longer intervals

@@ -129,7 +129,7 @@ bin="$DESTDIR$PREFIX/sbin/autoupgrade"
 # runs, and what a refresh asks. Harmless until a root deploy sets the
 # gate up (tools/gate-setup.sh)
 libexec="$DESTDIR$PREFIX/libexec"
-gate_files="autoupgrade-gate autoupgrade-gate-root autoupgrade-host-info"
+gate_files="autoupgrade-gate autoupgrade-gate-root autoupgrade-host-info autoupgrade-host-watch"
 # Bash completion: where bash-completion always looks; the copy versions
 # before 0.4.43 put under PREFIX (not searched everywhere) is removed
 completion="$DESTDIR/usr/share/bash-completion/completions/autoupgrade"
@@ -212,6 +212,14 @@ if [ -f "$top/extras/gate/autoupgrade-gate" ]; then
         cp "$top/tools/host-info.sh" "$libexec/autoupgrade-host-info.new"
         chmod 755 "$libexec/autoupgrade-host-info.new"
         mv -f "$libexec/autoupgrade-host-info.new" "$libexec/autoupgrade-host-info"
+    fi
+
+    # The measurements for the live view of the control center: run
+    # without root, by the gate's "watch" or over ssh
+    if [ -f "$top/extras/gate/autoupgrade-host-watch" ]; then
+        cp "$top/extras/gate/autoupgrade-host-watch" "$libexec/autoupgrade-host-watch.new"
+        chmod 755 "$libexec/autoupgrade-host-watch.new"
+        mv -f "$libexec/autoupgrade-host-watch.new" "$libexec/autoupgrade-host-watch"
     fi
 fi
 

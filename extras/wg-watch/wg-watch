@@ -40,7 +40,8 @@
 #
 # What it knows is kept in /run/autoupgrade-wg-watch: IF.peers (the
 # counters at the last look) and IF.state (tries, next, since, acted,
-# count, last, failed, status, nokeep), which tools/deploy.sh shows. Everything is logged to
+# count, last, failed, status, nokeep, hs: the time of the newest
+# handshake), which tools/deploy.sh shows. Everything is logged to
 # syslog as wg-watch. ROOT prefixes the paths, WG_WATCH_NOW is the time
 # (both for tests).
 
@@ -139,6 +140,9 @@ look() {
         {
             key = $1
             first = (key in known) ? seen[key] : now
+
+            if ($5 + 0 > newest)
+                newest = $5 + 0
             age = ($5 + 0 > 0) ? now - $5 : now - first
             out = out key " " $6 " " $7 " " first "\n"
 
@@ -172,6 +176,7 @@ look() {
             print "fresh " fresh + 0
             print "oldest " oldest + 0
             print "nokeep " nokeep + 0
+            print "newest " newest + 0
         }'
     mv -f "$run/$1.peers.tmp" "$run/$1.peers" 2>/dev/null || true
 }
@@ -230,6 +235,7 @@ watch() {
     _w_fresh=0
     _w_oldest=0
     _w_nokeep=0
+    _w_newest=0
 
     while read -r _w_k _w_v; do
 
@@ -238,10 +244,17 @@ watch() {
         fresh) _w_fresh=$_w_v ;;
         oldest) _w_oldest=$_w_v ;;
         nokeep) _w_nokeep=$_w_v ;;
+        newest) _w_newest=$_w_v ;;
         esac
     done <<LOOK
 $(look "$1")
 LOOK
+
+    # The newest handshake of the interface, for the live view of the
+    # control center (it reads this file without root, wg needs root)
+    if [ "$_w_newest" != 0 ] && [ "$(state_get "$1" hs 0)" != "$_w_newest" ]; then
+        state_set "$1" hs "$_w_newest"
+    fi
 
     # A peer with an endpoint and without a keepalive: when its tunnel
     # gets stuck, that is only seen once something is sent. Kept for the

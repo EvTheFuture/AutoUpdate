@@ -210,6 +210,13 @@
 #   --reboot-now           the reboot autoupgrade waits to do on the hosts
 #                          named, now instead of after REBOOT_DELAY_MIN
 #                          (autoupgrade --reboot-now over ssh)
+#   --watch NAME [STEP]    the measurements of one host as they come, a
+#                          line every STEP seconds (WATCH_STEP of
+#                          deploy.conf, 2): time, load, CPU, memory, disks,
+#                          network rates, WireGuard handshake ages. Without
+#                          root on the host (the gate's "watch"). The web
+#                          page shows them live; ends with Ctrl-C, or when
+#                          the host ends it after ten minutes
 #   --reboots-check        ask the hosts that were told to reboot now
 #                          from here whether they are back (another boot
 #                          time): the overview and the web say
@@ -458,6 +465,7 @@ tidy_hosts=0
 cancel_reboot=0
 reboot_soon=0
 reboots_check=0
+watch_host=0
 gate_setup=0
 gate_guide=0
 gate_test=0
@@ -14032,6 +14040,7 @@ while [ $# -gt 0 ]; do
     --cancel-reboot) cancel_reboot=1 ;;
     --reboot-now) reboot_soon=1 ;;
     --reboots-check) reboots_check=1 ;;
+    --watch) watch_host=1 ;;
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
     --export) export_mode=1 ;;
@@ -14724,6 +14733,51 @@ if [ "$cancel_reboot" = 1 ]; then
     done
 
     exit "$_cr_rc"
+fi
+
+# --watch NAME [STEP]: the measurements of one host, as they come
+if [ "$watch_host" = 1 ]; then
+    # shellcheck disable=SC2086
+    set -- $hosts
+
+    if [ $# = 0 ] || [ $# -gt 2 ]; then
+        fail "--watch takes one host, and the seconds between two lines"
+    fi
+
+    _wh_step=${2:-$(conf_number WATCH_STEP 2 1 60)}
+
+    case "$_wh_step" in
+    '' | *[!0-9]* | 0 | ???*) fail "--watch: the seconds between two lines are a number from 1 to 60" ;;
+    esac
+
+    if [ "$_wh_step" -gt 60 ]; then
+        fail "--watch: the seconds between two lines are a number from 1 to 60"
+    fi
+
+    host_resolve "$1"
+    host_connect
+
+    if [ "$access" = gate ]; then
+        _wh_cmd="watch $_wh_step"
+    else
+        _wh_cmd="/usr/local/libexec/autoupgrade-host-watch $_wh_step"
+
+        # A staged host (tests): its own root
+        if [ -n "${DEPLOY_REMOTE_ROOT:-}" ]; then
+            _wh_cmd="ROOT='$DEPLOY_REMOTE_ROOT' $DEPLOY_REMOTE_ROOT$_wh_cmd"
+        fi
+    fi
+
+    # In the background, so that an end from outside (the web page stops
+    # watching) ends the connection too
+    # shellcheck disable=SC2086
+    $ssh_cmd $h_opts "$h_target" "$_wh_cmd" </dev/null &
+    _wh_pid=$!
+    trap 'kill "$_wh_pid" 2>/dev/null; tunnel_close "$h_name"; exit 0' INT TERM HUP
+    wait "$_wh_pid" && _wh_rc=0 || _wh_rc=$?
+    trap - INT TERM HUP
+    tunnel_close "$h_name"
+    exit "$_wh_rc"
 fi
 
 # --reboots-check: are the hosts that were told to reboot now back

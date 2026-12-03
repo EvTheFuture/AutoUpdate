@@ -25,7 +25,7 @@ export LC_ALL PATH
 # root here
 GATE_ROOT=""
 GATE_VERSION=1
-GATE_CAPS="caps,info,au,install,snapshot"
+GATE_CAPS="caps,info,au,install,snapshot,watch"
 root_half="$GATE_ROOT/usr/local/libexec/autoupgrade-gate-root"
 request=${SSH_ORIGINAL_COMMAND:-}
 
@@ -49,6 +49,28 @@ case "${1:-}" in
 caps)
     echo "gate=$GATE_VERSION caps=$GATE_CAPS"
     exit 0
+    ;;
+watch)
+    # The measurements of this host, a line every so many seconds: served
+    # here, as this user, without root. Nothing but that one number
+    if [ $# -gt 2 ]; then
+        refuse "watch takes the seconds between two lines and nothing else"
+    fi
+
+    case "${2:-2}" in
+    *[!0-9]* | 0 | ??? | ????*) refuse "watch takes the seconds between two lines, 1 to 60" ;;
+    esac
+
+    if [ "${2:-2}" -gt 60 ]; then
+        refuse "watch takes the seconds between two lines, 1 to 60"
+    fi
+
+    if [ ! -x "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" ]; then
+        echo "this host has no measurements yet: a deploy brings them (0.9.34)" >&2
+        exit 3
+    fi
+
+    exec env "ROOT=$GATE_ROOT" "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" "${2:-2}"
     ;;
 info | au | install) ;;
 *) refuse "unknown request" ;;
