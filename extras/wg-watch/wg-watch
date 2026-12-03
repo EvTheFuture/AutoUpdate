@@ -14,7 +14,9 @@
 #   - since the last look this side sent to it and got nothing back
 #     (the counters of "wg show": sent grew, received did not).
 # A peer without an endpoint is never looked at: only the other side can
-# start that tunnel.
+# start that tunnel. A peer with an endpoint and without a keepalive is
+# reported (syslog once a day, and the overview): the first rule cannot
+# see its tunnel get stuck.
 #
 # An interface is only helped when none of its peers has a fresh handshake:
 # a new source port or a restart cuts off every peer, also the ones that
@@ -38,7 +40,7 @@
 #
 # What it knows is kept in /run/autoupgrade-wg-watch: IF.peers (the
 # counters at the last look) and IF.state (tries, next, since, acted,
-# count, last, failed, status), which tools/deploy.sh shows. Everything is logged to
+# count, last, failed, status, nokeep), which tools/deploy.sh shows. Everything is logged to
 # syslog as wg-watch. ROOT prefixes the paths, WG_WATCH_NOW is the time
 # (both for tests).
 
@@ -114,8 +116,9 @@ took() {
 
 # look IF - the peers of IF against the counters of the last look. Prints
 # "stuck N", "fresh N" (peers with a handshake within the limit, with or
-# without an endpoint) and "oldest SECONDS" (the longest a stuck peer is
-# without a handshake), and keeps the counters for the next look
+# without an endpoint), "oldest SECONDS" (the longest a stuck peer is
+# without a handshake) and "nokeep N" (peers with an endpoint and without
+# a keepalive), and keeps the counters for the next look
 look() {
     wg show "$1" dump 2>/dev/null | awk -F '\t' -v now="$now" -v stale="$stale" -v pf="$run/$1.peers" '
         BEGIN {
@@ -138,6 +141,10 @@ look() {
             first = (key in known) ? seen[key] : now
             age = ($5 + 0 > 0) ? now - $5 : now - first
             out = out key " " $6 " " $7 " " first "\n"
+
+            # This side starts the tunnel, and nothing keeps it going
+            if ($3 != "(none)" && $8 + 0 == 0)
+                nokeep++
 
             if (age <= stale) {
                 # Only a real handshake makes a peer one that works
@@ -164,6 +171,7 @@ look() {
             print "stuck " stuck + 0
             print "fresh " fresh + 0
             print "oldest " oldest + 0
+            print "nokeep " nokeep + 0
         }'
     mv -f "$run/$1.peers.tmp" "$run/$1.peers" 2>/dev/null || true
 }
@@ -221,6 +229,7 @@ watch() {
     _w_stuck=0
     _w_fresh=0
     _w_oldest=0
+    _w_nokeep=0
 
     while read -r _w_k _w_v; do
 
@@ -228,10 +237,25 @@ watch() {
         stuck) _w_stuck=$_w_v ;;
         fresh) _w_fresh=$_w_v ;;
         oldest) _w_oldest=$_w_v ;;
+        nokeep) _w_nokeep=$_w_v ;;
         esac
     done <<LOOK
 $(look "$1")
 LOOK
+
+    # A peer with an endpoint and without a keepalive: when its tunnel
+    # gets stuck, that is only seen once something is sent. Kept for the
+    # overview, and said once a day
+    if [ "$(state_get "$1" nokeep 0)" != "$_w_nokeep" ]; then
+        state_set "$1" nokeep "$_w_nokeep"
+    fi
+
+    _w_said=$(state_get "$1" saidkeep "")
+
+    if [ "$_w_nokeep" -gt 0 ] && { [ -z "$_w_said" ] || [ $((now - _w_said)) -ge 86400 ]; }; then
+        say "$1: $_w_nokeep peer(s) with an endpoint have no keepalive (PersistentKeepalive): a stuck tunnel is only noticed there when something is sent"
+        state_set "$1" saidkeep "$now"
+    fi
 
     _w_tries=$(state_get "$1" tries 0)
 

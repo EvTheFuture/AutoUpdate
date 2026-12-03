@@ -1013,16 +1013,17 @@ i_snap=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT="\{0,1\}\([a-z]*\).*/\1/p
 i_snapown=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT_DATASETS=//p' | tail -n 1 | tr -d '"' | wc -w | tr -d ' ')
 i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
 # The WireGuard watchdog (WG_WATCH): "on" with it, then for every
-# interface it has looked at IF:STATUS:COUNT:LAST:SINCE, as it keeps them
-# in /run: ok, stuck, failed or partly; how often it brought the tunnel
-# back since the boot and when last; since when it is without a handshake
+# interface it has looked at IF:STATUS:COUNT:LAST:SINCE:NOKEEP, as it
+# keeps them in /run: ok, stuck, failed or partly; how often it brought
+# the tunnel back since the boot and when last; since when it is without
+# a handshake; how many peers with an endpoint have no keepalive
 i_wgw=""
 if [ -e "$ROOT/etc/autoupgrade/wg-watch" ]; then
     i_wgw=on
     for i_f in "$ROOT"/run/autoupgrade-wg-watch/*.state; do
         if [ -f "$i_f" ]; then
             i_n=${i_f##*/}
-            i_wgw="$i_wgw,$(awk -F = -v n="${i_n%.state}" '{ v[$1] = $2 } END { printf "%s:%s:%d:%d:%d", n, (v["status"] == "" ? "ok" : v["status"]), v["count"], v["last"], v["since"] }' "$i_f" | tr -c 'A-Za-z0-9_.:-' '_')"
+            i_wgw="$i_wgw,$(awk -F = -v n="${i_n%.state}" '{ v[$1] = $2 } END { printf "%s:%s:%d:%d:%d:%d", n, (v["status"] == "" ? "ok" : v["status"]), v["count"], v["last"], v["since"], v["nokeep"] }' "$i_f" | tr -c 'A-Za-z0-9_.:-' '_')"
         fi
     done
 fi
@@ -8136,6 +8137,9 @@ center_view() {
                         note(wp[1] ": a peer without a handshake, the others work", 1)
                     else if (wp[3] + 0 > 0 && now - wp[4] < 86400)
                         note(wp[1] " brought back " wp[3] " time(s), last " left_text(now - wp[4]) " ago", 0)
+                    # Its own rule: every tunnel has a keepalive
+                    if (wp[6] + 0 > 0)
+                        note(wp[1] ": " wp[6] " peer(s) without a keepalive, a stuck tunnel is only noticed when used", 1)
                 }
             }
             # A snapshot before a release upgrade: on, off, or not said
@@ -9034,6 +9038,9 @@ center_wg_line() {
 
             if ($3 + 0 > 0)
                 how = how ", brought back " $3 " time(s) since the boot (last " ago(now - $4) " ago)"
+
+            if ($6 + 0 > 0)
+                how = how ", " $6 " peer(s) without a keepalive"
 
             printf "%s%s: %s", (n++ ? "; " : "on, "), $1, how
         }

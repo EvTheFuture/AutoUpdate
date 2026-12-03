@@ -43,7 +43,12 @@ endpoint is never looked at, since only the other side can start that
 tunnel.
 
 A tunnel that must come back on its own should have a keepalive: without
-one the watchdog only notices once something tries to use it.
+one the watchdog only notices once something tries to use it. So it
+reports every peer that has an endpoint and no keepalive: a yellow note in
+the overview and the web page ("1 peer(s) without a keepalive"), the
+details of the host, and a line in syslog once a day. The keepalive that
+counts is the one set on this host (`PersistentKeepalive` of the peer in
+its own configuration), not the one the other side has.
 
 ## What it does
 

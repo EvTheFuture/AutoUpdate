@@ -913,7 +913,7 @@
         }
 
         return "on, " + list.slice(1).map((one) => {
-            const [name, status, count, last, since] = one.split(":");
+            const [name, status, count, last, since, nokeep] = one.split(":");
             let how = "works";
 
             if (status === "failed") {
@@ -926,6 +926,10 @@
 
             if (Number(count) > 0) {
                 how += `, brought back ${count} time(s) since the boot (last ${age(Number(last))} ago)`;
+            }
+
+            if (Number(nokeep) > 0) {
+                how += `, ${nokeep} peer(s) without a keepalive`;
             }
 
             return `${name}: ${how}`;

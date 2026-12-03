@@ -7820,8 +7820,11 @@ wg_reset
 wg_dump 1000 500 600 off
 wg_look 5000
 wg_look 5060
-assert_eq "wg-watch: a quiet tunnel is left alone" "" "$(cat "$ww/log")"
+assert_eq "wg-watch: a quiet tunnel is left alone" 0 "$(grep -c '^wg set\|^wg-quick' "$ww/log")"
 assert_eq "wg-watch: a quiet tunnel is ok" ok "$(wg_state status)"
+assert_eq "wg-watch: a peer with an endpoint and no keepalive is counted" 1 "$(wg_state nokeep)"
+assert_eq "wg-watch: and said once a day" 1 "$(grep -c 'syslog: wg0: 1 peer(s) with an endpoint have no keepalive' "$ww/log")"
+: >"$ww/log"
 # Without a keepalive: sent grew, received did not, the handshake is old
 wg_dump 1000 500 900 off
 wg_look 5120
@@ -7832,6 +7835,7 @@ wg_reset
 wg_dump 4900 500 600 25
 wg_look 5000
 assert_eq "wg-watch: a fresh handshake, nothing done" "" "$(cat "$ww/log")"
+assert_eq "wg-watch: with a keepalive none is counted" "" "$(wg_state nokeep)"
 wg_dump 4000 500 600 25
 wg_look 5000
 assert_contains "wg-watch: step 1 is a new source port" "$(cat "$ww/log")" "wg set wg0 listen-port 0"
@@ -7930,22 +7934,25 @@ assert_contains "info: no watchdog" "$(info_of none none)" " wgw=-"
 mkdir -p "$iroot/etc/autoupgrade" "$iroot/run/autoupgrade-wg-watch"
 : >"$iroot/etc/autoupgrade/wg-watch"
 assert_contains "info: a watchdog that has not looked yet" "$(info_of none none)" " wgw=on"
-printf 'status=ok\ncount=3\nlast=1796240000\nsince=0\n' >"$iroot/run/autoupgrade-wg-watch/wg0.state"
+printf 'status=ok\ncount=3\nlast=1796240000\nsince=0\nnokeep=2\n' >"$iroot/run/autoupgrade-wg-watch/wg0.state"
 printf 'status=failed\ncount=0\nsince=1796230000\nfailed=1\n' >"$iroot/run/autoupgrade-wg-watch/wg1.state"
-assert_contains "info: what the watchdog knows" "$(info_of none none)" " wgw=on,wg0:ok:3:1796240000:0,wg1:failed:0:0:1796230000"
+assert_contains "info: what the watchdog knows" "$(info_of none none)" " wgw=on,wg0:ok:3:1796240000:0:2,wg1:failed:0:0:1796230000:0"
 rm -rf "$iroot/etc/autoupgrade/wg-watch" "$iroot/run/autoupgrade-wg-watch"
 eval "$(sed -n '/^center_wg_line() {/,/^}/p; /^center_info_v() {/,/^}/p' "$top/tools/deploy.sh")"
 wnow=$(date +%s)
 assert_eq "details: the watchdog" \
     "on, wg0: works, brought back 3 time(s) since the boot (last 2h 00m ago); wg1: no handshake for 40m, could not be brought back" \
     "$(_ci_info="next=- wgw=on,wg0:ok:3:$((wnow - 7200)):0,wg1:failed:0:0:$((wnow - 2400))" center_wg_line)"
+assert_eq "details: peers without a keepalive" "on, wg0: works, 2 peer(s) without a keepalive" "$(_ci_info='next=- wgw=on,wg0:ok:0:0:0:2' center_wg_line)"
 assert_eq "details: a watchdog that has not looked yet" "on, no interface looked at yet" "$(_ci_info='next=- wgw=on' center_wg_line)"
 assert_eq "details: no watchdog, no line" "" "$(_ci_info='next=- wgw=-' center_wg_line)"
-sed "s/^salone\t\(.*\)\$/salone\t\1 wgw=on,wg0:ok:2:$((wnow - 600)):0,wg1:failed:0:0:$((wnow - 2400)),wg2:stuck:0:0:$((wnow - 300))/" "$work/sc-status.cache" >"$work/sw-status.cache"
+sed "s/^salone\t\(.*\)\$/salone\t\1 wgw=on,wg0:ok:2:$((wnow - 600)):0,wg1:failed:0:0:$((wnow - 2400)),wg2:stuck:0:0:$((wnow - 300)),wg3:ok:0:0:0:1/" "$work/sc-status.cache" >"$work/sw-status.cache"
 wout=$(DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sw-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')
 assert_contains "overview: a tunnel the watchdog could not bring back" "$wout" "2:wg1: no handshake for 40m"
 assert_contains "overview: a tunnel the watchdog is at" "$wout" "1:wg2: no handshake, the watchdog is at it"
 assert_contains "overview: a tunnel it brought back" "$wout" "0:wg0 brought back 2 time(s), last 10m"
+assert_contains "overview: a peer without a keepalive" "$wout" "1:wg3: 1 peer(s) without a keepalive, a stuck tunnel is only noticed when used"
+assert_not_contains "overview: no such note where every peer has one" "$wout" "wg0: 0 peer(s)"
 # autoupgrade --event: what a helper found, through the channels of the reports
 printf 'MAIL_TO=""\n' >"$work/event.conf"
 chmod 644 "$work/event.conf"
