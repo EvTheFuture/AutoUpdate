@@ -70,4 +70,15 @@ const last = few("1\n2\n3\n4\n5\n");
 assert.strictEqual(last.dropped, 3);
 assert.deepStrictEqual(last.lines, ["4", "5", ""]);
 
+// The live measurements: a rate in words
+const from = source.indexOf('    // "840 bit/s", "15 kbit/s"');
+const to = source.indexOf("    // How full something is", from);
+assert.ok(from > 0 && to > from, "rate is where it was");
+const rate = new Function(`${source.slice(from, to)}; return rate;`)();
+assert.strictEqual(rate(0), "0 bit/s");
+assert.strictEqual(rate(105), "840 bit/s");
+assert.strictEqual(rate(1920), "15 kbit/s");
+assert.strictEqual(rate(262500), "2.1 Mbit/s");
+assert.strictEqual(rate(125000000), "1.0 Gbit/s");
+
 console.log("page: all passed");

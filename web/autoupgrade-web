@@ -15,6 +15,7 @@ See docs/web.md.
 import argparse
 import base64
 import codecs
+import collections
 import getpass
 import hashlib
 import hmac
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -369,6 +371,253 @@ def parse_export(text):
     return {"meta": meta, "rows": rows, "rebooting": rebooting}
 
 
+# A line of autoupgrade-host-watch: keys as these and numbers, nothing else
+WATCH_KEY = re.compile(r"^(ts|up|load1|cpu|mem|swap)$")
+WATCH_SUB = re.compile(r"^(disk|rx|tx|wg):([A-Za-z0-9/._@-]{1,64})$")
+WATCH_VAL = re.compile(r"^[0-9]{1,15}(\.[0-9]{1,6})?$")
+TAB_RE = re.compile(r"^[A-Za-z0-9]{8,32}$")
+
+
+def parse_sample(line):
+    """A line of measurements as a sample: the plain ones by their key,
+    the ones of a disk, an interface or a tunnel by kind and name. None
+    for a line that is none. What is not a known key with a number is
+    left out: the line comes from a host."""
+    if not line.startswith("ts="):
+        return None
+
+    sample = {}
+
+    for word in line.split()[:200]:
+        key, equals, value = word.partition("=")
+
+        if not equals or not WATCH_VAL.match(value):
+            continue
+
+        named = WATCH_SUB.match(key)
+
+        if WATCH_KEY.match(key):
+            sample[key] = float(value)
+        elif named and len(sample.get(named.group(1), ())) < 32:
+            sample.setdefault(named.group(1), {})[named.group(2)] = float(value)
+
+    return sample if "ts" in sample else None
+
+
+class Watch:
+    """The live measurements of the hosts somebody looks at. A page says
+    which hosts it shows (want); for each of them one deploy.sh --watch
+    runs and its lines are kept for an hour, in memory only. The stream to
+    a host nobody asks for any more is ended after half a minute. No more
+    hosts at once than WATCH_MAX of deploy.conf."""
+
+    def __init__(self, fleet):
+        self.fleet = fleet
+        self.lock = threading.Condition()
+        self.subs = {}
+        self.hosts = {}
+        self.seq = 0
+        self.clock = time.time
+
+    def want(self, tab, panel, rows):
+        """What the page TAB shows: the host of its panel (measured at the
+        fast step) and the rows of its live overview."""
+        with self.lock:
+            # No more pages than anybody has open: the oldest one goes
+            if tab not in self.subs and len(self.subs) >= 32:
+                del self.subs[min(self.subs, key=lambda one: self.subs[one]["at"])]
+
+            self.subs[tab] = {"panel": panel, "rows": rows, "at": time.time()}
+
+    def wanted(self, now, meta):
+        """The hosts to measure with their step: the ones of a panel
+        first, no more than WATCH_MAX. Pages that went away are dropped."""
+        fast = number(meta.get("watch_step", "")) or 2
+        slow = number(meta.get("watch_step_rows", "")) or 5
+        most = number(meta.get("watch_max", "")) or 8
+        steps = {}
+
+        with self.lock:
+            for tab in [tab for tab, sub in self.subs.items() if now - sub["at"] > 45]:
+                del self.subs[tab]
+
+            subs = list(self.subs.values())
+
+        for sub in subs:
+            if sub["panel"]:
+                steps[sub["panel"]] = fast
+
+        for sub in subs:
+            for host in sub["rows"]:
+                if host not in steps and len(steps) < most:
+                    steps[host] = slow
+
+        return dict(list(steps.items())[:most])
+
+    def tend(self, now, meta):
+        """Once a second: streams opened for the hosts that are wanted,
+        opened again after a pause when one ended, closed for the hosts
+        nobody has asked for in half a minute, and what is older than an
+        hour forgotten."""
+        wanted = self.wanted(now, meta)
+
+        for host, step in wanted.items():
+            entry = self.hosts.get(host)
+
+            if entry is None:
+                entry = {
+                    "samples": collections.deque(maxlen=1200), "old": collections.deque(maxlen=400), "proc": None,
+                    "step": step, "idle": None, "retry": 0, "pause": 0, "last": 0,
+                }
+
+                with self.lock:
+                    self.hosts[host] = entry
+
+            entry["idle"] = None
+
+            # Another step: a new stream
+            if entry["proc"] is not None and entry["step"] != step:
+                self.close(entry)
+
+            entry["step"] = step
+
+            if entry["proc"] is not None and entry["proc"].poll() is not None:
+                # It ended. Right after measurements (the host ends it
+                # every ten minutes) it is opened again at once, else
+                # after a pause that grows
+                entry["proc"] = None
+                entry["pause"] = 1 if now - entry["last"] < 3 * step + 5 else min(60, max(5, entry["pause"] * 2))
+                entry["retry"] = now + entry["pause"]
+
+            if entry["proc"] is None and now >= entry["retry"]:
+                self.open(host, entry, step)
+
+        for host in [host for host in self.hosts if host not in wanted]:
+            entry = self.hosts[host]
+            entry["idle"] = entry["idle"] or now
+
+            if now - entry["idle"] >= 30:
+                self.close(entry)
+
+            # What was measured is kept for the hour, for who looks again
+            if entry["proc"] is None and now - entry["last"] > 3600:
+                with self.lock:
+                    del self.hosts[host]
+
+    def open(self, host, entry, step):
+        """One deploy.sh --watch for HOST, read line by line by a thread."""
+        try:
+            proc = subprocess.Popen(
+                self.fleet.command("--watch", host, str(step)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
+                env=dict(os.environ, DEPLOY_BATCH="1"),
+            )
+        except OSError as error:
+            sys.stderr.write(f"autoupgrade-web: --watch {host}: {error}\n")
+            entry["retry"] = time.time() + 30
+            return
+
+        entry["proc"] = proc
+        threading.Thread(target=self.read, args=(host, entry, proc), daemon=True).start()
+
+    def read(self, host, entry, proc):
+        """The lines of one stream, as samples of its host."""
+        while True:
+            # No more of a line than a line of measurements can be: what
+            # a host sends is not kept without end
+            line = proc.stdout.readline(8192)
+
+            if not line:
+                break
+
+            sample = parse_sample(line.strip())
+            at = round(self.clock(), 2)
+
+            # Nor more lines than two a second
+            if sample is None or at - entry["last"] < 0.5:
+                continue
+
+            with self.lock:
+                # When it came, by the clock here: the one of the host
+                # (ts) may be another one
+                self.seq += 1
+                sample["seq"] = self.seq
+                sample["at"] = at
+                entry["samples"].append(sample)
+                entry["last"] = sample["at"]
+
+                # All of the last five minutes are kept, of the hour
+                # before that one in ten seconds
+                while entry["samples"][0]["at"] < sample["at"] - 300:
+                    past = entry["samples"].popleft()
+
+                    if not entry["old"] or int(past["at"] // 10) != int(entry["old"][-1]["at"] // 10):
+                        entry["old"].append(past)
+
+                while entry["old"] and entry["old"][0]["at"] < sample["at"] - 3600:
+                    entry["old"].popleft()
+
+                self.lock.notify_all()
+
+        proc.stdout.close()
+        proc.wait()
+
+    def close(self, entry):
+        """End a stream, with the ssh it started."""
+        proc, entry["proc"] = entry["proc"], None
+
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    def close_all(self):
+        """At the end of the daemon."""
+        for entry in self.hosts.values():
+            self.close(entry)
+
+    def news(self, tab, sent, wait):
+        """For the stream of the page TAB: the samples of the hosts it
+        shows that it has not got yet (SENT: host to the last one sent),
+        waited for up to WAIT seconds. The page is still there: its wish
+        is kept alive."""
+        with self.lock:
+            out = self.fresh(tab, sent)
+
+            if not out:
+                self.lock.wait(wait)
+                out = self.fresh(tab, sent)
+
+            return out
+
+    def fresh(self, tab, sent):
+        """What news() hands out, with the lock held. The first time a
+        host is sent that is all that is kept of it: the last five
+        minutes, and one sample in ten seconds of the hour before."""
+        sub = self.subs.get(tab)
+        out = {}
+
+        if sub is None:
+            return out
+
+        sub["at"] = time.time()
+
+        for host in ([sub["panel"]] if sub["panel"] else []) + list(sub["rows"]):
+            entry = self.hosts.get(host)
+
+            if entry is None or host in out:
+                continue
+
+            after = sent.get(host, 0)
+            fresh = [sample for part in (entry["old"], entry["samples"]) for sample in part if sample["seq"] > after]
+
+            if fresh:
+                out[host] = fresh
+
+        return out
+
+
 PAGE_SEEN = {"stamp": None, "id": ""}
 
 
@@ -418,6 +667,7 @@ class Fleet:
         # since the last look
         self.asked_all = None
         self.opened = False
+        self.meters = Watch(self)
 
     def command(self, *args):
         """deploy.sh with these arguments, as a list for subprocess."""
@@ -635,6 +885,7 @@ class Fleet:
         data["reboots"] = [{"host": host, "at": at} for host, at in sorted(waiting.items())]
         self.refresh_by_itself(data, now)
         data["asked_all"] = int(self.asked_all or 0)
+        self.meters.tend(now, data["meta"])
         # Which files the page has now: other ones are a change the open
         # pages are told of
         data["page"] = page_id()
@@ -979,7 +1230,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(404, "nothing here")
             return
 
-        session = self.session(touch=path not in ("/api/events",))
+        # Looking on is no use of the session: it ends as without
+        session = self.session(touch=path not in ("/api/events", "/api/metrics"))
 
         if session is None:
             self.refuse(401, "log in first")
@@ -998,6 +1250,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.say(200, dict(state, gen=gen, actions=actions_list(), clock=time.time()))
         elif path == "/api/events":
             self.events()
+        elif path == "/api/metrics":
+            self.metrics()
         elif len(part) == 5 and part[2] == "runs" and part[4] == "stream":
             self.follow(part[3])
         else:
@@ -1070,6 +1324,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return
 
+    def metrics(self):
+        """The live measurements of the hosts this page shows (it says
+        which with /api/watch), as they come."""
+        tab = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("tab", [""])[0]
+
+        if not TAB_RE.match(tab):
+            self.refuse(400, "which page asks?")
+            return
+
+        self.stream()
+        sent = {}
+
+        try:
+            while True:
+                if self.session(touch=False) is None:
+                    self.event("auth", {})
+                    return
+
+                news = self.app.fleet.meters.news(tab, sent, 5)
+
+                for host, samples in news.items():
+                    sent[host] = samples[-1]["seq"]
+                    self.event("metrics", {"host": host, "samples": samples, "clock": time.time()})
+
+                if not news:
+                    self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+        except OSError:
+            return
+
+    def watch(self, session, data):
+        """What a page shows live: the host of its panel and the rows of
+        its overview. Hosts of the hosts file only."""
+        tab = data.get("tab")
+        panel = data.get("panel") or ""
+        rows = data.get("rows") or []
+        _gen, state = self.app.fleet.snapshot()
+        known = self.app.fleet.hosts()
+
+        if not isinstance(tab, str) or not TAB_RE.match(tab) or not isinstance(panel, str) or not isinstance(rows, list):
+            self.refuse(400, "not a wish for measurements")
+            return
+
+        rows = [host for host in rows[:64] if isinstance(host, str) and host in known]
+        self.app.fleet.meters.want(tab, panel if panel in known else "", rows)
+        self.say(200, {"ok": True, "max": number(state["meta"].get("watch_max", "")) or 8})
+
     def follow(self, run_id):
         """The log of a run as it grows, until the run has ended."""
         path = self.app.fleet.log_file(run_id)
@@ -1136,7 +1437,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.login(data)
             return
 
-        session = self.session()
+        # What a page says by itself (the hosts it shows) is no use of
+        # the session: one that is left open ends as without
+        session = self.session(touch=path != "/api/watch")
 
         if session is None:
             self.refuse(401, "log in first")
@@ -1172,6 +1475,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hostkeys_trust(session, data)
         elif path == "/api/activate":
             self.activate(session, data)
+        elif path == "/api/watch":
+            self.watch(session, data)
         else:
             self.refuse(404, "nothing here")
 
@@ -1758,10 +2063,18 @@ def main():
     shown = f"[{address}]" if ":" in address else address
     print(f"autoupgrade-web: http://{shown}:{args.port}/ (Ctrl-C ends it)", flush=True)
 
+    def ended(*_):
+        """Told to end: as Ctrl-C, so the streams of measurements end too."""
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, ended)
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print()
+    finally:
+        fleet.meters.close_all()
 
     return 0
 

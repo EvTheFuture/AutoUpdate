@@ -175,6 +175,22 @@ The machine with the page does not need root on the hosts:
   half an hour apart. The overview has a yellow note above
   `LOG_GROWTH_WARN_MB` (500) a day and a red one when the file system the
   logs are on would be full within a week at that rate.
+- Live measurements. The details of a host have a part Live: CPU and
+  memory as lines of the last five minutes that move on every
+  `WATCH_STEP` seconds (2), the load, how full the disks are, what goes
+  in and out of the network interfaces, and for the WireGuard interfaces
+  the watchdog looks after the age of the newest handshake, with a small
+  line of the last hour. Live view in the bar (`L`) puts CPU, memory and
+  the fullest disk into the rows of the overview, for the first
+  `WATCH_MAX` (8) hosts on screen, every `WATCH_STEP_ROWS` seconds (5);
+  not on a phone, where the details have it. A host is measured only
+  while a page shows it: the control center opens one stream to it
+  (`deploy.sh --watch`), keeps the last hour in memory and nowhere else,
+  and ends the stream half a minute after the last page stopped looking
+  (or went to the background). On the host nothing runs as root for
+  it: through the gate the request `watch` is served as the restricted
+  user. The host needs 0.9.34 or newer; the part says so otherwise, and
+  "no measurements for 40s" when a host went silent.
 - After an update of the control center, a page that is still open has
   the old files. The server names the version of the page's files; a page
   that finds another one loads itself anew right after the next login,
@@ -220,7 +236,7 @@ The machine with the page does not need root on the hosts:
   Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
   `d` `u` `b` `p` `C` `W` `O` for the actions as in the overview of the
   terminal (on the picked hosts, else the one with the focus), `k` host
-  keys, `v` runs.
+  keys, `v` runs, `L` the live view.
 - On a phone every host is a card.
 
 | Action | What is started | Asks for the password |
@@ -277,6 +293,11 @@ What is there:
   and every host key trusted and host text taken.
 - No host key is accepted by itself: one is trusted by its fingerprint,
   with the password, never one that replaces a known key.
+- The live measurements: a page names the hosts it shows, which must be
+  in the overview; of what a host sends, only known names with a number
+  are passed on, no more than two lines a second, and at most `WATCH_MAX`
+  hosts are measured at once. Looking on is no use of a session: a page
+  that is left open is logged out as without.
 
 ## Not yet
 

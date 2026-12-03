@@ -87,6 +87,7 @@
             [["3"], "problems"],
             [["4"], "reboot waiting"],
             [["5"], "older version"],
+            [["L"], "live view: CPU, memory and disk of the hosts on screen"],
             [["v"], "the runs"],
             [["k"], "the host keys"],
             [["g"], "the signed builds"],
@@ -269,6 +270,7 @@
         }
 
         stopFollow();
+        liveStop();
         state.csrf = "";
         state.data = null;
         $("app").hidden = true;
@@ -878,6 +880,12 @@
 
         const notes = el("div", "notes");
 
+        const meters = rowMeters(row.key);
+
+        if (meters) {
+            notes.appendChild(meters);
+        }
+
         if (busy) {
             notes.appendChild(el("span", "note busy", busy));
         }
@@ -942,6 +950,10 @@
             if (again) {
                 again.focus();
             }
+        }
+
+        if (live.rows) {
+            liveWish();
         }
     }
 
@@ -1094,6 +1106,7 @@
         state.panel = panel;
         renderPanel(true);
         renderFleet();
+        liveWish();
     }
 
     function closePanel() {
@@ -1102,6 +1115,7 @@
         $("panel").hidden = true;
         $("app").classList.remove("with-panel");
         renderFleet();
+        liveWish();
     }
 
     // changed: the panel shows something else than before (not only news
@@ -1199,6 +1213,7 @@
         }
 
         body.appendChild(actions);
+        body.appendChild(liveBox(row));
 
         const facts = el("dl", "facts");
         const opts = row.opts || {};
@@ -1261,6 +1276,397 @@
             more.appendChild(raw);
             body.appendChild(more);
         }
+    }
+
+    // --- live measurements ----------------------------------------------------------------
+
+    // The page says which hosts it shows (the one of the panel, and in the
+    // live view the first ones on screen); the control center measures
+    // those and sends what it gets over a stream of its own. Nothing is
+    // measured for a page nobody looks at.
+    const live = {
+        tab: "",
+        source: null,
+        rows: false,
+        wish: "",
+        sent: 0,
+        max: 8,
+        // host: its samples, the oldest first, an hour at most
+        samples: new Map(),
+        box: null,
+        boxHost: "",
+        opened: 0,
+    };
+    const SVG = "http://www.w3.org/2000/svg";
+    // The first version whose hosts can be measured
+    const LIVE_SINCE = "0.9.34";
+
+    function svg(tag, attrs) {
+        const node = document.createElementNS(SVG, tag);
+
+        for (const [name, value] of Object.entries(attrs || {})) {
+            node.setAttribute(name, value);
+        }
+
+        return node;
+    }
+
+    function liveStop() {
+        if (live.source) {
+            live.source.close();
+            live.source = null;
+        }
+
+        live.wish = "";
+    }
+
+    function narrow() {
+        return window.matchMedia("(max-width: 62rem)").matches;
+    }
+
+    // The hosts of the live view: the first ones on screen, no more than
+    // the control center measures at once
+    function liveRows() {
+        const out = [];
+
+        if (!live.rows || narrow()) {
+            return out;
+        }
+
+        for (const node of $("fleet").querySelectorAll(".row.host")) {
+            const box = node.getBoundingClientRect();
+
+            if (box.bottom > 0 && box.top < window.innerHeight) {
+                out.push(node.dataset.key);
+            }
+
+            if (out.length >= live.max) {
+                break;
+            }
+        }
+
+        return out;
+    }
+
+    // Tell the control center what this page shows, when that changed and
+    // now and then (it forgets a page that says nothing)
+    function liveWish() {
+        const seen = !document.hidden && state.data && !$("app").hidden;
+        const panel = seen && state.panel && state.panel.type === "host" ? state.panel.key : "";
+        const rows = seen ? liveRows() : [];
+
+        if (!panel && !rows.length) {
+            liveStop();
+            return;
+        }
+
+        const wish = JSON.stringify([panel, rows]);
+
+        if (wish !== live.wish || Date.now() - live.sent > 20000) {
+            live.wish = wish;
+            live.sent = Date.now();
+            api("/api/watch", { tab: live.tab, panel, rows }).then((answer) => {
+                if (answer.ok && answer.data.max) {
+                    live.max = answer.data.max;
+                }
+            });
+        }
+
+        if (live.source) {
+            return;
+        }
+
+        const source = new EventSource("/api/metrics?tab=" + live.tab);
+        live.source = source;
+        // A stream that starts (again) gets what is kept from its start
+        source.onopen = () => live.samples.clear();
+        source.addEventListener("metrics", (event) => {
+            const data = JSON.parse(event.data);
+            const list = live.samples.get(data.host) || [];
+            const last = list.length ? list[list.length - 1].seq : 0;
+
+            for (const sample of data.samples) {
+                if (sample.seq > last) {
+                    list.push(sample);
+                }
+            }
+
+            while (list.length && list[0].at < list[list.length - 1].at - 3600) {
+                list.shift();
+            }
+
+            live.samples.set(data.host, list);
+            paintLive(data.host);
+        });
+        source.addEventListener("auth", liveStop);
+    }
+
+    function latest(host) {
+        const list = live.samples.get(host) || [];
+        return list.length ? list[list.length - 1] : null;
+    }
+
+    // Seconds without a measurement after which a host counts as silent
+    function silentAfter(step) {
+        return Math.max(20, 4 * step);
+    }
+
+    function percent(value) {
+        return value === undefined ? "-" : Math.round(value) + "%";
+    }
+
+    // "840 bit/s", "15 kbit/s", "2.1 Mbit/s" for bytes a second
+    function rate(bytes) {
+        const bits = bytes * 8;
+
+        if (bits >= 1e9) {
+            return (bits / 1e9).toFixed(1) + " Gbit/s";
+        }
+
+        if (bits >= 1e6) {
+            return (bits / 1e6).toFixed(1) + " Mbit/s";
+        }
+
+        return bits >= 1000 ? Math.round(bits / 1000) + " kbit/s" : Math.round(bits) + " bit/s";
+    }
+
+    // How full something is: a bar of a hundred parts
+    function meter(value, cls) {
+        const node = svg("svg", { viewBox: "0 0 100 6", preserveAspectRatio: "none", class: "meter " + (cls || ""), "aria-hidden": "true" });
+        node.appendChild(svg("rect", { class: "meter-back", width: 100, height: 6 }));
+        node.appendChild(svg("rect", { class: "meter-fill", width: Math.max(0, Math.min(100, value || 0)), height: 6 }));
+        return node;
+    }
+
+    function fullTone(value, warn, bad) {
+        return value >= bad ? "t-2" : (value >= warn ? "t-1" : "");
+    }
+
+    // The values pick(sample) of the last SPAN seconds as a line that
+    // moves to the left, from 0 at the bottom to TOP. A gap in the
+    // measurements is a gap in the line
+    function graph(list, pick, spanOf, top, gap) {
+        const width = 300;
+        const height = 56;
+        const end = now();
+        const node = svg("svg", { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", class: "graph", "aria-hidden": "true" });
+        node.appendChild(svg("line", { class: "graph-mid", x1: 0, x2: width, y1: height / 2, y2: height / 2 }));
+        let part = [];
+        let before = 0;
+
+        const draw = () => {
+            if (part.length > 1) {
+                const first = part[0].split(",")[0];
+                const last = part[part.length - 1].split(",")[0];
+                node.appendChild(svg("polygon", { class: "graph-area", points: `${first},${height} ${part.join(" ")} ${last},${height}` }));
+                node.appendChild(svg("polyline", { class: "graph-line", points: part.join(" ") }));
+            }
+
+            part = [];
+        };
+
+        for (const sample of list) {
+            const value = pick(sample);
+
+            if (value === undefined || sample.at < end - spanOf) {
+                continue;
+            }
+
+            if (before && sample.at - before > gap) {
+                draw();
+            }
+
+            const x = width - (end - sample.at) / spanOf * width;
+            const y = height - 1 - Math.min(value, top) / top * (height - 2);
+            part.push(x.toFixed(1) + "," + y.toFixed(1));
+            before = sample.at;
+        }
+
+        draw();
+        return node;
+    }
+
+    function gauge(label, value, list, pick, tone) {
+        const node = el("div", "gauge");
+        const head = el("div", "gauge-head");
+        head.appendChild(el("span", "gauge-name", label));
+        head.appendChild(el("span", "gauge-value " + (tone || ""), percent(value)));
+        node.appendChild(head);
+        node.appendChild(graph(list, pick, 300, 100, 15));
+        return node;
+    }
+
+    function liveFact(list, label, nodes) {
+        if (!nodes.length) {
+            return;
+        }
+
+        list.appendChild(el("dt", "", label));
+        const value = el("dd", "live-lines");
+        value.append(...nodes);
+        list.appendChild(value);
+    }
+
+    // The live part of a host's panel. It is one node for as long as the
+    // panel shows the host, so news of the host do not make it flicker
+    function liveBox(row) {
+        if (!live.box || live.boxHost !== row.key) {
+            live.box = el("section", "livebox");
+            live.boxHost = row.key;
+            live.opened = Date.now();
+        }
+
+        paintPanel();
+        return live.box;
+    }
+
+    function paintPanel() {
+        const panel = state.panel;
+
+        if (!live.box || !panel || panel.type !== "host" || panel.key !== live.boxHost || !state.data) {
+            return;
+        }
+
+        const row = rowOf(panel.key);
+        const step = Number(state.data.meta.watch_step) || 2;
+        const list = live.samples.get(panel.key) || [];
+        const sample = latest(panel.key);
+        const head = el("div", "livebox-head");
+        head.appendChild(el("h3", "", "Live"));
+        const quiet = sample ? now() - sample.at : (Date.now() - live.opened) / 1000;
+        const silent = quiet > silentAfter(step);
+        live.box.classList.toggle("is-silent", silent);
+
+        if (!sample) {
+            const old = row && row.version && row.version !== "-" && newerVersion(LIVE_SINCE, row.version);
+            let words = "asking the host...";
+
+            if (old) {
+                words = `needs autoupgrade ${LIVE_SINCE} or newer on the host: a deploy brings it`;
+            } else if (silent) {
+                words = "no measurements: is the host reachable, and deployed to since " + LIVE_SINCE + "?";
+            }
+
+            head.appendChild(el("span", old || silent ? "t-1" : "dim", words));
+            live.box.replaceChildren(head);
+            return;
+        }
+
+        head.appendChild(el("span", silent ? "t-1" : "dim", silent
+            ? `no measurements for ${span(quiet)}`
+            : `every ${step} s, the last five minutes`));
+        const gauges = el("div", "gauges");
+        gauges.appendChild(gauge("CPU", sample.cpu, list, (one) => one.cpu, ""));
+        gauges.appendChild(gauge("Memory", sample.mem, list, (one) => one.mem, fullTone(sample.mem || 0, 90, 97)));
+        const facts = el("dl", "facts");
+
+        if (sample.load1 !== undefined) {
+            liveFact(facts, "Load", [el("span", "mono", sample.load1.toFixed(2) + (sample.swap ? `, swap ${percent(sample.swap)} used` : ""))]);
+        }
+
+        liveFact(facts, "Disks", Object.entries(sample.disk || {}).sort((a, b) => b[1] - a[1]).map(([mount, full]) => {
+            const line = el("span", "live-line");
+            line.appendChild(meter(full, fullTone(full, 90, 97)));
+            line.appendChild(el("span", "mono " + fullTone(full, 90, 97), percent(full)));
+            line.appendChild(el("span", "mono dim", mount));
+            return line;
+        }));
+        // The interfaces with the most traffic first
+        const ifs = Object.keys(sample.rx || {}).sort((a, b) => (sample.rx[b] + (sample.tx || {})[b] || 0) - (sample.rx[a] + (sample.tx || {})[a] || 0));
+        liveFact(facts, "Network", ifs.slice(0, 4).map((name) => {
+            const line = el("span", "live-line");
+            line.appendChild(el("span", "mono", name));
+            line.appendChild(el("span", "mono dim", `in ${rate(sample.rx[name])}, out ${rate((sample.tx || {})[name] || 0)}`));
+            return line;
+        }).concat(ifs.length > 4 ? [el("span", "dim", `and ${ifs.length - 4} more with less traffic`)] : []));
+        liveFact(facts, "WireGuard", Object.keys(sample.wg || {}).sort().map((name) => {
+            const line = el("span", "live-line");
+            const quietFor = sample.wg[name];
+            line.appendChild(el("span", "mono", name));
+            line.appendChild(el("span", "mono " + (quietFor > 180 ? "t-1" : "dim"), `handshake ${span(quietFor)} ago`));
+            const most = Math.max(300, ...list.map((one) => (one.wg || {})[name] || 0));
+            const hour = graph(list, (one) => (one.wg || {})[name], 3600, most, 90);
+            hour.classList.add("graph-small");
+            line.appendChild(hour);
+            return line;
+        }));
+        live.box.replaceChildren(head, gauges, facts);
+    }
+
+    // CPU, memory and the fullest disk of a host, for its row in the
+    // live view; null for a host that is not measured
+    function rowMeters(key) {
+        const sample = live.rows ? latest(key) : null;
+
+        if (!sample) {
+            return null;
+        }
+
+        const step = Number(state.data.meta.watch_step_rows) || 5;
+        const node = el("span", "meters");
+        node.dataset.meters = key;
+
+        if (now() - sample.at > silentAfter(step)) {
+            node.classList.add("is-silent");
+            node.title = `no measurements for ${span(now() - sample.at)}`;
+        }
+
+        for (const [label, value, tone] of [["cpu", sample.cpu, ""], ["mem", sample.mem, fullTone(sample.mem || 0, 90, 97)]]) {
+            if (value !== undefined) {
+                node.appendChild(el("span", "meters-name", label));
+                node.appendChild(meter(value, tone));
+                node.appendChild(el("span", "meters-value " + tone, percent(value)));
+            }
+        }
+
+        const disks = Object.entries(sample.disk || {}).sort((a, b) => b[1] - a[1]);
+
+        if (disks.length) {
+            const tone = fullTone(disks[0][1], 90, 97);
+            const full = el("span", "meters-value " + tone, percent(disks[0][1]));
+            full.title = "the fullest file system: " + disks[0][0];
+            node.appendChild(el("span", "meters-name", "disk"));
+            node.appendChild(full);
+        }
+
+        return node;
+    }
+
+    // New measurements of a host: its panel and its row
+    function paintLive(host) {
+        if (state.panel && state.panel.type === "host" && state.panel.key === host) {
+            paintPanel();
+        }
+
+        paintRow(host);
+    }
+
+    function paintRow(host) {
+        const row = $("fleet").querySelector(`.row.host[data-key="${CSS.escape(host)}"] .notes`);
+        const fresh = rowMeters(host);
+
+        if (!row) {
+            return;
+        }
+
+        const old = row.querySelector(".meters");
+
+        if (old && fresh) {
+            old.replaceWith(fresh);
+        } else if (old) {
+            old.remove();
+        } else if (fresh) {
+            row.prepend(fresh);
+        }
+    }
+
+    function toggleLive() {
+        live.rows = !live.rows;
+        $("btn-live").setAttribute("aria-pressed", String(live.rows));
+        $("btn-live").title = live.rows
+            ? `Live view is on: CPU, memory and the fullest disk of the first ${live.max} hosts on screen (L)`
+            : "Live view: CPU, memory and the fullest disk of the hosts on screen (L)";
+        renderFleet();
     }
 
     // --- the key a host is known by ---------------------------------------------------
@@ -2339,6 +2745,7 @@
             }
         });
         $("btn-runs").addEventListener("click", () => openPanel({ type: "runs" }));
+        $("btn-live").addEventListener("click", toggleLive);
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
         $("btn-hosts").addEventListener("click", () => openPanel({ type: "hosts" }));
@@ -2573,7 +2980,44 @@
             if (!document.hidden && state.data && !$("app").hidden) {
                 api("/api/session");
             }
+
+            // Nothing is measured for a page nobody looks at
+            if (state.data && !$("app").hidden) {
+                liveWish();
+            }
         });
+
+        // The live measurements: this page's name for them, the graphs
+        // move on by the second, and the hosts on screen are said again
+        // when the page was scrolled
+        const random = new Uint8Array(12);
+        crypto.getRandomValues(random);
+        live.tab = Array.from(random, (one) => one.toString(16).padStart(2, "0")).join("");
+        let scrolled = null;
+        setInterval(() => {
+            if (!state.data || $("app").hidden || document.hidden) {
+                return;
+            }
+
+            paintPanel();
+
+            if (live.rows) {
+                (state.data.rows || []).filter((r) => r.kind === "host").forEach((r) => paintRow(r.key));
+            }
+        }, 1000);
+        setInterval(() => {
+            if (state.data && !$("app").hidden) {
+                liveWish();
+            }
+        }, 5000);
+        window.addEventListener("scroll", () => {
+            clearTimeout(scrolled);
+            scrolled = setTimeout(() => {
+                if (live.rows && state.data && !$("app").hidden) {
+                    liveWish();
+                }
+            }, 400);
+        }, { passive: true });
 
         // The ages and countdowns move on without news from the hosts
         setInterval(() => {
@@ -2793,6 +3237,8 @@
         } else if (key === "c") {
             state.picked.clear();
             render();
+        } else if (key === "L") {
+            toggleLive();
         } else if (key === "v") {
             openPanel({ type: "runs" });
         } else if (key === "k") {

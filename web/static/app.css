@@ -733,6 +733,169 @@ ul {
     gap: 0.45rem;
 }
 
+/* --- live measurements ---------------------------------------------------- */
+
+.livebox {
+    display: grid;
+    gap: 0.8rem;
+    padding: 0.9rem 1rem 1rem;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+}
+
+.livebox-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.7rem;
+    font-size: 0.85rem;
+}
+
+.livebox-head h3 {
+    margin: 0;
+    font: 600 0.95rem/1 var(--ui);
+}
+
+.gauges {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.6rem;
+}
+
+.gauge-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 0.3rem;
+}
+
+.gauge-name {
+    color: var(--fog);
+    font-size: 0.85rem;
+}
+
+.gauge-value {
+    font: 600 1.35rem/1 var(--mono);
+    letter-spacing: -0.03em;
+}
+
+.graph {
+    display: block;
+    width: 100%;
+    height: 4.5rem;
+    border-bottom: 1px solid var(--seam);
+}
+
+.graph-mid {
+    stroke: var(--seam);
+    stroke-dasharray: 2 4;
+    vector-effect: non-scaling-stroke;
+}
+
+.graph-line {
+    fill: none;
+    stroke: var(--ice);
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.graph-area {
+    fill: var(--ice);
+    opacity: 0.14;
+}
+
+.graph-small {
+    width: 5.5rem;
+    height: 1.1rem;
+    border-bottom: 0;
+}
+
+.graph-small .graph-mid {
+    display: none;
+}
+
+.livebox .facts {
+    gap: 0.4rem 0.9rem;
+    font-size: 0.92rem;
+}
+
+.live-lines {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.live-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.6rem;
+    min-width: 0;
+    overflow-wrap: normal;
+}
+
+.live-line > :first-child {
+    flex: none;
+    white-space: nowrap;
+}
+
+.meter {
+    flex: none;
+    width: 4.5rem;
+    height: 0.4rem;
+    border-radius: 0.2rem;
+    overflow: hidden;
+}
+
+.meter-back {
+    fill: var(--seam);
+}
+
+.meter-fill {
+    fill: var(--ice);
+}
+
+.meter.t-1 .meter-fill {
+    fill: var(--sodium);
+}
+
+.meter.t-2 .meter-fill {
+    fill: var(--flare);
+}
+
+.is-silent .gauges,
+.is-silent .facts,
+.meters.is-silent {
+    opacity: 0.4;
+}
+
+/* A row of the live view: what the host does right now, before its notes */
+.meters {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-right: 0.5rem;
+    font: 0.8rem/1.6 var(--mono);
+    white-space: nowrap;
+}
+
+.meters .meter {
+    width: 2.6rem;
+}
+
+.meters-name {
+    color: var(--fog);
+}
+
+.meters-value {
+    min-width: 2.4rem;
+}
+
+.live-button[aria-pressed="true"] {
+    color: var(--ink);
+    background: var(--kelp);
+}
+
 .more summary {
     color: var(--fog);
     cursor: pointer;
@@ -1183,6 +1346,7 @@ kbd {
 
     .way,
     .live,
+    .live-button,
     .rails,
     .who-name {
         display: none;

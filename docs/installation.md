@@ -112,6 +112,9 @@ EOL_CHECK=yes    # no: the overview does not fetch the release support data
 LOG_GROWTH_WARN_MB=500   # logs that grow faster a day are noted in the overview (0: never)
 REFRESH_EVERY_MIN=60     # the web page asks all hosts by itself this often (0: never)
 REFRESH_ON_OPEN_MIN=45   # and when the page is opened on answers older than this (0: never)
+WATCH_STEP=2             # seconds between two live measurements of the host a page has open (1 to 60)
+WATCH_STEP_ROWS=5        # the same for the rows of the page's live view
+WATCH_MAX=8              # hosts measured at once at most
 ```
 
 `S` in the overview edits them, and opens the hosts file and the common

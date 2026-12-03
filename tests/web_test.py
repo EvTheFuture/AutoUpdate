@@ -4,9 +4,11 @@
     python3 tests/web_test.py
 """
 import base64
+import collections
 import http.client
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -28,7 +30,8 @@ STUB = r"""#!/bin/sh
 case "$1" in
 --export)
     printf 'meta\t%s\t%s\n' version "0.9.0 (abc1234)" now "$(date +%s)" access gate gate_user autoupgrade \
-        hosts_file "$AU_T/hosts" status_file "$AU_T/status" rebooting_file "$AU_T/rebooting" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc
+        hosts_file "$AU_T/hosts" status_file "$AU_T/status" rebooting_file "$AU_T/rebooting" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc \
+        watch_step 1 watch_step_rows 3 watch_max 2
     printf 'fields\tkey\tkind\tdepth\tname\tpath\tsub\tstate\tos\tossev\tver\tvsev\tnext\tnsev\tsched\trunat\trun_at\trun_res\trsev\tboot\tpkgs\tbk_at\tbk_txt\tbsev\tsev\tnotes\tinfo\tsystem\tversion\tasof\tgroups\n'
     printf 'row\tgroup:lab\tgroup\t0\tlab\t\t1\n'
     printf 'row\tweb\thost\t1\tweb\tgroup:lab\t0\tok\t-\t0\t0.9.0\t-1\t1900000000\t0\tdaily 03:15 UTC\t03:15\t1796000000\tok\t0\t1795000000\t1796000000\t\t\t0\t1\t1:reboot due, r asks again || 0:running now\tnext=1900000000 gate=autoupgrade running=1\tAlpine Linux 3.24.1\t0.9.0 (abc1234)\t2026-12-01 10:00 UTC\tlab\n'
@@ -95,6 +98,18 @@ case "$1" in
 --activate)
     cat >"$AU_T/activated"
     echo "web is in /x/hosts.conf already: its line stays, its ssh host key is in /x/known_hosts"
+    ;;
+--watch)
+    echo "watch $2 $3" >>"$AU_T/started"
+    if [ "$2" = db ]; then echo "deploy.sh: db: no answer" >&2; exit 1; fi
+    n=0
+    while [ "$n" -lt 40 ]; do
+        n=$((n + 1))
+        echo "ts=$(date +%s) up=4000 load1=0.42 cpu=$((10 + n)).5 mem=37.2 swap=0.0 disk:/=61.3 disk:/var=12.0 rx:eth0=1000$n tx:eth0=2000$n wg:wg0=17"
+        echo "not a line of it"
+        echo "ts=1 evil=1 cpu=<script> disk:<b>=3 mem=1e9"
+        sleep 0.6
+    done
     ;;
 --bg)
     shift
@@ -627,6 +642,114 @@ class WebTest(unittest.TestCase):
         self.assertEqual(response.fp.readline(), b"event: state\n")
         data = json.loads(response.fp.readline()[len(b"data: "):])
         self.assertEqual(len(data["rows"]), 3)
+        connection.close()
+
+    def test_sample_lines(self):
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        sample = web.parse_sample("ts=1796300000 up=12 load1=0.50 cpu=3.5 mem=40.0 disk:/=61.3 rx:eth0=5 wg:wg0=17")
+        self.assertEqual(sample["cpu"], 3.5)
+        self.assertEqual(sample["disk"], {"/": 61.3})
+        self.assertEqual(sample["rx"], {"eth0": 5.0})
+        self.assertEqual(sample["wg"], {"wg0": 17.0})
+        # Only known keys with a number, and never without the time
+        sample = web.parse_sample("ts=5 evil=1 cpu=<script> disk:<b>=3 mem=1e9 swap=-1 load1=nan up=1.")
+        self.assertEqual(sample, {"ts": 5.0})
+        self.assertIsNone(web.parse_sample("cpu=3.5 mem=1"))
+        self.assertIsNone(web.parse_sample("deploy.sh: web: no answer"))
+        self.assertIsNone(web.parse_sample("ts=x cpu=1"))
+        # No more disks, interfaces or tunnels than a host can have
+        many = web.parse_sample("ts=5 " + " ".join(f"disk:/d{n}=1" for n in range(100)))
+        self.assertEqual(len(many["disk"]), 32)
+
+        # Who is measured: the panel's host first and at the fast step,
+        # no more hosts than WATCH_MAX, a page that went away not at all
+        watch = web.Watch(None)
+        meta = {"watch_step": "1", "watch_step_rows": "5", "watch_max": "2"}
+        watch.want("tab00001", "", ["a", "b", "c"])
+        watch.want("tab00002", "c", [])
+        self.assertEqual(watch.wanted(time.time(), meta), {"c": 1, "a": 5})
+        self.assertEqual(watch.wanted(time.time() + 60, meta), {})
+        self.assertEqual(watch.subs, {})
+
+        # What is kept of a host: all of the last five minutes, one in ten
+        # seconds of the hour before, and a second page gets just that
+        class Stream:
+            stdout = io.StringIO("".join(f"ts={n} cpu={n % 100}\n" for n in range(1, 2001)))
+
+            def wait(self):
+                return 0
+
+        ticks = iter(range(1000, 100000, 2))
+        watch.clock = lambda: next(ticks)
+        entry = {"samples": collections.deque(), "old": collections.deque(), "last": 0}
+        watch.hosts["c"] = entry
+        watch.read("c", entry, Stream())
+        self.assertEqual(entry["samples"][-1]["at"], 1000 + 2 * 1999)
+        self.assertEqual(len(entry["samples"]), 151)
+        self.assertEqual(len(entry["old"]), 330)
+        self.assertGreaterEqual(entry["old"][0]["at"], entry["samples"][-1]["at"] - 3600)
+        watch.want("tab00003", "c", [])
+        first = watch.news("tab00003", {}, 0)["c"]
+        self.assertEqual(len(first), 481)
+        self.assertEqual(watch.news("tab00003", {"c": first[-1]["seq"]}, 0), {})
+        self.assertEqual(len(watch.news("tab00003", {"c": first[-3]["seq"]}, 0)["c"]), 2)
+
+    def test_live_measurements(self):
+        session = self.login()
+        tab = "tab0000000000001"
+        # Not without a session, not without the token, not for any host
+        self.assertEqual(self.ask("POST", "/api/watch", {"tab": tab, "panel": "web"})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/watch", {"tab": tab, "panel": "web"}, {"Cookie": session["Cookie"]})[0], 403)
+        self.assertEqual(self.ask("POST", "/api/watch", {"tab": "x", "panel": "web"}, session)[0], 400)
+        self.assertEqual(self.ask("GET", "/api/metrics?tab=" + tab)[0], 401)
+        self.assertEqual(self.ask("GET", "/api/metrics?tab=..", headers=session)[0], 400)
+        status, _, data = self.ask("POST", "/api/watch", {"tab": tab, "panel": "web", "rows": ["db", "nohost", 7]}, session)
+        self.assertEqual((status, data["max"]), (200, 2))
+
+        _, heads, (connection, response) = self.ask("GET", "/api/metrics?tab=" + tab, headers=session, raw=True)
+        self.assertTrue(heads["Content-Type"].startswith("text/event-stream"))
+        seen = []
+        ends = time.time() + 8
+
+        while time.time() < ends and len(seen) < 3:
+            line = response.fp.readline()
+
+            if line.startswith(b"data: "):
+                seen.append(json.loads(line[len(b"data: "):]))
+
+        connection.close()
+        self.assertEqual(len(seen), 3)
+        self.assertEqual({one["host"] for one in seen}, {"web"})
+        samples = [sample for one in seen for sample in one["samples"]]
+        self.assertEqual(samples[0]["disk"], {"/": 61.3, "/var": 12.0})
+        self.assertEqual(samples[0]["wg"], {"wg0": 17.0})
+        known = {"ts", "up", "load1", "cpu", "mem", "swap", "disk", "rx", "tx", "wg", "seq", "at"}
+        self.assertTrue(all(set(sample) <= known and sample["at"] > 1000 for sample in samples))
+        # A host that says more than two lines a second is not listened
+        # to that often: the line right after a line is left out
+        self.assertNotIn(1.0, [sample["ts"] for sample in samples])
+        # In order, none twice
+        numbers = [sample["seq"] for sample in samples]
+        self.assertEqual(numbers, sorted(set(numbers)))
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            started = handle.read()
+
+        # The panel's host at the fast step, a row at the slow one, and a
+        # name that is no host not at all
+        self.assertIn("watch web 1\n", started)
+        self.assertIn("watch db 3\n", started)
+        self.assertNotIn("nohost", started)
+
+        # A second page gets what is kept, at once
+        other = "tab0000000000002"
+        self.ask("POST", "/api/watch", {"tab": other, "panel": "web"}, session)
+        _, _, (connection, response) = self.ask("GET", "/api/metrics?tab=" + other, headers=session, raw=True)
+        self.assertEqual(response.fp.readline(), b"event: metrics\n")
+        first = json.loads(response.fp.readline()[len(b"data: "):])
+        self.assertGreaterEqual(len(first["samples"]), 3)
         connection.close()
 
     def test_logout(self):
