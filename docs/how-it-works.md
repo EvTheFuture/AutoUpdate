@@ -405,10 +405,80 @@ run.
 | Platform | Step |
 |---|---|
 | Alpine | next published branch (vX.Y+1, else vX+1.0, never beyond latest-stable) for the untagged repository lines; tagged lines (`@edge ...`) stay; apk-tools first, then `apk upgrade --available` |
-| Debian | next codename, never beyond stable; Debian archive lines in `.list` and `.sources` files (with -updates, -security, -backports); third-party sources disabled or kept (`THIRD_PARTY_REPOS`); held packages stop it unless in `HOLD_ALLOW`; `apt-get upgrade --without-new-pkgs`, then `full-upgrade` |
+| Debian | next codename, never beyond stable; the Debian sources in `.list` and `.sources` files (with -updates, -security, -backports), on Debian's hosts or on a mirror whose Release file says `Origin: Debian`; third-party sources turned off or kept (`THIRD_PARTY_REPOS`); held packages stop it unless in `HOLD_ALLOW`; `apt-get upgrade --without-new-pkgs`, then `full-upgrade` |
 | Proxmox VE, PiKVM | refused |
 
 It refuses to start while upgrades within the current release or a reboot are
 pending. `/etc/apk` or `/etc/apt` is saved to `/var/lib/autoupgrade/backup/`
 first and restored if the run stops before the upgrade began. Run it again
 for the next step.
+
+`autoupgrade --release-upgrade --dry-run` goes as far as the plan (what
+would be installed and removed, the checks, the space) and puts the
+package sources back.
+
+The number of removals is not limited in a release upgrade (`MAX_REMOVALS`
+is for the daily run): libraries get new names from one release to the
+next. The report says how many go and names those that are no libraries;
+a protected package (`PROTECTED_PKGS`) among them stops it as ever.
+
+### Debian: what else is done
+
+Along the release notes of the release it goes to. Before the packages
+come (a `[FAIL]` stops it and the package sources are put back):
+
+- `APT::Default-Release` set to another release than the new one: stops.
+- APT pinning in `/etc/apt/preferences` or `preferences.d`: a warning to
+  check it.
+- Kernels installed by version without a kernel metapackage
+  (`linux-image-amd64`): a warning, the kernel would stay the old one.
+- Third-party sources are turned off for the upgrade: a file of them as a
+  whole (`NAME.autoupgrade-disabled`), single ones in a file with Debian
+  sources by a comment or `Enabled: no`. Turning them on for the new
+  release is yours.
+- No Debian source found at all: it does not start.
+
+To Debian 13 (trixie):
+
+- i386 is not upgraded, and an `openssh-server` older than
+  `1:9.2p1-2+deb12u7` stops it (an interrupted upgrade over ssh could
+  lock you out; the fixed one is in bookworm-updates).
+- MariaDB, Dovecot, RabbitMQ, libvirt, Samba as a domain controller,
+  strongSwan, Bacula director and slapd get a warning each, with what the
+  release notes say about them, when they are installed. Dovecot's
+  configuration does not fit the new version and RabbitMQ cannot be
+  upgraded directly: read those before you start.
+
+`autoupgrade --check` says the same already while the new release is
+only offered ("for the release upgrade to trixie: ..."), so it can be
+read in the control center before anybody starts.
+
+When `full-upgrade` fails, what is unpacked is configured
+(`dpkg --configure -a`), apt repairs (`apt-get -f install`) and the
+upgrade is tried once more with `APT::Immediate-Configure=0`. When that
+fails too the run ends FAILED with what apt said; the snapshot is the way
+back.
+
+After the upgrade, before any reboot (Debian 13):
+
+- `/etc/sysctl.conf` is no longer read. When it has settings, the link
+  `/etc/sysctl.d/99-sysctl.conf` to it (which Debian 12 had) is made
+  again, so forwarding on a router stays on. The report says so.
+- `/etc/crypttab` in use: `systemd-cryptsetup` is installed when it is
+  missing.
+- Network interfaces of hardware whose name would change with the reboot
+  (`udevadm test-builtin net_setup_link`) are named, and autoupgrade does
+  not reboot by itself until that is settled (the names pinned with a
+  `.link` file, or the network configuration changed) or the mark
+  `/var/lib/autoupgrade/state/release_done` is removed. The same holds
+  while `systemd-cryptsetup` is missing with a crypttab in use.
+- Told: installed packages that are not part of the new release
+  (`apt list '?obsolete'`), `/tmp` becoming a tmpfs with the reboot,
+  `linux-sysctl-defaults` missing (ping for users).
+- Packages no longer needed are listed; the next daily run removes them
+  with `AUTOREMOVE=yes` (or `purge`).
+
+Not done: a clean stop of services before the upgrade, purging removed
+packages, `apt modernize-sources`. It has run against stand-ins only, not
+yet on a real Debian 12: try it on a host that does not matter first,
+with a snapshot (`SNAPSHOT=release`) where the disks allow it.

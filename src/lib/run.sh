@@ -114,6 +114,19 @@ run_guards() {
 
     _rg_count=$(printf '%s\n' "$AU_PLAN_REMOVE_PKGS" | wc -w | tr -d ' ')
 
+    # A release upgrade removes many packages (libraries that have a new
+    # name in the next release): the number is said, not limited. What is
+    # no library is named, to be read
+    if [ -n "${AU_RELEASE_TARGET:-}" ]; then
+
+        if [ "$_rg_count" -gt 0 ]; then
+            _rg_other=$(printf '%s\n' "$AU_PLAN_REMOVE_PKGS" | tr ' ' '\n' | grep -v -e '^lib' -e '^$' | words_line)
+            check_item info "the release upgrade removes $_rg_count package(s), which is usual (MAX_REMOVALS is for the daily run)${_rg_other:+; not libraries among them: $_rg_other}"
+        fi
+
+        return 0
+    fi
+
     if [ "$_rg_count" -gt "$MAX_REMOVALS" ]; then
         check_item fail "the upgrade would remove $_rg_count packages, more than MAX_REMOVALS=$MAX_REMOVALS"
     fi
@@ -244,6 +257,11 @@ run_main() {
     fi
 
     check_space
+
+    # What the next release asks for before its packages come
+    if [ -n "${AU_RELEASE_TARGET:-}" ] && be_has release_preflight; then
+        be release_preflight "$AU_RELEASE_TARGET"
+    fi
 
     if [ "$AU_CHECK_FAILS" -gt 0 ]; then
         run_finish "ACTION NEEDED" "pre-flight checks failed" "$AU_EXIT_ACTION"
@@ -386,6 +404,11 @@ run_main() {
     state_set last_upgrade "$(date +%s) $AU_PLAN_COUNT" 2>/dev/null || true
     check_item ok "upgraded${_rm_held:+, held until the $REBOOT_WINDOW window: $_rm_held}"
     autoremove_phase
+
+    # What the new release asks to be done before the system boots again
+    if [ -n "${AU_RELEASE_TARGET:-}" ] && be_has release_after; then
+        be release_after "$AU_RELEASE_TARGET"
+    fi
 
     if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$FALLBACK" = yes ]; then
         lkg_restore_modules

@@ -2056,6 +2056,244 @@ assert_contains "debian deb822 suites" "$(cat "$rroot/etc/apt/sources.list.d/deb
 assert_eq "third-party disabled" yes "$([ -f "$rroot/etc/apt/sources.list.d/docker.list.autoupgrade-disabled" ] && echo yes || echo no)"
 assert_contains "third-party reported" "$(cat "$work/release.out")" "third-party source /etc/apt/sources.list.d/docker.list disabled"
 
+# A mirror is known by what apt has of it (Origin: Debian), a third-party
+# source in the same file is turned off, an installation medium too
+dsr="$work/dsroot"
+mkdir -p "$dsr/etc/apt/sources.list.d" "$dsr/var/lib/apt/lists"
+printf '# mine\ndeb http://deb.debian.org/debian bookworm main contrib\ndeb-src [arch=amd64 signed-by=/x y] http://mirror.example.net/debian/ bookworm-updates main\ndeb https://packages.gitlab.com/gitlab/gitlab-ee/debian/ bookworm main\ndeb cdrom:[Debian GNU/Linux 12 _Bookworm_]/ bookworm main\n' >"$dsr/etc/apt/sources.list"
+printf 'Origin: Debian\nLabel: Debian\n' >"$dsr/var/lib/apt/lists/mirror.example.net_debian_dists_bookworm-updates_InRelease"
+printf 'Origin: Debian\n' >"$dsr/var/lib/apt/lists/mirror.example.net_debian_dists_bookworm_Release"
+printf '# Debian\nTypes: deb\nURIs: http://mirror.example.net/debian\nSuites: bookworm bookworm-backports\nComponents: main\n\nTypes: deb\nURIs: https://download.docker.com/linux/debian\nSuites: bookworm\nComponents: stable\nEnabled: yes\n' >"$dsr/etc/apt/sources.list.d/all.sources"
+dout=$(
+    AU_ROOT="$dsr"
+    AU_OS_CODENAME=bookworm
+    THIRD_PARTY_REPOS=disable
+    AU_TMP="$work"
+    AU_LOG_FILE="$work/release.log"
+    debian_release_switch trixie
+    echo "rc=$?"
+)
+assert_eq "debian switch: a mirror by its Release file, the rest of the line kept" \
+    "# mine|deb http://deb.debian.org/debian trixie main contrib|deb-src [arch=amd64 signed-by=/x y] http://mirror.example.net/debian/ trixie-updates main|# autoupgrade, release upgrade to trixie: deb https://packages.gitlab.com/gitlab/gitlab-ee/debian/ bookworm main|# autoupgrade, release upgrade to trixie: deb cdrom:[Debian GNU/Linux 12 _Bookworm_]/ bookworm main" \
+    "$(paste -s -d '|' "$dsr/etc/apt/sources.list")"
+assert_contains "debian switch: a third-party source of a mixed file is named" "$dout" "third-party source(s) in /etc/apt/sources.list turned off for the release upgrade: https://packages.gitlab.com/gitlab/gitlab-ee/debian/ the-installation-medium"
+assert_eq "debian switch: stanzas, the mirror moved and the other one turned off" \
+    "# Debian|Types: deb|URIs: http://mirror.example.net/debian|Suites: trixie trixie-backports|Components: main||# autoupgrade: turned off for the release upgrade to trixie|Enabled: no|Types: deb|URIs: https://download.docker.com/linux/debian|Suites: bookworm|Components: stable" \
+    "$(paste -s -d '|' "$dsr/etc/apt/sources.list.d/all.sources")"
+assert_contains "debian switch: done" "$dout" "rc=0"
+# Nothing of Debian among the sources: said, not gone on with
+printf 'deb http://unknown.example.net/debian bookworm main\n' >"$dsr/etc/apt/sources.list"
+rm -f "$dsr/etc/apt/sources.list.d/"*
+dout=$(
+    AU_ROOT="$dsr"
+    AU_OS_CODENAME=bookworm
+    THIRD_PARTY_REPOS=keep
+    AU_TMP="$work"
+    AU_LOG_FILE="$work/release.log"
+    debian_release_switch trixie
+    echo "rc=$?"
+)
+assert_contains "debian switch: no Debian source is an error" "$dout" "rc=1"
+assert_eq "debian switch: and the file is as it was" "deb http://unknown.example.net/debian bookworm main" "$(cat "$dsr/etc/apt/sources.list")"
+
+# What the release notes of Debian 13 ask for, before the packages come
+# Stand-ins for the commands of apt and dpkg with a name no function can have
+mkdir -p "$work/relbin"
+cat >"$work/relbin/apt-config" <<'STUB'
+#!/bin/sh
+printf 'APT::Default-Release "%s";\n' "${REL_DEFAULT:-}"
+STUB
+cat >"$work/relbin/dpkg-query" <<'STUB'
+#!/bin/sh
+case "$*" in
+*linux-image-*) printf '%s' "${REL_KERNELS:-}" ;;
+*Version*openssh-server) printf '%s' "${REL_SSH:-1:9.2p1-2+deb12u7}" ;;
+*) case " ${REL_PKGS:-} " in *" $4 "*) printf 'ii ' ;; *) exit 1 ;; esac ;;
+esac
+STUB
+cat >"$work/relbin/apt-get" <<'STUB'
+#!/bin/sh
+case " $* " in
+*" -f install "*) echo "apt-get -f install" >>"$REL_WORK/rel-cmds" ;;
+*" upgrade "*) echo "apt-get upgrade --without-new-pkgs" >>"$REL_WORK/rel-cmds" ;;
+*)
+    case " $* " in
+    *Immediate-Configure=0*) echo "apt-get full-upgrade, no immediate configuration" >>"$REL_WORK/rel-cmds" ;;
+    *) echo "apt-get full-upgrade" >>"$REL_WORK/rel-cmds" ;;
+    esac
+
+    n=$(($(cat "$REL_WORK/rel-count") + 1))
+    echo "$n" >"$REL_WORK/rel-count"
+
+    if [ "$n" -le "${REL_FAILS:-0}" ]; then
+        echo "E: Could not perform immediate configuration on 'libc6'"
+        exit 100
+    fi
+    ;;
+esac
+STUB
+chmod +x "$work/relbin/apt-config" "$work/relbin/dpkg-query" "$work/relbin/apt-get"
+
+# rel_pre - the items of the pre-flight for trixie, with stand-ins for
+# apt and dpkg (REL_*)
+rel_pre() {
+    (
+        AU_ROOT="$dsr"
+        AU_OS_CODENAME=bookworm
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        PATH="$work/relbin:$PATH"
+        export REL_DEFAULT REL_KERNELS REL_SSH REL_PKGS
+        # shellcheck disable=SC2317,SC2329
+        dpkg() {
+            case "$1" in
+            --print-architecture) echo "${REL_ARCH:-amd64}" ;;
+            --compare-versions) [ "$2" = "${REL_SSH_OLD:-none}" ] ;;
+            esac
+        }
+        debian_release_preflight trixie
+        echo "fails=$AU_CHECK_FAILS warns=$AU_CHECK_WARNS"
+    )
+}
+rm -f "$dsr/etc/sysctl.conf" "$dsr/etc/crypttab"
+assert_eq "release pre-flight: nothing to say on a plain system" "fails=0 warns=0" "$(rel_pre)"
+assert_contains "release pre-flight: a default release holds apt back" "$(REL_DEFAULT=bookworm rel_pre)" '[FAIL] APT::Default-Release is "bookworm"'
+assert_eq "release pre-flight: the new one as default is fine" "fails=0 warns=0" "$(REL_DEFAULT=trixie rel_pre)"
+assert_contains "release pre-flight: i386 is not upgraded" "$(REL_ARCH=i386 rel_pre)" "[FAIL] Debian 13 has no kernel and no installer for i386"
+assert_contains "release pre-flight: an old openssh-server" "$(REL_SSH=1:9.2p1-2+deb12u3 REL_SSH_OLD=1:9.2p1-2+deb12u3 rel_pre)" "[FAIL] openssh-server 1:9.2p1-2+deb12u3: with it an interrupted upgrade over ssh"
+assert_contains "release pre-flight: kernels without the metapackage" "$(REL_KERNELS='ii linux-image-6.1.0-28-amd64
+' rel_pre)" "[warn] no kernel metapackage is installed (linux-image-amd64)"
+assert_eq "release pre-flight: with the metapackage" "fails=0 warns=0" "$(REL_KERNELS='ii linux-image-6.1.0-28-amd64
+ii linux-image-amd64
+' rel_pre)"
+assert_contains "release pre-flight: a service the release notes name" "$(REL_PKGS='dovecot-core mariadb-server' rel_pre)" "[warn] Dovecot is installed: Debian 13 has a version with another configuration format"
+assert_contains "release pre-flight: and the other one" "$(REL_PKGS='dovecot-core mariadb-server' rel_pre)" "[warn] MariaDB is installed"
+mkdir -p "$dsr/etc/apt/preferences.d"
+printf 'Package: *\nPin: release n=bookworm\nPin-Priority: 990\n' >"$dsr/etc/apt/preferences.d/mine"
+assert_contains "release pre-flight: pinning is pointed at" "$(rel_pre)" "[warn] APT pinning in /etc/apt/preferences.d/mine: check that it lets the packages move to trixie"
+rm -f "$dsr/etc/apt/preferences.d/mine"
+printf '# comment\nnet.ipv4.ip_forward=1\n\n  vm.swappiness = 10\n' >"$dsr/etc/sysctl.conf"
+assert_contains "release pre-flight: sysctl.conf" "$(rel_pre)" "[info] Debian 13 does not read /etc/sysctl.conf any more (2 setting(s) there)"
+# In --check the same is only told: nothing is wrong today
+assert_contains "release pre-flight in --check: told, not failed" "$(AU_RELEASE_TELL=1 AU_RELEASE_TELL_TARGET=trixie REL_DEFAULT=bookworm rel_pre)" "[info] for the release upgrade to trixie: APT::Default-Release"
+assert_contains "release pre-flight in --check: no failure counted" "$(AU_RELEASE_TELL=1 AU_RELEASE_TELL_TARGET=trixie REL_DEFAULT=bookworm rel_pre)" "fails=0 warns=0"
+
+# After the upgrade, before a reboot
+# rel_after - the items after the upgrade to trixie, and what holds a reboot
+rel_after() {
+    (
+        AU_ROOT="$dsr"
+        AU_STATE_DIR="$work/rel-state"
+        AU_LOG_FILE="$work/release.log"
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        mkdir -p "$AU_STATE_DIR/state"
+        PATH="$work/relbin:$PATH"
+        export REL_PKGS
+        # shellcheck disable=SC2317,SC2329
+        apt() { printf 'Listing...\nlibfoo1/now 1.0 amd64 [installed,local]\noldtool/now 2.0 amd64 [installed,local]\n'; }
+        # shellcheck disable=SC2317,SC2329
+        debian_install_pkgs() { echo "install $*" >>"$work/rel-installed"; [ "${REL_INSTALL:-ok}" = ok ] && REL_PKGS="${REL_PKGS:-} $*"; }
+        # shellcheck disable=SC2317,SC2329
+        udevadm() { case "$3" in */eth0) printf 'ID_NET_LINK_FILE=/usr/lib/systemd/network/99-default.link\nID_NET_NAME=%s\n' "${REL_ETH0:-eth0}" ;; esac }
+        # shellcheck disable=SC2317,SC2329
+        boot_id() { echo "${REL_BOOT:-boot-1}"; }
+
+        if [ "${REL_ONLY_VETO:-0}" = 0 ]; then
+            debian_release_after trixie
+        fi
+
+        debian_reboot_veto && echo "veto"
+        echo "fails=$AU_CHECK_FAILS"
+    )
+}
+mkdir -p "$dsr/sys/class/net/eth0/device" "$dsr/sys/class/net/lo" "$dsr/etc"
+rm -rf "$work/rel-state" "$dsr/etc/sysctl.d"
+aout=$(REL_PKGS=linux-sysctl-defaults rel_after)
+assert_contains "after the release upgrade: sysctl.conf stays in force" "$aout" "[warn] Debian 13 does not read /etc/sysctl.conf any more: its 2 setting(s) stay in force through the link /etc/sysctl.d/99-sysctl.conf made now"
+assert_eq "after the release upgrade: the link" "../sysctl.conf" "$(readlink "$dsr/etc/sysctl.d/99-sysctl.conf")"
+assert_contains "after the release upgrade: what is not in the release any more" "$aout" "[info] 2 installed package(s) are not part of trixie and get no updates there (apt purge what is not needed): libfoo1 oldtool"
+assert_contains "after the release upgrade: /tmp" "$aout" "[info] after the reboot /tmp is in memory"
+assert_not_contains "after the release upgrade: nothing holds the reboot" "$aout" "veto"
+assert_not_contains "after the release upgrade: the link is made once" "$(REL_PKGS=linux-sysctl-defaults rel_after)" "made now"
+assert_contains "after the release upgrade: ping" "$(rel_after)" "[info] linux-sysctl-defaults is not installed"
+# Encrypted devices: the package they need is installed, or the reboot waits
+printf '# name device key options\ndata UUID=1234 none luks\n' >"$dsr/etc/crypttab"
+rm -f "$work/rel-installed"
+aout=$(rel_after)
+assert_contains "after the release upgrade: systemd-cryptsetup installed" "$aout" "[ok]   installed systemd-cryptsetup, which Debian 13 needs for /etc/crypttab"
+assert_eq "after the release upgrade: by the package manager" "install systemd-cryptsetup" "$(cat "$work/rel-installed")"
+aout=$(REL_INSTALL=no rel_after)
+assert_contains "after the release upgrade: not installed is a failure" "$aout" "[FAIL] systemd-cryptsetup is not installed and /etc/crypttab is in use"
+assert_contains "after the release upgrade: and no reboot by itself" "$aout" "the encrypted devices would not be opened at the next boot"
+assert_contains "after the release upgrade: held" "$aout" "veto"
+rm -f "$dsr/etc/crypttab"
+# An interface that would come up under another name holds the reboot,
+# until that is settled or the host has booted
+aout=$(REL_ETH0=enp3s0 rel_after)
+assert_contains "after the release upgrade: an interface name that changes" "$aout" "[warn] network interface names would change with the reboot (now>then): eth0>enp3s0"
+assert_contains "after the release upgrade: the reboot waits for it" "$aout" "the network interface(s) would be renamed by the reboot (now>then): eth0>enp3s0"
+assert_contains "the reboot is held in a later run too" "$(REL_ONLY_VETO=1 REL_ETH0=enp3s0 rel_after)" "veto"
+assert_not_contains "the names are settled: not held" "$(REL_ONLY_VETO=1 rel_after)" "veto"
+assert_not_contains "after a boot it is no matter of the upgrade any more" "$(REL_ONLY_VETO=1 REL_ETH0=enp3s0 REL_BOOT=boot-2 rel_after)" "veto"
+assert_eq "and the mark is gone" no "$([ -f "$work/rel-state/state/release_done" ] && echo yes || echo no)"
+
+# The number of removals is not limited in a release upgrade, protected
+# packages stop it as ever
+gout=$(
+    AU_CHECK_FAILS=0
+    AU_CHECK_WARNS=0
+    MAX_REMOVALS=5
+    PROTECTED_PKGS="openssh-server sudo"
+    AU_PLAN_REMOVE_PKGS=" libssl3 libapt-pkg6.0 libglib2.0-0 libfoo1 libbar2 libbaz3 oldtool"
+    AU_RELEASE_TARGET=trixie
+    run_guards
+    echo "fails=$AU_CHECK_FAILS"
+    AU_PLAN_REMOVE_PKGS="$AU_PLAN_REMOVE_PKGS sudo"
+    run_guards
+    echo "fails=$AU_CHECK_FAILS"
+    AU_RELEASE_TARGET=""
+    AU_CHECK_FAILS=0
+    AU_PLAN_REMOVE_PKGS=" libssl3 libapt-pkg6.0 libglib2.0-0 libfoo1 libbar2 libbaz3"
+    run_guards
+)
+assert_contains "release upgrade: many removals are said" "$gout" "[info] the release upgrade removes 7 package(s), which is usual (MAX_REMOVALS is for the daily run); not libraries among them: oldtool"
+assert_contains "release upgrade: and do not stop it" "$gout" "fails=0"
+assert_contains "release upgrade: a protected package does" "$gout" "[FAIL] the upgrade would remove protected package(s): sudo"
+assert_contains "a daily run keeps its limit" "$gout" "[FAIL] the upgrade would remove 6 packages, more than MAX_REMOVALS=5"
+
+# A release upgrade that fails halfway is repaired and tried once more
+# rel_up - debian_upgrade for a release upgrade with an apt-get that fails
+# REL_FAILS times at the full-upgrade; what was run, a line each
+rel_up() {
+    (
+        AU_TMP="$work"
+        AU_LOG_FILE="$work/release-up.log"
+        AU_RELEASE_TARGET=trixie
+        AU_RUN_NOTES=""
+        : >"$AU_LOG_FILE"
+        : >"$work/rel-cmds"
+        echo 0 >"$work/rel-count"
+        PATH="$work/relbin:$PATH"
+        REL_WORK=$work
+        export REL_WORK REL_FAILS
+        # shellcheck disable=SC2317,SC2329
+        dpkg() { echo "dpkg $*" >>"$work/rel-cmds"; }
+        debian_upgrade "" "$work/plan"
+        echo "rc=$? notes=$AU_RUN_NOTES"
+    )
+}
+assert_contains "release upgrade: two steps" "$(rel_up)" "rc=0 notes="
+assert_eq "release upgrade: the steps" "apt-get upgrade --without-new-pkgs|apt-get full-upgrade" "$(paste -s -d '|' "$work/rel-cmds")"
+uout=$(REL_FAILS=1 rel_up)
+assert_contains "release upgrade: went through at the second try" "$uout" "rc=0 notes=the release upgrade failed at first and went through after a repair"
+assert_eq "release upgrade: repaired in between" "apt-get upgrade --without-new-pkgs|apt-get full-upgrade|dpkg --force-confdef --force-confold --configure -a|apt-get -f install|apt-get full-upgrade, no immediate configuration" "$(paste -s -d '|' "$work/rel-cmds")"
+uout=$(REL_FAILS=2 rel_up)
+assert_contains "release upgrade: failed twice is failed" "$uout" "rc=1"
+assert_contains "release upgrade: why, for the report" "$(cat "$work/upgrade-why")" "E: Could not perform immediate configuration on 'libc6'"
+assert_contains "release upgrade: and what to do" "$(cat "$work/upgrade-why")" "dpkg --configure -a and apt-get -f install show what is left, or go back to the snapshot"
+rm -f "$work/upgrade-why"
+
 assert_eq "codename index" 4 "$(debian_codename_index trixie)"
 assert_eq "next codename" forky "$(
     # shellcheck disable=SC2317,SC2329
