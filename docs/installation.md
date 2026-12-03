@@ -109,6 +109,9 @@ BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
 ACCESS=root      # gate: reach the hosts as a restricted user, see gate.md
 RUN_NEAR_MIN=30  # a guest's daily run this near its dom0's is yellow (0: never)
 EOL_CHECK=yes    # no: the overview does not fetch the release support data
+LOG_GROWTH_WARN_MB=500   # logs that grow faster a day are noted in the overview (0: never)
+REFRESH_EVERY_MIN=60     # the web page asks all hosts by itself this often (0: never)
+REFRESH_ON_OPEN_MIN=45   # and when the page is opened on answers older than this (0: never)
 ```
 
 `S` in the overview edits them, and opens the hosts file and the common

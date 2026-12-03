@@ -163,6 +163,18 @@ The machine with the page does not need root on the hosts:
   off in the panel of a host (`w`, also for the picked hosts). What it
   did shows in the notes of the host and under WireGuard watchdog in its
   panel, as of the last refresh.
+- The hosts are asked without anybody pressing Refresh: all of them
+  when the last time is older than `REFRESH_EVERY_MIN` (60), whether a
+  page is open or not, and at once when a page is opened or comes back
+  to the foreground and it is older than `REFRESH_ON_OPEN_MIN` (45).
+  Both are settings of deploy.conf; 0 turns one off. Not while a run is
+  going on. The bar says "asked 12m ago", and a host whose answer is
+  older than three such intervals says so in its notes.
+- The logs of a host: its panel shows the size of `/var/log` and how fast
+  it grows ("412 MB, +3 MB a day"), worked out from two answers at least
+  half an hour apart. The overview has a yellow note above
+  `LOG_GROWTH_WARN_MB` (500) a day and a red one when the file system the
+  logs are on would be full within a week at that rate.
 - After an update of the control center, a page that is still open has
   the old files. The server names the version of the page's files; a page
   that finds another one loads itself anew right after the next login,

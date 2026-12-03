@@ -1012,6 +1012,11 @@ i_conf=$($i_sudo cat "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null)
 i_snap=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT="\{0,1\}\([a-z]*\).*/\1/p' | tail -n 1)
 i_snapown=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT_DATASETS=//p' | tail -n 1 | tr -d '"' | wc -w | tr -d ' ')
 i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
+# The logs: the size of /var/log in KiB, what is free on the file system
+# they are on, and the time here. The control center keeps an earlier
+# answer next to it and says how fast they grow
+i_logkb=$($i_sudo du -sk "$ROOT/var/log" 2>/dev/null | awk '{ print $1; exit }')
+i_logfree=$(df -Pk "$ROOT/var/log" 2>/dev/null | awk 'NR == 2 { print $4 }')
 # The WireGuard watchdog (WG_WATCH): "on" with it, then for every
 # interface it has looked at IF:STATUS:COUNT:LAST:SINCE:NOKEEP, as it
 # keeps them in /run: ok, stuck, failed or partly; how often it brought
@@ -1064,7 +1069,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} wgw=${i_wgw:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
 SCRIPT
 }
 
@@ -3518,7 +3523,8 @@ defaults_list() {
 # is a setting of a host
 program_keys() {
     printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_WARN_DAYS EOL_CHECK GATE_CLIENTS GATE_FROM \
-        GATE_KEY GATE_PUBKEY GATE_USER JOBS REBOOT_WAIT RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT
+        GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
+        RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
 
 # defaults_misplaced - the settings of this program that are in the
@@ -6287,6 +6293,13 @@ status_merge() {
     mkdir -p "$(dirname "$_sm_file")"
     touch "$_sm_file"
     awk -F '\t' -v OFS='\t' -v old="$_sm_file" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+            return ""
+        }
         FILENAME == old {
             if (!($1 in row))
                 name[++n] = $1
@@ -6300,8 +6313,21 @@ status_merge() {
                 $5 = o[5]
                 $6 = o[6]
                 $7 = o[7]
-            } else if ($3 != "unreachable")
+            } else if ($3 != "unreachable") {
                 $8 = ""
+                # The size of the logs at an earlier answer goes along
+                # (logkb0= and logat0=), to say how fast they grow: the
+                # answer before this one, or the one that had with it
+                # when that is less than half an hour old
+                if (($1 in row) && val($7, "logkb") ~ /^[0-9]+$/) {
+                    split(row[$1], o, "\t")
+                    was = val(o[7], "logat")
+                    if (was ~ /^[0-9]+$/ && val(o[7], "logkb") ~ /^[0-9]+$/ && (val($7, "logat") - was >= 1800 || val(o[7], "logat0") !~ /^[0-9]+$/))
+                        $7 = $7 " logkb0=" val(o[7], "logkb") " logat0=" was
+                    else if (val(o[7], "logat0") ~ /^[0-9]+$/)
+                        $7 = $7 " logkb0=" val(o[7], "logkb0") " logat0=" val(o[7], "logat0")
+                }
+            }
             if (!($1 in row))
                 name[++n] = $1
             row[$1] = $0
@@ -7824,7 +7850,7 @@ center_view() {
     awk -F '\t' -v OFS='\t' -v rf="$stage/c.rows" -v df="$stage/c.dups" -v open=" $c_open " -v marks=" $c_marks " -v now="$(date +%s)" -v off="${_cv_off:-0}" \
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
-        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw - _cv_sw))" -v gw="$_cv_gw" -v sw="$_cv_sw" -v so=" $_cv_so" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
+        -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw - _cv_sw))" -v gw="$_cv_gw" -v sw="$_cv_sw" -v so=" $_cv_so" -v lgw="$(conf_number LOG_GROWTH_WARN_MB 500 0 1000000)" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
         -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
         # rebooting NAME - when a host that reboots now was told to (the
         # hosts of rbt, NAME=TIME each), 0 for a host that does not
@@ -7838,6 +7864,14 @@ center_view() {
                 }
             }
             return (name in rb_at ? rb_at[name] : 0)
+        }
+        # size_text KIB - "412 MB", "1.3 GB", "800 KB"
+        function size_text(k) {
+            if (k >= 1048576)
+                return sprintf("%.1f GB", k / 1048576)
+            if (k >= 1024)
+                return sprintf("%d MB", k / 1024)
+            return sprintf("%d KB", k)
         }
         function newer(a, b,    x, y, i, k, m) {
             sub(/ .*/, "", a)
@@ -8123,6 +8157,16 @@ center_view() {
             }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
+            # The logs: how fast they grow, from two answers at least
+            # half an hour apart. Said when above lgw MB a day, or when
+            # their file system would be full within a week
+            if (inf["logkb"] ~ /^[0-9]+$/ && inf["logkb0"] ~ /^[0-9]+$/ && inf["logat"] - inf["logat0"] >= 1800) {
+                lgd = (inf["logkb"] - inf["logkb0"]) / (inf["logat"] - inf["logat0"]) * 86400
+                if (lgd > 0 && inf["logfree"] ~ /^[0-9]+$/ && inf["logfree"] / lgd < 7)
+                    note("logs fill their disk in " (inf["logfree"] / lgd < 1 ? "less than a day" : int(inf["logfree"] / lgd) " day(s)") " (+" size_text(lgd) " a day)", 2)
+                else if (lgw > 0 && lgd > lgw * 1024)
+                    note("logs grow " size_text(lgd) " a day", 1)
+            }
             # The WireGuard watchdog: a tunnel it could not bring back,
             # one it is at, or how often it did in the last day
             if (inf["wgw"] != "" && inf["wgw"] != "-") {
@@ -8593,11 +8637,13 @@ center_info() {
     _ci_os=$(center_os_line)
     _ci_xen=$(center_xen_line)
     _ci_wg=$(center_wg_line)
+    _ci_logs=$(center_logs_line)
     set -- "$@" "$(center_line System "$(printf '%s\n' "$_ci_row" | cut -f 5)")" \
         ${_ci_os:+"$(center_line Release "$_ci_os")"} \
         "$(center_line Kernel "$(center_info_v kernel)")" \
         ${_ci_xen:+"$(center_line "Xen loader" "$_ci_xen")"} \
-        ${_ci_wg:+"$(center_line "WG watchdog" "$_ci_wg")"}
+        ${_ci_wg:+"$(center_line "WG watchdog" "$_ci_wg")"} \
+        ${_ci_logs:+"$(center_line Logs "$_ci_logs")"}
 
     _ci_boot=$(center_info_v boot)
 
@@ -8997,6 +9043,43 @@ center_snap_table() {
         }' "$stage/c.snaplog" "$stage/c.rows"
 }
 
+# center_logs_line - for the details: the size of the logs of the host
+# and how fast they grow (logkb=, and the earlier logkb0= with their
+# times, of $_ci_info)
+center_logs_line() {
+    printf '%s\n' "$_ci_info" | tr ' ' '\n' | awk -F = '
+        # size_text KIB - "412 MB", "1.3 GB", "800 KB"
+        function size_text(k) {
+            if (k >= 1048576)
+                return sprintf("%.1f GB", k / 1048576)
+
+            if (k >= 1024)
+                return sprintf("%d MB", k / 1024)
+
+            return sprintf("%d KB", k)
+        }
+
+        { v[$1] = $2 }
+
+        END {
+            if (v["logkb"] !~ /^[0-9]+$/)
+                exit
+
+            out = size_text(v["logkb"])
+
+            if (v["logkb0"] ~ /^[0-9]+$/ && v["logat"] - v["logat0"] >= 1800) {
+                d = (v["logkb"] - v["logkb0"]) / (v["logat"] - v["logat0"]) * 86400
+                out = out ", " (d < 0 ? "-" : "+") size_text(d < 0 ? -d : d) " a day"
+
+                if (d > 0 && v["logfree"] ~ /^[0-9]+$/)
+                    out = out ", their disk is full in " (v["logfree"] / d > 3650 ? "years" : int(v["logfree"] / d) " day(s)") " at that rate"
+            } else
+                out = out ", how fast they grow is known after a second answer half an hour later"
+
+            print out
+        }'
+}
+
 # center_wg_line - for the details: the WireGuard watchdog of the host
 # (wgw= of $_ci_info): on, and of every interface it has looked at how it
 # is and how often the watchdog brought it back since the boot
@@ -9332,6 +9415,13 @@ export_overview() {
     c_raw=1
     TERM_COLS=200
     center_load
+    # What the web control center does by itself (deploy.conf): asking all
+    # hosts every so many minutes, and when a page opens on an older
+    # answer; the steps of the live measurements and how many hosts at once
+    printf 'meta\t%s\t%s\n' refresh_every "$(conf_number REFRESH_EVERY_MIN 60 0 10080)" \
+        refresh_on_open "$(conf_number REFRESH_ON_OPEN_MIN 45 0 10080)" \
+        watch_step "$(conf_number WATCH_STEP 2 1 60)" watch_step_rows "$(conf_number WATCH_STEP_ROWS 5 1 60)" \
+        watch_max "$(conf_number WATCH_MAX 8 1 64)"
     printf 'meta\t%s\t%s\n' version "$c_build" program "$(cat "$top/VERSION" 2>/dev/null) ($(top_rev))" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
         hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
@@ -12035,6 +12125,22 @@ gate_clients_more() {
     if [ -f "$(gate_clients_file)" ]; then
         sed 's/^[ \t]*//; s/[ \t]*$//; /^#/d; /^$/d' "$(gate_clients_file)" | tr -s ' \t' ' '
     fi
+}
+
+# conf_number KEY DEFAULT MIN MAX - a number of deploy.conf, the default
+# for none and for one outside its range
+conf_number() {
+    _cn_v=$(deploy_conf_str "$1")
+
+    case "$_cn_v" in
+    '' | *[!0-9]*) _cn_v=$2 ;;
+    esac
+
+    if [ "$_cn_v" -lt "$3" ] || [ "$_cn_v" -gt "$4" ]; then
+        _cn_v=$2
+    fi
+
+    printf '%s' "$_cn_v"
 }
 
 # gate_user_default - the restricted user of the hosts (GATE_USER)

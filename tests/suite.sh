@@ -7953,6 +7953,61 @@ assert_contains "overview: a tunnel the watchdog is at" "$wout" "1:wg2: no hands
 assert_contains "overview: a tunnel it brought back" "$wout" "0:wg0 brought back 2 time(s), last 10m"
 assert_contains "overview: a peer without a keepalive" "$wout" "1:wg3: 1 peer(s) without a keepalive, a stuck tunnel is only noticed when used"
 assert_not_contains "overview: no such note where every peer has one" "$wout" "wg0: 0 peer(s)"
+# The size of the logs: in the "#info" line, the earlier answer kept next
+# to it by the status cache, and how fast they grow in the overview
+mkdir -p "$iroot/var/log"
+dd if=/dev/zero of="$iroot/var/log/big" bs=1024 count=300 2>/dev/null
+linfo=$(info_of none none)
+assert_contains "info: the size of the logs" "$linfo" " logkb=3"
+assert_contains "info: when, and what is free" "$(printf '%s' "$linfo" | grep -c ' logfree=[0-9][0-9]* logat=[0-9][0-9]*')" 1
+rm -f "$iroot/var/log/big"
+eval "$(sed -n '/^status_merge() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/lm/jobs/1" "$work/lm/stage"
+# lm_merge OLDINFO NEWINFO - the info of host h after a new answer
+lm_merge() {
+    (
+        stage="$work/lm/stage"
+        # shellcheck disable=SC2317,SC2329
+        routes_merge() { :; }
+        # shellcheck disable=SC2317,SC2329
+        status_used() { :; }
+        # shellcheck disable=SC2317,SC2329
+        status_file() { printf '%s' "$work/lm/cache"; }
+        printf 'h\tt0\tok\t1\tAlpine\tnone\t%s\n' "$1" >"$work/lm/cache"
+        printf 'h\tt1\tok\t1\tAlpine\tnone\t%s\n' "$2" >"$work/lm/jobs/1/status"
+        status_merge "$work/lm/jobs"
+        cut -f 7 "$work/lm/cache"
+    )
+}
+assert_eq "logs: the answer before goes along" "next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000" \
+    "$(lm_merge 'next=- logkb=1000 logat=5000' 'next=- logkb=2000 logat=10000')"
+assert_eq "logs: an answer minutes later keeps the earlier one" "next=- logkb=2100 logat=10300 logkb0=1000 logat0=5000" \
+    "$(lm_merge 'next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000' 'next=- logkb=2100 logat=10300')"
+assert_eq "logs: half an hour later the one before is the earlier one" "next=- logkb=2100 logat=12000 logkb0=2000 logat0=10000" \
+    "$(lm_merge 'next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000' 'next=- logkb=2100 logat=12000')"
+assert_eq "logs: a host from before says none" "next=-" "$(lm_merge 'next=-' 'next=-')"
+assert_eq "logs: the first answer with a size" "next=- logkb=5 logat=100" "$(lm_merge 'next=-' 'next=- logkb=5 logat=100')"
+eval "$(sed -n '/^center_logs_line() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_eq "details: the logs and their growth" "412 MB, +100 MB a day, their disk is full in 20 day(s) at that rate" \
+    "$(_ci_info='next=- logkb=421888 logfree=2048000 logat=186400 logkb0=319488 logat0=100000' center_logs_line)"
+assert_eq "details: the logs after one answer" "412 MB, how fast they grow is known after a second answer half an hour later" \
+    "$(_ci_info='next=- logkb=421888 logfree=2048000 logat=186400' center_logs_line)"
+assert_eq "details: no size, no line" "" "$(_ci_info='next=- logkb=-' center_logs_line)"
+lg_note() {
+    sed "s/^salone\t\(.*\)\$/salone\t\1 $1/" "$work/sc-status.cache" >"$work/sl-status.cache"
+    DEPLOY_CONF="${2:-$work/none.conf}" DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sl-status.cache" DEPLOY_LOG="$work/s.log" \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	'
+}
+assert_contains "overview: logs that grow fast" "$(lg_note 'logkb=2048000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000')" "1:logs grow 1000 MB a day"
+assert_not_contains "overview: logs that grow slowly say nothing" "$(lg_note 'logkb=1034000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000')" "logs "
+assert_contains "overview: logs that fill their disk" "$(lg_note 'logkb=1124000 logfree=300000 logat=186400 logkb0=1024000 logat0=100000')" "2:logs fill their disk in 3 day(s) (+97 MB a day)"
+printf 'LOG_GROWTH_WARN_MB=5\nREFRESH_EVERY_MIN=30\nWATCH_STEP=1\n' >"$work/lg.conf"
+assert_contains "overview: the limit is a setting" "$(lg_note 'logkb=1034000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000' "$work/lg.conf")" "1:logs grow 9 MB a day"
+lmeta=$(DEPLOY_CONF="$work/lg.conf" DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^meta	' | tr '\t' ' ')
+assert_contains "export: the refresh by itself, set" "$lmeta" "meta refresh_every 30"
+assert_contains "export: the refresh when a page opens, by default" "$lmeta" "meta refresh_on_open 45"
+assert_contains "export: the step of the measurements" "$lmeta" "meta watch_step 1"
+assert_contains "export: the defaults of the rest" "$lmeta" "meta watch_step_rows 5"
 # autoupgrade --event: what a helper found, through the channels of the reports
 printf 'MAIL_TO=""\n' >"$work/event.conf"
 chmod 644 "$work/event.conf"

@@ -376,6 +376,7 @@
         runsNews(data.runs);
         rebootsNews();
         renderReboots();
+        renderAsked();
         // The clock of the control center as it was when this was sent
         // (the state itself may be older than that)
         state.skew = (Number(data.clock) || Number(data.meta.now) || Date.now() / 1000) - Date.now() / 1000;
@@ -510,6 +511,25 @@
     // The reboots that wait, as the terminal asks about them: cancel,
     // now, or let them wait. Those answered here are not asked again
     const waved = new Set();
+
+    // When all hosts were last asked, for the bar: "asked 12m ago"
+    function renderAsked() {
+        const at = state.data && state.data.asked_all;
+        $("bar-asked").textContent = at ? `asked ${age(at)} ago` : "";
+    }
+
+    // A host whose answer is older than three times the refresh that
+    // happens by itself: said in its notes
+    function oldAnswer(row) {
+        const every = Number((state.data.meta || {}).refresh_every) || 0;
+        const at = Date.parse((row.asof || "").replace(/^(\S+) (\S+) UTC$/, "$1T$2:00Z")) / 1000;
+
+        if (row.kind !== "host" || !every || !at || now() - at < every * 180) {
+            return [];
+        }
+
+        return [{ sev: 1, text: `asked ${age(at)} ago` }];
+    }
 
     // The hosts that were told to reboot now and are not back yet: the
     // control center asks them again every few seconds
@@ -862,7 +882,7 @@
             notes.appendChild(el("span", "note busy", busy));
         }
 
-        for (const note of row.notes) {
+        for (const note of row.notes.concat(oldAnswer(row))) {
             notes.appendChild(el("span", "note s" + note.sev, note.text));
         }
 
@@ -946,6 +966,41 @@
     }
 
     // --- the panel at the side ---------------------------------------------------------
+
+    // "412 MB", "1.3 GB", "800 KB" for a number of KiB
+    function sizeText(kib) {
+        if (kib >= 1048576) {
+            return (kib / 1048576).toFixed(1) + " GB";
+        }
+
+        return kib >= 1024 ? Math.floor(kib / 1024) + " MB" : Math.floor(kib) + " KB";
+    }
+
+    // The size of the logs of a host and how fast they grow, from two
+    // answers at least half an hour apart
+    function logsFact(info) {
+        const size = Number(info.logkb);
+        const before = Number(info.logkb0);
+        const span = Number(info.logat) - Number(info.logat0);
+
+        if (!/^[0-9]+$/.test(info.logkb || "")) {
+            return "";
+        }
+
+        if (!/^[0-9]+$/.test(info.logkb0 || "") || !(span >= 1800)) {
+            return sizeText(size) + ", how fast they grow is known after a second answer half an hour later";
+        }
+
+        const day = (size - before) / span * 86400;
+        const free = Number(info.logfree);
+        let text = `${sizeText(size)}, ${day < 0 ? "-" : "+"}${sizeText(Math.abs(day))} a day`;
+
+        if (day > 0 && free >= 0) {
+            text += `, their disk is full in ${free / day > 3650 ? "years" : Math.floor(free / day) + " day(s)"} at that rate`;
+        }
+
+        return text;
+    }
 
     // The WireGuard watchdog of a host: on, and of every interface it has
     // looked at how it is and how often it was brought back since the boot
@@ -1165,6 +1220,7 @@
         fact(facts, "Backup here", row.bk_at ? `${stamp(row.bk_at)} (${age(row.bk_at)} old)` : row.bk_txt);
         fact(facts, "Xen loader", xenLoader(row.info));
         fact(facts, "WireGuard watchdog", wgWatch(row.info));
+        fact(facts, "Logs", logsFact(row.info));
 
         // Snapshots, as the terminal's details say them: the setting, the
         // latest ones, the way back
@@ -2510,6 +2566,14 @@
 
         // A reboot that waits counts down by the second
         setInterval(renderReboots, 1000);
+        setInterval(renderAsked, 10000);
+        // Back in the foreground: the server asks the hosts when their
+        // answers are old (it takes a look at the session as the sign)
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden && state.data && !$("app").hidden) {
+                api("/api/session");
+            }
+        });
 
         // The ages and countdowns move on without news from the hosts
         setInterval(() => {

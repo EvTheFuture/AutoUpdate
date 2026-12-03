@@ -534,6 +534,59 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
             self.assertIn("reboots-check\n", handle.read())
 
+    def test_refresh_by_itself(self):
+        # The rule alone, with a fleet that only notes what it would start
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        fleet = web.Fleet.__new__(web.Fleet)
+        started = []
+        fleet.start = lambda action, hosts: started.append((action, hosts))
+        fleet.opened = False
+        now = 1796300000
+
+        def data(runs=(), every="60", on_open="45"):
+            return {
+                "meta": {"refresh_every": every, "refresh_on_open": on_open, "status_file": "/nonexistent"},
+                "rows": [{"kind": "host", "key": "web"}, {"kind": "host", "key": "db"}, {"kind": "group", "key": "g"}],
+                "runs": list(runs),
+            }
+
+        # Asked 50 minutes ago: nothing by itself, but a page that opens does it
+        fleet.asked_all = now - 50 * 60
+        fleet.refresh_by_itself(data(), now)
+        self.assertEqual(started, [])
+        fleet.opened = True
+        fleet.refresh_by_itself(data(), now)
+        self.assertEqual(started, [("refresh", [])])
+        self.assertEqual(fleet.asked_all, now)
+        self.assertFalse(fleet.opened)
+
+        # An hour later it is due by itself; not while a run goes on
+        del started[:]
+        fleet.refresh_by_itself(data(runs=[{"alive": True, "what": "Deploy", "hosts": ["web"], "started": now}]), now + 3600)
+        self.assertEqual(started, [])
+        fleet.refresh_by_itself(data(), now + 3600)
+        self.assertEqual(started, [("refresh", [])])
+
+        # A refresh of all hosts that somebody started counts, one of a single host does not
+        del started[:]
+        fleet.asked_all = now
+        later = now + 3000
+        fleet.refresh_by_itself(data(runs=[{"alive": False, "what": "Refresh", "hosts": ["web"], "started": later}]), now + 3700)
+        self.assertEqual(started, [("refresh", [])])
+        del started[:]
+        fleet.asked_all = now
+        fleet.refresh_by_itself(data(runs=[{"alive": False, "what": "Refresh", "hosts": [], "started": later}]), now + 3700)
+        self.assertEqual(started, [])
+        self.assertEqual(fleet.asked_all, later)
+
+        # Turned off
+        fleet.asked_all = 0
+        fleet.opened = True
+        fleet.refresh_by_itself(data(every="0", on_open="0"), now)
+        self.assertEqual(started, [])
+
     def test_runs_in_words(self):
         loader = importlib.machinery.SourceFileLoader("auweb", WEB)
         web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))

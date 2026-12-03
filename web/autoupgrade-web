@@ -409,11 +409,15 @@ class Fleet:
         self.shell = shell
         self.changed = threading.Condition()
         self.gen = 0
-        self.state = {"meta": {}, "rows": [], "runs": [], "rebooting": [], "page": "", "error": "not asked yet"}
+        self.state = {"meta": {}, "rows": [], "runs": [], "rebooting": [], "page": "", "asked_all": 0, "error": "not asked yet"}
         self.stamp = None
         self.asked = 0
         self.asking = None
         self.asked_boots = 0
+        # When all hosts were last asked, and whether a page was opened
+        # since the last look
+        self.asked_all = None
+        self.opened = False
 
     def command(self, *args):
         """deploy.sh with these arguments, as a list for subprocess."""
@@ -561,6 +565,46 @@ class Fleet:
             sys.stderr.write(f"autoupgrade-web: --reboots-check: {error}\n")
             self.asked_boots = now
 
+    def refresh_by_itself(self, data, now):
+        """All hosts are asked without anybody pressing Refresh: when the
+        last time is older than REFRESH_EVERY_MIN, and when a page was
+        opened and it is older than REFRESH_ON_OPEN_MIN (deploy.conf, 0
+        turns either off). Not while a run is going on."""
+        meta = data["meta"]
+        every = number(meta.get("refresh_every", "")) or 0
+        on_open = number(meta.get("refresh_on_open", "")) or 0
+        opened, self.opened = self.opened, False
+
+        # At the start: when the status cache was last written
+        if self.asked_all is None:
+            try:
+                self.asked_all = os.stat(meta.get("status_file", "")).st_mtime
+            except OSError:
+                self.asked_all = 0
+
+        hosts = sum(1 for row in data["rows"] if row.get("kind") == "host")
+
+        # A refresh of all hosts that somebody started counts too
+        for run in data["runs"]:
+            if run.get("what") == "Refresh" and (not run.get("hosts") or len(run["hosts"]) >= hosts):
+                self.asked_all = max(self.asked_all, run.get("started") or 0)
+
+        age = now - self.asked_all
+        due = (every > 0 and age >= every * 60) or (opened and on_open > 0 and age >= on_open * 60)
+
+        if not due or not hosts or data.get("error") or any(run.get("alive") for run in data["runs"]):
+            # A page that was opened while a run goes on is not forgotten
+            self.opened = opened and bool(data["runs"]) and any(run.get("alive") for run in data["runs"])
+            return
+
+        try:
+            self.start("refresh", [])
+            self.asked_all = now
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            sys.stderr.write(f"autoupgrade-web: the refresh by itself: {error}\n")
+            # Not again at once
+            self.asked_all = now - max(every, on_open, 1) * 60 + 300
+
     def poll(self):
         """One look: ask again when something changed or half a minute has
         passed, and say so to who waits when the answer is another one."""
@@ -589,6 +633,8 @@ class Fleet:
                 waiting[one["host"]] = one["at"]
 
         data["reboots"] = [{"host": host, "at": at} for host, at in sorted(waiting.items())]
+        self.refresh_by_itself(data, now)
+        data["asked_all"] = int(self.asked_all or 0)
         # Which files the page has now: other ones are a change the open
         # pages are told of
         data["page"] = page_id()
@@ -942,6 +988,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         part = path.split("/")
 
         if path == "/api/session":
+            # A page looks whether it is still logged in when it is opened
+            # or comes back to the foreground: the hosts are asked when
+            # their answers are old
+            self.app.fleet.opened = True
             self.say(200, {"user": session["user"], "csrf": session["csrf"]})
         elif path == "/api/state":
             gen, state = self.app.fleet.snapshot()
@@ -1000,6 +1050,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The overview, sent anew whenever it changes."""
         self.stream()
         gen = -1
+        # A page was opened: the hosts are asked when the answers are old
+        self.app.fleet.opened = True
 
         try:
             while True:
