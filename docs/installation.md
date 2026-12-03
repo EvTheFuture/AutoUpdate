@@ -105,6 +105,7 @@ TIMEOUT=1200     # seconds a host may take (--timeout; unset: 900 for a
 REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
+BACKUP_MEDIUM_KEEP=3   # backups kept of the boot medium of a diskless host
 BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
 BUILDS_KEEP=5    # signed builds kept; the oldest go when a new one is signed or taken (0: all)
 ACCESS=root      # gate: reach the hosts as a restricted user, see gate.md
@@ -527,6 +528,39 @@ your machine. What it fetches:
 - From a diskless Alpine the apkovl of its last `lbu commit`, as it is on
   the boot media (encrypted when lbu encrypts it). Changes not committed
   yet are not in it; the backup says how many there are.
+- From a diskless Alpine also its whole boot medium (`LBU_MEDIA` of
+  `/etc/lbu/lbu.conf`), into a directory of its own,
+  `NAME/medium/20261203-101500/`: what a new stick that boots is written
+  from. In it:
+  - `medium.tar`: every file of the medium, so the apkovl, the kernels,
+    modloop, the apk cache and the boot loader files;
+  - `meta/`: the first sectors of the device up to its first partition
+    (`head.bin`: boot code and, of an MBR, the table), the partition
+    table (`sfdisk.dump`, when `sfdisk` is on the host: `apk add sfdisk`),
+    every partition with start, size, file system, UUID and label
+    (`parts`), what `blkid`, `fdisk -l`, `lsblk`, `df` and the mounts
+    say, and the layout of LVM (`pvs`, `vgs`, `lvs`, a `vgcfgbackup` of
+    every volume group) and ZFS (`zpool list`, `zpool status`,
+    `zfs list`) when the host has them;
+  - `restore-usb.sh`, `README.txt` and `SHA256SUMS`.
+
+  `sudo ./restore-usb.sh /dev/sdX` on any Linux machine writes a new
+  stick: the first sectors and the partition table, the file system of
+  the boot partition with its old UUID and label (the boot loader and
+  the apkovl find the medium by them), the files, and the boot loader
+  again (`syslinux --install`, which a new file system needs). It
+  refuses a device that is mounted or not removable (`--force`), asks
+  before it writes, and `README.txt` has the same steps by hand.
+  It is fetched only when the medium changed: the names, sizes and times
+  of its files, the partitions and the first sectors, not every byte of
+  the stick. The newest `BACKUP_MEDIUM_KEEP` (3) are kept; each is as
+  large as what is on the stick.
+  **What is not in it is said at every backup**, in the list of
+  `--backups` and in the details of the host: the other partitions of
+  the device and the LVM volumes and ZFS pools of the host. Their layout
+  is saved, their contents are not. A diskless host whose boot medium
+  could not be fetched counts as having no backup: the BACKUP column
+  shows it and the exit status is 1.
 
 A host first says what it has as a checksum (every file's content, owner,
 mode and link target; times do not count, an apkovl by its sha256). When

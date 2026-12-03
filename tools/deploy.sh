@@ -3541,7 +3541,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -8981,6 +8981,19 @@ ALTS
         fi
 
         set -- "$@" "$(center_line In "${_ci_dim}$(backup_store "$_ci_key")$S_OFF")"
+        _ci_ms=$(backup_store "$_ci_key")/medium
+        _ci_mf=$(backup_state "$_ci_ms" file)
+
+        if [ -n "$_ci_mf" ]; then
+            set -- "$@" "$(center_line "Boot medium" "$(backup_when "$_ci_mf")  $(backup_state "$_ci_ms" size)  ${_ci_dim}checked $(ep_rel "$(backup_state "$_ci_ms" checked)"), restore-usb.sh in medium/$_ci_mf$S_OFF")"
+            set -- "$@" "$(center_line "" "${_ci_dim}$(ui_cut "$(backup_state "$_ci_ms" desc)" 70)$S_OFF")"
+        fi
+
+        _ci_mm=$(backup_state "$_ci_ms" miss)
+
+        if [ -n "$_ci_mm" ]; then
+            set -- "$@" "$(center_line "In no backup" "${S_WARN}$(ui_cut "$_ci_mm" 70)$S_OFF")"
+        fi
     fi
 
     # Snapshots: whether a release upgrade takes one, the latest, the
@@ -10356,6 +10369,11 @@ center_backup() {
         ui_pager "Backup" "$stage/c.backup"
     else
         c_msg="backup: $_cbk_saved saved, $_cbk_same unchanged, in $(backup_dir)"
+        _cbk_miss=$(grep -c '^==> .*: in no backup: ' "$stage/c.backup" || true)
+
+        if [ "$_cbk_miss" -gt 0 ]; then
+            c_msg="$c_msg; $_cbk_miss host(s) have volumes that are in no backup (i on the host says which)"
+        fi
     fi
 }
 
@@ -11883,6 +11901,7 @@ center_settings() {
             "rwait	Wait after a reboot	$reboot_wait min (REBOOT_WAIT)" \
             "bdir	Backups are kept in	$(backup_dir) (BACKUP_DIR)" \
             "bkeep	Backups kept of a host	$(backup_keep) (BACKUP_KEEP)" \
+            "bmkeep	Boot media kept of a diskless host	$(backup_medium_keep) (BACKUP_MEDIUM_KEEP)" \
             "bwarn	A backup is old after	$(backup_warn) days (BACKUP_WARN_DAYS, 0 never)" \
             "builds	Signed builds kept	$(conf_number BUILDS_KEEP 5 0 1000) (BUILDS_KEEP, 0 all)" \
             "near	A guest's run is near its dom0's	within $(run_near) min (RUN_NEAR_MIN, 0 never)" \
@@ -11993,9 +12012,10 @@ center_settings() {
 
             center_load
             ;;
-        bkeep | bwarn | near | builds)
+        bkeep | bmkeep | bwarn | near | builds)
             case "$choice" in
             bkeep) set -- BACKUP_KEEP "Backups kept of each host" "$(backup_keep)" 1 ;;
+            bmkeep) set -- BACKUP_MEDIUM_KEEP "Backups kept of the boot medium of each diskless host" "$(backup_medium_keep)" 1 ;;
             builds) set -- BUILDS_KEEP "Signed builds kept, the oldest go when a new one comes (0: all)" "$(conf_number BUILDS_KEEP 5 0 1000)" 0 ;;
             bwarn) set -- BACKUP_WARN_DAYS "Days after which a backup shows as old (0: never)" "$(backup_warn)" 0 ;;
             near) set -- RUN_NEAR_MIN "Minutes within which a guest's run is near its dom0's (0: never)" "$(run_near)" 0 ;;
@@ -12369,6 +12389,7 @@ WATCH_STEP	2	1	60	Live	Seconds between two measurements of the host whose detail
 WATCH_STEP_ROWS	5	1	60	Live	Seconds between two measurements for the live view and the dashboard
 WATCH_MAX	8	1	64	Live	Hosts measured at once for the rows of the live view
 BACKUP_KEEP	10	1	1000	Backups and builds	Backups kept of each host
+BACKUP_MEDIUM_KEEP	3	1	100	Backups and builds	Backups kept of the boot medium of each diskless host (each is a whole stick)
 BACKUP_WARN_DAYS	7	0	3650	Backups and builds	Days after which a backup shows as old (0: never)
 BUILDS_KEEP	5	0	1000	Backups and builds	Signed builds kept; the oldest go when a new one comes (0: all)
 TABLE
@@ -13420,6 +13441,7 @@ b_diskless=0
 if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')" = alpine ] &&
     [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
     b_diskless=1
+    echo "#diskless"
 fi
 
 # Diskless Alpine: the apkovl of the last lbu commit, as it is (what the
@@ -13610,8 +13632,655 @@ backup_prune() {
     done
 }
 
-# backup_host NAME DIR - fetch one host's backup into its directory; a
-# job of jobs_run
+# remote_medium_script - shell code for a diskless Alpine host, run as
+# root: its whole boot medium, what it takes to write a new stick that
+# boots. "#" lines (kind, sum, desc, note, miss, error), then "#same" when
+# its sum is $LASTM, or "#meta N", N bytes of a tar.gz with what is known
+# of the device, and after "#data" the files of the medium as a tar.
+# $ROOT is a test root
+# shellcheck disable=SC2317,SC2329
+remote_medium_script() {
+    cat <<'SCRIPT'
+m_media=$(sed -n 's/^[ \t]*LBU_MEDIA=//p' "$ROOT/etc/lbu/lbu.conf" 2>/dev/null | tail -n 1 | tr -d "\"'")
+if [ -z "$m_media" ]; then
+    echo "#error LBU_MEDIA is not set in /etc/lbu/lbu.conf: which is the boot medium?"
+    exit 3
+fi
+m_mnt=/media/$m_media
+m_src() {
+    awk -v m="$m_mnt" '$2 == m { d = $1; t = $3 } END { print d, t }' "$ROOT/proc/mounts" 2>/dev/null
+}
+m_mounted=0
+set -- $(m_src)
+if [ -z "${1:-}" ] && [ -z "$ROOT" ] && mount -o ro "$m_mnt" 2>/dev/null; then
+    m_mounted=1
+    set -- $(m_src)
+fi
+m_dev=${1:-}
+m_fs=${2:-}
+m_tmp=""
+m_end() {
+    if [ -n "$m_tmp" ]; then
+        rm -rf "$m_tmp"
+    fi
+
+    if [ "$m_mounted" = 1 ]; then
+        umount "$m_mnt" 2>/dev/null
+    fi
+}
+trap m_end EXIT
+case "$m_dev" in
+/dev/*) ;;
+*)
+    echo "#error the boot medium $m_mnt is not mounted and does not mount"
+    exit 3
+    ;;
+esac
+m_part=${m_dev#/dev/}
+m_sys=$ROOT/sys/class/block
+m_disk=$m_part
+m_num=""
+if [ -e "$m_sys/$m_part/partition" ]; then
+    m_num=$(cat "$m_sys/$m_part/partition")
+    m_disk=$(basename "$(readlink -f "$m_sys/$m_part/..")")
+fi
+m_tmp=$(mktemp -d) || exit 3
+mkdir -p "$m_tmp/meta"
+m_meta=$m_tmp/meta
+# m_blk DEV KEY - a value of what blkid says of a device
+m_blk() {
+    blkid "/dev/$1" 2>/dev/null | sed -n "s/.* $2=\"\\([^\"]*\\)\".*/\\1/p" | head -n 1
+}
+# m_gb SECTORS - "28.6G"
+m_gb() {
+    awk -v s="$1" 'BEGIN { printf "%.1fG", s * 512 / 1073741824 }'
+}
+# The partitions of the device: name, number, start and size in sectors,
+# file system, UUID, label
+m_first=0
+m_others=""
+: >"$m_meta/parts"
+for m_p in "$m_sys/$m_disk"/*/partition; do
+    [ -e "$m_p" ] || continue
+    m_pd=${m_p%/partition}
+    m_pn=${m_pd##*/}
+    m_ps=$(cat "$m_pd/start" 2>/dev/null)
+    m_pz=$(cat "$m_pd/size" 2>/dev/null)
+    m_pt=$(m_blk "$m_pn" TYPE)
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$m_pn" "$(cat "$m_p")" "${m_ps:-0}" "${m_pz:-0}" "${m_pt:--}" "$(m_blk "$m_pn" UUID)" "$(m_blk "$m_pn" LABEL)" >>"$m_meta/parts"
+
+    if [ "${m_ps:-0}" -gt 0 ] && { [ "$m_first" = 0 ] || [ "$m_ps" -lt "$m_first" ]; }; then
+        m_first=$m_ps
+    fi
+
+    if [ "$m_pn" != "$m_part" ]; then
+        m_others="$m_others, $m_pn (${m_pt:-no file system known}, $(m_gb "${m_pz:-0}"))"
+    fi
+done
+# The start of the device up to its first partition: the boot code and,
+# of an MBR, the partition table (no more than 8 MiB)
+m_head=$m_first
+if [ "$m_head" -gt 16384 ]; then
+    m_head=16384
+fi
+if [ "$m_head" -gt 0 ]; then
+    dd if="$ROOT/dev/$m_disk" of="$m_meta/head.bin" bs=512 count="$m_head" 2>/dev/null ||
+        echo "#note the start of /dev/$m_disk could not be read: no boot code in it"
+fi
+m_table=none
+if command -v sfdisk >/dev/null 2>&1 && sfdisk --dump "/dev/$m_disk" >"$m_meta/sfdisk.dump" 2>/dev/null && [ -s "$m_meta/sfdisk.dump" ]; then
+    m_table=$(sed -n 's/^label: *//p' "$m_meta/sfdisk.dump" | head -n 1)
+else
+    rm -f "$m_meta/sfdisk.dump"
+
+    if [ -n "$m_num" ]; then
+        # "EFI PART" at the start of the second sector: a GPT
+        if [ "$(dd if="$ROOT/dev/$m_disk" bs=1 skip=512 count=8 2>/dev/null | tr -cd 'A-Z ')" = "EFI PART" ]; then
+            m_table=gpt
+            echo "#note sfdisk is not on the host and the device has a GPT: its partition table is not saved in a form that can be written back (apk add sfdisk)"
+        else
+            m_table=dos
+            echo "#note sfdisk is not on the host: the partition table is saved with the first sectors only (apk add sfdisk)"
+        fi
+    fi
+fi
+fdisk -l "/dev/$m_disk" >"$m_meta/fdisk.txt" 2>/dev/null
+blkid >"$m_meta/blkid.txt" 2>/dev/null
+cat "$ROOT/proc/mounts" >"$m_meta/mounts" 2>/dev/null
+df -P >"$m_meta/df.txt" 2>/dev/null
+if command -v lsblk >/dev/null 2>&1; then
+    lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT >"$m_meta/lsblk.txt" 2>/dev/null
+fi
+# FAT: 12, 16 or 32, from the boot sector of the partition
+m_fat=""
+if [ "$m_fs" = vfat ]; then
+    if [ "$(dd if="$ROOT/dev/$m_part" bs=1 skip=82 count=5 2>/dev/null | tr -cd 'A-Z0-9')" = FAT32 ]; then
+        m_fat=32
+    else
+        m_fat=$(dd if="$ROOT/dev/$m_part" bs=1 skip=54 count=5 2>/dev/null | tr -cd '0-9')
+    fi
+fi
+# The boot loader that has to be installed again on a new file system:
+# syslinux keeps where its ldlinux.sys lies in the boot sector
+m_loader=files
+m_ldir=""
+m_ld=$(cd "$ROOT$m_mnt" 2>/dev/null && find . -maxdepth 3 -name ldlinux.sys 2>/dev/null | head -n 1)
+if [ -n "$m_ld" ]; then
+    m_ldir=${m_ld#./}
+    m_ldir=${m_ldir%ldlinux.sys}
+    m_ldir=${m_ldir%/}
+
+    case "$m_fs" in
+    vfat) m_loader=syslinux ;;
+    *) m_loader=extlinux ;;
+    esac
+fi
+# What is on the device besides the medium: its layout is saved, its
+# contents are not
+m_miss=""
+if [ -n "$m_others" ]; then
+    m_miss="the other partitions of $m_disk: ${m_others#, }"
+fi
+if command -v pvs >/dev/null 2>&1; then
+    mkdir -p "$m_meta/lvm"
+    pvs -o pv_name,pv_uuid,vg_name,pv_size 2>/dev/null >"$m_meta/lvm/pvs.txt"
+    vgs 2>/dev/null >"$m_meta/lvm/vgs.txt"
+    lvs -a -o lv_name,vg_name,lv_size,lv_attr,devices 2>/dev/null >"$m_meta/lvm/lvs.txt"
+    vgcfgbackup -f "$m_meta/lvm/%s.vgcfg" >/dev/null 2>&1
+    m_lvs=$(lvs --noheadings -o vg_name,lv_name,lv_size 2>/dev/null | awk '{ printf "%s%s/%s %s", s, $1, $2, $3; s = ", " }')
+
+    if [ -n "$m_lvs" ]; then
+        m_miss="${m_miss:+$m_miss; }the LVM volumes $m_lvs"
+    else
+        rm -rf "$m_meta/lvm"
+    fi
+fi
+if command -v zpool >/dev/null 2>&1 && [ -n "$(zpool list -H -o name 2>/dev/null)" ]; then
+    mkdir -p "$m_meta/zfs"
+    zpool list -v >"$m_meta/zfs/zpool-list.txt" 2>/dev/null
+    zpool status >"$m_meta/zfs/zpool-status.txt" 2>/dev/null
+    zfs list -t filesystem,volume -o name,used,refer,mountpoint,encryption >"$m_meta/zfs/zfs-list.txt" 2>/dev/null
+    m_miss="${m_miss:+$m_miss; }the ZFS pool(s) $(zpool list -H -o name,size 2>/dev/null | awk '{ printf "%s%s %s", s, $1, $2; s = ", " }')"
+fi
+{
+    echo "host=$(head -n 1 "$ROOT/etc/hostname" 2>/dev/null)"
+    echo "made=$(date -u '+%Y-%m-%d %H:%M UTC')"
+    echo "mount=$m_mnt"
+    echo "part=$m_part"
+    echo "partnum=$m_num"
+    echo "disk=$m_disk"
+    echo "disksectors=$(cat "$m_sys/$m_disk/size" 2>/dev/null)"
+    echo "table=$m_table"
+    echo "headsectors=$m_head"
+    echo "fstype=$m_fs"
+    echo "fat=$m_fat"
+    echo "uuid=$(m_blk "$m_part" UUID)"
+    echo "label=$(m_blk "$m_part" LABEL)"
+    echo "loader=$m_loader"
+    echo "loaderdir=$m_ldir"
+    echo "kb=$(df -Pk "$ROOT$m_mnt" 2>/dev/null | awk 'NR == 2 { print $3 }')"
+} >"$m_meta/info"
+# Only when changed: the names, sizes and times of its files, the
+# partitions and the first sectors; not every byte of the stick
+m_new=$(
+    {
+        cat "$m_meta/parts"
+        cat "$m_meta/sfdisk.dump" "$m_meta/head.bin" 2>/dev/null
+        cd "$ROOT$m_mnt" && find . -type f -exec stat -c '%n %s %Y' {} + 2>/dev/null | LC_ALL=C sort
+    } | sha256sum | awk '{ print $1 }'
+)
+echo "#kind medium"
+echo "#sum $m_new"
+echo "#desc $m_part ($m_fs${m_fat:+, FAT$m_fat}) on $m_disk, $(grep -c . "$m_meta/parts") partition(s), boot loader: $m_loader"
+if [ -n "$m_miss" ]; then
+    echo "#miss $m_miss"
+fi
+if [ "$m_new" = "$LASTM" ]; then
+    echo "#same"
+    exit 0
+fi
+tar -C "$m_tmp" -czf "$m_tmp/meta.tar.gz" meta || exit 3
+echo "#meta $(wc -c <"$m_tmp/meta.tar.gz" | tr -d ' ')"
+cat "$m_tmp/meta.tar.gz"
+echo
+echo "#data"
+tar -C "$ROOT$m_mnt" -cf - .
+exit $?
+SCRIPT
+}
+
+# medium_restore_script - restore-usb.sh, as it is put into every backup
+# of a boot medium: it writes a new stick from the files next to it
+# shellcheck disable=SC2317,SC2329
+medium_restore_script() {
+    cat <<'SCRIPT'
+#!/bin/sh
+# restore-usb.sh - write the boot medium of this backup onto a new stick
+#
+# Usage: restore-usb.sh [--force] [--yes] DEVICE
+#   DEVICE   the whole stick, as /dev/sdX: EVERYTHING on it is lost
+#   --force  also a device that is not removable
+#   --yes    do not ask
+#
+# It writes the first sectors (boot code) and the partition table, makes
+# the file system of the boot partition with its old UUID and label,
+# unpacks the files and installs the boot loader again. Other partitions
+# are made as they were, empty: README.txt says what was on them.
+# Needs root and, on this machine: tar, dd, and for the file system
+# mkfs.fat (dosfstools) or mkfs.ext4; sfdisk when meta/sfdisk.dump is
+# there; syslinux or extlinux when the medium boots with it.
+
+set -eu
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+force=0
+yes=0
+dev=""
+
+for arg in "$@"; do
+
+    case "$arg" in
+    --force) force=1 ;;
+    --yes) yes=1 ;;
+    -h | --help)
+        awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
+        exit 0
+        ;;
+    -*)
+        echo "restore-usb.sh: unknown option $arg" >&2
+        exit 2
+        ;;
+    *) dev=$arg ;;
+    esac
+done
+
+# stop TEXT - say why and end
+stop() {
+    echo "restore-usb.sh: $*" >&2
+    exit 1
+}
+
+# info KEY - a value of meta/info
+info() {
+    sed -n "s/^$1=//p" "$here/meta/info" | head -n 1
+}
+
+# need TOOL WHY - end when it is not here
+need() {
+    command -v "$1" >/dev/null 2>&1 || stop "$1 is not here: $2"
+}
+
+[ -n "$dev" ] || stop "which device? Usage: restore-usb.sh [--force] [--yes] /dev/sdX"
+
+if [ ! -f "$here/meta/info" ] || [ ! -f "$here/medium.tar" ]; then
+    stop "meta/info and medium.tar belong next to this script"
+fi
+
+[ -b "$dev" ] || stop "$dev is no block device"
+[ "$(id -u)" = 0 ] || stop "this takes root"
+
+name=${dev##*/}
+
+[ -e "/sys/block/$name" ] || stop "$dev is not a whole device (a partition?)"
+
+if grep -q "^$dev" /proc/mounts; then
+    stop "$dev is in use: $(grep "^$dev" /proc/mounts | awk '{ print $1 " on " $2 }' | paste -s -d ',' -)"
+fi
+
+if [ "$force" = 0 ] && [ "$(cat "/sys/block/$name/removable" 2>/dev/null)" != 1 ]; then
+    stop "$dev is not a removable device: --force when it is the right one all the same"
+fi
+
+fstype=$(info fstype)
+partnum=$(info partnum)
+uuid=$(info uuid)
+label=$(info label)
+loader=$(info loader)
+loaderdir=$(info loaderdir)
+head=$(info headsectors)
+need tar "it unpacks the files"
+need dd "it writes the first sectors"
+
+case "$fstype" in
+vfat) need mkfs.fat "it makes the file system (package dosfstools)" ;;
+ext2 | ext3 | ext4) need "mkfs.$fstype" "it makes the file system (package e2fsprogs)" ;;
+*) stop "the boot partition had the file system '$fstype', which this script does not make: see README.txt" ;;
+esac
+
+if [ -f "$here/meta/sfdisk.dump" ]; then
+    need sfdisk "it writes the partition table (package sfdisk or util-linux)"
+elif [ "$(info table)" = gpt ]; then
+    stop "the device had a GPT and no sfdisk dump was saved: make the partitions by hand, see README.txt"
+fi
+
+have=$(cat "/sys/block/$name/size")
+kb=$(info kb)
+
+if [ -n "$kb" ] && [ "$have" -lt $((kb * 2 + ${head:-0})) ]; then
+    stop "$dev is smaller than the files of the medium ($((kb / 1024)) MiB)"
+fi
+
+echo "This writes the boot medium of $(info host) (saved $(info made)) to $dev:"
+echo "  $(cat "/sys/block/$name/device/vendor" 2>/dev/null) $(cat "/sys/block/$name/device/model" 2>/dev/null), $((have / 2048)) MiB"
+echo "  was: /dev/$(info disk), $(($(info disksectors) / 2048)) MiB, partition table: $(info table)"
+echo "EVERYTHING on $dev is lost."
+
+if [ "$yes" = 0 ]; then
+    printf 'Type yes to go on: '
+    read -r answer
+    [ "$answer" = yes ] || stop "nothing written"
+fi
+
+echo "1. the first sectors and the partition table"
+
+if [ -f "$here/meta/head.bin" ]; then
+    dd if="$here/meta/head.bin" of="$dev" bs=512 conv=notrunc 2>/dev/null
+fi
+
+if [ -f "$here/meta/sfdisk.dump" ]; then
+    # A stick of another size: the table ends where this one ends
+    grep -v '^last-lba:' "$here/meta/sfdisk.dump" | sfdisk --force "$dev" >/dev/null ||
+        stop "sfdisk could not write the partition table (is $dev smaller than the old stick? see README.txt)"
+fi
+
+sync
+blockdev --rereadpt "$dev" 2>/dev/null || partprobe "$dev" 2>/dev/null || true
+sleep 2
+
+if [ -n "$partnum" ]; then
+
+    case "$name" in
+    *[0-9]) part="${dev}p$partnum" ;;
+    *) part="$dev$partnum" ;;
+    esac
+else
+    part=$dev
+fi
+
+[ -b "$part" ] || stop "$part did not appear after the partition table was written"
+
+echo "2. the file system on $part ($fstype, UUID $uuid${label:+, label $label})"
+
+case "$fstype" in
+vfat)
+    fat=$(info fat)
+    # shellcheck disable=SC2046
+    mkfs.fat ${fat:+-F "$fat"} ${uuid:+-i "$(printf '%s' "$uuid" | tr -d '-')"} ${label:+-n "$label"} "$part" >/dev/null
+    ;;
+*)
+    "mkfs.$fstype" -q -F ${uuid:+-U "$uuid"} ${label:+-L "$label"} "$part"
+    ;;
+esac
+
+echo "3. the files"
+mnt=$(mktemp -d)
+mount "$part" "$mnt"
+
+if [ "$fstype" = vfat ]; then
+    tar -xof "$here/medium.tar" -C "$mnt"
+else
+    tar -xpf "$here/medium.tar" -C "$mnt"
+fi
+
+if [ "$loader" = extlinux ]; then
+    echo "4. the boot loader (extlinux)"
+
+    if command -v extlinux >/dev/null 2>&1; then
+        extlinux --install "$mnt/$loaderdir" >/dev/null
+    else
+        echo "   extlinux is not here: run 'extlinux --install MOUNT/$loaderdir' with $part mounted, or it does not boot"
+    fi
+fi
+
+sync
+umount "$mnt"
+rmdir "$mnt"
+
+if [ "$loader" = syslinux ]; then
+    echo "4. the boot loader (syslinux)"
+
+    if command -v syslinux >/dev/null 2>&1; then
+        syslinux --install ${loaderdir:+-d "$loaderdir"} "$part"
+    else
+        echo "   syslinux is not here: run 'syslinux --install ${loaderdir:+-d $loaderdir }$part', or it does not boot from a BIOS"
+    fi
+fi
+
+sync
+echo "Done: $dev is the boot medium of $(info host)."
+
+if [ "$(grep -c . "$here/meta/parts")" -gt 1 ]; then
+    echo "Its other partitions are there again, empty; README.txt says what was on them:"
+    awk -F '\t' -v p="$(info part)" '$1 != p { print "  " $1 ": " $5 " " $6 }' "$here/meta/parts"
+fi
+SCRIPT
+}
+
+# backup_medium_keep - how many backups of a boot medium are kept
+# (BACKUP_MEDIUM_KEEP, 3): each is a whole stick
+# shellcheck disable=SC2317,SC2329
+backup_medium_keep() {
+    conf_number BACKUP_MEDIUM_KEEP 3 1 100
+}
+
+# medium_dirs DIR - the backups of a boot medium kept in DIR, the newest
+# first
+# shellcheck disable=SC2317,SC2329
+medium_dirs() {
+    for _md_d in "$1"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
+
+        if [ -f "$_md_d/medium.tar" ]; then
+            printf '%s\n' "${_md_d##*/}"
+        fi
+    done | sort -r
+}
+
+# medium_readme DIR - README.txt of a backup of a boot medium: what is in
+# it, what is not, and the steps of restore-usb.sh by hand
+# shellcheck disable=SC2317,SC2329
+medium_readme() {
+    _mr_i=$1/meta/info
+    # One value of meta/info
+    _mr_v() {
+        sed -n "s/^$1=//p" "$_mr_i" | head -n 1
+    }
+    _mr_part=$(_mr_v part)
+    _mr_fs=$(_mr_v fstype)
+    _mr_uuid=$(_mr_v uuid)
+    _mr_label=$(_mr_v label)
+    _mr_ldir=$(_mr_v loaderdir)
+    cat <<README
+The boot medium of $(_mr_v host), saved $(_mr_v made)
+==========================================================
+
+It was /dev/$_mr_part ($_mr_fs) on /dev/$(_mr_v disk), mounted at $(_mr_v mount).
+
+In this directory
+  medium.tar        every file of the boot medium: the apkovl (the settings
+                    of the host), the kernels, modloop, the apk cache and
+                    the boot loader files
+  meta/info         what the script goes by
+  meta/head.bin     the first $(_mr_v headsectors) sectors of the device: the boot code
+                    before the first partition (and, of an MBR, the table)
+  meta/sfdisk.dump  the partition table, when sfdisk was on the host
+  meta/parts        the partitions: name, number, start, size (sectors),
+                    file system, UUID, label
+  meta/blkid.txt, fdisk.txt, lsblk.txt, mounts, df.txt
+                    what the host said of its devices
+  meta/lvm, meta/zfs
+                    the layout of its volumes, when it has any
+  restore-usb.sh    writes all of this onto a new stick
+  SHA256SUMS        sha256sum -c SHA256SUMS checks the files
+
+NOT in this backup
+${2:-  Nothing else was on the device.}
+
+A new stick, with the script
+  sudo ./restore-usb.sh /dev/sdX
+It refuses a device that is mounted or not removable (--force), asks
+before it writes, and says what it could not do.
+
+A new stick, by hand (as root; /dev/sdX is the stick, $(_mr_v partnum) the number of the
+boot partition)
+  1. dd if=meta/head.bin of=/dev/sdX bs=512 conv=notrunc
+  2. grep -v '^last-lba:' meta/sfdisk.dump | sfdisk /dev/sdX
+     (without meta/sfdisk.dump and with an MBR, step 1 wrote the table)
+  3. $(case "$_mr_fs" in
+    vfat) printf 'mkfs.fat%s%s%s /dev/sdX%s' "$([ -z "$(_mr_v fat)" ] || printf ' -F %s' "$(_mr_v fat)")" \
+        "$([ -z "$_mr_uuid" ] || printf ' -i %s' "$(printf '%s' "$_mr_uuid" | tr -d '-')")" "$([ -z "$_mr_label" ] || printf ' -n %s' "$_mr_label")" "$(_mr_v partnum)" ;;
+    *) printf 'mkfs.%s%s%s /dev/sdX%s' "$_mr_fs" "$([ -z "$_mr_uuid" ] || printf ' -U %s' "$_mr_uuid")" "$([ -z "$_mr_label" ] || printf ' -L %s' "$_mr_label")" "$(_mr_v partnum)" ;;
+    esac)
+     The UUID and the label have to be the old ones: the boot loader
+     and the apkovl find the medium by them.
+  4. mount /dev/sdX$(_mr_v partnum) /mnt && tar -xof medium.tar -C /mnt && umount /mnt
+  5. $(case "$(_mr_v loader)" in
+    syslinux) printf 'syslinux --install%s /dev/sdX%s' "$([ -z "$_mr_ldir" ] || printf ' -d %s' "$_mr_ldir")" "$(_mr_v partnum)" ;;
+    extlinux) printf 'extlinux --install /mnt/%s (while it is mounted in step 4)' "$_mr_ldir" ;;
+    *) printf 'no boot loader to install: it boots from the files (EFI)' ;;
+    esac)
+
+Volumes that were on the device
+  LVM: meta/lvm has pvs, vgs, lvs and a vgcfgbackup of every volume
+  group. On the new partition:
+    pvcreate --uuid PV_UUID --restorefile meta/lvm/VG.vgcfg /dev/sdXN
+    vgcfgrestore -f meta/lvm/VG.vgcfg VG && vgchange -ay VG
+  gives the volumes back, empty. Their contents are in this backup only
+  when a line above says so.
+README
+}
+
+# backup_medium NAME DIR STORE - fetch the boot medium of a diskless host
+# into STORE/medium, a directory for each with restore-usb.sh in it; only
+# when it changed. Says how it went, and sets _bm_why when it gave none
+# shellcheck disable=SC2317,SC2329
+backup_medium() {
+    _bm_dir=$2
+    _bm_store=$3/medium
+    _bm_now=$(date +%s)
+    _bm_why=""
+    _bm_last=""
+    mkdir -p "$_bm_store" && chmod 700 "$_bm_store"
+    _bm_file=$(backup_state "$_bm_store" file)
+
+    if [ -n "$_bm_file" ] && [ -f "$_bm_store/$_bm_file/medium.tar" ]; then
+        _bm_last=$(backup_state "$_bm_store" sum | tr -cd 'a-f0-9')
+    fi
+
+    rm -rf "$_bm_store/.incoming"
+    mkdir -p "$_bm_store/.incoming"
+    : >"$_bm_dir/mhead"
+    phase_set "$_bm_dir" "fetching the boot medium"
+    _bm_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+LASTM='$_bm_last'
+$(remote_medium_script)")
+    # A whole stick takes longer than the settings
+    job_limit=$((backup_limit * 6))
+    # shellcheck disable=SC2086
+    {
+        limited $ssh_cmd $h_opts "$h_target" "$_bm_cmd" 2>"$_bm_dir/merr" && _bm_rc=0 || _bm_rc=$?
+        echo "$_bm_rc" >"$_bm_dir/mrc"
+    } | {
+        while IFS= read -r _bm_line; do
+
+            case "$_bm_line" in
+            "#meta "*) head -c "$(printf '%s' "${_bm_line#\#meta }" | tr -cd '0-9')" >"$_bm_store/.incoming/meta.tar.gz" ;;
+            "#data")
+                cat >"$_bm_store/.incoming/medium.tar"
+                break
+                ;;
+            "#"*) printf '%s\n' "$_bm_line" >>"$_bm_dir/mhead" ;;
+            esac
+        done
+    } || true
+    job_limit=$backup_limit
+    _bm_rc=$(cat "$_bm_dir/mrc" 2>/dev/null || echo 255)
+    _bm_sum=$(sed -n 's/^#sum //p' "$_bm_dir/mhead" | head -n 1 | tr -cd 'a-f0-9')
+    _bm_desc=$(sed -n 's/^#desc //p' "$_bm_dir/mhead" | head -n 1)
+    _bm_note=$(sed -n 's/^#note //p' "$_bm_dir/mhead" | paste -s -d ';' - | sed 's/;/; /g')
+    _bm_miss=$(sed -n 's/^#miss //p' "$_bm_dir/mhead" | head -n 1)
+    _bm_err=$(sed -n 's/^#error //p' "$_bm_dir/mhead" | head -n 1)
+
+    if [ -n "$_bm_err" ]; then
+        _bm_why=$_bm_err
+    elif [ "$_bm_rc" = 124 ]; then
+        _bm_why="no end within $((backup_limit * 6))s"
+    elif [ "$_bm_rc" != 0 ] && [ "$_bm_rc" != 1 ]; then
+        _bm_why=$(ssh_why "$(tr -d '\r' <"$_bm_dir/merr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+        _bm_why=${_bm_why:-it ended with exit $_bm_rc}
+    elif [ -z "$_bm_sum" ]; then
+        _bm_why="no answer to make sense of"
+    elif grep -qx '#same' "$_bm_dir/mhead"; then
+        backup_state_set "$_bm_store" "checked=$_bm_now" "note=$_bm_note" "miss=$_bm_miss" "error="
+        echo "==> $h_name: boot medium ${o_green}unchanged${o_off} since $(backup_when "$(backup_state "$_bm_store" file)") ($_bm_desc)"
+    elif [ ! -s "$_bm_store/.incoming/medium.tar" ] || [ ! -s "$_bm_store/.incoming/meta.tar.gz" ]; then
+        _bm_why="nothing came"
+    elif ! gzip -t "$_bm_store/.incoming/meta.tar.gz" 2>/dev/null || ! tar -tf "$_bm_store/.incoming/medium.tar" >"$_bm_store/.incoming/files" 2>/dev/null; then
+        _bm_why="what came is not whole (tar -t)"
+    else
+        _bm_stamp=$(date -u +%Y%m%d-%H%M%S)
+
+        while [ -e "$_bm_store/$_bm_stamp" ]; do
+            sleep 1
+            _bm_stamp=$(date -u +%Y%m%d-%H%M%S)
+        done
+
+        _bm_new=$_bm_store/.incoming
+
+        if (cd "$_bm_new" && tar -xzf meta.tar.gz && rm -f meta.tar.gz files) 2>"$_bm_dir/merr" && [ -f "$_bm_new/meta/info" ]; then
+            medium_restore_script >"$_bm_new/restore-usb.sh"
+
+            if [ -n "$_bm_miss" ]; then
+                medium_readme "$_bm_new" "  $_bm_miss.
+  Their layout is in meta/, their contents are in no backup." >"$_bm_new/README.txt"
+            else
+                medium_readme "$_bm_new" "" >"$_bm_new/README.txt"
+            fi
+
+            if command -v sha256sum >/dev/null 2>&1; then
+                (cd "$_bm_new" && find . -type f | LC_ALL=C sort | while IFS= read -r _bm_f; do sha256sum "$_bm_f"; done) >"$_bm_store/.sums"
+                mv -f "$_bm_store/.sums" "$_bm_new/SHA256SUMS"
+            fi
+
+            find "$_bm_new" -type d -exec chmod 700 {} +
+            find "$_bm_new" -type f -exec chmod 600 {} +
+            chmod 700 "$_bm_new/restore-usb.sh"
+            mv "$_bm_new" "$_bm_store/$_bm_stamp"
+            _bm_size=$(backup_size "$_bm_store/$_bm_stamp/medium.tar")
+
+            if [ "$_bm_rc" = 1 ]; then
+                _bm_note="${_bm_note:+$_bm_note; }tar: $(tail -n 1 "$_bm_dir/merr" 2>/dev/null)"
+            fi
+
+            backup_state_set "$_bm_store" "sum=$_bm_sum" "file=$_bm_stamp" "kind=medium" "size=$_bm_size" "desc=$_bm_desc" \
+                "checked=$_bm_now" "changed=$_bm_now" "note=$_bm_note" "miss=$_bm_miss" "error="
+            medium_dirs "$_bm_store" | tail -n +"$(($(backup_medium_keep) + 1))" | while IFS= read -r _bm_old; do
+                rm -rf "${_bm_store:?}/$_bm_old"
+            done
+            echo "==> $h_name: boot medium ${o_green}saved${o_off} in medium/$_bm_stamp ($_bm_size): $_bm_desc; restore-usb.sh writes a new stick from it"
+        else
+            _bm_why="what came cannot be unpacked here: $(tail -n 1 "$_bm_dir/merr" 2>/dev/null)"
+        fi
+    fi
+
+    if [ -n "$_bm_note" ] && [ -z "$_bm_why" ]; then
+        echo "==> $h_name: boot medium: $_bm_note"
+    fi
+
+    # What is in no backup is said every time
+    if [ -n "$_bm_miss" ] && [ -z "$_bm_why" ]; then
+        echo "==> $h_name: ${o_yellow}in no backup${o_off}: $_bm_miss (their layout is saved, their contents are not)"
+    fi
+
+    rm -rf "$_bm_store/.incoming"
+
+    if [ -n "$_bm_why" ]; then
+        backup_state_set "$_bm_store" "error=$_bm_why" "tried=$_bm_now" 2>/dev/null || true
+        echo "==> $h_name: ${o_red}no backup of the boot medium${o_off}: $_bm_why"
+    fi
+}
+
+# backup_host NAME DIR - fetch one host's backup into its directory, and
+# of a diskless host its whole boot medium; a job of jobs_run
 # shellcheck disable=SC2317,SC2329
 backup_host() {
     _bh_dir=$2
@@ -13731,6 +14400,20 @@ backup_host() {
         phase_set "$_bh_dir" "failed: $_bh_why"
     fi
 
+    # A diskless host that answered: its whole boot medium too. Without it
+    # the host has no backup that brings it back, so that counts as none
+    if grep -qx '#diskless' "$_bh_dir/head" 2>/dev/null; then
+        _bh_was=$(cat "$_bh_dir/phase" 2>/dev/null)
+        backup_medium "$h_name" "$_bh_dir" "$_bh_store"
+
+        if [ -n "$_bm_why" ]; then
+            backup_state_set "$_bh_store" "error=boot medium: $_bm_why" "tried=$_bh_now" 2>/dev/null || true
+            phase_set "$_bh_dir" "failed: boot medium: $_bm_why"
+        else
+            phase_set "$_bh_dir" "$_bh_was"
+        fi
+    fi
+
     tunnel_close "$h_name"
 }
 
@@ -13787,6 +14470,16 @@ backup_list_show() {
 
         if [ "$_bl_i" = 0 ]; then
             echo "       none kept"
+        fi
+
+        for _bl_f in $(medium_dirs "$_bl_s/medium"); do
+            printf '       %s  %6s  medium/%s  the boot medium, restore-usb.sh in it\n' "$(backup_when "$_bl_f")" "$(backup_size "$_bl_s/medium/$_bl_f/medium.tar")" "$_bl_f"
+        done
+
+        _bl_m=$(backup_state "$_bl_s/medium" miss)
+
+        if [ -n "$_bl_m" ]; then
+            echo "       in no backup: $_bl_m"
         fi
 
         _bl_e=$(backup_state "$_bl_s" error)

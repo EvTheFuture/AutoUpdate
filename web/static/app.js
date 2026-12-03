@@ -37,7 +37,7 @@
         cancel_reboot: "Cancel reboot",
         reboot_now: "Reboot now",
         start_waiting: "Start waiting guests",
-        backup: "Back up settings",
+        backup: "Back up",
         release: "Release upgrade",
         release_reboot: "Release upgrade, reboot if needed",
         snapshot_on: "Snapshot: turn on",

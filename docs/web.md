@@ -305,7 +305,7 @@ The machine with the page does not need root on the hosts:
 | Reboot (one host) | `--reboot` | yes |
 | Cancel reboot | `--cancel-reboot` | no |
 | Start waiting guests | `--start-waiting` | yes |
-| Back up settings | `--backup` | no |
+| Back up (settings; of a diskless host the whole boot medium too) | `--backup` | no |
 | Add hosts by their texts | `--activate -` | yes |
 | Trust host keys | `--host-key-trust` | yes |
 | Reboot now (a reboot that waits) | `--reboot-now` | yes |

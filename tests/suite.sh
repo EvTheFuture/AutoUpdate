@@ -5792,6 +5792,123 @@ bout=$(deploy_backup --restore b2)
 assert_contains "restore apkovl" "$bout" "on b2 as /var/tmp/autoupgrade-restore/"
 assert_eq "restore apkovl file" "apkovl bytes" "$(cat "$broot"/var/tmp/autoupgrade-restore/*/*.apkovl.tar.gz 2>/dev/null)"
 
+# A diskless host: its whole boot medium too, what a new stick that boots
+# is written from. The device is a file here, and the tools that ask the
+# kernel about it are stand-ins
+mkdir -p "$broot/sys/block/sdb/sdb1" "$broot/sys/block/sdb/sdb2" "$broot/sys/class/block" "$broot/dev" "$broot/media/usb/boot/syslinux" "$work/mbin"
+ln -s ../../block/sdb "$broot/sys/class/block/sdb"
+ln -s ../../block/sdb/sdb1 "$broot/sys/class/block/sdb1"
+ln -s ../../block/sdb/sdb2 "$broot/sys/class/block/sdb2"
+echo 62500000 >"$broot/sys/block/sdb/size"
+echo 1 >"$broot/sys/block/sdb/sdb1/partition"
+echo 2048 >"$broot/sys/block/sdb/sdb1/start"
+echo 2097152 >"$broot/sys/block/sdb/sdb1/size"
+echo 2 >"$broot/sys/block/sdb/sdb2/partition"
+echo 2099200 >"$broot/sys/block/sdb/sdb2/start"
+echo 60000000 >"$broot/sys/block/sdb/sdb2/size"
+{
+    printf 'MBR code'
+    dd if=/dev/zero bs=512 count=2048 2>/dev/null
+} >"$broot/dev/sdb"
+{
+    dd if=/dev/zero bs=1 count=82 2>/dev/null
+    printf 'FAT32   '
+} >"$broot/dev/sdb1"
+echo kernel >"$broot/media/usb/boot/vmlinuz-lts"
+echo ldlinux >"$broot/media/usb/boot/syslinux/ldlinux.sys"
+cat >"$work/mbin/sfdisk" <<'STUB'
+#!/bin/sh
+printf 'label: dos\nlabel-id: 0x1234abcd\ndevice: %s\nunit: sectors\n\n%s1 : start=2048, size=2097152, type=c, bootable\n%s2 : start=2099200, size=60000000, type=8e\n' "$2" "$2" "$2"
+STUB
+cat >"$work/mbin/blkid" <<'STUB'
+#!/bin/sh
+case "${1:-}" in
+/dev/sdb1) echo '/dev/sdb1: LABEL="ALPINE USB" UUID="1A2B-3C4D" TYPE="vfat"' ;;
+/dev/sdb2) echo '/dev/sdb2: UUID="pv-uuid" TYPE="LVM2_member"' ;;
+'') printf '/dev/sdb1: LABEL="ALPINE USB" UUID="1A2B-3C4D" TYPE="vfat"\n/dev/sdb2: UUID="pv-uuid" TYPE="LVM2_member"\n' ;;
+esac
+STUB
+for mt in pvs vgs; do
+    printf '#!/bin/sh\necho "  %s says"\n' "$mt" >"$work/mbin/$mt"
+done
+cat >"$work/mbin/lvs" <<'STUB'
+#!/bin/sh
+case "$*" in
+*noheadings*) printf '  vg0 lv_images 20.00g\n  vg0 lv_backup 2.00g\n' ;;
+*) echo "  lvs says" ;;
+esac
+STUB
+cat >"$work/mbin/vgcfgbackup" <<'STUB'
+#!/bin/sh
+echo "vg0 { }" >"$(printf '%s' "$2" | sed 's/%s/vg0/')"
+STUB
+chmod +x "$work/mbin"/*
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
+assert_contains "medium saved" "$bout" "==> b2: boot medium saved in medium/"
+assert_contains "medium what it is" "$bout" "sdb1 (vfat, FAT32) on sdb, 2 partition(s), boot loader: syslinux; restore-usb.sh writes a new stick from it"
+assert_contains "medium what is in no backup, said every time" "$bout" "==> b2: in no backup: the other partitions of sdb: sdb2 (LVM2_member, 28.6G); the LVM volumes vg0/lv_images 20.00g, vg0/lv_backup 2.00g (their layout is saved, their contents are not)"
+bmed=$(find "$work/b-store/b2/medium" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort | tail -n 1)
+assert_eq "medium the files" "./boot/syslinux/ldlinux.sys|./boot/vmlinuz-lts|./dl.apkovl.tar.gz" "$(tar -tf "$bmed/medium.tar" | grep -v '/$' | grep -v 'keep$' | LC_ALL=C sort | paste -s -d '|' -)"
+assert_eq "medium the apkovl is in it" "apkovl bytes" "$(tar -xOf "$bmed/medium.tar" ./dl.apkovl.tar.gz)"
+assert_eq "medium the first sectors up to the first partition" "$((2048 * 512))" "$(wc -c <"$bmed/meta/head.bin" | tr -d ' ')"
+assert_eq "medium the boot code" "MBR code" "$(head -c 8 "$bmed/meta/head.bin")"
+assert_contains "medium the partition table" "$(cat "$bmed/meta/sfdisk.dump")" "/dev/sdb1 : start=2048, size=2097152, type=c, bootable"
+assert_eq "medium the partitions" "sdb1 1 2048 2097152 vfat 1A2B-3C4D ALPINE USB|sdb2 2 2099200 60000000 LVM2_member pv-uuid " "$(tr '\t' ' ' <"$bmed/meta/parts" | paste -s -d '|' -)"
+minfo=$(cat "$bmed/meta/info")
+assert_contains "medium info: the device" "$minfo" "disk=sdb"
+assert_contains "medium info: the partition" "$minfo" "partnum=1"
+assert_contains "medium info: the table" "$minfo" "table=dos"
+assert_contains "medium info: FAT" "$minfo" "fat=32"
+assert_contains "medium info: the UUID" "$minfo" "uuid=1A2B-3C4D"
+assert_contains "medium info: a label with a space" "$minfo" "label=ALPINE USB"
+assert_contains "medium info: the boot loader and where" "$minfo" "loaderdir=boot/syslinux"
+assert_eq "medium the layout of the volumes" "vg0 { }" "$(cat "$bmed/meta/lvm/vg0.vgcfg")"
+assert_contains "medium lvs" "$(cat "$bmed/meta/lvm/lvs.txt")" "lvs says"
+assert_eq "medium private" "700 600 700" "$(stat -c %a "$bmed") $(stat -c %a "$bmed/medium.tar") $(stat -c %a "$bmed/restore-usb.sh")"
+mreadme=$(cat "$bmed/README.txt")
+assert_contains "medium readme: what is not in it" "$mreadme" "the LVM volumes vg0/lv_images 20.00g, vg0/lv_backup 2.00g."
+assert_contains "medium readme: the file system with its UUID and label" "$mreadme" "mkfs.fat -F 32 -i 1A2B3C4D -n ALPINE USB /dev/sdX1"
+assert_contains "medium readme: the boot loader" "$mreadme" "syslinux --install -d boot/syslinux /dev/sdX1"
+assert_eq "medium checksums" "" "$(cd "$bmed" && sha256sum -c SHA256SUMS 2>&1 | grep -v ': OK$')"
+# The script in it: whole, and it refuses what is no stick
+assert_eq "restore-usb.sh: a script" "" "$($AU_TEST_SHELL -n "$bmed/restore-usb.sh" 2>&1)"
+assert_contains "restore-usb.sh: no device" "$($AU_TEST_SHELL "$bmed/restore-usb.sh" 2>&1)" "which device?"
+assert_contains "restore-usb.sh: not a block device" "$($AU_TEST_SHELL "$bmed/restore-usb.sh" "$bmed/medium.tar" 2>&1)" "is no block device"
+assert_contains "restore-usb.sh: help" "$($AU_TEST_SHELL "$bmed/restore-usb.sh" --help 2>&1)" "EVERYTHING on it is lost"
+# Only when it changed
+mkept=$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
+assert_contains "medium unchanged" "$bout" "==> b2: boot medium unchanged since"
+assert_contains "medium unchanged: still said what is in no backup" "$bout" "==> b2: in no backup: the other partitions of sdb"
+assert_eq "medium none more kept" "$mkept" "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)"
+echo kernel2 >"$broot/media/usb/boot/vmlinuz-lts"
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
+assert_contains "medium a file changed: saved again" "$bout" "==> b2: boot medium saved in medium/"
+# No more kept than BACKUP_MEDIUM_KEEP
+echo 'BACKUP_MEDIUM_KEEP=2' >"$work/b-deploy.conf"
+for mi in 3 4; do
+    echo "kernel$mi" >"$broot/media/usb/boot/vmlinuz-lts"
+    PATH="$work/mbin:$PATH" deploy_backup --backup b2 >/dev/null
+done
+assert_eq "medium the oldest go" 2 "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)"
+rm -f "$work/b-deploy.conf"
+bout=$(deploy_backup --backups b2)
+assert_contains "backups list: the boot medium" "$bout" "the boot medium, restore-usb.sh in it"
+assert_contains "backups list: what is in no backup" "$bout" "in no backup: the other partitions of sdb: sdb2"
+# Without the medium a diskless host has no backup that brings it back
+printf '# no medium named\n' >"$broot/etc/lbu/lbu.conf.keep"
+cp "$broot/etc/lbu/lbu.conf" "$work/lbu.keep"
+echo 'LBU_BACKUPDIR=/media/usb' >"$broot/etc/lbu/lbu.conf"
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
+rc=$?
+assert_contains "medium not known: said" "$bout" "==> b2: no backup of the boot medium: LBU_MEDIA is not set in /etc/lbu/lbu.conf"
+assert_rc "medium not known: the backup failed" 1
+assert_contains "medium not known: in the state" "$(cat "$work/b-store/b2/state")" "error=boot medium: LBU_MEDIA is not set"
+cp "$work/lbu.keep" "$broot/etc/lbu/lbu.conf"
+rm -f "$broot/etc/lbu/lbu.conf.keep"
+PATH="$work/mbin:$PATH" deploy_backup --backup b2 >/dev/null
+assert_eq "medium there again: no error left" "" "$(sed -n 's/^error=//p' "$work/b-store/b2/state")"
+
 # The snapshot of a guest before its release upgrade (SNAPSHOT=release in
 # its settings, no datasets of its own): asked of the host it is a guest
 # of, of the driver domain a disk is served by, or where snap= says; the

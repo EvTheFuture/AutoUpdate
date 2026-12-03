@@ -1031,7 +1031,7 @@ RUN_WORDS = (
     ("--reboot", "Reboot", "rebooting"),
     ("--cancel-reboot", "Cancel reboot", "cancelling the reboot"),
     ("--start-waiting", "Start waiting guests", "starting guests"),
-    ("--backup", "Back up settings", "backing up"),
+    ("--backup", "Back up", "backing up"),
 )
 
 
