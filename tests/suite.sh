@@ -5976,7 +5976,9 @@ bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
 assert_contains "medium a file changed: saved again" "$bout" "==> b2: boot medium saved in medium/"
 # No more kept than BACKUP_MEDIUM_KEEP
 echo 'BACKUP_MEDIUM_KEEP=2' >"$work/b-deploy.conf"
-for mi in 3 4; do
+# (a change is seen by size and time: another length each time, as two
+# writes of one second have the same time)
+for mi in 333 4444; do
     echo "kernel$mi" >"$broot/media/usb/boot/vmlinuz-lts"
     PATH="$work/mbin:$PATH" deploy_backup --backup b2 >/dev/null
 done
