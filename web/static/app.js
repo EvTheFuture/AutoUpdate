@@ -684,7 +684,7 @@
         cells.pkgs.appendChild(el("span", "", row.pkgs ? age(row.pkgs) : "-"));
         cells.bkp.appendChild(el("span", tone(row.bsev), row.bk_at ? age(row.bk_at) : (row.bk_txt || "-")));
         // A snapshot before a release upgrade: on, off, or not said yet
-        const snap = el("span", row.snap === "on" ? tone(row.ssev) : "dim", row.snap || "-");
+        const snap = el("span", row.snap === "on" ? (row.ssev === 1 ? "t-1" : "t-good") : "dim", row.snap || "-");
         snap.title = row.snap === "on"
             ? (row.ssev === 1 ? "on, but no host is known that holds its disks" : "a snapshot is taken before a release upgrade")
             : (row.snap === "off" ? "no snapshot before a release upgrade" : "the host has not said yet");
@@ -1952,10 +1952,41 @@
             note = "Through the gate a deploy needs a build that was signed and published to this control center.";
         }
 
+        // A release upgrade: whether a snapshot is taken first, host by
+        // host, green for yes and yellow for no or not known
+        let items = names(keys);
+
+        if (action === "release" || action === "release_reboot") {
+            const oldBuild = state.data.meta.access === "gate" && newerVersion("0.9.28", state.data.meta.version || "");
+            items = keys.map((key) => {
+                const row = rowOf(key) || {};
+                const item = el("li", "", row.name || key);
+                let text = "snapshot first";
+                let good = true;
+
+                if (row.snap === "on" && oldBuild) {
+                    text = "no snapshot: the signed build here is from before 0.9.28";
+                    good = false;
+                } else if (row.snap === "on" && row.ssev === 1) {
+                    text = "no snapshot: it is on, but no host is known that holds its disks; it stops";
+                    good = false;
+                } else if (row.snap === "off") {
+                    text = "no snapshot: it is off there";
+                    good = false;
+                } else if (row.snap !== "on") {
+                    text = "snapshot not known: the host has not said, refresh it";
+                    good = false;
+                }
+
+                item.appendChild(el("span", "confirm-plan " + (good ? "t-good" : "t-1"), text));
+                return item;
+            });
+        }
+
         ask({
             title: LABELS[action],
             text: QUESTIONS[action](version) + (keys.length === 1 ? " this host?" : ` these ${keys.length} hosts?`),
-            items: names(keys),
+            items,
             note,
             ok: LABELS[action],
             run: (password) => send(action, keys, password),
@@ -1969,7 +2000,7 @@
         state.pending = opts;
         $("confirm-title").textContent = opts.title;
         $("confirm-text").textContent = opts.text;
-        $("confirm-hosts").replaceChildren(...(opts.items || []).map((item) => el("li", "", item)));
+        $("confirm-hosts").replaceChildren(...(opts.items || []).map((item) => (typeof item === "string" ? el("li", "", item) : item)));
         $("confirm-hosts").hidden = !(opts.items || []).length;
         $("confirm-note").hidden = !opts.note;
         $("confirm-note").textContent = opts.note || "";

@@ -563,6 +563,11 @@ ul {
     color: var(--flare);
 }
 
+.confirm-plan {
+    margin-left: 0.6rem;
+    font-family: var(--ui);
+}
+
 .t-good {
     color: var(--kelp);
 }

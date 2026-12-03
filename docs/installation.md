@@ -595,6 +595,10 @@ In the overview:
   It is yellow, with a note, when nobody is.
 - `z` turns it on or off on the row's host or the marked ones (a deploy
   that sets `SNAPSHOT`): off when all of them have it on, else on.
+- The box that asks before a release upgrade (`U`, `B`) says host by
+  host whether a snapshot is taken first: yes in green, no or not known
+  in yellow with the reason (off there, nobody known to take it, the host
+  has not said, or a signed build from before 0.9.28 through the gate).
 - The details (`i`) have a Snapshots part: whether a release upgrade
   takes one, the latest ones with their time (those this control center
   had taken for a guest, with the host they are on, or the host's own),

@@ -154,7 +154,9 @@ The machine with the page does not need root on the hosts:
   and under Snapshots the setting, the latest ones with their time and
   the host they are on, and the command that goes back to one. Release
   upgrade (`U`) and Release upgrade, reboot if needed (`B`) are in the
-  panel too; the snapshot of a guest is taken first on the host that
+  panel too, and the question before one says for each host whether a
+  snapshot is taken first (green) or not (yellow, with why); the
+  snapshot of a guest is taken first on the host that
   holds its disks, through that host's gate. That needs 0.9.28 on both
   hosts and as the signed build in use here.
 - A host that was told to reboot now (Reboot now, or Reboot) says

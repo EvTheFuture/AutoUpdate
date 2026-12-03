@@ -5476,6 +5476,40 @@ assert_eq "SNAP: on, but nobody to take it" "on 1" "$(snap_col salone)"
 assert_contains "SNAP: on, but nobody to take it: said" \
     "$(DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')" \
     "snapshot is on, but no host is known that holds its disks"
+# The box that asks before a release upgrade says host by host whether a
+# snapshot is taken first
+eval "$(sed -n "/^center_snap_plan() {/,/^}/p; /^awk_newer='/,/^}'\$/p; /^version_newer() {/,/^}/p" "$top/tools/deploy.sh")"
+mkdir -p "$work/sp"
+awk -F '\t' -v OFS='\t' '{ print $1, $2, $3, $4, $5, "cache", $6, $7, "" }' "$work/sc-status.cache" >"$work/sp/c.rows"
+printf 'sold\t-\tok\t-\t-\tcache\t-\tnext=-\t\n' >>"$work/sp/c.rows"
+{
+    printf 'host\t0\tsd0\tsd0\t-\t-\t\n'
+    printf 'host\t1\tsweb\tsweb\t-\t-\tsd0:sweb\n'
+    printf 'host\t0\tsalone\tsalone\t-\t-\t\n'
+} >"$work/sp/c.tree"
+snap_plan() {
+    (
+        stage="$work/sp"
+        access=${PLAN_ACCESS:-root}
+        c_build=${PLAN_BUILD:-0.9.29 (abc)}
+        S_GOOD="<g>"
+        S_WARN="<w>"
+        S_OFF="</>"
+        # shellcheck disable=SC2317,SC2329
+        hosts_scan() { printf 'sapp root@10.5.0.4 snap=szfs:tank/vm/sapp\n'; }
+        center_snap_plan "$@" | paste -s -d '|' -
+    )
+}
+assert_eq "plan: yes for a guest of a host here and for own datasets, no where it is off" \
+    "Snapshot first:|  <w>no   </>szfs: it is off there (z turns it on)|  <g>yes  </>sd0, its own datasets|  <g>yes  </>sweb, on the host that holds its disks" \
+    "$(snap_plan sd0 szfs sweb)"
+assert_eq "plan: snap= on its line" "Snapshot first:|  <g>yes  </>sapp, on the host that holds its disks" "$(snap_plan sapp)"
+assert_eq "plan: on, but nobody to take it" "Snapshot first:|  <w>no   </>salone: on, but no host is known that holds its disks; it stops" "$(snap_plan salone)"
+assert_eq "plan: a host that has not said" "Snapshot first:|  <w>?    </>sold: the host has not said (r asks)" "$(snap_plan sold)"
+assert_eq "plan: through the gate with a signed build from before" "Snapshot first:|  <w>no   </>sweb: the signed build here is from before 0.9.28" \
+    "$(PLAN_ACCESS=gate PLAN_BUILD='0.9.23 (cdc2424)' snap_plan sweb)"
+assert_eq "plan: through the gate with a build that knows" "Snapshot first:|  <g>yes  </>sweb, on the host that holds its disks" \
+    "$(PLAN_ACCESS=gate PLAN_BUILD='0.9.28 (93062e7)' snap_plan sweb)"
 # A host with a newer version than the build deployed from here is not
 # one with an older version
 eval "$(sed -n "/^awk_newer='/,/^}'\$/p; /^version_newer() {/,/^}/p" "$top/tools/deploy.sh")"

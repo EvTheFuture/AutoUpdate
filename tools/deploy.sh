@@ -10015,6 +10015,79 @@ center_backups_of() {
     fi
 }
 
+# center_snap_plan NAME... - before a release upgrade of these hosts:
+# whether a snapshot is taken first, a line each for the box that asks:
+# green for yes, yellow for no or not known, with why. As the SNAP column
+# has it: the setting the host said (snap= of its "#info" line) and who
+# would take it (its own datasets, the host it is a guest of, snap= on
+# its line). More than eight hosts: the ones without, and how many with
+center_snap_plan() {
+    _sp_so=" $(hosts_scan lines 2>/dev/null | awk '/ snap=/ { printf "%s ", $1 }' || true)"
+    _sp_old=0
+
+    # Through the gate the signed build has to know how to tell the host
+    if [ "$access" = gate ] && version_newer 0.9.28 "$c_build"; then
+        _sp_old=1
+    fi
+
+    awk -F '\t' -v l=" $* " -v so="$_sp_so" -v tf="$stage/c.tree" -v old="$_sp_old" \
+        -v good="$S_GOOD" -v warn="$S_WARN" -v off="$S_OFF" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+
+            return ""
+        }
+
+        FILENAME == tf {
+            if ($1 == "host" && $7 != "")
+                guest[$4] = 1
+
+            next
+        }
+
+        index(l, " " $1 " ") {
+            set = val($8, "snap")
+            own = val($8, "snapown") + 0
+            n++
+
+            if (set == "release" && old)
+                no[++m] = warn "no   " off $1 ": the signed build here is from before 0.9.28"
+            else if (set == "release" && own > 0)
+                yes[++y] = good "yes  " off $1 ", its own datasets"
+            else if (set == "release" && (($1 in guest) || index(so, " " $1 " ")))
+                yes[++y] = good "yes  " off $1 ", on the host that holds its disks"
+            else if (set == "release")
+                no[++m] = warn "no   " off $1 ": on, but no host is known that holds its disks; it stops"
+            else if (set == "no")
+                no[++m] = warn "no   " off $1 ": it is off there (z turns it on)"
+            else
+                no[++m] = warn "?    " off $1 ": the host has not said (r asks)"
+        }
+
+        END {
+            if (!n)
+                exit
+
+            print "Snapshot first:"
+
+            for (i = 1; i <= m && i <= 8; i++)
+                print "  " no[i]
+
+            if (m > 8)
+                print "  " warn "and " m - 8 " more without" off
+
+            if (n <= 8)
+                for (i = 1; i <= y; i++)
+                    print "  " yes[i]
+            else if (y)
+                print "  " good "yes  " off y " of these hosts"
+        }' "$stage/c.tree" "$stage/c.rows"
+}
+
 # center_act KEY - what the key does to center_hosts: r refresh, d deploy,
 # u deploy and run, b the same with reboot-if-needed, t test notification
 center_act() {
@@ -10104,10 +10177,24 @@ center_act() {
     fi
 
     _ca_n=$#
+    : >"$stage/c.plan"
+
+    # A release upgrade: whether a snapshot is taken first, host by host
+    case "$c_act" in
+    U | B) center_snap_plan "$@" >"$stage/c.plan" ;;
+    esac
 
     while :; do
         set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_note:+"$_ca_note"} ${c_act_note:+"$c_act_note"} ${c_act_note2:+"$c_act_note2"}
         _ca_foot="y to confirm, n or Esc to cancel"
+
+        if [ -s "$stage/c.plan" ]; then
+            set -- "$@" ""
+
+            while IFS= read -r _ca_l; do
+                set -- "$@" "$_ca_l"
+            done <"$stage/c.plan"
+        fi
 
         if [ -n "$_ca_gate" ]; then
             _ca_box="[ ]"
