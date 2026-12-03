@@ -24,9 +24,14 @@
 #             what is free for a user
 #   rx:IF     bytes a second received since the line before, tx:IF sent
 #             (not lo, nor the interfaces of guests and containers)
-#   wg:IF     seconds since the newest handshake of the WireGuard
-#             interface, as the watchdog last saw it (only where the
-#             watchdog is on: wg itself needs root)
+#   wgup:IF   a WireGuard interface: 1 when it is up, 0 when not (from
+#             /sys, for every one there is)
+#   wg:IF     seconds since its newest handshake, wgp:IF how many peers
+#             it has, wgf:IF how many of them answer, wgs:IF what the
+#             watchdog says (0 fine, 1 some peers do not answer, 2 none
+#             does, 3 none and the watchdog could not bring it back): as
+#             the watchdog last saw it, only where it is on (wg itself
+#             needs root)
 #
 # A new measurement is a new key; whoever reads the lines skips what it
 # does not know. It ends when nobody reads any more, and after ten minutes
@@ -116,13 +121,39 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
         close(cmd)
     }
 
-    # wg_read - the WireGuard interfaces the watchdog knows, with the time
-    # of their newest handshake, in hs[]
-    function wg_read(    cmd, file, line, name) {
+    # wg_read - the WireGuard interfaces there are (wgup[]: up or not, from
+    # /sys), and of the ones the watchdog knows the time of the newest
+    # handshake (hs[]), the peers and how many answer (wgp[], wgf[]) and
+    # its word on the interface as a number (wgs[])
+    function wg_read(    cmd, file, line, name, flags) {
+        for (name in wgup)
+            delete wgup[name]
+
+        for (name in rx) {
+            file = root "/sys/class/net/" name "/uevent"
+            flags = ""
+
+            while ((getline line < file) > 0)
+                if (line == "DEVTYPE=wireguard")
+                    flags = first(root "/sys/class/net/" name "/flags")
+
+            close(file)
+
+            # The last bit of its flags: up
+            if (flags != "")
+                wgup[name] = (substr(flags, length(flags)) ~ /[13579bdfBDF]/ ? 1 : 0)
+        }
+
         cmd = "ls " root "/run/autoupgrade-wg-watch/ 2>/dev/null"
 
         for (name in hs)
             delete hs[name]
+
+        for (name in wgs) {
+            delete wgs[name]
+            delete wgp[name]
+            delete wgf[name]
+        }
 
         while ((cmd | getline file) > 0) {
             if (file !~ /^[A-Za-z0-9_.-]+\.state$/)
@@ -132,9 +163,17 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
             sub(/\.state$/, "", name)
             file = root "/run/autoupgrade-wg-watch/" file
 
-            while ((getline line < file) > 0)
+            # The last line of a key counts
+            while ((getline line < file) > 0) {
                 if (line ~ /^hs=[0-9]+$/)
                     hs[name] = substr(line, 4) + 0
+                else if (line ~ /^peers=[0-9]+$/)
+                    wgp[name] = substr(line, 7) + 0
+                else if (line ~ /^fresh=[0-9]+$/)
+                    wgf[name] = substr(line, 7) + 0
+                else if (line ~ /^status=/)
+                    wgs[name] = (line == "status=ok" ? 0 : line == "status=partly" ? 1 : line == "status=stuck" ? 2 : line == "status=failed" ? 3 : 0)
+            }
 
             close(file)
         }
@@ -219,8 +258,18 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
                     out = out sprintf(" rx:%s=%d tx:%s=%d", name, (rx[name] - rx_was[name]) / span, name, (tx[name] - tx_was[name]) / span)
                 }
 
+            for (name in wgup)
+                out = out sprintf(" wgup:%s=%d", name, wgup[name])
+
             for (name in hs)
                 out = out sprintf(" wg:%s=%d", name, now0 + up - up0 - hs[name])
+
+            for (name in wgs) {
+                out = out sprintf(" wgs:%s=%d", name, wgs[name])
+
+                if (name in wgp)
+                    out = out sprintf(" wgp:%s=%d wgf:%s=%d", name, wgp[name], name, wgf[name])
+            }
 
             print out
             fflush()

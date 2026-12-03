@@ -653,6 +653,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(sample["disk"], {"/": 61.3})
         self.assertEqual(sample["rx"], {"eth0": 5.0})
         self.assertEqual(sample["wg"], {"wg0": 17.0})
+        sample = web.parse_sample("ts=5 wgup:wg0=1 wgs:wg0=2 wgp:wg0=3 wgf:wg0=0")
+        self.assertEqual((sample["wgup"], sample["wgs"], sample["wgp"], sample["wgf"]), ({"wg0": 1.0}, {"wg0": 2.0}, {"wg0": 3.0}, {"wg0": 0.0}))
         # Only known keys with a number, and never without the time
         sample = web.parse_sample("ts=5 evil=1 cpu=<script> disk:<b>=3 mem=1e9 swap=-1 load1=nan up=1.")
         self.assertEqual(sample, {"ts": 5.0})

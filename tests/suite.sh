@@ -7799,13 +7799,24 @@ printf '5000.25 4000.00\n' >"$groot/proc/uptime"
 printf '0.42 0.30 0.20 1/100 999\n' >"$groot/proc/loadavg"
 printf 'MemTotal:       1000 kB\nMemFree:         100 kB\nMemAvailable:    370 kB\nSwapTotal:       200 kB\nSwapFree:        150 kB\n' >"$groot/proc/meminfo"
 printf 'Inter-|   Receive\n face |bytes\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth0: 1000 5 0 0 0 0 0 0 2000 5 0 0 0 0 0 0\nvif3.0: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n' >"$groot/proc/net/dev"
-printf 'status=ok\nhs=%s\n' "$(($(date +%s) - 34))" >"$groot/run/autoupgrade-wg-watch/wg0.state"
+printf 'Inter-|   Receive\n face |bytes\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth0: 1000 5 0 0 0 0 0 0 2000 5 0 0 0 0 0 0\nvif3.0: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n   wg0: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n   wg1: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n' >"$groot/proc/net/dev"
+mkdir -p "$groot/sys/class/net/wg0" "$groot/sys/class/net/wg1" "$groot/sys/class/net/eth0"
+printf 'DEVTYPE=wireguard\nINTERFACE=wg0\n' >"$groot/sys/class/net/wg0/uevent"
+printf '0x10c1\n' >"$groot/sys/class/net/wg0/flags"
+printf 'DEVTYPE=wireguard\nINTERFACE=wg1\n' >"$groot/sys/class/net/wg1/uevent"
+printf '0x1080\n' >"$groot/sys/class/net/wg1/flags"
+printf 'INTERFACE=eth0\n' >"$groot/sys/class/net/eth0/uevent"
+printf 'status=ok\nhs=%s\nstatus=partly\npeers=3\nfresh=2\n' "$(($(date +%s) - 34))" >"$groot/run/autoupgrade-wg-watch/wg0.state"
 HOST_WATCH_LINES=1 gate_ask "watch 1"
 assert_contains "gate watch: a line of measurements" "$out" " up=5000 load1=0.42 mem=63 swap=25 "
 assert_contains "gate watch: the network, not lo nor a guest's interface" "$out" " rx:eth0=0 tx:eth0=0"
 assert_not_contains "gate watch: no lo" "$out" "rx:lo="
 assert_not_contains "gate watch: no vif" "$out" "rx:vif"
 assert_contains "gate watch: the handshake the watchdog saw" "$(printf '%s' "$out" | grep -c ' wg:wg0=3[4-9]')" 1
+assert_contains "gate watch: a WireGuard interface that is up, one that is down" "$out" " wgup:wg0=1"
+assert_contains "gate watch: the one that is down" "$out" " wgup:wg1=0"
+assert_not_contains "gate watch: eth0 is no WireGuard interface" "$out" "wgup:eth0"
+assert_contains "gate watch: what the watchdog says of it, its peers and how many answer" "$out" " wgs:wg0=1 wgp:wg0=3 wgf:wg0=2"
 assert_contains "gate watch: a disk" "$(printf '%s' "$out" | grep -c ' disk:[^ ]*=[0-9]')" 1
 assert_contains "gate watch: its size, what is used and what is free" "$(printf '%s' "$out" | grep -c ' dsize:[^ ]*=[0-9][0-9]* dused:[^ ]*=[0-9][0-9]* dfree:[^ ]*=[0-9]')" 1
 assert_contains "gate watch: the time" "$(printf '%s' "$out" | grep -c '^ts=[0-9][0-9]* ')" 1
@@ -8177,6 +8188,7 @@ wg_reset
 wg_dump 4900 500 600 25
 wg_look 5000
 assert_eq "wg-watch: a fresh handshake, nothing done" "" "$(cat "$ww/log")"
+assert_eq "wg-watch: the peers and how many answer are kept for the live view" "1 1" "$(wg_state peers) $(wg_state fresh)"
 assert_eq "wg-watch: with a keepalive none is counted" "" "$(wg_state nokeep)"
 wg_dump 4000 500 600 25
 wg_look 5000

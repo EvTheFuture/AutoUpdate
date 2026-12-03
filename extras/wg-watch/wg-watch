@@ -139,6 +139,7 @@ look() {
 
         {
             key = $1
+            peers++
             first = (key in known) ? seen[key] : now
 
             if ($5 + 0 > newest)
@@ -177,6 +178,7 @@ look() {
             print "oldest " oldest + 0
             print "nokeep " nokeep + 0
             print "newest " newest + 0
+            print "peers " peers + 0
         }'
     mv -f "$run/$1.peers.tmp" "$run/$1.peers" 2>/dev/null || true
 }
@@ -236,6 +238,7 @@ watch() {
     _w_oldest=0
     _w_nokeep=0
     _w_newest=0
+    _w_peers=0
 
     while read -r _w_k _w_v; do
 
@@ -245,6 +248,7 @@ watch() {
         oldest) _w_oldest=$_w_v ;;
         nokeep) _w_nokeep=$_w_v ;;
         newest) _w_newest=$_w_v ;;
+        peers) _w_peers=$_w_v ;;
         esac
     done <<LOOK
 $(look "$1")
@@ -254,6 +258,15 @@ LOOK
     # control center (it reads this file without root, wg needs root)
     if [ "$_w_newest" != 0 ] && [ "$(state_get "$1" hs 0)" != "$_w_newest" ]; then
         state_set "$1" hs "$_w_newest"
+    fi
+
+    # And how many peers it has, and how many of them answer
+    if [ "$(state_get "$1" peers "")" != "$_w_peers" ]; then
+        state_set "$1" peers "$_w_peers"
+    fi
+
+    if [ "$(state_get "$1" fresh "")" != "$_w_fresh" ]; then
+        state_set "$1" fresh "$_w_fresh"
     fi
 
     # A peer with an endpoint and without a keepalive: when its tunnel

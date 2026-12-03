@@ -1546,6 +1546,53 @@
         return (used === undefined ? "" : diskSize(used) + " used, ") + `${diskSize(free)} free of ${diskSize(size)}`;
     }
 
+    // The WireGuard interfaces of a sample: every one the host has
+    // (wgup, from 0.9.41) and the ones its watchdog looks after
+    function wgNames(sample) {
+        return [...new Set([...Object.keys(sample.wgup || {}), ...Object.keys(sample.wg || {}), ...Object.keys(sample.wgs || {})])]
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    }
+
+    // What there is to say of a WireGuard interface, and how bad it is:
+    // [words, "" or t-1 or t-2]. Whether it is up comes from the host
+    // itself; its peers and what the watchdog says only where that is on
+    function wgState(sample, name) {
+        const up = (sample.wgup || {})[name];
+        const status = (sample.wgs || {})[name];
+        const peers = (sample.wgp || {})[name];
+        const fresh = (sample.wgf || {})[name];
+
+        if (up === 0) {
+            return ["down", "t-2"];
+        }
+
+        const answer = peers === undefined ? ""
+            : (peers === 0 ? "no peers" : (fresh === peers ? (peers === 1 ? "its peer answers" : `all ${peers} peers answer`) : `${fresh} of ${peers} peers answer`));
+
+        if (status === undefined) {
+            return [up === 1 ? "up; its peers are known with the WireGuard watchdog on" : "", up === 1 ? "dim" : ""];
+        }
+
+        if (status === 3) {
+            return ["no peer answers, the watchdog could not bring it back", "t-2"];
+        }
+
+        if (status === 2) {
+            return ["no peer answers, the watchdog is at it", "t-2"];
+        }
+
+        if (status === 1) {
+            return [`up, ${answer || "some peers do not answer"}`, "t-1"];
+        }
+
+        return [`up${answer ? ", " + answer : ""}`, ""];
+    }
+
+    // By name, numbers in a name by their value (eth2 before eth10)
+    function byName(a, b) {
+        return a.localeCompare(b, undefined, { numeric: true });
+    }
+
     // The network interfaces of a host, the ones with the most traffic
     // in the last five minutes first (by name where there is none)
     function busyInterfaces(list) {
@@ -1697,19 +1744,27 @@
 
             return line;
         }));
-        liveFact(facts, "WireGuard", Object.keys(sample.wg || {}).sort().map((name) => {
+        liveFact(facts, "WireGuard", wgNames(sample).map((name) => {
             const line = el("span", "live-line");
-            const quietFor = sample.wg[name];
+            const [words, tone] = wgState(sample, name);
             line.appendChild(el("span", "mono", name));
-            line.appendChild(el("span", "mono " + (quietFor > 180 ? "t-1" : "dim"), `handshake ${span(quietFor)} ago`));
-            const most = Math.max(300, ...list.map((one) => (one.wg || {})[name] || 0));
-            const hour = graph(list, [[(one) => (one.wg || {})[name], ""]], 3600, most, 90, false);
-            hour.classList.add("graph-small");
-            line.appendChild(hour);
+            line.appendChild(el("span", tone || "t-good", words));
+            const quietFor = (sample.wg || {})[name];
+
+            if (quietFor !== undefined) {
+                line.appendChild(el("span", "mono " + (quietFor > 180 ? "t-1" : "dim"), `handshake ${span(quietFor)} ago`));
+                const most = Math.max(300, ...list.map((one) => (one.wg || {})[name] || 0));
+                const hour = graph(list, [[(one) => (one.wg || {})[name], ""]], 3600, most, 90, false);
+                hour.classList.add("graph-small");
+                line.appendChild(hour);
+            }
+
             return line;
         }));
-        // The network: every interface a graph, the busy ones first
-        const ifs = busyInterfaces(list);
+        // The network: every interface a graph, by name. Of many, the
+        // four with the most traffic unless all are asked for
+        const busy = busyInterfaces(list);
+        const ifs = busy;
         const nets = el("div", "nets");
 
         if (ifs.length) {
@@ -1723,7 +1778,7 @@
             }
 
             nets.appendChild(title);
-            ifs.slice(0, live.allNets ? ifs.length : 4).forEach((name) => nets.appendChild(netLine(list, sample, name)));
+            busy.slice(0, live.allNets ? busy.length : 4).sort(byName).forEach((name) => nets.appendChild(netLine(list, sample, name)));
         }
 
         live.box.replaceChildren(head, gauges, nets, facts);

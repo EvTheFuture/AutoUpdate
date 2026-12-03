@@ -184,9 +184,12 @@ The machine with the page does not need root on the hosts:
   `WATCH_STEP` seconds (2), the load, how full the disks are (with what
   is used and free of their size, from a host with 0.9.36), what goes in
   and out of each network interface as two lines of the last five minutes
-  (the four busiest interfaces, all of them on a click), and for the
-  WireGuard interfaces the watchdog looks after the age of the newest
-  handshake, with a small line of the last hour. Live view in the bar (`L`) puts CPU, memory and
+  (by name; of many the four busiest, all of them on a click), and every
+  WireGuard interface with whether it is up (from a host with 0.9.41).
+  Where the WireGuard watchdog is on it also says how many of its peers
+  answer, what the watchdog makes of it and the age of the newest
+  handshake, with a small line of the last hour; without the watchdog
+  that is not known, because `wg` needs root. Live view in the bar (`L`) puts CPU, memory and
   the fullest disk into the rows of the overview, for the first
   `WATCH_MAX` (8) hosts on screen, every `WATCH_STEP_ROWS` seconds (5);
   not on a phone, where the details have it. A host is measured only
