@@ -1451,7 +1451,65 @@ input[type="file"]::file-selector-button {
 
 /* The keyboard shortcuts: a key, what it does */
 .keys-help {
-    width: min(40rem, calc(100vw - 2rem));
+    width: min(46rem, calc(100vw - 2rem));
+}
+
+/* --- the settings of the control center ------------------------------------ */
+
+.settings {
+    display: grid;
+    gap: 0.8rem;
+}
+
+.settings-group {
+    margin-top: 0.6rem;
+    font: 600 0.95rem/1.2 var(--ui);
+}
+
+.settings-fields {
+    display: grid;
+    gap: 0.2rem;
+}
+
+.setting {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 7rem;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--seam);
+}
+
+.setting-words {
+    display: grid;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.setting-text {
+    font-size: 0.92rem;
+}
+
+.setting-key {
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+
+.setting-input {
+    min-width: 0;
+    width: 100%;
+    padding: 0.45rem 0.6rem;
+    color: var(--foam);
+    font: 0.9rem/1.3 var(--mono);
+    text-align: right;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.4rem;
+}
+
+.setting-input:focus {
+    border-color: var(--ice);
+    outline: none;
 }
 
 .keys-help form {

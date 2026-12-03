@@ -93,6 +93,7 @@
             [["5"], "older version"],
             [["L"], "live view: CPU, memory and disk of the hosts on screen"],
             [["m"], "the dashboard, and back to the overview"],
+            [["S"], "the settings of the control center"],
             [["v"], "the runs"],
             [["k"], "the host keys"],
             [["g"], "the signed builds"],
@@ -1166,6 +1167,10 @@
             if (changed) {
                 renderBuild();
                 showBuild(api("/api/build", {}));
+            }
+        } else if (panel.type === "settings") {
+            if (changed) {
+                renderSettings();
             }
         } else if (panel.type === "runs") {
             renderRuns();
@@ -2335,6 +2340,150 @@
         });
     }
 
+    // --- the settings of the control center -------------------------------------------------
+
+    // The settings that are numbers or choices (deploy.conf), as a form.
+    // What names a file or a key is shown and not changed here
+    async function renderSettings(loaded) {
+        const body = $("panel-body");
+        $("panel-title").textContent = "Settings";
+        let data = loaded;
+
+        if (!data) {
+            body.replaceChildren(el("p", "dim", "Loading the settings..."));
+            const answer = await api("/api/settings", {});
+
+            if (!answer.ok || !state.panel || state.panel.type !== "settings") {
+                if (answer.status !== 401 && !answer.ok) {
+                    body.replaceChildren(el("p", "t-2", answer.data.error || "the settings could not be read"));
+                }
+
+                return;
+            }
+
+            data = answer.data;
+        }
+
+        const part = el("section", "settings");
+        part.appendChild(el("p", "dim", `The settings of this control center, kept in ${data.file}. `
+            + "An empty field is the default again."));
+        let group = "";
+        let fields = null;
+
+        for (const one of data.settings) {
+            if (one.group !== group) {
+                group = one.group;
+                part.appendChild(el("h3", "settings-group", group));
+                fields = el("div", "settings-fields");
+                part.appendChild(fields);
+            }
+
+            const line = el("label", "setting");
+            const words = el("span", "setting-words");
+            words.appendChild(el("span", "setting-text", one.text));
+            const limits = one.choices ? one.choices.join(" or ") : `${one.min} to ${one.max}`;
+            words.appendChild(el("span", "dim mono setting-key", `${one.key}, ${limits}, default ${one.default}`));
+            line.appendChild(words);
+            let input;
+
+            if (one.choices) {
+                input = el("select", "setting-input");
+
+                for (const choice of one.choices) {
+                    const option = el("option", "", choice);
+                    option.value = choice;
+                    input.appendChild(option);
+                }
+
+                input.value = one.value;
+            } else {
+                input = el("input", "setting-input");
+                input.type = "number";
+                input.min = one.min;
+                input.max = one.max;
+                input.inputMode = "numeric";
+                input.placeholder = one.default;
+                // A setting that is not set shows its default as the hint
+                input.value = one.set ? one.value : "";
+            }
+
+            input.dataset.setting = one.key;
+            input.dataset.was = one.choices ? one.value : (one.set ? one.value : "");
+            line.appendChild(input);
+            fields.appendChild(line);
+        }
+
+        const save = el("button", "btn primary", "Save the settings");
+        save.type = "button";
+        save.id = "settings-save";
+        part.appendChild(save);
+        const error = el("p", "form-error");
+        error.id = "settings-error";
+        error.hidden = true;
+        part.appendChild(error);
+
+        if (data.fixed.length) {
+            part.appendChild(el("h3", "settings-group", "Set on the terminal"));
+            part.appendChild(el("p", "dim", "What decides which machines are reached, with which keys, and where files are written "
+                + "is not changed from the web: the file itself, or S in autoupgrade-deploy."));
+            const facts = el("dl", "facts");
+
+            for (const one of data.fixed) {
+                fact(facts, one.text, `${one.value}  (${one.key})`, true);
+            }
+
+            part.appendChild(facts);
+        }
+
+        body.replaceChildren(part);
+    }
+
+    function saveSettings() {
+        const values = {};
+        const error = $("settings-error");
+        error.hidden = true;
+
+        for (const input of $("panel-body").querySelectorAll("[data-setting]")) {
+            const value = input.value.trim();
+
+            if (value === input.dataset.was) {
+                continue;
+            }
+
+            if (input.type === "number" && value !== "" && (!/^[0-9]+$/.test(value) || Number(value) < Number(input.min) || Number(value) > Number(input.max))) {
+                error.hidden = false;
+                error.textContent = `${input.dataset.setting} takes a number from ${input.min} to ${input.max}`;
+                input.focus();
+                return;
+            }
+
+            values[input.dataset.setting] = value;
+        }
+
+        const changed = Object.keys(values);
+
+        if (!changed.length) {
+            toast("Nothing was changed");
+            return;
+        }
+
+        ask({
+            title: "Save the settings",
+            text: `Change ${changed.length === 1 ? "this setting" : "these " + changed.length + " settings"} of the control center?`,
+            items: changed.map((key) => `${key} = ${values[key] === "" ? "its default" : values[key]}`),
+            note: "",
+            ok: "Save them",
+            run: (password) => api("/api/settings", password ? { values, password } : { values }),
+            done: (answer) => {
+                toast("Settings saved");
+
+                if (state.panel && state.panel.type === "settings") {
+                    renderSettings(answer.data);
+                }
+            },
+        });
+    }
+
     // --- the hosts file --------------------------------------------------------------------
 
     // The line of a host as the form has it: what each field is for
@@ -3159,6 +3308,7 @@
         });
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
+        $("btn-settings").addEventListener("click", () => openPanel({ type: "settings" }));
         $("btn-hosts").addEventListener("click", () => openPanel({ type: "hosts" }));
         $("reboots-cancel").addEventListener("click", () => answerReboots("cancel"));
         $("reboots-now").addEventListener("click", () => answerReboots("now"));
@@ -3338,6 +3488,11 @@
 
             if (event.target.closest("#hosts-save")) {
                 saveHostsFile();
+                return;
+            }
+
+            if (event.target.closest("#settings-save")) {
+                saveSettings();
                 return;
             }
 
@@ -3659,6 +3814,8 @@
             }
         } else if (key === "m") {
             toggleView();
+        } else if (key === "S") {
+            openPanel({ type: "settings" });
         } else if (key === "v") {
             openPanel({ type: "runs" });
         } else if (key === "k") {

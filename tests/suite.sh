@@ -7359,6 +7359,35 @@ assert_contains "build use: no such build" "$(bt --build-use autoupgrade-0.0.0-n
 assert_contains "build drop: not a name" "$(bt --build-drop ../../etc/passwd)" "is no name of a build"
 assert_contains "build drop: the one deployed" "$(bt --build-drop "$gnew")" "removed the build $gnew; $gother is the one that is deployed from here now"
 assert_contains "build drop: the last" "$(bt --build-drop "$gother")" "no signed build is left here"
+# --conf-list and --conf-set: the settings of the program that are numbers
+# or choices, for the web page; nothing that names a file or a key
+mkdir -p "$work/cs"
+: >"$work/cs/hosts"
+# cs ARGS... - deploy.sh with a deploy.conf of its own
+cs() {
+    DEPLOY_CONF="$work/cs/deploy.conf" DEPLOY_HOSTS="$work/cs/hosts" HOME="$work/cs" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+cout=$(cs --conf-list)
+assert_contains "conf list: a number with its default and limits" "$cout" "conf	WATCH_MAX	8	8	1	64	Live	Hosts measured at once for the rows of the live view	default"
+assert_contains "conf list: a choice" "$cout" "conf	EOL_CHECK	yes	yes	yes|no	-	Overview	Look up when a release reaches its end of life	default"
+assert_contains "conf list: what is only shown" "$cout" "fixed	ACCESS	root	How this control center reaches the hosts"
+assert_contains "conf list: the file" "$cout" "file	$work/cs/deploy.conf"
+assert_not_contains "conf list: no key or path to change" "$(printf '%s\n' "$cout" | grep '^conf')" "SIGN_KEY"
+assert_contains "conf set: several at once" "$(cs --conf-set WATCH_MAX=20 --conf-set EOL_CHECK=no --conf-set TIMEOUT=600 | paste -s -d '|' -)" "WATCH_MAX is 20 now|EOL_CHECK is no now|TIMEOUT is 600 now"
+assert_eq "conf set: in the file" "WATCH_MAX=20|EOL_CHECK=no|TIMEOUT=600" "$(grep -v '^#' "$work/cs/deploy.conf" | paste -s -d '|' -)"
+assert_contains "conf list: what is set" "$(cs --conf-list)" "conf	WATCH_MAX	20	8	1	64	Live	Hosts measured at once for the rows of the live view	set"
+assert_contains "conf set: above its limit" "$(cs --conf-set WATCH_MAX=99)" "WATCH_MAX takes a number from 1 to 64, not '99'"
+assert_contains "conf set: not a word of the choice" "$(cs --conf-set EOL_CHECK=maybe)" "EOL_CHECK takes yes or no, not 'maybe'"
+assert_contains "conf set: a path is no value" "$(cs --conf-set BACKUP_KEEP=/etc)" "has a character no setting here takes"
+assert_contains "conf set: nothing to run" "$(cs --conf-set 'JOBS=4;id')" "has a character no setting here takes"
+assert_contains "conf set: a key is not changed this way" "$(cs --conf-set SIGN_KEY=abc)" "SIGN_KEY is no setting that is changed this way"
+assert_contains "conf set: how the hosts are reached is not either" "$(cs --conf-set ACCESS=root)" "ACCESS is no setting that is changed this way"
+# All of them or none: one bad value and nothing is written
+assert_contains "conf set: one bad value" "$(cs --conf-set WATCH_MAX=5 --conf-set JOBS=0)" "JOBS takes a number from 1 to 64, not '0'"
+assert_eq "conf set: and the good one was not written" "WATCH_MAX=20" "$(grep '^WATCH_MAX' "$work/cs/deploy.conf")"
+assert_contains "conf set: empty is the default again" "$(cs --conf-set WATCH_MAX= --conf-set TIMEOUT=0 | paste -s -d '|' -)" "WATCH_MAX is 8 (the default) now|TIMEOUT is 0 (the default) now"
+assert_eq "conf set: the lines are gone" "EOL_CHECK=no" "$(grep -v '^#' "$work/cs/deploy.conf" | paste -s -d '|' -)"
+
 # No more builds than BUILDS_KEEP: when a new one comes the oldest go,
 # but never the one that is deployed
 eval "$(sed -n '/^builds_prune() {/,/^}/p; /^build_name_ok() {/,/^}/p' "$top/tools/deploy.sh")"

@@ -201,6 +201,12 @@
 #                          and when it was signed
 #   --build-list           every build here, the newest first, and which
 #                          one is deployed
+#   --conf-list            the settings of this program (deploy.conf) with
+#                          their values, defaults and limits, a line each
+#   --conf-set KEY=VALUE   set one of them (repeatable); an empty VALUE is
+#                          its default again. Numbers and choices only:
+#                          paths, keys and ACCESS are set in the file or
+#                          in the S menu
 #   --build-use NAME       deploy that one from here
 #   --build-drop NAME      remove a build and its signature
 #   --publish DEST         --sign, then copy the signed build to the builds
@@ -488,6 +494,8 @@ host_key_trust=""
 host_keys_check=0
 jump_mode=""
 hosts_mode=""
+conf_mode=""
+conf_sets=""
 hosts_arg=""
 host_key_fp=""
 reboot_now=0
@@ -12341,6 +12349,109 @@ gate_clients_more() {
     fi
 }
 
+# conf_table - the settings of this program that --conf-set changes, and
+# the web page with it: numbers within limits and choices among words,
+# nothing that names a file, a key or a command. Tabs between: KEY,
+# DEFAULT, MIN, MAX (or the words with | between, and -), GROUP, what it
+# is (no field is empty: read takes two tabs as one). ACCESS, BACKUP_DIR and the GATE_ and SIGN_ settings are not
+# here: they decide what this machine may reach and with which keys
+conf_table() {
+    cat <<'TABLE'
+JOBS	8	1	64	Runs	Hosts worked on at a time
+TIMEOUT	0	0	86400	Runs	Seconds a host may take before it is given up (0: 900 for a deploy, 3600 for a run, 30 for a refresh)
+REBOOT_WAIT	30	1	1440	Runs	Minutes to wait for a host to come back after its reboot
+REFRESH_EVERY_MIN	60	0	10080	Overview	Minutes after which the web page asks all hosts again by itself (0: never)
+REFRESH_ON_OPEN_MIN	45	0	10080	Overview	Ask all hosts when the page is opened on answers older than this many minutes (0: never)
+RUN_NEAR_MIN	30	0	1440	Overview	Minutes within which a guest's daily run counts as near its dom0's (0: never)
+LOG_GROWTH_WARN_MB	500	0	1000000	Overview	Note logs that gained more MB a day over the last week (0: never)
+EOL_CHECK	yes	yes|no	-	Overview	Look up when a release reaches its end of life
+WATCH_STEP	2	1	60	Live	Seconds between two measurements of the host whose details are open
+WATCH_STEP_ROWS	5	1	60	Live	Seconds between two measurements for the live view and the dashboard
+WATCH_MAX	8	1	64	Live	Hosts measured at once for the rows of the live view
+BACKUP_KEEP	10	1	1000	Backups and builds	Backups kept of each host
+BACKUP_WARN_DAYS	7	0	3650	Backups and builds	Days after which a backup shows as old (0: never)
+BUILDS_KEEP	5	0	1000	Backups and builds	Signed builds kept; the oldest go when a new one comes (0: all)
+TABLE
+}
+
+# conf_list - --conf-list: every setting of conf_table as it is now:
+# "conf KEY VALUE DEFAULT MIN MAX GROUP TEXT set|default", then the ones
+# that are only shown: "fixed KEY VALUE TEXT", and "file PATH"; tabs
+# between
+conf_list() {
+    conf_table | while IFS='	' read -r _cl_k _cl_d _cl_min _cl_max _cl_g _cl_t; do
+        _cl_v=$(deploy_conf_str "$_cl_k")
+        _cl_set="set"
+
+        if ! conf_value_ok "$_cl_v" "$_cl_min" "$_cl_max" || { [ "$_cl_k" = TIMEOUT ] && [ "$_cl_v" = 0 ]; }; then
+            _cl_v=$_cl_d
+            _cl_set=default
+        fi
+
+        printf 'conf\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_cl_k" "$_cl_v" "$_cl_d" "$_cl_min" "$_cl_max" "$_cl_g" "$_cl_t" "$_cl_set"
+    done
+
+    printf 'fixed\tACCESS\t%s\t%s\n' "$(access_mode)" "How this control center reaches the hosts"
+    printf 'fixed\tBACKUP_DIR\t%s\t%s\n' "$(backup_dir)" "Where backups are kept"
+    printf 'fixed\tGATE_USER\t%s\t%s\n' "$(gate_user_default)" "The restricted user on the hosts"
+    printf 'file\t%s\n' "$deploy_conf"
+}
+
+# conf_value_ok VALUE MIN MAX - VALUE is a number from MIN to MAX, or,
+# with words in MIN (yes|no), one of them
+conf_value_ok() {
+    case "$2" in
+    *"|"*)
+        case "|$2|" in
+        *"|$1|"*) [ -n "$1" ] ;;
+        *) return 1 ;;
+        esac
+        ;;
+    *)
+        case "$1" in
+        '' | *[!0-9]*) return 1 ;;
+        esac
+
+        [ "${#1}" -le 9 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+        ;;
+    esac
+}
+
+# conf_set KEY=VALUE... - --conf-set: each into deploy.conf when the key
+# is one of conf_table and the value fits it; an empty value takes the
+# line out (the default again). All of them or none
+conf_set() {
+    for _cs_pair in "$@"; do
+        _cs_k=${_cs_pair%%=*}
+        _cs_row=$(conf_table | awk -F '\t' -v k="$_cs_k" '$1 == k')
+        [ -n "$_cs_row" ] || fail "--conf-set: $_cs_k is no setting that is changed this way (--conf-list has them)"
+        _cs_v=${_cs_pair#*=}
+
+        if [ -n "$_cs_v" ] && ! conf_value_ok "$_cs_v" "$(printf '%s' "$_cs_row" | cut -f 3)" "$(printf '%s' "$_cs_row" | cut -f 4)"; then
+            _cs_min=$(printf '%s' "$_cs_row" | cut -f 3)
+
+            case "$_cs_min" in
+            *"|"*) fail "--conf-set: $_cs_k takes $(printf '%s' "$_cs_min" | sed 's/|/ or /g'), not '$_cs_v'" ;;
+            *) fail "--conf-set: $_cs_k takes a number from $_cs_min to $(printf '%s' "$_cs_row" | cut -f 4), not '$_cs_v'" ;;
+            esac
+        fi
+    done
+
+    for _cs_pair in "$@"; do
+        _cs_k=${_cs_pair%%=*}
+        _cs_v=${_cs_pair#*=}
+        _cs_d=$(conf_table | awk -F '\t' -v k="$_cs_k" '$1 == k { print $2 }')
+
+        # No time limit of its own is no line
+        if [ "$_cs_k" = TIMEOUT ] && [ "$_cs_v" = 0 ]; then
+            _cs_v=""
+        fi
+
+        deploy_conf_set "$_cs_k" "$_cs_v"
+        echo "$_cs_k is ${_cs_v:-$_cs_d (the default)} now"
+    done
+}
+
 # conf_number KEY DEFAULT MIN MAX - a number of deploy.conf, the default
 # for none and for one outside its range
 conf_number() {
@@ -14327,6 +14438,23 @@ while [ $# -gt 0 ]; do
     --host-key-check) host_keys_check=1 ;;
     --jump-setup) jump_mode=setup ;;
     --hosts-get) hosts_mode="get" ;;
+    --conf-list) conf_mode="list" ;;
+    --conf-set)
+        [ $# -ge 2 ] || fail "--conf-set needs KEY=VALUE"
+
+        case "$2" in
+        [A-Z]*=*) ;;
+        *) fail "--conf-set needs KEY=VALUE, not '$2'" ;;
+        esac
+
+        case "$2" in
+        *[!A-Za-z0-9_=]*) fail "--conf-set: '$2' has a character no setting here takes" ;;
+        esac
+
+        conf_mode="set"
+        conf_sets="$conf_sets $2"
+        shift
+        ;;
     --hosts-put)
         [ $# -ge 2 ] || fail "--hosts-put needs the checksum --hosts-get gave (or - for any); the new hosts file comes on standard input"
         hosts_mode=put
@@ -14572,6 +14700,19 @@ if [ "$host_keys_list" = 1 ]; then
     host_keys_export "$@"
     exit 0
 fi
+
+# --conf-list, --conf-set: the settings of this program, for the web page
+case "$conf_mode" in
+list)
+    conf_list
+    exit 0
+    ;;
+set)
+    # shellcheck disable=SC2086
+    conf_set $conf_sets
+    exit 0
+    ;;
+esac
 
 # --hosts-get, --hosts-put, --host-put: the hosts file, for the web page
 case "$hosts_mode" in

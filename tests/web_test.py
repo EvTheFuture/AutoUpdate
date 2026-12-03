@@ -99,6 +99,19 @@ case "$1" in
     cat >"$AU_T/activated"
     echo "web is in /x/hosts.conf already: its line stays, its ssh host key is in /x/known_hosts"
     ;;
+--conf-list)
+    printf 'conf\tJOBS\t%s\t8\t1\t64\tRuns\tHosts worked on at a time\t%s\n' "$(cat "$AU_T/jobs" 2>/dev/null || echo 8)" "$([ -f "$AU_T/jobs" ] && echo set || echo default)"
+    printf 'conf\tEOL_CHECK\tyes\tyes\tyes|no\t-\tOverview\tLook up the end of life\tdefault\n'
+    printf 'fixed\tACCESS\tgate\tHow this control center reaches the hosts\n'
+    printf 'file\t/etc/x/deploy.conf\n'
+    ;;
+--conf-set)
+    echo "conf-set $*" >>"$AU_T/started"
+    case "$2" in
+    JOBS=99) echo "deploy.sh: --conf-set: JOBS takes a number from 1 to 64, not '99'" >&2; exit 1 ;;
+    JOBS=*) echo "${2#JOBS=}" >"$AU_T/jobs"; echo "JOBS is ${2#JOBS=} now" ;;
+    esac
+    ;;
 --watch)
     echo "watch $2 $3" >>"$AU_T/started"
     if [ "$2" = db ]; then echo "deploy.sh: db: no answer" >&2; exit 1; fi
@@ -765,6 +778,40 @@ class WebTest(unittest.TestCase):
         first = json.loads(response.fp.readline()[len(b"data: "):])
         self.assertGreaterEqual(len(first["samples"]), 3)
         connection.close()
+
+    def test_settings(self):
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/settings", {})[0], 401)
+        status, _, data = self.ask("POST", "/api/settings", {}, session)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["settings"][0], {
+            "key": "JOBS", "value": "8", "default": "8", "group": "Runs", "text": "Hosts worked on at a time",
+            "set": False, "min": 1, "max": 64,
+        })
+        self.assertEqual(data["settings"][1]["choices"], ["yes", "no"])
+        self.assertEqual(data["fixed"], [{"key": "ACCESS", "value": "gate", "text": "How this control center reaches the hosts"}])
+        self.assertEqual((data["file"], data["saved"]), ("/etc/x/deploy.conf", False))
+        # Changing one takes the password again, and only numbers and words
+        self.assertEqual(self.ask("POST", "/api/settings", {"values": {"JOBS": "4"}}, session)[0], 403)
+        bad = lambda values: self.ask("POST", "/api/settings", {"values": values, "password": PASSWORD}, session)[0]
+        self.assertEqual(bad({"JOBS": "4; id"}), 400)
+        self.assertEqual(bad({"SIGN_KEY": "/etc/passwd"}), 400)
+        self.assertEqual(bad({"jobs": "4"}), 400)
+        self.assertEqual(bad({"JOBS": 4}), 400)
+        self.assertEqual(bad({}), 400)
+        # What deploy.sh refuses is said
+        status, _, data = self.ask("POST", "/api/settings", {"values": {"JOBS": "99"}, "password": PASSWORD}, session)
+        self.assertEqual(status, 409)
+        self.assertIn("JOBS takes a number from 1 to 64", data["error"])
+        status, _, data = self.ask("POST", "/api/settings", {"values": {"JOBS": "4"}, "password": PASSWORD}, session)
+        self.assertEqual((status, data["saved"]), (200, True))
+        self.assertEqual((data["settings"][0]["value"], data["settings"][0]["set"]), ("4", True))
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("conf-set --conf-set JOBS=4\n", handle.read())
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            self.assertIn("settings exit=0 JOBS=4", handle.read())
 
     def test_host_routes(self):
         loader = importlib.machinery.SourceFileLoader("auweb", WEB)

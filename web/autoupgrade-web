@@ -1579,6 +1579,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hosts_file(session, data)
         elif path == "/api/hosts/line":
             self.host_line(session, data)
+        elif path == "/api/settings":
+            self.settings(session, data)
         elif path == "/api/hostkeys/trust":
             self.hostkeys_trust(session, data)
         elif path == "/api/activate":
@@ -1730,6 +1732,79 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"hostkeys asked={len(lines)} exit={code}")
         self.say(200, {"ok": code == 0, "output": (out + err).strip()})
+
+    def settings(self, session, data):
+        """The settings of the control center (deploy.conf) that are
+        numbers or choices; with values, those set first. deploy.sh
+        decides what a setting takes: nothing here names a file, a key or
+        a command."""
+        values = data.get("values")
+
+        if values is not None:
+            if not isinstance(values, dict) or not values or len(values) > 40:
+                self.refuse(400, "the settings to change, by their names")
+                return
+
+            args = []
+
+            for key, value in values.items():
+                if (not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{1,40}", key)
+                        or not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9]{0,20}", value)):
+                    self.refuse(400, "a setting takes a number or one of its words")
+                    return
+
+                args += ["--conf-set", f"{key}={value}"]
+
+            if not self.stepped(session, data, "settings"):
+                return
+
+            try:
+                code, out, err = self.app.fleet.call(args, timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                self.refuse(500, str(error))
+                return
+
+            words = last_words(out, err)
+            changed = " ".join(f"{key}={value}" for key, value in values.items())
+            self.app.audit(session["user"], self.client_address[0], f"settings exit={code} {changed[:300]}")
+
+            if code != 0:
+                self.refuse(409, words or "the settings were not saved")
+                return
+
+        try:
+            code, out, err = self.app.fleet.call(["--conf-list"], timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        if code != 0:
+            self.refuse(500, last_words(out, err) or "the settings could not be read")
+            return
+
+        settings = []
+        fixed = []
+        path = ""
+
+        for line in out.split("\n"):
+            part = line.split("\t")
+
+            if part[0] == "conf" and len(part) >= 9:
+                one = {"key": part[1], "value": part[2], "default": part[3], "group": part[6], "text": part[7], "set": part[8] == "set"}
+
+                if "|" in part[4]:
+                    one["choices"] = part[4].split("|")
+                else:
+                    one["min"] = number(part[4]) or 0
+                    one["max"] = number(part[5]) or 0
+
+                settings.append(one)
+            elif part[0] == "fixed" and len(part) >= 4:
+                fixed.append({"key": part[1], "value": part[2], "text": part[3]})
+            elif part[0] == "file" and len(part) >= 2:
+                path = part[1]
+
+        self.say(200, {"settings": settings, "fixed": fixed, "file": path, "saved": values is not None})
 
     def hosts_file(self, session, data):
         """The hosts file; with a text, that text in its place."""

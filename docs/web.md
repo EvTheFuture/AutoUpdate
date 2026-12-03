@@ -212,6 +212,17 @@ The machine with the page does not need root on the hosts:
   shown. The choice is kept per user in
   `~/.config/autoupgrade/web-dashboards.json`. The session rules are the
   same as everywhere: it ends after 30 minutes without use.
+- Settings (in the bar, `S`): the settings of the control center that
+  are numbers or choices, in groups: hosts at a time, time limits, when
+  the overview refreshes itself, the steps and limits of the live
+  measurements, how many backups and builds are kept. Each shows its
+  limits and its default; an empty field is the default again. Saving
+  asks for the password and is written to the audit log. `deploy.sh
+  --conf-set` does the writing and decides what a setting takes. What
+  names a file or a key, and how the hosts are reached (`ACCESS`,
+  `BACKUP_DIR`, the `GATE_` and `SIGN_` settings), is shown and not
+  changed from the web: that is done in the file or with `S` in the
+  terminal.
 - After an update of the control center, a page that is still open has
   the old files. The server names the version of the page's files; a page
   that finds another one loads itself anew right after the next login,
@@ -257,7 +268,7 @@ The machine with the page does not need root on the hosts:
   Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
   `d` `u` `b` `p` `C` `W` `O` for the actions as in the overview of the
   terminal (on the picked hosts, else the one with the focus), `k` host
-  keys, `v` runs, `L` the live view, `m` the dashboard.
+  keys, `v` runs, `L` the live view, `m` the dashboard, `S` the settings.
 - On a phone every host is a card.
 
 | Action | What is started | Asks for the password |
