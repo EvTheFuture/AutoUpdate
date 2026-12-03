@@ -291,9 +291,48 @@
         enter(answer.data);
     }
 
+    // The page as it was loaded, named by the server (a sum over its
+    // files). When the control center was updated, the server names
+    // another one: right after a login the page is loaded anew, later the
+    // bar says so and a click on it does
+    const PAGE = document.documentElement.dataset.page || "";
+
+    function pageCheck(served) {
+        if (!PAGE || !served || served === PAGE) {
+            return;
+        }
+
+        let tried = "";
+
+        try {
+            tried = sessionStorage.getItem("page-reloaded") || "";
+        } catch (error) {
+            tried = served;
+        }
+
+        // Nothing is open yet right after a login: no question needed.
+        // Once only for a version, should the browser hand out the old one
+        if (state.fresh && tried !== served) {
+            try {
+                sessionStorage.setItem("page-reloaded", served);
+            } catch (error) {
+                return;
+            }
+
+            location.reload();
+            return;
+        }
+
+        if (!state.outdated) {
+            state.outdated = true;
+            toast("The control center was updated: reload the page for its new version (click \"updated\" in the bar)");
+        }
+    }
+
     function enter(session) {
         state.csrf = session.csrf;
         state.user = session.user;
+        state.fresh = true;
         $("login").hidden = true;
         $("app").hidden = false;
         $("btn-logout").replaceChildren("Log out", el("span", "who-name", " " + session.user));
@@ -308,9 +347,18 @@
         const events = new EventSource("/api/events");
         state.events = events;
         events.addEventListener("state", (event) => {
-            take(JSON.parse(event.data));
-            $("live").classList.remove("off");
-            $("live").textContent = "live";
+            const data = JSON.parse(event.data);
+            pageCheck(data.page);
+
+            // A server that just started may not have named its page yet
+            if (data.page) {
+                state.fresh = false;
+            }
+
+            take(data);
+            $("live").classList.toggle("off", Boolean(state.outdated));
+            $("live").textContent = state.outdated ? "updated: reload" : "live";
+            $("live").title = state.outdated ? "The control center was updated: click to load the new page" : "Live updates";
         });
         events.addEventListener("auth", () => showLogin("logged out after a while without use"));
         events.onerror = () => {
@@ -1855,10 +1903,89 @@
         }
     }
 
+    // What a terminal would show of a log: its lines, with the moves a
+    // program makes to write over what it wrote before (the progress board
+    // of a deploy is drawn again in place: cursor up, a line anew, erase).
+    // The colour codes stay in the lines. push(text) returns the lines,
+    // which of them changed, and how many were dropped at the top
+    function termLines(most) {
+        const lines = [""];
+        const token = /\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\r|\n|[^\x1b\r\n]+/y;
+        let row = 0;
+        // At the start of the line: what is written next replaces it
+        let home = true;
+        let rest = "";
+
+        return function push(text) {
+            const dirty = new Set();
+            let dropped = 0;
+            let at = 0;
+            rest += text;
+            token.lastIndex = 0;
+
+            for (let match = token.exec(rest); match !== null; match = token.exec(rest)) {
+                const word = match[0];
+                const move = /^\x1b\[([0-9]*)([A-Za-z])$/.exec(word);
+                at = token.lastIndex;
+
+                if (word === "\n") {
+                    row += 1;
+                    home = true;
+
+                    if (row === lines.length) {
+                        lines.push("");
+                    }
+                } else if (word === "\r") {
+                    home = true;
+                } else if (move && move[2] === "A") {
+                    row = Math.max(0, row - (Number(move[1]) || 1));
+                } else if (move && move[2] === "B") {
+                    row += Number(move[1]) || 1;
+
+                    while (row >= lines.length) {
+                        lines.push("");
+                    }
+                } else if (move && move[2] === "K") {
+                    if (home && lines[row] !== "") {
+                        lines[row] = "";
+                        dirty.add(row);
+                    }
+                } else if (move && move[2] === "J") {
+                    lines.length = row + 1;
+
+                    if (home && lines[row] !== "") {
+                        lines[row] = "";
+                        dirty.add(row);
+                    }
+                } else if (word[0] !== "\x1b" || word.endsWith("m")) {
+                    // Text, or a colour: onto the line, or in its place
+                    lines[row] = home ? word : lines[row] + word;
+                    home = false;
+                    dirty.add(row);
+                }
+            }
+
+            // A sequence cut in two by the chunks waits for its rest; one
+            // that never ends is dropped
+            rest = rest.slice(at);
+
+            if (rest.length > 64) {
+                rest = rest.slice(1);
+            }
+
+            if (lines.length > most) {
+                dropped = lines.length - most;
+                lines.splice(0, dropped);
+                row = Math.max(0, row - dropped);
+            }
+
+            return { lines, dirty, dropped };
+        };
+    }
+
     // A log with the colours of a terminal: what is painted, line by line
     function logPainter(pre) {
-        let tail = "";
-        let live = null;
+        const screen = termLines(5000);
 
         function paint(node, raw) {
             const shown = raw.replace(/\r+$/, "");
@@ -1908,32 +2035,27 @@
         }
 
         return function push(text) {
-            tail += text;
-            const lines = tail.split("\n");
-            tail = lines.pop();
+            const now = screen(text);
+            // The empty line the cursor waits on after the last one is not shown
+            const count = now.lines.length - (now.lines[now.lines.length - 1] === "" ? 1 : 0);
 
-            for (const line of lines) {
-                const node = live || el("div");
-                live = null;
-                paint(node, line);
-
-                if (!node.parentNode) {
-                    pre.appendChild(node);
-                }
-            }
-
-            if (tail) {
-                if (!live) {
-                    live = el("div");
-                    pre.appendChild(live);
-                }
-
-                paint(live, tail);
-            }
-
-            // Not without end
-            while (pre.childNodes.length > 5000) {
+            for (let i = 0; i < now.dropped && pre.firstChild; i += 1) {
                 pre.removeChild(pre.firstChild);
+            }
+
+            while (pre.childNodes.length > count) {
+                pre.removeChild(pre.lastChild);
+            }
+
+            while (pre.childNodes.length < count) {
+                now.dirty.add(pre.childNodes.length);
+                pre.appendChild(el("div"));
+            }
+
+            for (const index of now.dirty) {
+                if (index < count) {
+                    paint(pre.childNodes[index], now.lines[index]);
+                }
             }
         };
     }
@@ -2144,6 +2266,11 @@
         }
 
         $("login-form").addEventListener("submit", login);
+        $("live").addEventListener("click", () => {
+            if (state.outdated) {
+                location.reload();
+            }
+        });
         $("btn-logout").addEventListener("click", async () => {
             await api("/api/logout", {});
             showLogin();

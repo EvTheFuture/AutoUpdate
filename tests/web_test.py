@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -207,6 +208,14 @@ class WebTest(unittest.TestCase):
 
         self.assertEqual(self.ask("GET", "/../web-users")[0], 404)
         self.assertEqual(self.ask("GET", "/autoupgrade-web")[0], 404)
+
+        # The page is told which version of its files it is, and the state
+        # says the same one: a page from before an update can tell
+        found = re.search(rb'<html lang="en" data-page="([0-9a-f]{16})">', body)
+        self.assertIsNotNone(found)
+        state = self.ask("GET", "/api/state", None, self.login())[2]
+        self.assertEqual(state["page"], found.group(1).decode())
+        self.assertEqual(heads["Cache-Control"], "no-store")
 
     def test_other_host_name_refused(self):
         self.assertEqual(self.ask("GET", "/", headers={"Host": "evil.example"})[0], 421)

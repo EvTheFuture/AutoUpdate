@@ -163,6 +163,13 @@ The machine with the page does not need root on the hosts:
   off in the panel of a host (`w`, also for the picked hosts). What it
   did shows in the notes of the host and under WireGuard watchdog in its
   panel, as of the last refresh.
+- After an update of the control center, a page that is still open has
+  the old files. The server names the version of the page's files; a page
+  that finds another one loads itself anew right after the next login,
+  and otherwise shows "updated: reload" in the bar (a click does it).
+- The log of a run is shown as a terminal would show it: the progress
+  board of a deploy changes in place instead of filling the log with a
+  line per host and second.
 - A host that was told to reboot now (Reboot now, or Reboot) says
   "rebooting..." in its notes and in the bar at the top, with the seconds
   since. The control center asks it again every 10 s (`--reboots-check`)

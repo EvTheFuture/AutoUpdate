@@ -45,6 +45,17 @@ else
     echo "== web: no python3, skipped"
 fi
 
+# The page's own logic, where there is a node for it
+if command -v node >/dev/null 2>&1; then
+    echo "== page (node)"
+
+    if ! node "$top/tests/page_test.js"; then
+        rc=1
+    fi
+else
+    echo "== page: no node, skipped"
+fi
+
 if [ "$ran" = 0 ]; then
     echo "no shell to test with" >&2
     exit 1

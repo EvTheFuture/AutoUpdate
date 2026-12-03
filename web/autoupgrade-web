@@ -369,6 +369,38 @@ def parse_export(text):
     return {"meta": meta, "rows": rows, "rebooting": rebooting}
 
 
+PAGE_SEEN = {"stamp": None, "id": ""}
+
+
+def page_id():
+    """A name for the files of the page as they are now: a sum over them,
+    worked out again when one of them changed. A page that was loaded from
+    other files than the server has loads itself anew (app.js)."""
+    stamp = []
+
+    for name, _ctype in FILES.values():
+        try:
+            info = os.stat(os.path.join(STATIC, name))
+            stamp.append((name, info.st_mtime_ns, info.st_size))
+        except OSError:
+            stamp.append((name, 0, 0))
+
+    if stamp != PAGE_SEEN["stamp"]:
+        digest = hashlib.sha256()
+
+        for name, _ctype in FILES.values():
+            try:
+                with open(os.path.join(STATIC, name), "rb") as handle:
+                    digest.update(handle.read())
+            except OSError:
+                digest.update(b"-")
+
+        PAGE_SEEN["stamp"] = stamp
+        PAGE_SEEN["id"] = digest.hexdigest()[:16]
+
+    return PAGE_SEEN["id"]
+
+
 class Fleet:
     """The hosts as deploy.sh --export says, and the background runs."""
 
@@ -377,7 +409,7 @@ class Fleet:
         self.shell = shell
         self.changed = threading.Condition()
         self.gen = 0
-        self.state = {"meta": {}, "rows": [], "runs": [], "rebooting": [], "error": "not asked yet"}
+        self.state = {"meta": {}, "rows": [], "runs": [], "rebooting": [], "page": "", "error": "not asked yet"}
         self.stamp = None
         self.asked = 0
         self.asking = None
@@ -557,6 +589,9 @@ class Fleet:
                 waiting[one["host"]] = one["at"]
 
         data["reboots"] = [{"host": host, "at": at} for host, at in sorted(waiting.items())]
+        # Which files the page has now: other ones are a change the open
+        # pages are told of
+        data["page"] = page_id()
 
         # The time alone is no change
         old = dict(self.state, meta=dict(self.state["meta"], now=""))
@@ -921,13 +956,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def page(self, name, ctype):
-        """A file of the page."""
+        """A file of the page. The page itself is told which version of
+        its files it is (page_id), so it can tell when the server has
+        another one."""
         try:
             with open(os.path.join(STATIC, name), "rb") as handle:
                 body = handle.read()
         except OSError:
             self.refuse(404, "nothing here")
             return
+
+        if name == "index.html":
+            body = body.replace(b'<html lang="en">', f'<html lang="en" data-page="{page_id()}">'.encode("ascii"), 1)
 
         self.reply(200, body, ctype)
 
