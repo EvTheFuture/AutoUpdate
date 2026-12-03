@@ -85,7 +85,8 @@ assert.strictEqual(rate(125000000), "1.0 Gbit/s");
 const sizeFrom = source.indexOf('    // "412 MB", "1.3 GB", "2.4 TB"');
 const sizeTo = source.indexOf("    // The network interfaces of a host", sizeFrom);
 assert.ok(sizeFrom > 0 && sizeTo > sizeFrom, "diskSize is where it was");
-const [diskSize, diskRoom, disksOf] = new Function(`${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom, disksOf];`)();
+const [diskSize, diskRoom, disksOf, guestsOf, backendsOf, guestsFolded] = new Function(
+    `${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom, disksOf, guestsOf, backendsOf, guestsFolded];`)();
 assert.strictEqual(diskSize(512), "512 KB");
 assert.strictEqual(diskSize(2048), "2.0 MB");
 assert.strictEqual(diskSize(52428800), "50.0 GB");
@@ -99,5 +100,28 @@ assert.deepStrictEqual(disksOf({ disk: { "/": 12, "/media/usb": 99, "/var": 40 }
     [["/var", 40, false], ["/", 12, false], ["/media/usb", 99, true]]);
 assert.deepStrictEqual(disksOf({ disk: { "/": 68 } }), [["/", 68, false]]);
 assert.deepStrictEqual(disksOf({}), []);
+
+// The guests of a dom0: its own numbers, and what the driver domains see
+// of a guest under its id
+const dom0 = {
+    xid: { "Domain-0": 0, web: 5, db: 12, idle: 7, held: 9 },
+    xst: { "Domain-0": 1, web: 2, db: 1, idle: 2, held: 3 },
+    xvc: { "Domain-0": 4, web: 2, db: 4, idle: 1, held: 1 },
+    xmem: { "Domain-0": 4096, web: 2048, db: 8192, idle: 512, held: 512 },
+    xcpu: { "Domain-0": 20, web: 150, db: 40, idle: 1 },
+    vrx: { 5: 100 },
+    vtx: { 5: 10 },
+};
+const guests = guestsOf(dom0, [{ vrx: { 5: 400, 12: 7 }, vtx: { 5: 40, 12: 9 } }, { vrd: { 12: 2048 }, vwr: { 12: 4096 } }]);
+assert.deepStrictEqual(guests.map((one) => one.name), ["Domain-0", "db", "held", "idle", "web"]);
+assert.deepStrictEqual(guests[4], { name: "web", id: 5, state: 2, vcpus: 2, mem: 2048, cpu: 150, busy: 75, rx: 500, tx: 50, rd: undefined, wr: undefined });
+assert.deepStrictEqual([guests[1].rx, guests[1].tx, guests[1].rd, guests[1].wr, guests[1].busy], [7, 9, 2048, 4096, 10]);
+assert.deepStrictEqual([guests[2].cpu, guests[2].busy, guests[2].rx], [undefined, undefined, undefined]);
+assert.deepStrictEqual(guestsOf({}, []), []);
+// Folded: the three that use the most, and the one that is paused
+assert.deepStrictEqual(guestsFolded(guests).map((one) => one.name), ["Domain-0", "db", "held", "web"]);
+assert.deepStrictEqual(backendsOf("ha:zfshost+~netdriver,mail:zfshost,zfshost:nvmehost"), ["zfshost", "netdriver", "nvmehost"]);
+assert.deepStrictEqual(backendsOf("-"), []);
+assert.deepStrictEqual(backendsOf(undefined), []);
 
 console.log("page: all passed");

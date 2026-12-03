@@ -223,6 +223,25 @@ The machine with the page does not need root on the hosts:
   `BACKUP_DIR`, the `GATE_` and `SIGN_` settings), is shown and not
   changed from the web: that is done in the file or with `S` in the
   terminal.
+- The panel of a Xen dom0 has its guests in the live part: in a sentence
+  how many there are, how many processors they use together and how
+  much of the memory is given and free; under it, folded, the three that
+  use the most processor time and every one that is paused, shut down,
+  crashed or dying. "all N" shows every guest and the dom0 itself: how
+  busy its processors are (of its own virtual ones; the pointer says the
+  percent of one processor), its memory, what it receives and sends over
+  the network and reads from and writes to its disks.
+  The numbers of the guests need root on the dom0, and the measurements
+  have none: the dom0's `autoupgrade-xen` service, which is root anyway,
+  writes what `xl list` says into `/run/autoupgrade-xen/guests` every
+  5 s, and the measurements read that file. So this shows on a dom0
+  where that service runs (guests with disks on a driver domain), with
+  0.9.46 there. Network and disks of a guest are counted by the host
+  that serves them, the dom0 or a driver domain, without root: the
+  driver domains of the dom0 that are hosts here are measured along
+  while its panel is open (not counted in `WATCH_MAX`), and the page
+  says which driver domain is no host here.
+  A dom0 on the dashboard has that sentence in its tile.
 - A file system that is mounted read-only (the boot medium of a diskless
   Alpine, the root of a PiKVM) is shown with "read-only", without colour,
   and is never the fullest one of a row or a tile: it does not fill. The

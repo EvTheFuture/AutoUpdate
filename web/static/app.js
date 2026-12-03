@@ -1323,6 +1323,7 @@
         opened: 0,
         // Every interface in the panel, not only the four busiest
         allNets: false,
+        allGuests: false,
     };
     const SVG = "http://www.w3.org/2000/svg";
     // The first version whose hosts can be measured
@@ -1382,18 +1383,19 @@
         const panel = seen && state.panel && state.panel.type === "host" ? state.panel.key : "";
         const rows = seen ? liveRows() : [];
         const dash = seen && state.view === "dash" ? state.dash.hosts : [];
+        const along = panel ? alongOf(panel) : [];
 
         if (!panel && !rows.length && !dash.length) {
             liveStop();
             return;
         }
 
-        const wish = JSON.stringify([panel, rows, dash]);
+        const wish = JSON.stringify([panel, rows, dash, along]);
 
         if (wish !== live.wish || Date.now() - live.sent > 20000) {
             live.wish = wish;
             live.sent = Date.now();
-            api("/api/watch", { tab: live.tab, panel, rows, dash }).then((answer) => {
+            api("/api/watch", { tab: live.tab, panel, rows, dash, with: along }).then((answer) => {
                 if (answer.ok && answer.data.max) {
                     live.max = answer.data.max;
                 }
@@ -1568,6 +1570,76 @@
             .sort((a, b) => (a[2] - b[2]) || (b[1] - a[1]));
     }
 
+    // The guests of a Xen dom0 from its newest measurements SAMPLE: the
+    // dom0 itself first, then by name. What goes over the network devices
+    // and disks of a guest is seen by the host that serves them, the dom0
+    // or a driver domain, under the id of the guest: OTHERS are the
+    // newest measurements of the driver domains. busy is the part of its
+    // own processors a guest uses, cpu the percent of one processor
+    function guestsOf(sample, others) {
+        const ids = sample.xid || {};
+        const sources = [sample].concat(others || []);
+        const sum = (kind, id) => {
+            let total;
+
+            for (const one of sources) {
+                const value = (one[kind] || {})[id];
+
+                if (value !== undefined) {
+                    total = (total || 0) + value;
+                }
+            }
+
+            return total;
+        };
+        const order = (a, b) => ((b === "Domain-0") - (a === "Domain-0")) || a.localeCompare(b, undefined, { numeric: true });
+
+        return Object.keys(ids).sort(order).map((name) => {
+            const id = String(ids[name]);
+            const vcpus = (sample.xvc || {})[name] || 1;
+            const cpu = (sample.xcpu || {})[name];
+
+            return {
+                name,
+                id: ids[name],
+                state: (sample.xst || {})[name] || 0,
+                vcpus,
+                mem: (sample.xmem || {})[name],
+                cpu,
+                busy: cpu === undefined ? undefined : Math.min(100, cpu / vcpus),
+                rx: sum("vrx", id),
+                tx: sum("vtx", id),
+                rd: sum("vrd", id),
+                wr: sum("vwr", id),
+            };
+        });
+    }
+
+    // The driver domains a dom0 names in the deps word of its info,
+    // "GUEST:DOMAIN+~DOMAIN,GUEST:DOMAIN" (~: the network only)
+    function backendsOf(deps) {
+        const names = new Set();
+
+        for (const one of (deps || "").split(",")) {
+            for (const name of (one.split(":")[1] || "").split("+")) {
+                if (name.replace(/^~/, "")) {
+                    names.add(name.replace(/^~/, ""));
+                }
+            }
+        }
+
+        return [...names];
+    }
+
+    // Of the guests the ones to show while the list is folded: the three
+    // that use the most processor time, and every one that is paused,
+    // shut down, crashed or dying; in the order they came in
+    function guestsFolded(guests) {
+        const busiest = guests.filter((one) => one.cpu !== undefined).sort((a, b) => b.cpu - a.cpu).slice(0, 3);
+
+        return guests.filter((one) => one.state >= 3 || busiest.includes(one));
+    }
+
     // The WireGuard interfaces of a sample: every one the host has
     // (wgup, from 0.9.41) and the ones its watchdog looks after
     function wgNames(sample) {
@@ -1702,11 +1774,151 @@
                     live.allNets = !live.allNets;
                     paintPanel();
                 }
+
+                if (event.target.closest && event.target.closest(".guests-more")) {
+                    live.allGuests = !live.allGuests;
+                    paintPanel();
+                }
             });
         }
 
         paintPanel();
         return live.box;
+    }
+
+    // The driver domains of a dom0 that are hosts here: they are measured
+    // along with it, for what its guests send and store through them
+    function alongOf(key) {
+        const row = rowOf(key);
+        const backends = backendsOf(row && row.info ? row.info.deps : "");
+
+        if (!backends.length) {
+            return [];
+        }
+
+        return hosts().filter((one) => one.key !== key && (one.path || []).includes(key)
+            && backends.some((name) => one.name === name || one.name.split(".")[0] === name)).map((one) => one.key).slice(0, 8);
+    }
+
+    // "4.0 MB/s" for bytes a second of a disk
+    function bytesRate(bytes) {
+        return diskSize(bytes / 1024) + "/s";
+    }
+
+    // What a Xen dom0 calls the state of a guest, and its colour
+    const GUEST_STATES = [["", ""], ["", ""], ["", ""], ["paused", "t-1"], ["shut down", "t-1"], ["crashed", "t-2"], ["dying", "t-1"]];
+
+    // The guests of a dom0 and its processors and memory in a sentence:
+    // "11 guests, CPU 3.4 of 16, 47.5 GB of 63.9 GB given, 2.1 GB free"
+    function guestsWords(sample, all) {
+        const guests = all.filter((one) => one.name !== "Domain-0");
+        const words = [`${guests.length} guest${guests.length === 1 ? "" : "s"}`];
+        const cpu = all.reduce((total, one) => total + (one.cpu || 0), 0) / 100;
+        const given = all.reduce((total, one) => total + (one.mem || 0), 0);
+
+        if (all.some((one) => one.cpu !== undefined)) {
+            words.push(`CPU ${cpu.toFixed(1)}` + (sample.xcpus ? ` of ${sample.xcpus}` : ""));
+        }
+
+        if (sample.xtot) {
+            words.push(`${diskSize(given * 1024)} of ${diskSize(sample.xtot * 1024)} given, ${diskSize((sample.xfree || 0) * 1024)} free`);
+        }
+
+        return words.join(", ");
+    }
+
+    // One guest in a line: its name, how busy its processors are, its
+    // memory, and what goes over its network devices and disks
+    function guestLine(one) {
+        const line = el("div", "guest");
+        const name = el("span", "mono guest-name", one.name === "Domain-0" ? "dom0" : one.name);
+        const [word, tone] = GUEST_STATES[one.state] || ["", ""];
+        line.appendChild(name);
+
+        if (word) {
+            name.appendChild(el("span", "guest-state " + tone, word));
+        }
+
+        const cpu = el("span", "guest-cpu");
+        cpu.appendChild(meter(one.busy, ""));
+        cpu.appendChild(el("span", "mono", percent(one.busy)));
+        cpu.title = one.cpu === undefined
+            ? "no number yet: it takes two looks of the dom0"
+            : `${Math.round(one.cpu)}% of one processor, it has ${one.vcpus}`;
+        line.appendChild(cpu);
+        line.appendChild(el("span", "mono guest-mem", one.mem === undefined ? "-" : diskSize(one.mem * 1024)));
+        const net = el("span", "mono guest-io");
+        const disk = el("span", "mono guest-io");
+
+        if (one.rx !== undefined) {
+            net.append(el("span", "net-in", "in"), el("span", "net-in net-value", rate(one.rx)), el("span", "net-out", "out"), el("span", "net-out net-value", rate(one.tx || 0)));
+        }
+
+        if (one.rd !== undefined) {
+            disk.append(el("span", "dim", "rd"), el("span", "net-value", bytesRate(one.rd)), el("span", "dim", "wr"), el("span", "net-value", bytesRate(one.wr || 0)));
+            disk.title = "what it reads from its disks and writes to them";
+        }
+
+        net.title = "what it receives over the network and sends";
+        line.append(el("span", "guest-break"), net, disk);
+        return line;
+    }
+
+    // The guests of a dom0 in its panel: a sentence, and under it the
+    // busiest three and the ones that are not running, or all of them
+    function guestsBox(key, sample) {
+        const node = el("div", "guests");
+        const row = rowOf(key);
+
+        if (!sample.xid) {
+            if (row && /Xen dom0/.test(row.system || "")) {
+                node.appendChild(el("p", "dim guests-hint", "No numbers of the guests: they come from the autoupgrade-xen service of the dom0, with 0.9.46 or newer there."));
+            }
+
+            return node;
+        }
+
+        const along = alongOf(key);
+        const others = along.map(latest).filter((one) => one && Math.abs(sample.at - one.at) < 30);
+        const all = guestsOf(sample, others);
+        const shown = live.allGuests || all.length <= 5 ? all : guestsFolded(all);
+        const head = el("div", "nets-head");
+        const words = el("span", "guests-words");
+        words.appendChild(el("span", "gauge-name", "Guests"));
+        words.appendChild(el("span", "mono", guestsWords(sample, all)));
+        head.appendChild(words);
+
+        if (all.length > 5) {
+            const more = el("button", "btn quiet guests-more", live.allGuests ? "the busiest" : `all ${all.length}`);
+            more.type = "button";
+            head.appendChild(more);
+        }
+
+        node.appendChild(head);
+        shown.forEach((one) => node.appendChild(guestLine(one)));
+
+        if (live.allGuests || all.length <= 5) {
+            const backends = backendsOf(row && row.info ? row.info.deps : "");
+            const missing = backends.filter((name) => !along.some((host) => {
+                const other = rowOf(host);
+                return other && (other.name === name || other.name.split(".")[0] === name);
+            }));
+            let hint = "";
+
+            if (along.length) {
+                hint = "Network and disks as the hosts that serve them see it: here and " + along.map((host) => (rowOf(host) || {}).name || host).join(", ") + ".";
+            }
+
+            if (missing.length) {
+                hint += (hint ? " " : "") + `Not measured: ${missing.join(", ")} (no host here), so what its guests send or store through it is not shown.`;
+            }
+
+            if (hint) {
+                node.appendChild(el("p", "dim guests-hint", hint));
+            }
+        }
+
+        return node;
     }
 
     function paintPanel() {
@@ -1804,7 +2016,7 @@
             busy.slice(0, live.allNets ? busy.length : 4).sort(byName).forEach((name) => nets.appendChild(netLine(list, sample, name)));
         }
 
-        live.box.replaceChildren(head, gauges, nets, facts);
+        live.box.replaceChildren(head, gauges, guestsBox(panel.key, sample), nets, facts);
     }
 
     // CPU, memory and the fullest disk of a host, for its row in the
@@ -1964,6 +2176,10 @@
 
             if (ifs.length) {
                 parts.push(netLine(list, sample, ifs[0], shown, 45));
+            }
+
+            if (sample.xid) {
+                parts.push(el("div", "mono tile-guests", guestsWords(sample, guestsOf(sample, []))));
             }
 
             const disks = disksOf(sample);

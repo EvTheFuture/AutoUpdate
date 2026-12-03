@@ -391,12 +391,18 @@ def host_opts(words):
 
 
 # A line of autoupgrade-host-watch: keys as these and numbers, nothing else
-WATCH_KEY = re.compile(r"^(ts|up|load1|cpu|mem|swap)$")
-WATCH_SUB = re.compile(r"^(disk|dsize|dused|dfree|dro|rx|tx|wg|wgup|wgs|wgp|wgf):([A-Za-z0-9/._@-]{1,64})$")
+WATCH_KEY = re.compile(r"^(ts|up|load1|cpu|mem|swap|xcpus|xtot|xfree)$")
+WATCH_SUB = re.compile(r"^(disk|dsize|dused|dfree|dro|rx|tx|wg|wgup|wgs|wgp|wgf|xid|xst|xvc|xmem|xcpu|vrx|vtx|vrd|vwr):([A-Za-z0-9/._@-]{1,64})$")
+# The names a sample takes of one kind: more of the guests of a Xen host
+# and their devices than of its disks and interfaces
+WATCH_NAMES = 32
+WATCH_GUESTS = 128
 WATCH_VAL = re.compile(r"^[0-9]{1,15}(\.[0-9]{1,6})?$")
 TAB_RE = re.compile(r"^[A-Za-z0-9]{8,32}$")
 # No more hosts on a dashboard than a hosts file would have
 DASH_MOST = 500
+# The hosts measured along with the one of a panel
+WATCH_ALONG = 8
 
 
 def parse_sample(line):
@@ -409,7 +415,7 @@ def parse_sample(line):
 
     sample = {}
 
-    for word in line.split()[:200]:
+    for word in line.split()[:1200]:
         key, equals, value = word.partition("=")
 
         if not equals or not WATCH_VAL.match(value):
@@ -419,7 +425,7 @@ def parse_sample(line):
 
         if WATCH_KEY.match(key):
             sample[key] = float(value)
-        elif named and len(sample.get(named.group(1), ())) < 32:
+        elif named and len(sample.get(named.group(1), ())) < (WATCH_GUESTS if named.group(1)[0] in "xv" else WATCH_NAMES):
             sample.setdefault(named.group(1), {})[named.group(2)] = float(value)
 
     return sample if "ts" in sample else None
@@ -440,16 +446,17 @@ class Watch:
         self.seq = 0
         self.clock = time.time
 
-    def want(self, tab, panel, rows, dash=()):
+    def want(self, tab, panel, rows, dash=(), along=()):
         """What the page TAB shows: the host of its panel (measured at the
-        fast step), the rows of its live overview and the hosts of its
-        dashboard."""
+        fast step), the rows of its live overview, the hosts of its
+        dashboard, and the hosts measured along with its panel (the driver
+        domains of a Xen dom0, which see the traffic of its guests)."""
         with self.lock:
             # No more pages than anybody has open: the oldest one goes
             if tab not in self.subs and len(self.subs) >= 32:
                 del self.subs[min(self.subs, key=lambda one: self.subs[one]["at"])]
 
-            self.subs[tab] = {"panel": panel, "rows": rows, "dash": list(dash), "at": time.time()}
+            self.subs[tab] = {"panel": panel, "rows": rows, "dash": list(dash), "along": list(along), "at": time.time()}
 
     def wanted(self, now, meta):
         """The hosts to measure with their step: the ones of a panel and
@@ -472,7 +479,7 @@ class Watch:
                 steps[sub["panel"]] = fast
 
         for sub in subs:
-            for host in sub["dash"]:
+            for host in sub["dash"] + (sub["along"] if sub["panel"] else []):
                 steps.setdefault(host, slow)
 
         rows = 0
@@ -556,7 +563,7 @@ class Watch:
         while True:
             # No more of a line than a line of measurements can be: what
             # a host sends is not kept without end
-            line = proc.stdout.readline(8192)
+            line = proc.stdout.readline(32768)
 
             if not line:
                 break
@@ -634,7 +641,7 @@ class Watch:
 
         sub["at"] = time.time()
 
-        for host in ([sub["panel"]] if sub["panel"] else []) + list(sub["dash"]) + list(sub["rows"]):
+        for host in ([sub["panel"]] if sub["panel"] else []) + list(sub["dash"]) + list(sub["along"]) + list(sub["rows"]):
             entry = self.hosts.get(host)
 
             if entry is None or host in out:
@@ -1438,23 +1445,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def watch(self, session, data):
         """What a page shows live: the host of its panel, the rows of its
-        overview and the hosts of its dashboard. Hosts of the hosts file
-        only."""
+        overview, the hosts of its dashboard and the ones measured along
+        with its panel. Hosts of the hosts file only."""
         tab = data.get("tab")
         panel = data.get("panel") or ""
         rows = data.get("rows") or []
         dash = data.get("dash") or []
+        along = data.get("with") or []
         _gen, state = self.app.fleet.snapshot()
         known = self.app.fleet.hosts()
 
         if (not isinstance(tab, str) or not TAB_RE.match(tab) or not isinstance(panel, str)
-                or not isinstance(rows, list) or not isinstance(dash, list)):
+                or not isinstance(rows, list) or not isinstance(dash, list) or not isinstance(along, list)):
             self.refuse(400, "not a wish for measurements")
             return
 
         rows = [host for host in rows[:64] if isinstance(host, str) and host in known]
         dash = [host for host in dash[:DASH_MOST] if isinstance(host, str) and host in known]
-        self.app.fleet.meters.want(tab, panel if panel in known else "", rows, dash)
+        along = [host for host in along[:WATCH_ALONG] if isinstance(host, str) and host in known]
+        self.app.fleet.meters.want(tab, panel if panel in known else "", rows, dash, along)
         self.say(200, {"ok": True, "max": number(state["meta"].get("watch_max", "")) or 8})
 
     def dashboard(self, session, data):

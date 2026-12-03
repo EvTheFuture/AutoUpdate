@@ -678,6 +678,13 @@ class WebTest(unittest.TestCase):
         # No more disks, interfaces or tunnels than a host can have
         many = web.parse_sample("ts=5 " + " ".join(f"disk:/d{n}=1" for n in range(100)))
         self.assertEqual(len(many["disk"]), 32)
+        # The guests of a Xen dom0 and the devices a host serves them
+        sample = web.parse_sample("ts=5 xcpus=16 xtot=65415 xfree=2210 xid:ha=5 xst:ha=2 xvc:ha=2 xmem:ha=2048 xcpu:ha=150.0 vrx:5=4000 vtx:5=200 vrd:5=25600 vwr:5=0 xid:<b>=1")
+        self.assertEqual((sample["xcpus"], sample["xtot"], sample["xfree"]), (16.0, 65415.0, 2210.0))
+        self.assertEqual((sample["xid"], sample["xst"], sample["xvc"], sample["xmem"], sample["xcpu"]), ({"ha": 5.0}, {"ha": 2.0}, {"ha": 2.0}, {"ha": 2048.0}, {"ha": 150.0}))
+        self.assertEqual((sample["vrx"], sample["vtx"], sample["vrd"], sample["vwr"]), ({"5": 4000.0}, {"5": 200.0}, {"5": 25600.0}, {"5": 0.0}))
+        many = web.parse_sample("ts=5 " + " ".join(f"xid:g{n}={n}" for n in range(300)))
+        self.assertEqual(len(many["xid"]), 128)
 
         # Who is measured: the panel's host first and at the fast step,
         # no more hosts than WATCH_MAX, a page that went away not at all
@@ -689,6 +696,10 @@ class WebTest(unittest.TestCase):
         # The hosts of a dashboard are all measured, WATCH_MAX is for the rows
         watch.want("tab00004", "", ["x"], ["d1", "d2", "d3", "d4"])
         self.assertEqual(watch.wanted(time.time(), meta), {"c": 1, "d1": 5, "d2": 5, "d3": 5, "d4": 5, "a": 5, "b": 5})
+        # The hosts measured along with a panel, and not without one
+        watch.want("tab00005", "dom0", [], [], ["zfs", "net"])
+        watch.want("tab00006", "", [], [], ["stray"])
+        self.assertEqual(watch.wanted(time.time(), meta), {"c": 1, "dom0": 1, "d1": 5, "d2": 5, "d3": 5, "d4": 5, "zfs": 5, "net": 5, "a": 5, "b": 5})
         self.assertEqual(watch.wanted(time.time() + 60, meta), {})
         self.assertEqual(watch.subs, {})
 
@@ -726,6 +737,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("GET", "/api/metrics?tab=..", headers=session)[0], 400)
         status, _, data = self.ask("POST", "/api/watch", {"tab": tab, "panel": "web", "rows": ["db", "nohost", 7]}, session)
         self.assertEqual((status, data["max"]), (200, 2))
+        self.assertEqual(self.ask("POST", "/api/watch", {"tab": tab, "panel": "web", "with": "db"}, session)[0], 400)
 
         _, heads, (connection, response) = self.ask("GET", "/api/metrics?tab=" + tab, headers=session, raw=True)
         self.assertTrue(heads["Content-Type"].startswith("text/event-stream"))

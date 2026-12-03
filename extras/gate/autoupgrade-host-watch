@@ -7,8 +7,9 @@
 #
 # Runs without root: the gate serves the request "watch STEP" as the
 # restricted user itself, and a control center with root starts it over
-# ssh. It only reads (/proc, df, a file of the WireGuard watchdog in /run)
-# and prints numbers, in the key=value form of the "#info" line:
+# ssh. It only reads (/proc, /sys, df, a file of the WireGuard watchdog and
+# one of the Xen dom0's service in /run) and prints numbers, in the
+# key=value form of the "#info" line:
 #
 #   ts=1796240000 up=86400 load1=0.42 cpu=12 mem=63 swap=0 disk:/=71
 #   rx:eth0=15360 tx:eth0=2048 wg:wg0=34
@@ -35,6 +36,22 @@
 #             does, 3 none and the watchdog could not bring it back): as
 #             the watchdog last saw it, only where it is on (wg itself
 #             needs root)
+#
+# On a Xen dom0 where the autoupgrade-xen service runs (it is root and
+# writes what xl says into /run/autoupgrade-xen/guests every 5 s):
+#   xcpus     the processors of the host, xtot its memory in MiB and
+#             xfree what no domain has
+#   xid:NAME  the id of a domain, xst:NAME its state (0 none, 1 running,
+#             2 idle, 3 paused, 4 shut down, 5 crashed, 6 dying),
+#             xvc:NAME its virtual processors, xmem:NAME its memory in
+#             MiB, xcpu:NAME the percent of one processor it used between
+#             the last two looks of the service (Domain-0 is one of them)
+# On a host that serves devices to guests (a dom0, a driver domain), by
+# the id of the guest and as the guest sees it:
+#   vrx:ID    bytes a second it received on its network devices here
+#             (vifID.N), vtx:ID sent
+#   vrd:ID    bytes a second it read from its disks here (the vbd-ID-N of
+#             /sys/bus/xen-backend), vwr:ID wrote
 #
 # A new measurement is a new key; whoever reads the lines skips what it
 # does not know. It ends when nobody reads any more, and after ten minutes
@@ -74,9 +91,13 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
         cpu_idle = f[5] + f[6]
     }
 
-    # net_read - the bytes of every interface so far, in rx[] and tx[]
-    function net_read(    line, name, f, file) {
+    # net_read - the bytes of every interface so far, in rx[] and tx[],
+    # and of the network devices of Xen guests by the id of the guest, as
+    # the guest sees it, in vr[] and vt[]
+    function net_read(    line, name, f, file, id) {
         file = root "/proc/net/dev"
+        split("", vr)
+        split("", vt)
 
         while ((getline line < file) > 0) {
             if (line !~ /:/)
@@ -88,6 +109,15 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
             sub(/^[^:]*:/, "", line)
             split(line, f, " ")
 
+            # What this end sends is what the guest receives
+            if (name ~ /^vif[0-9]+\.[0-9]+$/) {
+                id = name
+                sub(/^vif/, "", id)
+                sub(/\..*/, "", id)
+                vr[id] += f[9]
+                vt[id] += f[1]
+            }
+
             if (name == "lo" || name ~ /^(vif|tap|veth|docker|fwbr|fwpr|fwln|br-)/ || name !~ /^[A-Za-z0-9_.@-]+$/)
                 continue
 
@@ -96,6 +126,100 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
         }
 
         close(file)
+    }
+
+    # vbds_find - the disks this host serves to Xen guests: vbd[] by the
+    # name of the device, vbd-ID-N
+    function vbds_find(    cmd, name) {
+        cmd = "ls " root "/sys/bus/xen-backend/devices/ 2>/dev/null"
+        split("", vbd)
+
+        while ((cmd | getline name) > 0)
+            if (name ~ /^vbd-[0-9]+-[0-9]+$/)
+                vbd[name] = 1
+
+        close(cmd)
+    }
+
+    # vbds_read - the bytes the guests read and wrote on them so far, by
+    # the id of the guest, in dr[] and dw[]
+    function vbds_read(    name, f, dir) {
+        split("", dr)
+        split("", dw)
+
+        for (name in vbd) {
+            split(name, f, "-")
+            dir = root "/sys/bus/xen-backend/devices/" name "/statistics/"
+            dr[f[2]] += first(dir "rd_sect") * 512
+            dw[f[2]] += first(dir "wr_sect") * 512
+        }
+    }
+
+    # xen_read - what the service of the dom0 says of the guests. A new look of
+    # it gives the processor time each used since the look before; the
+    # same look again changes nothing. xen_at is the time of its look, 0
+    # without the file
+    function xen_read(    file, line, f, at, n, i, key, name, s, dn, di, dm, dv, ds, dt, was) {
+        file = root "/run/autoupgrade-xen/guests"
+        at = 0
+        n = 0
+
+        while ((getline line < file) > 0) {
+            split(line, f, " ")
+
+            if (f[1] == "at" && f[2] ~ /^[0-9]+$/)
+                at = f[2] + 0
+            else if (f[1] == "host") {
+                xh_cpus = f[2] + 0
+                xh_tot = f[3] + 0
+                xh_free = f[4] + 0
+            } else if (f[1] == "dom" && f[2] ~ /^[A-Za-z0-9._@-]+$/ && f[3] ~ /^[0-9]+$/) {
+                n++
+                dn[n] = f[2]
+                di[n] = f[3]
+                dm[n] = f[4] + 0
+                dv[n] = f[5] + 0
+                ds[n] = f[6]
+                dt[n] = f[7] + 0
+            }
+        }
+
+        close(file)
+
+        if (at == 0) {
+            xen_at = 0
+            return
+        }
+
+        if (at == xen_at)
+            return
+
+        split("", xg_id)
+        split("", xg_cpu)
+        split("", was)
+
+        for (key in xg_time)
+            was[key] = xg_time[key]
+
+        split("", xg_time)
+
+        for (i = 1; i <= n; i++) {
+            name = dn[i]
+            # A guest that started again has another id, and its time
+            # starts anew
+            key = name " " di[i]
+            xg_id[name] = di[i]
+            xg_mem[name] = dm[i]
+            xg_vc[name] = dv[i]
+            s = ds[i]
+            xg_st[name] = (s ~ /c/ ? 5 : s ~ /d/ ? 6 : s ~ /s/ ? 4 : s ~ /p/ ? 3 : s ~ /r/ ? 1 : s ~ /b/ ? 2 : 0)
+            xg_time[key] = dt[i]
+
+            if (xen_at > 0 && at > xen_at && (key in was) && dt[i] >= was[key])
+                xg_cpu[name] = 100 * (dt[i] - was[key]) / (at - xen_at)
+        }
+
+        xen_at = at
     }
 
     # mounts_read - of what kind the file systems are and which of them
@@ -223,10 +347,23 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
         up0 = u[1] + 0
         cpu_read()
         net_read()
+        vbds_find()
+        vbds_read()
+        xen_at = 0
 
         for (name in rx) {
             rx_was[name] = rx[name]
             tx_was[name] = tx[name]
+        }
+
+        for (name in vr) {
+            vr_was[name] = vr[name]
+            vt_was[name] = vt[name]
+        }
+
+        for (name in dr) {
+            dr_was[name] = dr[name]
+            dw_was[name] = dw[name]
         }
 
         all_was = cpu_all
@@ -247,11 +384,14 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
             if (up - slow >= 30) {
                 disks_read()
                 wg_read()
+                vbds_find()
                 slow = up
             }
 
             cpu_read()
             net_read()
+            vbds_read()
+            xen_read()
             split(first(root "/proc/loadavg"), l, " ")
             total = 0
             avail = -1
@@ -306,6 +446,37 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
 
                 if (name in wgp)
                     out = out sprintf(" wgp:%s=%d wgf:%s=%d", name, wgp[name], name, wgf[name])
+            }
+
+            # The guests of a dom0, as long as its service keeps telling
+            if (xen_at > 0 && now0 + up - up0 - xen_at <= 30) {
+                if (xh_cpus > 0)
+                    out = out sprintf(" xcpus=%d xtot=%d xfree=%d", xh_cpus, xh_tot, xh_free)
+
+                for (name in xg_id) {
+                    out = out sprintf(" xid:%s=%d xst:%s=%d xvc:%s=%d xmem:%s=%d", name, xg_id[name], name, xg_st[name], name, xg_vc[name], name, xg_mem[name])
+
+                    if (name in xg_cpu)
+                        out = out sprintf(" xcpu:%s=%.1f", name, xg_cpu[name])
+                }
+            }
+
+            # The devices of guests this host serves. A device that is
+            # new has no rate yet
+            for (name in vr) {
+                if ((name in vr_was) && vr[name] >= vr_was[name] && vt[name] >= vt_was[name])
+                    out = out sprintf(" vrx:%s=%d vtx:%s=%d", name, (vr[name] - vr_was[name]) / span, name, (vt[name] - vt_was[name]) / span)
+
+                vr_was[name] = vr[name]
+                vt_was[name] = vt[name]
+            }
+
+            for (name in dr) {
+                if ((name in dr_was) && dr[name] >= dr_was[name] && dw[name] >= dw_was[name])
+                    out = out sprintf(" vrd:%s=%d vwr:%s=%d", name, (dr[name] - dr_was[name]) / span, name, (dw[name] - dw_was[name]) / span)
+
+                dr_was[name] = dr[name]
+                dw_was[name] = dw[name]
             }
 
             print out

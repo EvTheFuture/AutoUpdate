@@ -294,6 +294,7 @@ xen_ready_wait() {
             return 0
         fi
 
+        xen_guests_write
         sleep "${AU_XEN_POLL:-5}"
         _xy_waited=$((_xy_waited + ${AU_XEN_POLL:-5}))
     done
@@ -451,6 +452,7 @@ xen_broker_runs_wait() {
             return 1
         fi
 
+        xen_guests_write
         sleep "${AU_XEN_POLL:-5}"
         _xr_waited=$((_xr_waited + ${AU_XEN_POLL:-5}))
     done
@@ -567,6 +569,7 @@ xen_broker_handle() {
     _xb_waited=0
 
     while xen_domain_alive "$_xb_id" && [ "$_xb_waited" -lt "$AU_XB_BOOT" ]; do
+        xen_guests_write
         sleep "${AU_XEN_POLL:-5}"
         _xb_waited=$((_xb_waited + ${AU_XEN_POLL:-5}))
     done
@@ -646,8 +649,74 @@ xen_broker_scan() {
     return 1
 }
 
+# xen_guests_file - where the dom0's service tells what only root sees of
+# the guests, for the live measurements (those run without root)
+xen_guests_file() {
+    printf '%s\n' "${AU_XEN_GUESTS:-$AU_ROOT/run/autoupgrade-xen/guests}"
+}
+
+# xen_guests_write - the guests as xl lists them, into that file: a line
+# "at TIME", a line "host CPUS TOTAL_MB FREE_MB" and for every domain
+# "dom NAME ID MEM_MB VCPUS STATE CPU_SECONDS". Only the dom0's service
+# writes it (it runs as root anyway); everybody may read it, nobody else
+# may write there. Without an answer of xl the file stays as it is, and
+# who reads it sees from its time that it is old
+xen_guests_write() {
+    if [ "${AU_MODE:-}" != xen-watch ]; then
+        return 0
+    fi
+
+    _xg_file=$(xen_guests_file)
+    _xg_dir=${_xg_file%/*}
+
+    if [ ! -d "$_xg_dir" ]; then
+        mkdir -p "$_xg_dir" 2>/dev/null || return 0
+        chmod 755 "$_xg_dir"
+    fi
+
+    _xg_now=$(date +%s)
+
+    # The processors and the memory of the host: asked for every half
+    # minute
+    if [ $((_xg_now - ${AU_XG_INFO_AT:-0})) -ge 30 ]; then
+        AU_XG_INFO=$(xl info 2>/dev/null </dev/null | awk '
+            $1 == "nr_cpus" { c = $3 }
+            $1 == "total_memory" { t = $3 }
+            $1 == "free_memory" { f = $3 }
+            END {
+                if (c ~ /^[0-9]+$/ && t ~ /^[0-9]+$/ && f ~ /^[0-9]+$/)
+                    print c, t, f
+            }')
+        AU_XG_INFO_AT=$_xg_now
+    fi
+
+    xl list 2>/dev/null </dev/null | awk -v at="$_xg_now" -v info="${AU_XG_INFO:-}" '
+        NR > 1 && NF == 6 && $1 ~ /^[A-Za-z0-9._@-]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+(\.[0-9]+)?$/ {
+            out = out "dom " $1 " " $2 " " $3 " " $4 " " $5 " " $6 "\n"
+            n++
+        }
+        END {
+            if (n) {
+                print "at " at
+
+                if (info != "")
+                    print "host " info
+
+                printf "%s", out
+            }
+        }' >"$_xg_file.tmp" 2>/dev/null
+
+    if [ -s "$_xg_file.tmp" ]; then
+        chmod 644 "$_xg_file.tmp"
+        mv -f "$_xg_file.tmp" "$_xg_file"
+    else
+        rm -f "$_xg_file.tmp"
+    fi
+}
+
 # xen_watch_main - --xen-watch: the dom0's service, looking for requests
-# every AU_XB_INTERVAL seconds (one look with AU_XB_ONCE=1)
+# every AU_XB_INTERVAL seconds (one look with AU_XB_ONCE=1) and telling of
+# the guests every AU_XG_INTERVAL seconds
 xen_watch_main() {
     if [ "$(xen_role)" != dom0 ]; then
         die "--xen-watch is for a Xen dom0"
@@ -669,18 +738,27 @@ xen_watch_main() {
         done 3<"$AU_TMP/xb-waiting"
     fi
 
+    _xw_since=${AU_XB_INTERVAL:-15}
+
     while :; do
 
-        if [ -f "$AU_LOG_FILE" ] && [ "$(wc -l <"$AU_LOG_FILE")" -gt 5000 ]; then
-            tail -n 2000 "$AU_LOG_FILE" >"$AU_LOG_FILE.tmp" && mv -f "$AU_LOG_FILE.tmp" "$AU_LOG_FILE"
+        if [ "$_xw_since" -ge "${AU_XB_INTERVAL:-15}" ]; then
+            _xw_since=0
+
+            if [ -f "$AU_LOG_FILE" ] && [ "$(wc -l <"$AU_LOG_FILE")" -gt 5000 ]; then
+                tail -n 2000 "$AU_LOG_FILE" >"$AU_LOG_FILE.tmp" && mv -f "$AU_LOG_FILE.tmp" "$AU_LOG_FILE"
+            fi
+
+            xen_broker_scan || true
         fi
 
-        xen_broker_scan || true
+        xen_guests_write
 
         if [ "${AU_XB_ONCE:-0}" = 1 ]; then
             return 0
         fi
 
-        sleep "${AU_XB_INTERVAL:-15}"
+        sleep "${AU_XG_INTERVAL:-5}"
+        _xw_since=$((_xw_since + ${AU_XG_INTERVAL:-5}))
     done
 }

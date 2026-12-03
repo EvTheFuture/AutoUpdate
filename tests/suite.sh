@@ -3729,6 +3729,110 @@ xb() {
         "$@"
     ) 2>&1
 }
+# The dom0's service tells of the guests what only root sees, for the
+# live measurements: a file everybody reads and only root writes
+mkdir -p "$work/xgbin"
+cat >"$work/xgbin/xl" <<'STUB'
+#!/bin/sh
+case "$1" in
+info)
+    printf 'host                   : dom0\nnr_cpus                : 16\ntotal_memory           : 65415\nfree_memory            : 2210\n'
+    ;;
+list)
+    [ -z "${XG_NOXL:-}" ] || exit 1
+    printf 'Name                                        ID   Mem VCPUs\tState\tTime(s)\n'
+    printf 'Domain-0                                     0  4096     4     r-----    1234.5\n'
+    printf 'zfs                                          2  6144     2     -b----     300.0\n'
+    printf 'app                                          5  2048     2     --p---      77.7\n'
+    printf 'bad;name                                     6  2048     2     -b----      77.7\n'
+    ;;
+esac
+STUB
+chmod +x "$work/xgbin/xl"
+# xg ARGS... - a function of the program with that xl, as the service or not
+xg() {
+    (
+        PATH="$work/xgbin:$PATH"
+        AU_ROOT="$work/xgroot"
+        AU_LOG_FILE=/dev/null
+        "$@"
+    ) 2>&1
+}
+mkdir -p "$work/xgroot"
+xg xen_guests_write
+assert_eq "guests file: only the dom0's service writes it" no "$([ -e "$work/xgroot/run/autoupgrade-xen/guests" ] && echo yes || echo no)"
+AU_MODE=xen-watch xg xen_guests_write
+xgf="$work/xgroot/run/autoupgrade-xen/guests"
+assert_contains "guests file: the time" "$(sed -n 1p "$xgf")" "at 1"
+assert_eq "guests file: the host" "host 16 65415 2210" "$(sed -n 2p "$xgf")"
+assert_eq "guests file: the domains" "dom Domain-0 0 4096 4 r----- 1234.5|dom zfs 2 6144 2 -b---- 300.0|dom app 5 2048 2 --p--- 77.7" "$(grep '^dom ' "$xgf" | paste -s -d '|' -)"
+assert_eq "guests file: everybody reads it" "644" "$(stat -c %a "$xgf")"
+assert_eq "guests file: nobody else writes there" "755" "$(stat -c %a "$work/xgroot/run/autoupgrade-xen")"
+# Without an answer of xl the file stays, and its time says how old it is
+cp "$xgf" "$work/xg.keep"
+XG_NOXL=1 AU_MODE=xen-watch xg xen_guests_write
+assert_eq "guests file: kept when xl does not answer" "" "$(diff "$xgf" "$work/xg.keep")"
+
+# The measurements read it: the guests, and the processor time each used
+# between two looks of the service
+mkdir -p "$work/xw/proc/net" "$work/xw/run/autoupgrade-xen" "$work/xw/sys/bus/xen-backend/devices/vbd-5-51712/statistics" \
+    "$work/xw/sys/bus/xen-backend/devices/vbd-5-51728/statistics" "$work/xw/sys/bus/xen-backend/devices/vif-5-0"
+printf 'cpu  100 0 100 800 0 0 0 0 0 0\n' >"$work/xw/proc/stat"
+printf '0.42 0.30 0.20 1/100 999\n' >"$work/xw/proc/loadavg"
+printf 'MemTotal:       1000 kB\nMemAvailable:    370 kB\n' >"$work/xw/proc/meminfo"
+echo 1000 >"$work/xw/sys/bus/xen-backend/devices/vbd-5-51712/statistics/rd_sect"
+echo 2000 >"$work/xw/sys/bus/xen-backend/devices/vbd-5-51712/statistics/wr_sect"
+echo 10 >"$work/xw/sys/bus/xen-backend/devices/vbd-5-51728/statistics/rd_sect"
+echo 20 >"$work/xw/sys/bus/xen-backend/devices/vbd-5-51728/statistics/wr_sect"
+# xw_step N - the files as they are at the Nth look: time goes on, the
+# guests use their processors, and guest 5 sends, receives, reads, writes
+echo "xw=$work/xw" >"$work/xw/step.sh"
+cat >>"$work/xw/step.sh" <<'STEP'
+xw_step() {
+    printf '%s.00 4000.00\n' "$((5000 + $1 * 2))" >"$xw/proc/uptime"
+    printf 'Inter-|   Receive\n face |bytes\n  eth0: 1000 5 0 0 0 0 0 0 2000 5 0 0 0 0 0 0\nvif5.0: %s 1 0 0 0 0 0 0 %s 1 0 0 0 0 0 0\nvif5.1: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0\nvif7.0-emu: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n' \
+        "$((1000 + $1 * 400))" "$((5000 + $1 * 8000))" >"$xw/proc/net/dev"
+    echo "$((1000 + $1 * 100))" >"$xw/sys/bus/xen-backend/devices/vbd-5-51712/statistics/rd_sect"
+    printf 'at %s\nhost 16 65415 2210\ndom Domain-0 0 4096 4 r----- %s.0\ndom app 5 2048 2 -b---- %s.0\ndom old 6 1024 1 --p--- 50.0\n' \
+        "$(($(date +%s) - 3 + $1 * 2))" "$((100 + $1))" "$((500 + $1 * 3))" >"$xw/run/autoupgrade-xen/guests"
+}
+STEP
+# A sleep that moves the files on instead of waiting
+cat >"$work/xgbin/sleep" <<STUB
+#!/bin/sh
+n=\$(cat "$work/xw/n" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" >"$work/xw/n"
+. "$work/xw/step.sh"
+xw_step "\$n"
+STUB
+chmod +x "$work/xgbin/sleep"
+# shellcheck disable=SC1091
+. "$work/xw/step.sh"
+xw_step 0
+xwout=$(PATH="$work/xgbin:$PATH" ROOT="$work/xw" HOST_WATCH_LINES=2 $AU_TEST_SHELL "$top/extras/gate/autoupgrade-host-watch" 2 2>&1)
+xw1=$(printf '%s\n' "$xwout" | sed -n 1p)
+xw2=$(printf '%s\n' "$xwout" | sed -n 2p)
+assert_contains "watch guests: the host" "$xw1" " xcpus=16 xtot=65415 xfree=2210"
+assert_contains "watch guests: a guest, its id, state, processors and memory" "$xw1" " xid:app=5 xst:app=2 xvc:app=2 xmem:app=2048"
+assert_contains "watch guests: the dom0 is one of them" "$xw1" " xid:Domain-0=0 xst:Domain-0=1 xvc:Domain-0=4 xmem:Domain-0=4096"
+assert_contains "watch guests: a paused one" "$xw1" " xst:old=3 "
+assert_not_contains "watch guests: no processor time from one look" "$xw1" "xcpu:"
+assert_contains "watch guests: 3 s of one processor in 2 s" "$xw2" " xcpu:app=150.0"
+assert_contains "watch guests: 1 s in 2 s" "$xw2" " xcpu:Domain-0=50.0"
+assert_contains "watch guests: none used" "$xw2" " xcpu:old=0.0"
+# What the guest sends is what this end receives: 400 bytes in 2 s out,
+# 8000 in; the second device stands still, the -emu one is not counted
+assert_contains "watch guests: its network devices here, as it sees them" "$xw2" " vrx:5=4000 vtx:5=200"
+assert_not_contains "watch guests: no device of an emulator" "$xwout" "vrx:7"
+assert_contains "watch guests: its disks here: 100 sectors read in 2 s" "$xw2" " vrd:5=25600 vwr:5=0"
+assert_not_contains "watch guests: a guest's device is no interface of the host" "$xwout" "rx:vif"
+# The service stopped telling: after half a minute the guests are not
+# told any more
+printf 'at %s\ndom app 5 2048 2 -b---- 500.0\n' "$(($(date +%s) - 100))" >"$work/xw/run/autoupgrade-xen/guests"
+printf '#!/bin/sh\nexit 0\n' >"$work/xgbin/sleep"
+assert_not_contains "watch guests: an old file tells nothing" "$(PATH="$work/xgbin:$PATH" ROOT="$work/xw" HOST_WATCH_LINES=1 $AU_TEST_SHELL "$top/extras/gate/autoupgrade-host-watch" 2 2>&1)" "xid:"
+
 xb_store
 assert_eq "broker users of a disk" "3 net|5 app" "$(xb xen_disk_users 2 | tr '\t' ' ' | paste -s -d '|')"
 assert_eq "broker hosts of a disk" "2|1" "$(xb xen_disk_hosts 5 | paste -s -d '|')"

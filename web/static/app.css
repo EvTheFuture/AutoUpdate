@@ -817,13 +817,114 @@ ul {
     display: none;
 }
 
+.guests {
+    display: grid;
+    gap: 0.3rem;
+}
+
+.guests:empty {
+    display: none;
+}
+
+.guests-words {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.7rem;
+    min-width: 0;
+    font-size: 0.85rem;
+}
+
+/* A guest is one line where there is room and two where there is not:
+   the name, its processors and memory, then network and disks */
+.guest {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.9rem;
+    padding: 0.15rem 0;
+    border-top: 1px solid var(--seam);
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.guest-name {
+    flex: 1 1 5rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.guest-state {
+    margin-left: 0.5rem;
+    font-family: var(--ui);
+}
+
+.guest-cpu {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.4rem;
+    width: 6.6rem;
+}
+
+.guest-cpu .meter {
+    width: 3.6rem;
+}
+
+.guest-cpu .mono {
+    width: 2.6rem;
+    text-align: right;
+}
+
+.guest-mem {
+    flex: none;
+    width: 4.4rem;
+    text-align: right;
+}
+
+/* Under them, smaller: the network, then the disks, side by side where
+   both fit */
+.guest-io {
+    display: grid;
+    flex: none;
+    grid-template-columns: 1.4rem 5rem 1.6rem 5rem;
+    column-gap: 0.3rem;
+    font-size: 0.8rem;
+}
+
+.guest-io:empty {
+    display: none;
+}
+
+.guest-io .net-out:not(.net-value) {
+    padding-left: 0;
+}
+
+.guest-break {
+    flex: 0 0 100%;
+    height: 0;
+}
+
+.guests-hint {
+    margin: 0.2rem 0 0;
+    font-size: 0.8rem;
+}
+
+.tile-guests {
+    font-size: 0.8rem;
+    color: var(--fog);
+}
+
 .nets-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
 }
 
-.nets-more {
+.nets-more,
+.guests-more {
     padding: 0.25rem 0.5rem;
     font-size: 0.8rem;
 }

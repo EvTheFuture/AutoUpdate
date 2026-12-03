@@ -177,6 +177,24 @@ the dom0), the dom0's log of it in `/var/log/autoupgrade/xen-watch.txt`.
 The guest needs the xenstore client tools (`xenstore-write`), which a
 driver domain has with the Xen tools its `xl devd` comes from.
 
+## The guests in the live view
+
+The `autoupgrade-xen` service also writes what `xl list` and `xl info`
+say into `/run/autoupgrade-xen/guests`, every 5 s (`AU_XG_INTERVAL` in
+its environment): the time, the processors and memory of the host, and
+of every domain its name, id, memory, virtual processors, state and
+processor time. The directory and the file are root's, readable by
+everybody on the dom0 and writable by nobody else. The live measurements
+of the web control center run without root and read that file: this is
+how the panel of a dom0 shows its guests (see [web.md](web.md)). When
+`xl` does not answer, the file stays as it is, and after half a minute
+the measurements stop telling of the guests.
+
+What a guest sends, receives, reads and writes is counted where its
+devices are served, the dom0 or a driver domain, and read there without
+root: `vifID.N` of `/proc/net/dev` and
+`/sys/bus/xen-backend/devices/vbd-ID-N/statistics`.
+
 ## autoupgrade settings that go with it
 
 The dom0 must shut the driver domains down last, and a network driver

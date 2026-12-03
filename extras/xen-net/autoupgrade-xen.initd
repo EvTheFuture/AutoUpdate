@@ -1,8 +1,9 @@
 #!/sbin/openrc-run
 # shellcheck shell=sh disable=SC2034
 # autoupgrade-xen - Xen dom0: stop the guests on a storage driver domain's
-# disks before it reboots and start them again after (autoupgrade
-# --xen-watch answers its request; installed by autoupgrade's
+# disks before it reboots and start them again after, and tell of the
+# guests for the live view (autoupgrade --xen-watch answers its request
+# and writes /run/autoupgrade-xen/guests; installed by autoupgrade's
 # tools/xen-net-setup.sh)
 
 name="autoupgrade-xen"
