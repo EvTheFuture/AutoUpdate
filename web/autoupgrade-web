@@ -59,6 +59,8 @@ ACTIONS = {
     "release_reboot": {"args": ["--run=release-upgrade,reboot-if-needed"], "heavy": True, "hosts": 0},
     "snapshot_on": {"args": ["--set", "SNAPSHOT=release"], "heavy": True, "hosts": 0},
     "snapshot_off": {"args": ["--set", "SNAPSHOT=no"], "heavy": True, "hosts": 0},
+    "wg_watch_on": {"args": ["--set", "WG_WATCH=yes"], "heavy": True, "hosts": 0},
+    "wg_watch_off": {"args": ["--set", "WG_WATCH=no"], "heavy": True, "hosts": 0},
 }
 
 USER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,31}$")
@@ -651,6 +653,8 @@ RUN_WORDS = (
     ("--run=release-upgrade", "Release upgrade", "upgrading the release"),
     ("SNAPSHOT=release", "Snapshot before a release upgrade: on", "changing a setting"),
     ("SNAPSHOT=no", "Snapshot before a release upgrade: off", "changing a setting"),
+    ("WG_WATCH=yes", "WireGuard watchdog: on", "changing a setting"),
+    ("WG_WATCH=no", "WireGuard watchdog: off", "changing a setting"),
     ("--run=reboot-if-needed", "Run, reboot if needed", "running"),
     ("--run", "Run now", "running"),
     ("--reboot-now", "Reboot now", "rebooting"),

@@ -537,6 +537,8 @@ class WebTest(unittest.TestCase):
                          {"what": "Snapshot before a release upgrade: on", "doing": "changing a setting", "hosts": ["web", "db"]})
         self.assertEqual(web.describe_run("deploy.sh --run=release-upgrade,reboot-if-needed web")["what"], "Release upgrade, reboot if needed")
         self.assertEqual(web.describe_run("deploy.sh --run=release-upgrade web")["what"], "Release upgrade")
+        self.assertEqual(web.describe_run("deploy.sh --set WG_WATCH=yes web"),
+                         {"what": "WireGuard watchdog: on", "doing": "changing a setting", "hosts": ["web"]})
         # What the export says of snapshots: the column and the details
         data = web.parse_export(
             "fields\tkey\tkind\tsnap\tssev\n"

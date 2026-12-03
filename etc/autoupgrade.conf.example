@@ -462,3 +462,36 @@ LOG_KEEP=30
 # list of installed packages; from a diskless Alpine the apkovl of the
 # last lbu commit as it is
 BACKUP_PATHS=""
+
+# --- WireGuard watchdog ---------------------------------------------------
+
+# Bring a WireGuard tunnel back that is stuck, as behind a router whose
+# NAT hands out source ports from a pool: yes installs a watchdog with the
+# next deploy that looks at the interfaces every minute, no takes it away.
+# A peer is stuck when its last handshake is older than WG_WATCH_STALE and
+# it has a keepalive, or this side sent to it since the last look and got
+# nothing back; a quiet tunnel is left alone. An interface is only helped
+# when none of its peers works
+WG_WATCH="no"
+
+# The interfaces to watch, separated by spaces. Empty: every WireGuard
+# interface of the host
+WG_WATCH_INTERFACES=""
+
+# Seconds without a handshake before a peer can count as stuck. A tunnel
+# in use shakes hands every two minutes, so not below 150
+WG_WATCH_STALE=180
+
+# What helps a stuck tunnel:
+#   both      a new source port (wg set IF listen-port 0), and a minute
+#             later the interface down and up by what manages it
+#   rebind    only the new source port
+#   restart   only down and up; for an interface whose port has to stay
+#             the one of its configuration
+WG_WATCH_ACTION="both"
+
+# When the watchdog tells, through the channels of the reports:
+#   failed    when it could not bring a tunnel back
+#   always    also every time it did
+#   no        never (syslog has it, and the control center shows it)
+WG_WATCH_NOTIFY="failed"

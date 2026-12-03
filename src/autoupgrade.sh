@@ -72,6 +72,7 @@ Usage:
   autoupgrade --status
   autoupgrade --post-boot
   autoupgrade --test-notify
+  autoupgrade --event TEXT
   autoupgrade --install-deps
   autoupgrade --cancel-reboot | --reboot-now
   autoupgrade --reboot
@@ -140,6 +141,14 @@ parse_args() {
         --post-boot) AU_MODE="post-boot" ;;
         --boot-previous) AU_MODE="boot-previous" ;;
         --test-notify) AU_MODE="test-notify" ;;
+        --event)
+            AU_MODE="event"
+            AU_EVENT=${2:-}
+
+            if [ $# -gt 1 ]; then
+                shift
+            fi
+            ;;
         --install-deps) AU_MODE="install-deps" ;;
         --fallback-entry) AU_MODE="fallback-entry" ;;
         --save-state) AU_MODE="save-state" ;;
@@ -253,7 +262,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | reboot | xen-watch | xen-start-waiting) ;;
+    run | check | status | test-notify | event | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | reboot | xen-watch | xen-start-waiting) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -303,6 +312,30 @@ main() {
         exit $?
         ;;
     esac
+
+    # Something a helper of autoupgrade found (the WireGuard watchdog),
+    # told through the channels of the reports as a warning: beside the
+    # runs, so without their lock, and without a log of its own (the
+    # helper logs to syslog, and a PiKVM is read-only between runs)
+    if [ "$AU_MODE" = event ]; then
+        require_root
+
+        if [ -z "${AU_EVENT:-}" ]; then
+            die "--event takes what happened, in a line"
+        fi
+
+        AU_LOG_FILE=/dev/null
+        AU_TMP=$(mktemp -d) || die "cannot create a temporary directory"
+        trap cleanup EXIT
+        trap 'exit 1' INT TERM
+        # The platform is only named in the message: a system autoupgrade
+        # does not know still tells
+        AU_BACKEND=$( (backend_detect >/dev/null 2>&1 && printf '%s' "$AU_BACKEND") 2>/dev/null) || AU_BACKEND=""
+        secrets_load
+        printf '%s\n\nHost: %s\n' "$AU_EVENT" "$(host_fqdn)" >"$AU_TMP/event-body"
+        notify EVENT "$AU_EVENT" "$AU_TMP/event-body"
+        exit $?
+    fi
 
     # A snapshot now: quick, and wanted while a run of another host waits
     # for it, so no lock and no run log

@@ -10,6 +10,7 @@ autoupgrade --status                read-only summary, no lock
 autoupgrade --post-boot             report on the boot after an autoupgrade reboot
 autoupgrade --release-upgrade       one release step, then a run (by hand only)
 autoupgrade --test-notify           send a test email/webhook, show each step
+autoupgrade --event TEXT            tell TEXT through the channels of the reports (the WireGuard watchdog does)
 autoupgrade --reboot                reboot now, the way a run does it
 autoupgrade --cancel-reboot         stop a reboot that waits for its delay
 autoupgrade --reboot-now            that reboot now instead of after the delay

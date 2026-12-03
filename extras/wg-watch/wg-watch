@@ -1,0 +1,366 @@
+#!/bin/sh
+# wg-watch - bring a WireGuard interface back whose tunnel is stuck
+#
+# A tunnel behind a router that hands out source ports from a pool can get
+# stuck: the mapping is gone or handed to someone else, and every handshake
+# goes nowhere until this side sends from another port. This looks at the
+# interfaces once a minute (cron or a systemd timer, set up by
+# tools/wg-watch-setup.sh of autoupgrade) and helps a stuck one along.
+#
+# Stuck is not the same as quiet. WireGuard only shakes hands when it has
+# something to send, so an old handshake alone says nothing. A peer counts
+# as stuck when its last handshake is older than the limit (180 s) and
+#   - it has a keepalive (there is always something to send), or
+#   - since the last look this side sent to it and got nothing back
+#     (the counters of "wg show": sent grew, received did not).
+# A peer without an endpoint is never looked at: only the other side can
+# start that tunnel.
+#
+# An interface is only helped when none of its peers has a fresh handshake:
+# a new source port or a restart cuts off every peer, also the ones that
+# work. With one stuck peer among working ones it only says so.
+#
+# What it does, a step each minute while the tunnel stays stuck:
+#   1. a new source port: wg set IF listen-port 0   (action rebind, both)
+#   2. the interface down and up again by what manages it: the wg-quick
+#      service (systemd or OpenRC), ifupdown, NetworkManager, or wg-quick
+#      itself                                        (action restart, both)
+#   3. then again after 5, 10, 20, 40 and every 60 minutes, and it says
+#      once that it could not bring the tunnel back
+#
+# Settings: /etc/autoupgrade/wg-watch, KEY=VALUE a line, written by
+# tools/wg-watch-setup.sh from the host's autoupgrade settings:
+#   interfaces  the ones to watch, comma separated; empty for all
+#   stale       seconds without a handshake before a peer can be stuck
+#   action      both (a new port, then a restart), rebind, restart
+#   notify      failed (when it could not bring a tunnel back), always
+#               (also every time it did), no; sent by autoupgrade --event
+#
+# What it knows is kept in /run/autoupgrade-wg-watch: IF.peers (the
+# counters at the last look) and IF.state (tries, next, since, acted,
+# count, last, failed, status), which tools/deploy.sh shows. Everything is logged to
+# syslog as wg-watch. ROOT prefixes the paths, WG_WATCH_NOW is the time
+# (both for tests).
+
+set -u
+
+ROOT=${ROOT:-}
+conf=${WG_WATCH_CONF:-$ROOT/etc/autoupgrade/wg-watch}
+run=${WG_WATCH_RUN:-$ROOT/run/autoupgrade-wg-watch}
+now=${WG_WATCH_NOW:-$(date +%s)}
+
+# setting KEY DEFAULT - a value of the settings file, checked by its user
+setting() {
+    _st_v=$(sed -n "s/^$1=//p" "$conf" 2>/dev/null | tail -n 1)
+    printf '%s' "${_st_v:-$2}"
+}
+
+interfaces=$(setting interfaces "" | tr ',' ' ')
+stale=$(setting stale 180)
+action=$(setting action both)
+notify=$(setting notify failed)
+
+case "$stale" in
+'' | *[!0-9]*) stale=180 ;;
+esac
+
+# say TEXT - to syslog, and to the terminal when there is one
+say() {
+    logger -t wg-watch -- "$1" 2>/dev/null || true
+
+    if [ -t 1 ]; then
+        printf '%s\n' "$1"
+    fi
+}
+
+# tell KIND TEXT - a notification through autoupgrade: KIND is failed or
+# revived; sent in the background, the tunnel does not wait for the mail
+tell() {
+    case "$notify:$1" in
+    always:* | failed:failed) ;;
+    *) return 0 ;;
+    esac
+
+    if [ -x "$ROOT/usr/local/sbin/autoupgrade" ]; then
+        "$ROOT/usr/local/sbin/autoupgrade" --event "WireGuard: $2" >/dev/null 2>&1 </dev/null &
+    fi
+}
+
+# state_get IF KEY DEFAULT, state_set IF KEY VALUE - what is kept of an
+# interface between two looks
+state_get() {
+    _sg_v=$(sed -n "s/^$2=//p" "$run/$1.state" 2>/dev/null | tail -n 1)
+    printf '%s' "${_sg_v:-$3}"
+}
+
+state_set() {
+    {
+        grep -v "^$2=" "$run/$1.state" 2>/dev/null || true
+        printf '%s=%s\n' "$2" "$3"
+    } >"$run/$1.state.tmp"
+    mv -f "$run/$1.state.tmp" "$run/$1.state"
+}
+
+# took SECONDS - "40s", "12m", "3h 05m"
+took() {
+    if [ "$1" -lt 60 ]; then
+        printf '%ss' "$1"
+    elif [ "$1" -lt 3600 ]; then
+        printf '%sm' $(($1 / 60))
+    else
+        printf '%sh %02dm' $(($1 / 3600)) $(($1 % 3600 / 60))
+    fi
+}
+
+# look IF - the peers of IF against the counters of the last look. Prints
+# "stuck N", "fresh N" (peers with a handshake within the limit, with or
+# without an endpoint) and "oldest SECONDS" (the longest a stuck peer is
+# without a handshake), and keeps the counters for the next look
+look() {
+    wg show "$1" dump 2>/dev/null | awk -F '\t' -v now="$now" -v stale="$stale" -v pf="$run/$1.peers" '
+        BEGIN {
+            while ((getline line < pf) > 0) {
+                split(line, p, " ")
+                rx[p[1]] = p[2]
+                tx[p[1]] = p[3]
+                seen[p[1]] = p[4]
+                known[p[1]] = 1
+            }
+
+            close(pf)
+        }
+
+        # The first line is the interface itself
+        NR == 1 { next }
+
+        {
+            key = $1
+            first = (key in known) ? seen[key] : now
+            age = ($5 + 0 > 0) ? now - $5 : now - first
+            out = out key " " $6 " " $7 " " first "\n"
+
+            if (age <= stale) {
+                # Only a real handshake makes a peer one that works
+                if ($5 + 0 > 0)
+                    fresh++
+
+                next
+            }
+
+            if ($3 == "(none)")
+                next
+
+            if ($8 + 0 > 0 || ((key in known) && $7 + 0 > tx[key] + 0 && $6 + 0 <= rx[key] + 0)) {
+                stuck++
+
+                if (age > oldest)
+                    oldest = age
+            }
+        }
+
+        END {
+            printf "%s", out > (pf ".tmp")
+            close(pf ".tmp")
+            print "stuck " stuck + 0
+            print "fresh " fresh + 0
+            print "oldest " oldest + 0
+        }'
+    mv -f "$run/$1.peers.tmp" "$run/$1.peers" 2>/dev/null || true
+}
+
+# rebind IF - a new source port: the socket is opened again on a port the
+# kernel picks
+rebind() {
+    wg set "$1" listen-port 0
+}
+
+# manager IF - what manages IF, the first that fits: systemd (wg-quick@IF),
+# openrc (wg-quick.IF), ifupdown, nm (NetworkManager), wg-quick (a
+# configuration in /etc/wireguard), or none
+manager() {
+    if [ -d "$ROOT/run/systemd/system" ] && systemctl is-active --quiet "wg-quick@$1" 2>/dev/null; then
+        echo systemd
+    elif [ -e "$ROOT/etc/init.d/wg-quick.$1" ] && rc-service "wg-quick.$1" status >/dev/null 2>&1; then
+        echo openrc
+    elif cat "$ROOT/etc/network/interfaces" "$ROOT"/etc/network/interfaces.d/* 2>/dev/null |
+        awk -v i="$1" '$1 == "iface" && $2 == i { found = 1 } END { exit !found }'; then
+        echo ifupdown
+    elif command -v nmcli >/dev/null 2>&1 && nmcli -t -f DEVICE connection show --active 2>/dev/null | grep -qx "$1"; then
+        echo nm
+    elif [ -f "$ROOT/etc/wireguard/$1.conf" ] && command -v wg-quick >/dev/null 2>&1; then
+        echo wg-quick
+    else
+        echo none
+    fi
+}
+
+# restart IF - down and up again by what manages it; false when nothing
+# does, or when that failed
+restart() {
+    case "$(manager "$1")" in
+    systemd) systemctl restart "wg-quick@$1" ;;
+    openrc) rc-service "wg-quick.$1" restart ;;
+    ifupdown)
+        ifdown "$1" 2>/dev/null || ifdown -f "$1" 2>/dev/null || true
+        ifup "$1"
+        ;;
+    nm)
+        nmcli connection down "$1" >/dev/null 2>&1 || true
+        nmcli connection up "$1"
+        ;;
+    wg-quick)
+        wg-quick down "$1" 2>/dev/null || true
+        wg-quick up "$1"
+        ;;
+    *) return 1 ;;
+    esac
+}
+
+# watch IF - one look at IF, and one step when its tunnel is stuck
+watch() {
+    _w_stuck=0
+    _w_fresh=0
+    _w_oldest=0
+
+    while read -r _w_k _w_v; do
+
+        case "$_w_k" in
+        stuck) _w_stuck=$_w_v ;;
+        fresh) _w_fresh=$_w_v ;;
+        oldest) _w_oldest=$_w_v ;;
+        esac
+    done <<LOOK
+$(look "$1")
+LOOK
+
+    _w_tries=$(state_get "$1" tries 0)
+
+    # Nothing stuck: a tunnel that was helped is back
+    if [ "$_w_stuck" = 0 ]; then
+
+        if [ "$_w_tries" -gt 0 ] && [ "$_w_fresh" -gt 0 ]; then
+            _w_since=$(state_get "$1" since "$now")
+            _w_count=$(($(state_get "$1" count 0) + 1))
+            _w_text="$1 is back after $(took $((now - _w_since))) ($(state_get "$1" what "a step") helped)"
+            say "$_w_text"
+            tell revived "$_w_text"
+            state_set "$1" count "$_w_count"
+            state_set "$1" last "$now"
+        fi
+
+        # Still nothing fresh after a step: the handshake is yet to come.
+        # Ten minutes without one and without anything sent: the tunnel
+        # is quiet, there is nothing left to wait for
+        if [ "$_w_tries" -gt 0 ] && [ "$_w_fresh" = 0 ] && [ $((now - $(state_get "$1" acted "$now"))) -lt 600 ]; then
+            return 0
+        fi
+
+        state_set "$1" tries 0
+        state_set "$1" next 0
+        state_set "$1" since 0
+        state_set "$1" failed 0
+        state_set "$1" status ok
+        return 0
+    fi
+
+    # A peer that works would be cut off too: only said, once an hour
+    if [ "$_w_fresh" -gt 0 ]; then
+        state_set "$1" status partly
+
+        if [ $((now - $(state_get "$1" said 0))) -ge 3600 ]; then
+            say "$1: $_w_stuck peer(s) without a handshake for $(took "$_w_oldest"), others work: left alone"
+            state_set "$1" said "$now"
+        fi
+
+        return 0
+    fi
+
+    if [ "$(state_get "$1" since 0)" = 0 ]; then
+        state_set "$1" since $((now - _w_oldest))
+    fi
+
+    state_set "$1" status stuck
+
+    if [ "$(state_get "$1" failed 0)" = 1 ]; then
+        state_set "$1" status failed
+    fi
+
+    # Between two steps: the next minute at first, longer later
+    if [ "$now" -lt "$(state_get "$1" next 0)" ]; then
+        return 0
+    fi
+
+    _w_tries=$((_w_tries + 1))
+    _w_what=""
+
+    # The first step is the light one, where both are wanted
+    case "$action:$_w_tries" in
+    rebind:* | both:1)
+        if rebind "$1" 2>/dev/null; then
+            _w_what="a new source port"
+        fi
+        ;;
+    *)
+        if restart "$1" >/dev/null 2>&1; then
+            _w_what="a restart ($(manager "$1"))"
+            # Its counters start again
+            rm -f "$run/$1.peers"
+        elif [ "$action" = both ] && rebind "$1" 2>/dev/null; then
+            _w_what="a new source port"
+        fi
+        ;;
+    esac
+
+    state_set "$1" tries "$_w_tries"
+    state_set "$1" what "${_w_what:-nothing}"
+    state_set "$1" acted "$now"
+
+    if [ -n "$_w_what" ]; then
+        say "$1: no handshake for $(took "$_w_oldest"): $_w_what (step $_w_tries)"
+    else
+        say "$1: no handshake for $(took "$_w_oldest"), and nothing here can help it: no restart for what manages it"
+    fi
+
+    # Two steps a minute apart, then 5, 10, 20, 40 and every 60 minutes
+    case "$_w_tries" in
+    1) _w_wait=55 ;;
+    2) _w_wait=300 ;;
+    3) _w_wait=600 ;;
+    4) _w_wait=1200 ;;
+    5) _w_wait=2400 ;;
+    *) _w_wait=3600 ;;
+    esac
+
+    state_set "$1" next $((now + _w_wait))
+
+    # After the second step that did not help: said once
+    if [ "$_w_tries" = 3 ]; then
+        _w_text="$1 has no handshake for $(took "$_w_oldest") and could not be brought back; tried again every $((_w_wait / 60)) to 60 minutes"
+        say "$_w_text"
+        tell failed "$_w_text"
+        state_set "$1" failed 1
+        state_set "$1" status failed
+    fi
+}
+
+if ! command -v wg >/dev/null 2>&1; then
+    say "wg is not installed (wireguard-tools): nothing to watch with"
+    exit 0
+fi
+
+mkdir -p "$run" 2>/dev/null || exit 0
+
+if [ -z "$interfaces" ]; then
+    interfaces=$(wg show interfaces 2>/dev/null)
+fi
+
+for iface in $interfaces; do
+
+    case "$iface" in
+    *[!A-Za-z0-9_.-]*) continue ;;
+    esac
+
+    watch "$iface"
+done
+
+exit 0

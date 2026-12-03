@@ -159,6 +159,10 @@ The machine with the page does not need root on the hosts:
   snapshot of a guest is taken first on the host that
   holds its disks, through that host's gate. That needs 0.9.28 on both
   hosts and as the signed build in use here.
+- The [WireGuard watchdog](wg-watch.md): WireGuard watchdog: turn on or
+  off in the panel of a host (`w`, also for the picked hosts). What it
+  did shows in the notes of the host and under WireGuard watchdog in its
+  panel, as of the last refresh.
 - A host that was told to reboot now (Reboot now, or Reboot) says
   "rebooting..." in its notes and in the bar at the top, with the seconds
   since. The control center asks it again every 10 s (`--reboots-check`)
@@ -220,6 +224,7 @@ The machine with the page does not need root on the hosts:
 | Release upgrade | `--run=release-upgrade` | yes |
 | Release upgrade, reboot if needed | `--run=release-upgrade,reboot-if-needed` | yes |
 | Snapshot: turn on or off | `--set SNAPSHOT=release`, `--set SNAPSHOT=no` | yes |
+| WireGuard watchdog: turn on or off | `--set WG_WATCH=yes`, `--set WG_WATCH=no` | yes |
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked

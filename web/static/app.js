@@ -38,6 +38,8 @@
         release_reboot: "Release upgrade, reboot if needed",
         snapshot_on: "Snapshot: turn on",
         snapshot_off: "Snapshot: turn off",
+        wg_watch_on: "WireGuard watchdog: turn on",
+        wg_watch_off: "WireGuard watchdog: turn off",
     };
 
     // What is asked before an action starts; an action without an entry
@@ -54,6 +56,8 @@
         release_reboot: () => "Upgrade to the next release of the system (a snapshot first, where that is on), run autoupgrade and reboot when needed on",
         snapshot_on: () => "Turn the snapshot before a release upgrade on (a deploy that sets SNAPSHOT=release) on",
         snapshot_off: () => "Turn the snapshot before a release upgrade off (a deploy that sets SNAPSHOT=no) on",
+        wg_watch_on: () => "Install the WireGuard watchdog (a deploy that sets WG_WATCH=yes; it looks at the tunnels every minute and brings a stuck one back) on",
+        wg_watch_off: () => "Take the WireGuard watchdog away (a deploy that sets WG_WATCH=no) on",
     };
 
     const FILTERS = [
@@ -108,6 +112,7 @@
             [["U"], "release upgrade (a snapshot first, where that is on)"],
             [["B"], "release upgrade, reboot if needed"],
             [["z"], "the snapshot before a release upgrade on or off"],
+            [["w"], "the WireGuard watchdog on or off"],
             [["O"], "reboot the host (only it, never the picked ones)"],
         ]],
     ];
@@ -124,6 +129,7 @@
         U: "release",
         B: "release_reboot",
         z: "snapshot",
+        w: "wg_watch",
     };
 
     const COLUMNS = [
@@ -893,6 +899,39 @@
 
     // --- the panel at the side ---------------------------------------------------------
 
+    // The WireGuard watchdog of a host: on, and of every interface it has
+    // looked at how it is and how often it was brought back since the boot
+    function wgWatch(info) {
+        const list = (info.wgw || "-").split(",");
+
+        if (list[0] !== "on") {
+            return "";
+        }
+
+        if (list.length === 1) {
+            return "on, no interface looked at yet";
+        }
+
+        return "on, " + list.slice(1).map((one) => {
+            const [name, status, count, last, since] = one.split(":");
+            let how = "works";
+
+            if (status === "failed") {
+                how = `no handshake for ${age(Number(since))}, could not be brought back`;
+            } else if (status === "stuck") {
+                how = "no handshake, the watchdog is at it";
+            } else if (status === "partly") {
+                how = "a peer without a handshake, the others work";
+            }
+
+            if (Number(count) > 0) {
+                how += `, brought back ${count} time(s) since the boot (last ${age(Number(last))} ago)`;
+            }
+
+            return `${name}: ${how}`;
+        }).join("; ");
+    }
+
     // A Xen dom0: the guest kernel compressions its loader unpacks itself;
     // a guest: what a deploy told it about its dom0, and whether the
     // hypervisor is still the one it was told for
@@ -1037,6 +1076,11 @@
             offer.push(row.snap === "on" ? "snapshot_off" : "snapshot_on");
         }
 
+        // The WireGuard watchdog, once the host has said whether it has one
+        if (row.info.wgw) {
+            offer.push(row.info.wgw.startsWith("on") ? "wg_watch_off" : "wg_watch_on");
+        }
+
         offer.push("reboot");
 
         for (const name of offer) {
@@ -1068,6 +1112,7 @@
         fact(facts, "Packages changed", row.pkgs ? `${stamp(row.pkgs)} (${age(row.pkgs)} ago)` : "");
         fact(facts, "Backup here", row.bk_at ? `${stamp(row.bk_at)} (${age(row.bk_at)} old)` : row.bk_txt);
         fact(facts, "Xen loader", xenLoader(row.info));
+        fact(facts, "WireGuard watchdog", wgWatch(row.info));
 
         // Snapshots, as the terminal's details say them: the setting, the
         // latest ones, the way back
@@ -2450,6 +2495,11 @@
         // z: off when all of them have it on, else on (as in the terminal)
         if (action === "snapshot") {
             action = keys.every((key) => (rowOf(key) || {}).snap === "on") ? "snapshot_off" : "snapshot_on";
+        }
+
+        // w: off when all of them have it, else on
+        if (action === "wg_watch") {
+            action = keys.every((key) => (((rowOf(key) || {}).info || {}).wgw || "").startsWith("on")) ? "wg_watch_off" : "wg_watch_on";
         }
 
         if (QUESTIONS[action]) {

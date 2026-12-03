@@ -1012,6 +1012,20 @@ i_conf=$($i_sudo cat "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null)
 i_snap=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT="\{0,1\}\([a-z]*\).*/\1/p' | tail -n 1)
 i_snapown=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT_DATASETS=//p' | tail -n 1 | tr -d '"' | wc -w | tr -d ' ')
 i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
+# The WireGuard watchdog (WG_WATCH): "on" with it, then for every
+# interface it has looked at IF:STATUS:COUNT:LAST:SINCE, as it keeps them
+# in /run: ok, stuck, failed or partly; how often it brought the tunnel
+# back since the boot and when last; since when it is without a handshake
+i_wgw=""
+if [ -e "$ROOT/etc/autoupgrade/wg-watch" ]; then
+    i_wgw=on
+    for i_f in "$ROOT"/run/autoupgrade-wg-watch/*.state; do
+        if [ -f "$i_f" ]; then
+            i_n=${i_f##*/}
+            i_wgw="$i_wgw,$(awk -F = -v n="${i_n%.state}" '{ v[$1] = $2 } END { printf "%s:%s:%d:%d:%d", n, (v["status"] == "" ? "ok" : v["status"]), v["count"], v["last"], v["since"] }' "$i_f" | tr -c 'A-Za-z0-9_.:-' '_')"
+        fi
+    done
+fi
 # Xen: the hypervisor as it is seen here (a guest sees the same as its
 # dom0): its version and a sum over its build. On a dom0 the kernel
 # compressions its loader unpacks itself, by the libraries libxenguest is
@@ -1049,7 +1063,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--}"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} wgw=${i_wgw:--}"
 SCRIPT
 }
 
@@ -8108,6 +8122,22 @@ center_view() {
             }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
+            # The WireGuard watchdog: a tunnel it could not bring back,
+            # one it is at, or how often it did in the last day
+            if (inf["wgw"] != "" && inf["wgw"] != "-") {
+                wn = split(inf["wgw"], wl, ",")
+                for (wi = 2; wi <= wn; wi++) {
+                    split(wl[wi], wp, ":")
+                    if (wp[2] == "failed")
+                        note(wp[1] ": no handshake for " left_text(now - wp[5]) ", the watchdog could not bring it back", 2)
+                    else if (wp[2] == "stuck")
+                        note(wp[1] ": no handshake, the watchdog is at it", 1)
+                    else if (wp[2] == "partly")
+                        note(wp[1] ": a peer without a handshake, the others work", 1)
+                    else if (wp[3] + 0 > 0 && now - wp[4] < 86400)
+                        note(wp[1] " brought back " wp[3] " time(s), last " left_text(now - wp[4]) " ago", 0)
+                }
+            }
             # A snapshot before a release upgrade: on, off, or not said
             # (-). On is green when it is known who takes it: the host
             # itself (datasets of its own), the host it is a guest of, or
@@ -8558,10 +8588,12 @@ center_info() {
 
     _ci_os=$(center_os_line)
     _ci_xen=$(center_xen_line)
+    _ci_wg=$(center_wg_line)
     set -- "$@" "$(center_line System "$(printf '%s\n' "$_ci_row" | cut -f 5)")" \
         ${_ci_os:+"$(center_line Release "$_ci_os")"} \
         "$(center_line Kernel "$(center_info_v kernel)")" \
-        ${_ci_xen:+"$(center_line "Xen loader" "$_ci_xen")"}
+        ${_ci_xen:+"$(center_line "Xen loader" "$_ci_xen")"} \
+        ${_ci_wg:+"$(center_line "WG watchdog" "$_ci_wg")"}
 
     _ci_boot=$(center_info_v boot)
 
@@ -8959,6 +8991,54 @@ center_snap_table() {
                     print h, "Roll back", back
             }
         }' "$stage/c.snaplog" "$stage/c.rows"
+}
+
+# center_wg_line - for the details: the WireGuard watchdog of the host
+# (wgw= of $_ci_info): on, and of every interface it has looked at how it
+# is and how often the watchdog brought it back since the boot
+center_wg_line() {
+    _cw_v=$(center_info_v wgw)
+
+    case "$_cw_v" in
+    '' | -) return 0 ;;
+    on)
+        echo "on, no interface looked at yet"
+        return 0
+        ;;
+    esac
+
+    printf '%s\n' "$_cw_v" | tr ',' '\n' | awk -F : -v now="$(date +%s)" '
+        # ago SECONDS - "40s", "12m", "3h 05m", "2d 4h"
+        function ago(t) {
+            if (t < 60)
+                return t "s"
+
+            if (t < 3600)
+                return int(t / 60) "m"
+
+            if (t < 86400)
+                return int(t / 3600) "h " sprintf("%02d", int(t % 3600 / 60)) "m"
+
+            return int(t / 86400) "d " int(t % 86400 / 3600) "h"
+        }
+
+        NR > 1 {
+            how = "works"
+
+            if ($2 == "failed")
+                how = "no handshake for " ago(now - $5) ", could not be brought back"
+            else if ($2 == "stuck")
+                how = "no handshake, the watchdog is at it"
+            else if ($2 == "partly")
+                how = "a peer without a handshake, the others work"
+
+            if ($3 + 0 > 0)
+                how = how ", brought back " $3 " time(s) since the boot (last " ago(now - $4) " ago)"
+
+            printf "%s%s: %s", (n++ ? "; " : "on, "), $1, how
+        }
+
+        END { print "" }'
 }
 
 # center_xen_line - for the details of a Xen dom0: the guest kernel
@@ -10956,6 +11036,57 @@ center_snapshot() {
     fi
 }
 
+# center_wg_watch - w: the WireGuard watchdog (WG_WATCH of the settings)
+# on or off on the marked hosts, or the row's: off when all of them have
+# it, else on. A deploy that changes that one setting
+center_wg_watch() {
+    # shellcheck disable=SC2046
+    set -- $(center_hosts)
+
+    if [ $# = 0 ]; then
+        c_msg="no host there: move to a host, or mark some with Space"
+        return 0
+    fi
+
+    _cg_hosts=$*
+    _cg_n=$#
+    _cg_on=$(awk -F '\t' -v l=" $_cg_hosts " 'index(l, " " $1 " ") && (" " $8 " ") ~ / wgw=on/ { c++ } END { print c + 0 }' "$stage/c.rows")
+    center_preflight || return 0
+    _cg_to=yes
+    _cg_ask="Install the WireGuard watchdog on $_cg_n host(s)?"
+
+    if [ "$_cg_on" = "$_cg_n" ]; then
+        _cg_to=no
+        _cg_ask="Take the WireGuard watchdog away from $_cg_n host(s)?"
+    fi
+
+    {
+        printf '%s\n' "$_cg_ask"
+        printf '%s\n' "$_cg_hosts" | fold -s -w 56 | sed 's/^/  /; s/ *$//'
+        printf '%s\n' "" "A deploy that sets WG_WATCH=$_cg_to in their settings."
+
+        if [ "$_cg_to" = yes ]; then
+            printf '%s\n' "It looks at the WireGuard tunnels every minute. One" \
+                "that is stuck (no handshake while something is sent)" \
+                "gets a new source port, then a restart; a quiet one" \
+                "is left alone. e, Configure, has its settings" \
+                "(WG_WATCH_...). The notes and i show what it did."
+        fi
+    } >"$stage/c.wgtext"
+
+    set --
+
+    while IFS= read -r _cg_l; do
+        set -- "$@" "$_cg_l"
+    done <"$stage/c.wgtext"
+
+    if ui_modal_confirm "WireGuard watchdog" "$@"; then
+        : >"$stage/c.reboots"
+        # shellcheck disable=SC2086
+        center_bg "$top/tools/deploy.sh" --set "WG_WATCH=$_cg_to" $_cg_hosts
+    fi
+}
+
 # center_reboot_down NAME - what a reboot of NAME takes down, as the
 # cache has it: "dom0<TAB>guests" for a host with guests of its own,
 # "driver<TAB>guests<TAB>its dom0" for a Xen guest with other guests on
@@ -11285,7 +11416,8 @@ center_menu() {
         "p	Backup	(p) fetch /etc or the apkovl, kept here" \
         "copy	Copy settings from	another host, then deploy" \
         "cancel	Cancel the reboot	(C) autoupgrade waits to do" \
-        "snap	Snapshot on or off	(z) before a release upgrade" >>"$stage/items"
+        "snap	Snapshot on or off	(z) before a release upgrade" \
+        "wgw	WireGuard watchdog on or off	(w) brings a stuck tunnel back" >>"$stage/items"
 
     # The first deploy of a host for a control center without root
     if [ "$access" = root ]; then
@@ -11350,6 +11482,7 @@ center_menu() {
     gtest) center_gate_test ;;
     cancel) center_cancel "$@" ;;
     snap) center_snapshot ;;
+    wgw) center_wg_watch ;;
     reboot) center_reboot "$1" ;;
     startw) center_start_waiting ;;
     esac
@@ -11921,9 +12054,9 @@ build_stage() {
     cp "$top/dist/autoupgrade" "$stage/dist/"
     cp -R "$top/etc" "$stage/"
     cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" \
-        "$top/tools/host-deploy.sh" "$top/tools/gate-install.sh" "$top/tools/gate-setup.sh" "$stage/tools/"
+        "$top/tools/host-deploy.sh" "$top/tools/gate-install.sh" "$top/tools/gate-setup.sh" "$top/tools/wg-watch-setup.sh" "$stage/tools/"
     host_info_file >"$stage/tools/host-info.sh"
-    cp -R "$top/extras/xen-net" "$top/extras/gate" "$stage/extras/"
+    cp -R "$top/extras/xen-net" "$top/extras/gate" "$top/extras/wg-watch" "$stage/extras/"
 }
 
 # build_sign - the build of this checkout, signed, in the builds
@@ -13537,6 +13670,7 @@ center_main() {
             ;;
         W) center_start_waiting ;;
         z) center_snapshot ;;
+        w) center_wg_watch ;;
         '*')
             c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
             c_dirty=1
@@ -13608,6 +13742,8 @@ center_main() {
                 "             again after a driver domain's reboot" \
                 "z            the snapshot before a release upgrade on or" \
                 "             off (the SNAP column; i says who takes it)" \
+                "w            the WireGuard watchdog on or off: it brings" \
+                "             a stuck tunnel back (notes and i show it)" \
                 "U            release upgrade: one release further, then a run" \
                 "B            the same, rebooting when needed" \
                 "Y            sign this version and make it one text" \

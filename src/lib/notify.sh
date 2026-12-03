@@ -66,7 +66,7 @@ notify_status_level() {
     case "$1" in
     OK | "BOOT OK") echo info ;;
     REBOOTING | "REBOOT PENDING") echo notice ;;
-    "ACTION NEEDED" | "BOOT FELL BACK") echo warning ;;
+    "ACTION NEEDED" | "BOOT FELL BACK" | EVENT) echo warning ;;
     *) echo critical ;;
     esac
 }

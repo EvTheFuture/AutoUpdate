@@ -157,6 +157,18 @@ autoupgrade itself does nothing with it; the backups are fetched by and
 kept on the machine `deploy.sh` runs on, see
 [installation](installation.md#backups).
 
+### WireGuard watchdog
+
+Brings a stuck WireGuard tunnel back; see [wg-watch.md](wg-watch.md).
+
+| Setting | Default | |
+|---|---|---|
+| `WG_WATCH` | `no` | `yes` installs the watchdog with the next deploy, `no` takes it away |
+| `WG_WATCH_INTERFACES` | empty | the interfaces to watch, separated by spaces; empty for all |
+| `WG_WATCH_STALE` | `180` | seconds without a handshake before a peer can count as stuck; not below 150 |
+| `WG_WATCH_ACTION` | `both` | `both` (a new source port, then a restart), `rebind`, `restart` |
+| `WG_WATCH_NOTIFY` | `failed` | `failed`, `always` or `no` |
+
 ## Examples
 
 ### Diskless Alpine with Xen, ZFS and LVM

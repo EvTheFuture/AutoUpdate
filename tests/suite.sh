@@ -7776,5 +7776,184 @@ assert_contains "bg run command kept" "$(cat "$work/ex/state/autoupgrade/runs/$e
 assert_contains "bg run log" "$(cat "$work/ex/state/autoupgrade/runs/$eid.log" 2>/dev/null)" "hostline"
 assert_contains "bg needs something to run" "$(ex --bg)" "--bg needs what to run"
 
+# --- The WireGuard watchdog (extras/wg-watch) ---------------------------
+# Stand-ins: wg answers from files and notes what it is told, and so do
+# the ways to restart an interface and autoupgrade --event
+ww="$work/wgw"
+mkdir -p "$ww/bin" "$ww/root/etc/autoupgrade" "$ww/root/etc/wireguard" "$ww/root/usr/local/sbin" "$ww/run"
+cat >"$ww/bin/wg" <<STUB
+#!/bin/sh
+case "\$1 \$2 \${3:-}" in
+"show interfaces ") cat "$ww/interfaces" ;;
+"show "*" dump") cat "$ww/\$2.dump" ;;
+"set "*) echo "wg \$*" >>"$ww/log" ;;
+esac
+STUB
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "wg-quick $*" >>"%s/log"\n' "$ww" >"$ww/bin/wg-quick"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nshift 3\necho "syslog: $*" >>"%s/log"\n' "$ww" >"$ww/bin/logger"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "event: $2" >>"%s/log"\n' "$ww" >"$ww/root/usr/local/sbin/autoupgrade"
+chmod +x "$ww/bin/wg" "$ww/bin/wg-quick" "$ww/bin/logger" "$ww/root/usr/local/sbin/autoupgrade"
+echo wg0 >"$ww/interfaces"
+: >"$ww/root/etc/wireguard/wg0.conf"
+# wg_dump HANDSHAKE RX TX KEEPALIVE [ENDPOINT] - the one peer of wg0
+wg_dump() {
+    printf 'priv\tpub\t51820\toff\npeerA\t(none)\t%s\t10.0.0.0/24\t%s\t%s\t%s\t%s\n' "${5:-192.0.2.1:51820}" "$1" "$2" "$3" "$4" >"$ww/wg0.dump"
+}
+# wg_look NOW - one run of the watchdog at that time
+wg_look() {
+    PATH="$ww/bin:$PATH" ROOT="$ww/root" WG_WATCH_RUN="$ww/run" WG_WATCH_NOW="$1" $AU_TEST_SHELL "$top/extras/wg-watch/wg-watch" >/dev/null 2>&1
+    sleep 0.1
+}
+wg_state() {
+    sed -n "s/^$1=//p" "$ww/run/wg0.state" 2>/dev/null | tail -n 1
+}
+wg_reset() {
+    rm -f "$ww/run/"* "$ww/log"
+    : >"$ww/log"
+    printf 'interfaces=\nstale=180\naction=%s\nnotify=%s\n' "${1:-both}" "${2:-failed}" >"$ww/root/etc/autoupgrade/wg-watch"
+}
+# A quiet tunnel without a keepalive: an old handshake alone is nothing
+wg_reset
+wg_dump 1000 500 600 off
+wg_look 5000
+wg_look 5060
+assert_eq "wg-watch: a quiet tunnel is left alone" "" "$(cat "$ww/log")"
+assert_eq "wg-watch: a quiet tunnel is ok" ok "$(wg_state status)"
+# Without a keepalive: sent grew, received did not, the handshake is old
+wg_dump 1000 500 900 off
+wg_look 5120
+assert_contains "wg-watch: sent without an answer is stuck" "$(cat "$ww/log")" "wg set wg0 listen-port 0"
+assert_contains "wg-watch: says what it did" "$(cat "$ww/log")" "syslog: wg0: no handshake for 1h 08m: a new source port (step 1)"
+# With a keepalive an old handshake is enough; a fresh one is fine
+wg_reset
+wg_dump 4900 500 600 25
+wg_look 5000
+assert_eq "wg-watch: a fresh handshake, nothing done" "" "$(cat "$ww/log")"
+wg_dump 4000 500 600 25
+wg_look 5000
+assert_contains "wg-watch: step 1 is a new source port" "$(cat "$ww/log")" "wg set wg0 listen-port 0"
+assert_eq "wg-watch: stuck" "stuck 1" "$(wg_state status) $(wg_state tries)"
+wg_look 5030
+assert_eq "wg-watch: not twice within the minute" 1 "$(grep -c 'wg set' "$ww/log")"
+# A minute later still nothing: down and up by what manages it
+wg_look 5060
+assert_contains "wg-watch: step 2 is a restart" "$(cat "$ww/log")" "wg-quick down wg0"
+assert_contains "wg-watch: step 2 brings it up again" "$(cat "$ww/log")" "wg-quick up wg0"
+assert_contains "wg-watch: step 2 says so" "$(cat "$ww/log")" "a restart (wg-quick) (step 2)"
+# The handshake comes: it is back, counted, and not told (notify=failed)
+wg_dump 5100 10 20 25
+wg_look 5120
+assert_contains "wg-watch: back" "$(cat "$ww/log")" "syslog: wg0 is back after"
+assert_eq "wg-watch: back, counted" "ok 0 1 5120" "$(wg_state status) $(wg_state tries) $(wg_state count) $(wg_state last)"
+assert_eq "wg-watch: back is not told with notify=failed" 0 "$(grep -c '^event:' "$ww/log")"
+# It does not come: after the second step it says once that it failed, and
+# goes on at longer and longer intervals
+wg_reset
+wg_dump 4000 500 600 25
+wg_look 5000
+wg_look 5060
+: >"$ww/log"
+wg_look 5120
+assert_eq "wg-watch: five minutes to the third step" "" "$(cat "$ww/log")"
+wg_look 5400
+assert_contains "wg-watch: step 3" "$(cat "$ww/log")" "(step 3)"
+assert_contains "wg-watch: failed, told" "$(cat "$ww/log")" "event: WireGuard: wg0 has no handshake for"
+assert_eq "wg-watch: failed" "failed 1" "$(wg_state status) $(wg_state failed)"
+: >"$ww/log"
+wg_look 5460
+wg_look 5900
+assert_eq "wg-watch: ten minutes to the next step" "" "$(cat "$ww/log")"
+wg_look 6010
+assert_contains "wg-watch: step 4" "$(cat "$ww/log")" "(step 4)"
+assert_eq "wg-watch: failed is told once" 0 "$(grep -c '^event:' "$ww/log")"
+# notify=always tells when it is back; rebind never restarts, restart
+# never changes the port
+wg_reset rebind always
+wg_dump 4000 500 600 25
+wg_look 5000
+wg_look 5060
+assert_eq "wg-watch: rebind only" "2 0" "$(grep -c '^wg set' "$ww/log") $(grep -c '^wg-quick' "$ww/log")"
+wg_dump 5100 510 620 25
+wg_look 5120
+assert_contains "wg-watch: back is told with notify=always" "$(cat "$ww/log")" "event: WireGuard: wg0 is back after"
+wg_reset restart
+wg_dump 4000 500 600 25
+wg_look 5000
+assert_eq "wg-watch: restart only" "0 2" "$(grep -c '^wg set' "$ww/log") $(grep -c '^wg-quick' "$ww/log")"
+# A peer without an endpoint is for the other side to start
+wg_reset
+wg_dump 1000 500 600 25 "(none)"
+wg_look 5000
+assert_eq "wg-watch: a peer without an endpoint is never stuck" "" "$(cat "$ww/log")"
+# One stuck peer among working ones: only said, nothing cut off
+wg_reset
+printf 'priv\tpub\t51820\toff\npeerA\t(none)\t192.0.2.1:51820\t10.0.0.0/24\t4000\t500\t600\t25\npeerB\t(none)\t(none)\t10.0.1.0/24\t4950\t5\t6\toff\n' >"$ww/wg0.dump"
+wg_look 5000
+assert_contains "wg-watch: a working peer is not cut off" "$(cat "$ww/log")" "1 peer(s) without a handshake for 16m, others work: left alone"
+assert_eq "wg-watch: a working peer, nothing done" "0 partly" "$(grep -c '^wg set\|^wg-quick' "$ww/log") $(wg_state status)"
+# The setup: installed, renewed and taken away as the settings say
+wsr="$work/wgsetup"
+mkdir -p "$wsr/etc/autoupgrade"
+wg_setup() {
+    ROOT="$wsr" INIT="${WG_INIT:-openrc}" $AU_TEST_SHELL "$top/tools/wg-watch-setup.sh" "$@" "$top/extras/wg-watch" 2>&1
+}
+printf 'MAIL_TO=""\n' >"$wsr/etc/autoupgrade/autoupgrade.conf"
+assert_eq "wg setup: off and nothing there says nothing" "" "$(wg_setup)"
+printf 'WG_WATCH="yes"\nWG_WATCH_INTERFACES="wg0 wg1"\nWG_WATCH_ACTION="restart"\n' >"$wsr/etc/autoupgrade/autoupgrade.conf"
+wout=$(wg_setup)
+assert_contains "wg setup: on" "$wout" "[ok]   on for wg0,wg1, every minute (root's crontab): no handshake for 180 s while something is sent gets a restart of the interface"
+assert_eq "wg setup: the watchdog" yes "$([ -x "$wsr/usr/local/libexec/autoupgrade-wg-watch" ] && echo yes || echo no)"
+assert_eq "wg setup: its settings" "interfaces=wg0,wg1|stale=180|action=restart|notify=failed" "$(paste -s -d '|' "$wsr/etc/autoupgrade/wg-watch")"
+wg_setup >/dev/null
+assert_eq "wg setup: one line in the crontab, also after a second run" 1 "$(grep -c 'autoupgrade-wg-watch' "$wsr/etc/crontabs/root")"
+printf 'WG_WATCH="yes"\nWG_WATCH_STALE="soon"\n' >"$wsr/etc/autoupgrade/autoupgrade.conf"
+assert_contains "wg setup: a value that is none" "$(wg_setup)" "[warn] WG_WATCH_STALE has a value it cannot have: not set up"
+printf 'WG_WATCH="no"\n' >"$wsr/etc/autoupgrade/autoupgrade.conf"
+assert_contains "wg setup: off takes it away" "$(wg_setup)" "[ok]   removed (WG_WATCH is not yes)"
+assert_eq "wg setup: gone" "no no 0" "$([ -e "$wsr/usr/local/libexec/autoupgrade-wg-watch" ] && echo yes || echo no) $([ -e "$wsr/etc/autoupgrade/wg-watch" ] && echo yes || echo no) $(grep -c 'autoupgrade-wg-watch' "$wsr/etc/crontabs/root")"
+printf 'WG_WATCH="yes"\n' >"$wsr/etc/autoupgrade/autoupgrade.conf"
+wout=$(WG_INIT=systemd wg_setup)
+assert_contains "wg setup: a timer with systemd" "$wout" "on for every WireGuard interface, every minute (autoupgrade-wg-watch.timer)"
+assert_contains "wg setup: the timer" "$(cat "$wsr/etc/systemd/system/autoupgrade-wg-watch.timer")" "OnUnitActiveSec=1min"
+assert_contains "wg setup: the service" "$(cat "$wsr/etc/systemd/system/autoupgrade-wg-watch.service")" "ExecStart=/usr/local/libexec/autoupgrade-wg-watch"
+assert_contains "wg setup: --remove" "$(WG_INIT=systemd wg_setup --remove)" "removed"
+assert_eq "wg setup: --remove takes the units" no "$([ -e "$wsr/etc/systemd/system/autoupgrade-wg-watch.timer" ] && echo yes || echo no)"
+# The settings are checked by autoupgrade too
+assert_eq "WG_WATCH_STALE below 150 is refused" no "$( (config_defaults; WG_WATCH_STALE=100; config_validate) >/dev/null 2>&1 && echo yes || echo no)"
+assert_eq "WG_WATCH defaults pass" yes "$( (config_defaults; config_validate) >/dev/null 2>&1 && echo yes || echo no)"
+assert_eq "WG_WATCH_ACTION takes its three" no "$( (config_defaults; WG_WATCH_ACTION=reboot; config_validate) >/dev/null 2>&1 && echo yes || echo no)"
+# The control center: the "#info" line, the note of the overview, the details
+assert_contains "info: no watchdog" "$(info_of none none)" " wgw=-"
+mkdir -p "$iroot/etc/autoupgrade" "$iroot/run/autoupgrade-wg-watch"
+: >"$iroot/etc/autoupgrade/wg-watch"
+assert_contains "info: a watchdog that has not looked yet" "$(info_of none none)" " wgw=on"
+printf 'status=ok\ncount=3\nlast=1796240000\nsince=0\n' >"$iroot/run/autoupgrade-wg-watch/wg0.state"
+printf 'status=failed\ncount=0\nsince=1796230000\nfailed=1\n' >"$iroot/run/autoupgrade-wg-watch/wg1.state"
+assert_contains "info: what the watchdog knows" "$(info_of none none)" " wgw=on,wg0:ok:3:1796240000:0,wg1:failed:0:0:1796230000"
+rm -rf "$iroot/etc/autoupgrade/wg-watch" "$iroot/run/autoupgrade-wg-watch"
+eval "$(sed -n '/^center_wg_line() {/,/^}/p; /^center_info_v() {/,/^}/p' "$top/tools/deploy.sh")"
+wnow=$(date +%s)
+assert_eq "details: the watchdog" \
+    "on, wg0: works, brought back 3 time(s) since the boot (last 2h 00m ago); wg1: no handshake for 40m, could not be brought back" \
+    "$(_ci_info="next=- wgw=on,wg0:ok:3:$((wnow - 7200)):0,wg1:failed:0:0:$((wnow - 2400))" center_wg_line)"
+assert_eq "details: a watchdog that has not looked yet" "on, no interface looked at yet" "$(_ci_info='next=- wgw=on' center_wg_line)"
+assert_eq "details: no watchdog, no line" "" "$(_ci_info='next=- wgw=-' center_wg_line)"
+sed "s/^salone\t\(.*\)\$/salone\t\1 wgw=on,wg0:ok:2:$((wnow - 600)):0,wg1:failed:0:0:$((wnow - 2400)),wg2:stuck:0:0:$((wnow - 300))/" "$work/sc-status.cache" >"$work/sw-status.cache"
+wout=$(DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sw-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')
+assert_contains "overview: a tunnel the watchdog could not bring back" "$wout" "2:wg1: no handshake for 40m"
+assert_contains "overview: a tunnel the watchdog is at" "$wout" "1:wg2: no handshake, the watchdog is at it"
+assert_contains "overview: a tunnel it brought back" "$wout" "0:wg0 brought back 2 time(s), last 10m"
+# autoupgrade --event: what a helper found, through the channels of the reports
+printf 'MAIL_TO=""\n' >"$work/event.conf"
+chmod 644 "$work/event.conf"
+out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 $AU_TEST_SHELL "$AU_BIN" --config "$work/event.conf" --event 2>&1)
+assert_contains "event: needs what happened" "$out" "--event takes what happened"
+out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 $AU_TEST_SHELL "$AU_BIN" --config "$work/event.conf" --event "WireGuard: wg0 is back" 2>&1)
+rc=$?
+assert_rc "event: without a channel nothing fails" 0
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

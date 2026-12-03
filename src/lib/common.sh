@@ -222,6 +222,11 @@ config_defaults() {
     SNAPSHOT_DATASETS=""
     SNAPSHOT_KEEP=3
     SNAPSHOT_EXCLUDE="*swap*"
+    WG_WATCH="no"
+    WG_WATCH_INTERFACES=""
+    WG_WATCH_STALE=180
+    WG_WATCH_ACTION="both"
+    WG_WATCH_NOTIFY="failed"
     SNAPSHOT_REQUIRED="yes"
     RESTART_SERVICES="yes"
     RESTART_DENY=""
@@ -341,6 +346,22 @@ config_validate() {
 
     case "$SNAPSHOT_KEEP" in
     '' | *[!0-9]* | 0) die "SNAPSHOT_KEEP must be a whole number above 0, got '$SNAPSHOT_KEEP'" ;;
+    esac
+
+    config_check_enum WG_WATCH "$WG_WATCH" yes no
+    config_check_enum WG_WATCH_ACTION "$WG_WATCH_ACTION" both rebind restart
+    config_check_enum WG_WATCH_NOTIFY "$WG_WATCH_NOTIFY" failed always no
+
+    case "$WG_WATCH_STALE" in
+    '' | *[!0-9]*) die "WG_WATCH_STALE takes seconds (180), got '$WG_WATCH_STALE'" ;;
+    esac
+
+    if [ "$WG_WATCH_STALE" -lt 150 ]; then
+        die "WG_WATCH_STALE below 150 would call a tunnel stuck between two handshakes (they are two minutes apart), got '$WG_WATCH_STALE'"
+    fi
+
+    case "$WG_WATCH_INTERFACES" in
+    *[!A-Za-z0-9_.\ -]*) die "WG_WATCH_INTERFACES takes interface names separated by spaces, got '$WG_WATCH_INTERFACES'" ;;
     esac
 
     case "$SNAPSHOT_EXCLUDE" in

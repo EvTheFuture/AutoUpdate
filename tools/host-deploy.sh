@@ -184,6 +184,17 @@ if [ "${HD_XEN_NET:-0}" = 1 ] && { [ -z "$DESTDIR" ] || [ -n "$staged_root" ]; }
     fi
 fi
 
+# The WireGuard watchdog, as the host's settings say (WG_WATCH): set up,
+# renewed or taken away; silent on a host that has none and wants none
+if [ -f tools/wg-watch-setup.sh ] && { [ -z "$DESTDIR" ] || [ -n "$staged_root" ]; }; then
+
+    if [ "$uninstall" = 1 ]; then
+        $as_root env "ROOT=$staged_root" sh tools/wg-watch-setup.sh --remove extras/wg-watch
+    else
+        $as_root env "ROOT=$staged_root" sh tools/wg-watch-setup.sh extras/wg-watch
+    fi
+fi
+
 root_fs=$(awk '$2 == "/" { t = $3 } END { print t }' "$staged_root/proc/mounts" 2>/dev/null || true)
 
 if [ "${HD_LBU_COMMIT:-0}" = 1 ] && [ "$root_fs" = tmpfs ] && { [ -z "$DESTDIR" ] || [ -n "$staged_root" ]; }; then
