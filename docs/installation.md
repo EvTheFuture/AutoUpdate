@@ -106,6 +106,10 @@ REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
 BACKUP_MEDIUM_KEEP=3   # backups kept of the boot medium of a diskless host
+BACKUP_VOLUME_KEEP=2   # images kept of each LVM volume on a boot device
+BACKUP_VOLUME_DAYS=7   # a backup that was not told which volumes takes one
+                       # again after this many days (0: every time)
+BACKUP_SNAPSHOT_MB=1024   # room for the LVM snapshot a volume is read from
 BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
 BUILDS_KEEP=5    # signed builds kept; the oldest go when a new one is signed or taken (0: all)
 ACCESS=root      # gate: reach the hosts as a restricted user, see gate.md
@@ -555,12 +559,44 @@ your machine. What it fetches:
   of its files, the partitions and the first sectors, not every byte of
   the stick. The newest `BACKUP_MEDIUM_KEEP` (3) are kept; each is as
   large as what is on the stick.
-  **What is not in it is said at every backup**, in the list of
+  `meta/partboot.bin` is the boot sector of the boot partition as it
+  was; it is not written back, a new file system has its own.
+- From a diskless Alpine the LVM volumes on its boot device (the volume
+  groups with a physical volume on a partition of the stick), each as
+  `NAME/volumes/VG__LV/20261203-101500.ext4.ptcl.gz`: `partclone` reads
+  only the blocks in use, from an LVM snapshot
+  (`lvcreate -s -L 1024m`, `BACKUP_SNAPSHOT_MB`) that is removed after;
+  from the volume itself, and said, when there is no room for a
+  snapshot. The image is compressed here (`pigz -1` or `gzip -1`) and
+  checked (`gzip -t`). The newest `BACKUP_VOLUME_KEEP` (2) of each are
+  kept. It needs `partclone` on the host (`apk add partclone`).
+  A volume with swap, without a file system `blkid` knows, or with one
+  partclone does not read is not taken, and that is said.
+  Which volumes a backup takes:
+  - `--backup` alone: the ones never taken, and the ones whose image is
+    older than `BACKUP_VOLUME_DAYS` (7; 0: at every backup);
+  - `--backup --volumes`: all of them now;
+    `--backup --volumes=VG/LV,HOST:VG/LV`: the ones named;
+    `--backup --no-volumes`: none;
+  - `p` and `P` in the overview ask: the volumes as the last backup
+    found them, all ticked, each with its size and when it was last
+    taken. Space ticks, `a` all, `n` none, Enter starts, Esc calls the
+    backup off. A host whose volumes are not known yet (its first
+    backup) is asked right after its settings and boot medium were
+    fetched.
+  `restore-usb.sh` asks, after the stick is written, whether to make the
+  volume groups again (`pvcreate --uuid ... --restorefile`,
+  `vgcfgrestore`) and write the newest images back
+  (`partclone.restore`); `README.txt` has it by hand.
+  **What is not in a backup is said at every backup**, in the list of
   `--backups` and in the details of the host: the other partitions of
-  the device and the LVM volumes and ZFS pools of the host. Their layout
-  is saved, their contents are not. A diskless host whose boot medium
-  could not be fetched counts as having no backup: the BACKUP column
-  shows it and the exit status is 1.
+  the device, the volumes that cannot be taken, a volume that was left
+  out and never taken, the volume groups on other disks, the ZFS pools.
+  A diskless host whose boot medium or a volume that was wanted could
+  not be fetched counts as having no backup: the BACKUP column shows it
+  and the exit status is 1.
+  While a medium or a volume is fetched, the box of the overview says
+  which and how much came so far.
 
 A host first says what it has as a checksum (every file's content, owner,
 mode and link target; times do not count, an apkovl by its sha256). When

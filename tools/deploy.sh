@@ -280,7 +280,16 @@
 #                          in ~/.local/share/autoupgrade/backups
 #                          (BACKUP_DIR in deploy.conf, or DEPLOY_BACKUPS),
 #                          the newest 10 (BACKUP_KEEP); they hold the
-#                          hosts' secrets and are readable by you only
+#                          hosts' secrets and are readable by you only.
+#                          Of a diskless Alpine also its whole boot medium
+#                          (NAME/medium/STAMP with restore-usb.sh) and the
+#                          LVM volumes on its boot device, read with
+#                          partclone from a snapshot (NAME/volumes)
+#   --volumes[=LIST]       with --backup: take every such volume now, or
+#                          the ones of LIST (VG/LV or HOST:VG/LV, commas).
+#                          Without it: the ones never taken or older than
+#                          BACKUP_VOLUME_DAYS (7)
+#   --no-volumes           with --backup: no volumes
 #   --backups              list the backups kept of the hosts named (all
 #                          without names), the newest first
 #   --restore[=WHICH]      send a backup of the host named back to it,
@@ -501,6 +510,9 @@ host_key_fp=""
 reboot_now=0
 start_waiting=0
 backup_mode=0
+# The volumes a backup takes: auto, all, none, or a list of VG/LV and
+# HOST:VG/LV
+backup_volumes=auto
 backup_list=0
 restore=0
 restore_which=""
@@ -3541,7 +3553,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_VOLUME_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -6773,7 +6785,20 @@ jobs_progress() {
     while [ -d "$1/$_jp_i" ]; do
 
         if [ -f "$1/$_jp_i/start" ] && [ ! -f "$1/$_jp_i/end" ]; then
-            cat "$1/$_jp_i/name"
+
+            # A job that says which file it fills: its step and the size
+            if [ -f "$1/$_jp_i/watch" ]; then
+                _jp_f=$(cat "$1/$_jp_i/watch")
+                _jp_s=""
+
+                if [ -f "$_jp_f" ]; then
+                    _jp_s=", $(backup_size "$_jp_f") so far"
+                fi
+
+                printf '%s: %s%s\n' "$(cat "$1/$_jp_i/name")" "$(cat "$1/$_jp_i/phase" 2>/dev/null)" "$_jp_s"
+            else
+                cat "$1/$_jp_i/name"
+            fi
         fi
 
         _jp_i=$((_jp_i + 1))
@@ -8989,6 +9014,12 @@ ALTS
             set -- "$@" "$(center_line "" "${_ci_dim}$(ui_cut "$(backup_state "$_ci_ms" desc)" 70)$S_OFF")"
         fi
 
+        volumes_show "$(backup_store "$_ci_key")" "" >"$stage/c.vols"
+
+        while IFS= read -r _ci_vl; do
+            set -- "$@" "$(center_line "Volume" "$(ui_cut "$_ci_vl" 70)")"
+        done <"$stage/c.vols"
+
         _ci_mm=$(backup_state "$_ci_ms" miss)
 
         if [ -n "$_ci_mm" ]; then
@@ -10354,25 +10385,191 @@ center_refresh() {
     center_load
 }
 
-# center_backup NAME... - fetch their backups, a box says how far it is;
-# then how it went in a line, or in the pager when a host gave none
-center_backup() {
+# center_volumes_ask NAME... - which volumes of these hosts a backup takes:
+# the LVM volumes on their boot devices as the last backup found them,
+# all ticked, each with when it was last taken. Sets c_vol_opt (the option
+# for deploy.sh, --no-volumes when none is ticked, nothing when no host
+# has volumes) ; false when the backup is called off
+center_volumes_ask() {
+    c_vol_opt=""
+    : >"$stage/c.vsel"
+
+    for _cva_h in "$@"; do
+        _cva_s=$(backup_store "$_cva_h")
+        [ -f "$_cva_s/volumes/list" ] || continue
+
+        while IFS='	' read -r _cva_vol _cva_bytes _cva_fs _cva_how; do
+
+            case "$_cva_how" in
+            partclone.*) ;;
+            *) continue ;;
+            esac
+
+            _cva_at=$(backup_state "$(volume_dir "$_cva_s" "$_cva_vol")" at)
+            printf '1\t%s\t%s\t%s\t%s\t%s\n' "$_cva_h" "$_cva_vol" "$_cva_bytes" "$_cva_fs" "${_cva_at:-0}" >>"$stage/c.vsel"
+        done <"$_cva_s/volumes/list"
+    done
+
+    if [ ! -s "$stage/c.vsel" ]; then
+        return 0
+    fi
+
+    _cva_n=$(grep -c . "$stage/c.vsel")
+    _cva_pos=1
+
+    while :; do
+        ui_term_raw
+        ui_measure
+        # As many lines as fit, around the one the cursor is on
+        _cva_rows=$((${_um_rows:-24} - 10))
+
+        if [ "$_cva_rows" -lt 3 ]; then
+            _cva_rows=3
+        fi
+
+        awk -F '\t' -v pos="$_cva_pos" -v rows="$_cva_rows" -v now="$(date +%s)" '
+            { line[NR] = $0 }
+            END {
+                first = pos - int(rows / 2)
+
+                if (first > NR - rows + 1)
+                    first = NR - rows + 1
+
+                if (first < 1)
+                    first = 1
+
+                for (i = first; i < first + rows && i <= NR; i++) {
+                    split(line[i], f, "\t")
+                    age = now - f[6]
+
+                    if (f[6] == 0)
+                        last = "never taken"
+                    else if (age < 7200)
+                        last = "taken " int(age / 60) " min ago"
+                    else if (age < 172800)
+                        last = "taken " int(age / 3600) " h ago"
+                    else
+                        last = "taken " int(age / 86400) " days ago"
+
+                    printf "%s %s %s  %s  %.1fG %s  %s\n", (i == pos ? ">" : " "), (f[1] == 1 ? "[x]" : "[ ]"), f[2], f[3], f[4] / 1073741824, f[5], last
+                }
+            }' "$stage/c.vsel" >"$stage/c.vlines"
+        set -- "The settings and the boot medium are always taken. The LVM volumes" \
+            "on the boot devices are read with partclone from a snapshot:" ""
+
+        while IFS= read -r _cva_l; do
+            set -- "$@" "$(ui_cut "$_cva_l" 70)"
+        done <"$stage/c.vlines"
+
+        set -- "$@" "" "$(awk -F '\t' '$1 == 1 { n++; b += $4 } END { printf "%d of %d ticked, %.1fG of volumes (only the blocks in use are sent)", n, NR, b / 1073741824 }' "$stage/c.vsel")"
+        ui_box_draw "Backup: which volumes" "Space ticks, a all, n none, Enter starts, Esc calls it off" "$@"
+
+        case "$(tui_key)" in
+        up | k)
+            if [ "$_cva_pos" -gt 1 ]; then
+                _cva_pos=$((_cva_pos - 1))
+            fi
+            ;;
+        down | j)
+            if [ "$_cva_pos" -lt "$_cva_n" ]; then
+                _cva_pos=$((_cva_pos + 1))
+            fi
+            ;;
+        ' ' | x)
+            awk -F '\t' -v OFS='\t' -v pos="$_cva_pos" 'NR == pos { $1 = 1 - $1 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+            mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+            ;;
+        a | A)
+            awk -F '\t' -v OFS='\t' '{ $1 = 1; print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+            mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+            ;;
+        n | N)
+            awk -F '\t' -v OFS='\t' '{ $1 = 0; print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+            mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+            ;;
+        enter | y | Y) break ;;
+        esc | q | eof) return 1 ;;
+        esac
+    done
+
+    c_vol_opt=$(awk -F '\t' '$1 == 1 { printf "%s%s:%s", s, $2, $3; s = "," }' "$stage/c.vsel")
+
+    if [ -n "$c_vol_opt" ]; then
+        c_vol_opt="--volumes=$c_vol_opt"
+    else
+        c_vol_opt="--no-volumes"
+    fi
+
+    return 0
+}
+
+# center_backup_pass OPTION NAME... - one run of --backup, a box says how
+# far it is; its output is added to what the backup said so far
+center_backup_pass() {
+    _cbp_opt=$1
+    shift
     rm -f "$stage/c.progress"
-    DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --backup "$@" >"$stage/c.backup" 2>&1 </dev/null &
+    DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --backup "$_cbp_opt" "$@" >"$stage/c.backup.pass" 2>&1 </dev/null &
     center_progress "$!" "$#" "Backup: fetching from" "done"
+    cat "$stage/c.backup.pass" >>"$stage/c.backup"
+}
+
+# center_backup NAME... - fetch their backups; of diskless hosts with LVM
+# volumes on the boot device it is asked first which volumes to take.
+# Then how it went in a line, or in the pager when a host gave none
+center_backup() {
+    : >"$stage/c.backup"
+    _cbk_new=""
+
+    # A host whose volumes are not known yet is asked after its medium
+    # was fetched, which finds them
+    for _cbk_h in "$@"; do
+
+        if [ ! -f "$(backup_store "$_cbk_h")/volumes/list" ]; then
+            _cbk_new="$_cbk_new $_cbk_h"
+        fi
+    done
+
+    if ! center_volumes_ask "$@"; then
+        c_msg="backup called off, nothing fetched"
+        return 0
+    fi
+
+    center_backup_pass "${c_vol_opt:---no-volumes}" "$@"
+    _cbk_found=""
+
+    for _cbk_h in $_cbk_new; do
+
+        if [ -f "$(backup_store "$_cbk_h")/volumes/list" ]; then
+            _cbk_found="$_cbk_found $_cbk_h"
+        fi
+    done
+
+    # shellcheck disable=SC2086
+    if [ -n "$_cbk_found" ] && center_volumes_ask $_cbk_found && [ -n "$c_vol_opt" ] && [ "$c_vol_opt" != --no-volumes ]; then
+        center_backup_pass "$c_vol_opt" $_cbk_found
+    fi
+
     center_load
     _cbk_saved=$(grep -c '^==> .*: saved ' "$stage/c.backup" || true)
     _cbk_same=$(grep -c '^==> .*: unchanged ' "$stage/c.backup" || true)
     _cbk_bad=$(grep -c '^==> .*: no backup' "$stage/c.backup" || true)
+    _cbk_vols=$(grep -c '^==> .*: volume .* saved' "$stage/c.backup" || true)
 
     if [ "$_cbk_bad" -gt 0 ] || [ $((_cbk_saved + _cbk_same)) = 0 ]; then
         ui_pager "Backup" "$stage/c.backup"
     else
-        c_msg="backup: $_cbk_saved saved, $_cbk_same unchanged, in $(backup_dir)"
+        c_msg="backup: $_cbk_saved saved, $_cbk_same unchanged"
+
+        if [ "$_cbk_vols" -gt 0 ]; then
+            c_msg="$c_msg, $_cbk_vols volume(s) saved"
+        fi
+
+        c_msg="$c_msg, in $(backup_dir)"
         _cbk_miss=$(grep -c '^==> .*: in no backup: ' "$stage/c.backup" || true)
 
         if [ "$_cbk_miss" -gt 0 ]; then
-            c_msg="$c_msg; $_cbk_miss host(s) have volumes that are in no backup (i on the host says which)"
+            c_msg="$c_msg; $_cbk_miss thing(s) are in no backup (i on the host says which)"
         fi
     fi
 }
@@ -12390,6 +12587,9 @@ WATCH_STEP_ROWS	5	1	60	Live	Seconds between two measurements for the live view a
 WATCH_MAX	8	1	64	Live	Hosts measured at once for the rows of the live view
 BACKUP_KEEP	10	1	1000	Backups and builds	Backups kept of each host
 BACKUP_MEDIUM_KEEP	3	1	100	Backups and builds	Backups kept of the boot medium of each diskless host (each is a whole stick)
+BACKUP_VOLUME_KEEP	2	1	100	Backups and builds	Images kept of each LVM volume on a boot device
+BACKUP_VOLUME_DAYS	7	0	3650	Backups and builds	Days after which a backup that was not told which volumes takes a volume again (0: at every backup)
+BACKUP_SNAPSHOT_MB	1024	16	1048576	Backups and builds	Room in MiB for the LVM snapshot a volume is read from
 BACKUP_WARN_DAYS	7	0	3650	Backups and builds	Days after which a backup shows as old (0: never)
 BUILDS_KEEP	5	0	1000	Backups and builds	Signed builds kept; the oldest go when a new one comes (0: all)
 TABLE
@@ -13698,7 +13898,6 @@ m_gb() {
 # The partitions of the device: name, number, start and size in sectors,
 # file system, UUID, label
 m_first=0
-m_others=""
 : >"$m_meta/parts"
 for m_p in "$m_sys/$m_disk"/*/partition; do
     [ -e "$m_p" ] || continue
@@ -13712,10 +13911,6 @@ for m_p in "$m_sys/$m_disk"/*/partition; do
     if [ "${m_ps:-0}" -gt 0 ] && { [ "$m_first" = 0 ] || [ "$m_ps" -lt "$m_first" ]; }; then
         m_first=$m_ps
     fi
-
-    if [ "$m_pn" != "$m_part" ]; then
-        m_others="$m_others, $m_pn (${m_pt:-no file system known}, $(m_gb "${m_pz:-0}"))"
-    fi
 done
 # The start of the device up to its first partition: the boot code and,
 # of an MBR, the partition table (no more than 8 MiB)
@@ -13726,6 +13921,13 @@ fi
 if [ "$m_head" -gt 0 ]; then
     dd if="$ROOT/dev/$m_disk" of="$m_meta/head.bin" bs=512 count="$m_head" 2>/dev/null ||
         echo "#note the start of /dev/$m_disk could not be read: no boot code in it"
+fi
+# The start of the boot partition: its boot sector (with FAT32 also the
+# copy of it), as it was. A new file system gets its own, and syslinux
+# writes its code into that: this one is kept to look at
+if [ -n "$m_num" ]; then
+    dd if="$ROOT/dev/$m_part" of="$m_meta/partboot.bin" bs=512 count=64 2>/dev/null
+    [ -s "$m_meta/partboot.bin" ] || rm -f "$m_meta/partboot.bin"
 fi
 m_table=none
 if command -v sfdisk >/dev/null 2>&1 && sfdisk --dump "/dev/$m_disk" >"$m_meta/sfdisk.dump" 2>/dev/null && [ -s "$m_meta/sfdisk.dump" ]; then
@@ -13775,25 +13977,119 @@ if [ -n "$m_ld" ]; then
     *) m_loader=extlinux ;;
     esac
 fi
-# What is on the device besides the medium: its layout is saved, its
-# contents are not
+# What is on the device besides the medium. The LVM volumes on it are
+# taken one by one after this (partclone of a snapshot); what cannot be
+# taken, and what is on other disks, is said as being in no backup
 m_miss=""
-if [ -n "$m_others" ]; then
-    m_miss="the other partitions of $m_disk: ${m_others#, }"
-fi
+m_pvparts=""
+: >"$m_meta/volumes"
+# m_tool FSTYPE - the partclone program for a file system that is here,
+# "-" when the file system is none partclone reads, "!NAME" when its
+# program is not installed
+m_tool() {
+    case "$1" in
+    ext2 | ext3 | ext4) set -- partclone.extfs partclone.ext4 "partclone.$1" ;;
+    vfat | fat | msdos) set -- partclone.fat partclone.vfat ;;
+    xfs | btrfs | f2fs | ntfs | exfat) set -- "partclone.$1" ;;
+    *)
+        echo "-"
+        return 0
+        ;;
+    esac
+
+    for m_t in "$@"; do
+
+        if command -v "$m_t" >/dev/null 2>&1; then
+            echo "$m_t"
+            return 0
+        fi
+    done
+
+    echo "!$1"
+}
 if command -v pvs >/dev/null 2>&1; then
     mkdir -p "$m_meta/lvm"
     pvs -o pv_name,pv_uuid,vg_name,pv_size 2>/dev/null >"$m_meta/lvm/pvs.txt"
     vgs 2>/dev/null >"$m_meta/lvm/vgs.txt"
     lvs -a -o lv_name,vg_name,lv_size,lv_attr,devices 2>/dev/null >"$m_meta/lvm/lvs.txt"
     vgcfgbackup -f "$m_meta/lvm/%s.vgcfg" >/dev/null 2>&1
-    m_lvs=$(lvs --noheadings -o vg_name,lv_name,lv_size 2>/dev/null | awk '{ printf "%s%s/%s %s", s, $1, $2, $3; s = ", " }')
+    pvs --noheadings -o pv_name,vg_name 2>/dev/null >"$m_tmp/pvs"
+    m_here=""
+    m_else=""
 
-    if [ -n "$m_lvs" ]; then
-        m_miss="${m_miss:+$m_miss; }the LVM volumes $m_lvs"
-    else
+    while read -r m_pv m_vg; do
+        [ -n "$m_vg" ] || continue
+        m_pvn=${m_pv#/dev/}
+
+        if [ -e "$m_sys/$m_disk/$m_pvn/partition" ] || [ "$m_pvn" = "$m_disk" ]; then
+            m_here="$m_here $m_vg"
+            m_pvparts="$m_pvparts $m_pvn"
+        else
+            m_else="$m_else $m_vg"
+        fi
+    done <"$m_tmp/pvs"
+
+    m_cannot=""
+
+    for m_vg in $(printf '%s\n' $m_here | sort -u); do
+        lvs --noheadings --separator '|' --units b --nosuffix -o lv_name,lv_size,lv_attr "$m_vg" 2>/dev/null >"$m_tmp/lvs"
+
+        while IFS='|' read -r m_lv m_lz m_la; do
+            m_lv=$(printf '%s' "$m_lv" | tr -d ' ')
+            m_lz=$(printf '%s' "$m_lz" | tr -cd '0-9')
+
+            # Not a snapshot, ours or anybody's
+            case "$m_lv:$m_la" in
+            '':* | *:s* | *:S* | autoupgrade-backup-*) continue ;;
+            esac
+
+            m_lt=$(m_blk "$m_vg/$m_lv" TYPE)
+            m_how=$(m_tool "${m_lt:-none}")
+
+            case "$m_lt:$m_how" in
+            :*)
+                m_how="-"
+                m_cannot="$m_cannot, $m_vg/$m_lv (no file system known)"
+                ;;
+            swap:*) m_cannot="$m_cannot, $m_vg/$m_lv (swap)" ;;
+            *:-) m_cannot="$m_cannot, $m_vg/$m_lv ($m_lt, which partclone does not read)" ;;
+            *:!*) m_cannot="$m_cannot, $m_vg/$m_lv (${m_how#!} is not on the host: apk add partclone)" ;;
+            esac
+
+            printf '%s/%s\t%s\t%s\t%s\n' "$m_vg" "$m_lv" "${m_lz:-0}" "${m_lt:--}" "$m_how" >>"$m_meta/volumes"
+        done <"$m_tmp/lvs"
+    done
+
+    if [ -n "$m_cannot" ]; then
+        m_miss="the LVM volumes ${m_cannot#, }"
+    fi
+
+    m_else=$(printf '%s\n' $m_else | sort -u | grep -v '^$' | paste -s -d ',' - | sed 's/,/, /g')
+
+    if [ -n "$m_else" ]; then
+        m_miss="${m_miss:+$m_miss; }the volume group(s) on other disks: $m_else"
+    fi
+
+    if [ ! -s "$m_tmp/pvs" ]; then
         rm -rf "$m_meta/lvm"
     fi
+fi
+# The other partitions: one that holds the volumes above is taken care of
+m_rest=""
+for m_p in "$m_sys/$m_disk"/*/partition; do
+    [ -e "$m_p" ] || continue
+    m_pd=${m_p%/partition}
+    m_pn=${m_pd##*/}
+
+    case " $m_part$m_pvparts " in
+    *" $m_pn "*) continue ;;
+    esac
+
+    m_pt=$(m_blk "$m_pn" TYPE)
+    m_rest="$m_rest, $m_pn (${m_pt:-no file system known}, $(m_gb "$(cat "$m_pd/size" 2>/dev/null)"))"
+done
+if [ -n "$m_rest" ]; then
+    m_miss="the other partitions of $m_disk: ${m_rest#, }${m_miss:+; $m_miss}"
 fi
 if command -v zpool >/dev/null 2>&1 && [ -n "$(zpool list -H -o name 2>/dev/null)" ]; then
     mkdir -p "$m_meta/zfs"
@@ -13835,6 +14131,7 @@ echo "#desc $m_part ($m_fs${m_fat:+, FAT$m_fat}) on $m_disk, $(grep -c . "$m_met
 if [ -n "$m_miss" ]; then
     echo "#miss $m_miss"
 fi
+sed 's/^/#vol /' "$m_meta/volumes"
 if [ "$m_new" = "$LASTM" ]; then
     echo "#same"
     exit 0
@@ -13857,15 +14154,22 @@ medium_restore_script() {
 #!/bin/sh
 # restore-usb.sh - write the boot medium of this backup onto a new stick
 #
-# Usage: restore-usb.sh [--force] [--yes] DEVICE
+# Usage: restore-usb.sh [--force] [--yes] [--images DIR] DEVICE
 #   DEVICE   the whole stick, as /dev/sdX: EVERYTHING on it is lost
 #   --force  also a device that is not removable
-#   --yes    do not ask
+#   --yes    do not ask before the stick is written (the volumes are
+#            asked about all the same)
+#   --images DIR
+#            where the images of the LVM volumes are (../../volumes, as
+#            the control center keeps them next to the medium)
 #
 # It writes the first sectors (boot code) and the partition table, makes
 # the file system of the boot partition with its old UUID and label,
 # unpacks the files and installs the boot loader again. Other partitions
 # are made as they were, empty: README.txt says what was on them.
+# When LVM volumes were on the device and their images are here, it then
+# asks whether to make the volume groups again (pvcreate with the old
+# UUID, vgcfgrestore) and write the images back with partclone.
 # Needs root and, on this machine: tar, dd, and for the file system
 # mkfs.fat (dosfstools) or mkfs.ext4; sfdisk when meta/sfdisk.dump is
 # there; syslinux or extlinux when the medium boots with it.
@@ -13876,12 +14180,21 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 force=0
 yes=0
 dev=""
+images=$here/../../volumes
+prev=""
 
 for arg in "$@"; do
+
+    if [ "$prev" = --images ]; then
+        images=$arg
+        prev=""
+        continue
+    fi
 
     case "$arg" in
     --force) force=1 ;;
     --yes) yes=1 ;;
+    --images) prev=--images ;;
     -h | --help)
         awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
         exit 0
@@ -14053,6 +14366,92 @@ if [ "$(grep -c . "$here/meta/parts")" -gt 1 ]; then
     echo "Its other partitions are there again, empty; README.txt says what was on them:"
     awk -F '\t' -v p="$(info part)" '$1 != p { print "  " $1 ": " $5 " " $6 }' "$here/meta/parts"
 fi
+
+# The LVM volumes that were on the device
+if [ ! -s "$here/meta/volumes" ] || [ ! -d "$here/meta/lvm" ]; then
+    exit 0
+fi
+
+# image_of VG/LV - the newest image of a volume that is here
+image_of() {
+    find "$images/$(printf '%s' "$1" | sed 's|/|__|')" -name '*.ptcl.gz' 2>/dev/null | sort | tail -n 1
+}
+
+echo
+echo "LVM volumes were on the old device:"
+
+while IFS='	' read -r vol bytes fs how; do
+    img=$(image_of "$vol")
+    echo "  $vol ($fs, $((bytes / 1048576)) MiB): ${img:-no image in $images}"
+done <"$here/meta/volumes"
+
+for tool in pvcreate vgcfgrestore vgchange; do
+
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "$tool is not here (package lvm2): the volumes are not put back. README.txt has the steps."
+        exit 0
+    fi
+done
+
+printf 'Make the volume groups again on %s and write the images back? Type yes: ' "$dev"
+read -r answer
+
+if [ "$answer" != yes ]; then
+    echo "The volumes are left out."
+    exit 0
+fi
+
+# Every physical volume that was on a partition of the old device, on the
+# same partition of this one, with its old UUID
+grep '^ */dev/' "$here/meta/lvm/pvs.txt" | while read -r pv pvuuid vg rest; do
+    pnum=$(awk -F '\t' -v p="${pv#/dev/}" '$1 == p { print $2 }' "$here/meta/parts")
+
+    if [ -z "$pnum" ] || [ -z "$rest" ] || [ ! -f "$here/meta/lvm/$vg.vgcfg" ]; then
+        continue
+    fi
+
+    case "$name" in
+    *[0-9]) newpv="${dev}p$pnum" ;;
+    *) newpv="$dev$pnum" ;;
+    esac
+
+    if vgs "$vg" >/dev/null 2>&1; then
+        echo "  a volume group $vg is on this machine already: not touched. Do this on a machine without one."
+        continue
+    fi
+
+    echo "  $vg on $newpv"
+    pvcreate -ff -y --uuid "$pvuuid" --restorefile "$here/meta/lvm/$vg.vgcfg" "$newpv" >/dev/null
+    vgcfgrestore -f "$here/meta/lvm/$vg.vgcfg" "$vg" >/dev/null
+    vgchange -ay "$vg" >/dev/null
+done
+
+while IFS='	' read -r vol bytes fs how; do
+    img=$(image_of "$vol")
+
+    if [ -z "$img" ]; then
+        echo "  $vol: no image, the volume stays empty"
+        continue
+    fi
+
+    if [ ! -e "/dev/$vol" ]; then
+        echo "  $vol: /dev/$vol is not there, its image is not written"
+        continue
+    fi
+
+    if command -v partclone.restore >/dev/null 2>&1; then
+        echo "  $vol from ${img##*/}"
+        gzip -dc "$img" | partclone.restore -s - -o "/dev/$vol" >/dev/null 2>&1 || echo "  $vol: partclone.restore failed"
+    elif command -v "$how" >/dev/null 2>&1; then
+        echo "  $vol from ${img##*/}"
+        gzip -dc "$img" | "$how" -r -s - -o "/dev/$vol" >/dev/null 2>&1 || echo "  $vol: $how failed"
+    else
+        echo "  $vol: partclone is not here: gzip -dc $img | $how -r -s - -o /dev/$vol"
+    fi
+done <"$here/meta/volumes"
+
+sync
+echo "Done with the volumes."
 SCRIPT
 }
 
@@ -14102,6 +14501,9 @@ In this directory
   meta/info         what the script goes by
   meta/head.bin     the first $(_mr_v headsectors) sectors of the device: the boot code
                     before the first partition (and, of an MBR, the table)
+  meta/partboot.bin the first 64 sectors of the boot partition as they
+                    were: its boot sector. Not written back: a new file
+                    system has its own, and step 5 puts the boot code in
   meta/sfdisk.dump  the partition table, when sfdisk was on the host
   meta/parts        the partitions: name, number, start, size (sectors),
                     file system, UUID, label
@@ -14139,13 +14541,20 @@ boot partition)
     *) printf 'no boot loader to install: it boots from the files (EFI)' ;;
     esac)
 
-Volumes that were on the device
-  LVM: meta/lvm has pvs, vgs, lvs and a vgcfgbackup of every volume
-  group. On the new partition:
+LVM volumes that were on the device
+$(if [ -s "$1/meta/volumes" ]; then
+        awk -F '\t' '{ printf "  %s  %s, %d MiB%s\n", $1, $3, $2 / 1048576, ($4 ~ /^partclone/ ? "" : "  (not taken: no file system partclone reads)") }' "$1/meta/volumes"
+    else
+        echo "  none"
+    fi)
+  Their images are not in this directory: the control center keeps them
+  next to it, in ../../volumes/VG__LV/STAMP.FS.ptcl.gz (partclone, only
+  the blocks in use, gzip), the newest of each. restore-usb.sh asks
+  whether to put them back after the stick is written. By hand:
     pvcreate --uuid PV_UUID --restorefile meta/lvm/VG.vgcfg /dev/sdXN
+        (PV_UUID and the partition: meta/lvm/pvs.txt)
     vgcfgrestore -f meta/lvm/VG.vgcfg VG && vgchange -ay VG
-  gives the volumes back, empty. Their contents are in this backup only
-  when a line above says so.
+    gzip -dc ../../volumes/VG__LV/NEWEST.ptcl.gz | partclone.restore -s - -o /dev/VG/LV
 README
 }
 
@@ -14170,6 +14579,7 @@ backup_medium() {
     mkdir -p "$_bm_store/.incoming"
     : >"$_bm_dir/mhead"
     phase_set "$_bm_dir" "fetching the boot medium"
+    echo "$_bm_store/.incoming/medium.tar" >"$_bm_dir/watch"
     _bm_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
 LASTM='$_bm_last'
 $(remote_medium_script)")
@@ -14183,7 +14593,9 @@ $(remote_medium_script)")
         while IFS= read -r _bm_line; do
 
             case "$_bm_line" in
-            "#meta "*) head -c "$(printf '%s' "${_bm_line#\#meta }" | tr -cd '0-9')" >"$_bm_store/.incoming/meta.tar.gz" ;;
+            # Not head -c: busybox's reads on past what it prints, and the
+            # tar after it would be gone
+            "#meta "*) dd bs=1 count="$(printf '%s' "${_bm_line#\#meta }" | tr -cd '0-9')" 2>/dev/null >"$_bm_store/.incoming/meta.tar.gz" ;;
             "#data")
                 cat >"$_bm_store/.incoming/medium.tar"
                 break
@@ -14279,8 +14691,290 @@ $(remote_medium_script)")
     fi
 }
 
+# remote_volume_script - shell code for a host, run as root: one LVM
+# volume ($VOL, VG/LV) as partclone writes it, only the blocks in use,
+# taken from a snapshot ($SNAP_MB) that is removed after; from the volume
+# itself when there is no room for a snapshot. "#" lines (fs, tool, bytes,
+# note, error), then "#data" and the image. $ROOT is a test root
+# shellcheck disable=SC2317,SC2329
+remote_volume_script() {
+    cat <<'SCRIPT'
+case "$VOL" in
+*/*/* | /* | */ | *[!A-Za-z0-9._+/-]*)
+    echo "#error '$VOL' is no volume: VG/LV"
+    exit 3
+    ;;
+*/*) ;;
+*)
+    echo "#error '$VOL' is no volume: VG/LV"
+    exit 3
+    ;;
+esac
+v_vg=${VOL%%/*}
+v_lv=${VOL#*/}
+v_path=/dev/$v_vg/$v_lv
+if [ ! -e "$ROOT$v_path" ]; then
+    echo "#error $v_path is not there (is the volume group active?)"
+    exit 3
+fi
+v_fs=$(blkid "$v_path" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p' | head -n 1)
+case "$v_fs" in
+ext2 | ext3 | ext4) set -- partclone.extfs partclone.ext4 "partclone.$v_fs" ;;
+vfat | fat | msdos) set -- partclone.fat partclone.vfat ;;
+xfs | btrfs | f2fs | ntfs | exfat) set -- "partclone.$v_fs" ;;
+'')
+    echo "#error $v_path has no file system that blkid knows"
+    exit 3
+    ;;
+*)
+    echo "#error $v_path has $v_fs, which partclone does not read"
+    exit 3
+    ;;
+esac
+v_bin=""
+for v_t in "$@"; do
+
+    if command -v "$v_t" >/dev/null 2>&1; then
+        v_bin=$v_t
+        break
+    fi
+done
+if [ -z "$v_bin" ]; then
+    echo "#error $1 is not on the host: apk add partclone"
+    exit 3
+fi
+v_snap=autoupgrade-backup-$$
+v_src=$v_path
+v_made=0
+v_log=$(mktemp) || exit 3
+v_end() {
+    if [ "$v_made" = 1 ]; then
+        lvremove -fy "$v_vg/$v_snap" >/dev/null 2>&1
+    fi
+
+    rm -f "$v_log"
+}
+trap v_end EXIT
+trap 'exit 130' INT TERM HUP PIPE
+if lvcreate -s -L "${SNAP_MB}m" -n "$v_snap" "$v_path" >/dev/null 2>"$v_log"; then
+    v_made=1
+    v_src=/dev/$v_vg/$v_snap
+else
+    echo "#note no snapshot ($(tail -n 1 "$v_log" | sed 's/^ *//')): taken from the volume as it is"
+fi
+echo "#fs $v_fs"
+echo "#tool $v_bin"
+echo "#bytes $(blockdev --getsize64 "$v_path" 2>/dev/null)"
+echo "#data"
+LC_ALL=C "$v_bin" --clone --source "$v_src" --output - 2>"$v_log"
+v_rc=$?
+if [ "$v_rc" != 0 ]; then
+    grep -v '^$' "$v_log" | tail -n 3 >&2
+fi
+exit "$v_rc"
+SCRIPT
+}
+
+# backup_volume_days - days after which a volume is taken again by a
+# backup that was not told which volumes (BACKUP_VOLUME_DAYS, 7; 0: at
+# every backup)
+# shellcheck disable=SC2317,SC2329
+backup_volume_days() {
+    conf_number BACKUP_VOLUME_DAYS 7 0 3650
+}
+
+# volume_dir STORE VOL - where the images of a volume of a host are kept
+# shellcheck disable=SC2317,SC2329
+volume_dir() {
+    printf '%s/volumes/%s' "$1" "$(printf '%s' "$2" | sed 's|/|__|' | tr -c 'A-Za-z0-9._+-' '_')"
+}
+
+# volume_wanted VOL AT - true when this backup takes the volume, which was
+# last taken at AT (empty: never): all of them with --volumes, the named
+# ones with --volumes=LIST (VG/LV or HOST:VG/LV), none with --no-volumes,
+# and otherwise the ones never taken or older than BACKUP_VOLUME_DAYS
+# shellcheck disable=SC2317,SC2329
+volume_wanted() {
+    case "$backup_volumes" in
+    none) return 1 ;;
+    all) return 0 ;;
+    auto)
+        [ -z "$2" ] || [ $(($(date +%s) - $2)) -ge $(($(backup_volume_days) * 86400)) ]
+        return
+        ;;
+    esac
+
+    case ",$backup_volumes," in
+    *",$1,"* | *",$h_name:$1,"*) return 0 ;;
+    esac
+
+    return 1
+}
+
+# backup_volumes_of NAME DIR STORE - the LVM volumes on the boot device of
+# a diskless host, as its answer about the medium lists them ("#vol"):
+# the list is kept, and the ones this backup takes are fetched one by one.
+# Sets _bv_why when one that was wanted gave no backup
+# shellcheck disable=SC2317,SC2329
+backup_volumes_of() {
+    _bv_dir=$2
+    _bv_store=$3
+    _bv_why=""
+    sed -n 's/^#vol //p' "$_bv_dir/mhead" >"$_bv_dir/vols"
+
+    if [ ! -s "$_bv_dir/vols" ]; then
+        rm -f "$_bv_store/volumes/list"
+        return 0
+    fi
+
+    mkdir -p "$_bv_store/volumes" && chmod 700 "$_bv_store/volumes"
+    cp "$_bv_dir/vols" "$_bv_store/volumes/list"
+
+    while IFS='	' read -r _bv_vol _bv_bytes _bv_fs _bv_how <&7; do
+
+        case "$_bv_how" in
+        partclone.*) ;;
+        *) continue ;;
+        esac
+
+        _bv_d=$(volume_dir "$_bv_store" "$_bv_vol")
+        _bv_at=$(backup_state "$_bv_d" at)
+        _bv_gb=$(awk -v b="$_bv_bytes" 'BEGIN { printf "%.1fG", b / 1073741824 }')
+
+        if ! volume_wanted "$_bv_vol" "$_bv_at"; then
+
+            if [ -n "$_bv_at" ]; then
+                echo "==> $h_name: volume $_bv_vol ($_bv_fs, $_bv_gb): not taken now, its backup is $(( ($(date +%s) - _bv_at) / 86400 )) day(s) old"
+            else
+                echo "==> $h_name: ${o_yellow}in no backup${o_off}: the volume $_bv_vol ($_bv_fs, $_bv_gb) was never taken and is left out now"
+            fi
+
+            continue
+        fi
+
+        backup_volume "$_bv_vol" "$_bv_fs" "$_bv_gb" "$_bv_d"
+    done 7<"$_bv_dir/vols"
+}
+
+# backup_volume VOL FS SIZE DIR - fetch the image of one volume into DIR,
+# compressed here; a backup of it that failed leaves the older ones
+# shellcheck disable=SC2317,SC2329
+backup_volume() {
+    _bo_vol=$1
+    _bo_d=$4
+    _bo_now=$(date +%s)
+    _bo_err=""
+    mkdir -p "$_bo_d" && chmod 700 "$_bo_d"
+    rm -f "$_bo_d/.incoming"
+    : >"$_bv_dir/vhead"
+    phase_set "$_bv_dir" "fetching the volume $_bo_vol ($3)"
+    echo "$_bo_d/.incoming" >"$_bv_dir/watch"
+    _bo_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+VOL='$_bo_vol'
+SNAP_MB='$(conf_number BACKUP_SNAPSHOT_MB 1024 16 1048576)'
+$(remote_volume_script)")
+    _bo_zip=gzip
+
+    if command -v pigz >/dev/null 2>&1; then
+        _bo_zip=pigz
+    fi
+
+    # Hours, not minutes: a volume is many gigabytes
+    job_limit=$((backup_limit * 36))
+    # shellcheck disable=SC2086
+    {
+        limited $ssh_cmd $h_opts "$h_target" "$_bo_cmd" 2>"$_bv_dir/verr" && _bo_rc=0 || _bo_rc=$?
+        echo "$_bo_rc" >"$_bv_dir/vrc"
+    } | {
+        while IFS= read -r _bo_line; do
+
+            case "$_bo_line" in
+            "#data")
+                "$_bo_zip" -1 >"$_bo_d/.incoming"
+                break
+                ;;
+            "#"*) printf '%s\n' "$_bo_line" >>"$_bv_dir/vhead" ;;
+            esac
+        done
+    } || true
+    job_limit=$backup_limit
+    _bo_rc=$(cat "$_bv_dir/vrc" 2>/dev/null || echo 255)
+    _bo_fs=$(sed -n 's/^#fs //p' "$_bv_dir/vhead" | head -n 1 | tr -cd 'a-z0-9')
+    _bo_tool=$(sed -n 's/^#tool //p' "$_bv_dir/vhead" | head -n 1 | tr -cd 'a-z0-9.')
+    _bo_note=$(sed -n 's/^#note //p' "$_bv_dir/vhead" | paste -s -d ';' - | sed 's/;/; /g')
+    _bo_err=$(sed -n 's/^#error //p' "$_bv_dir/vhead" | head -n 1)
+
+    if [ -n "$_bo_err" ]; then
+        :
+    elif [ "$_bo_rc" = 124 ]; then
+        _bo_err="no end within $((backup_limit * 36))s"
+    elif [ "$_bo_rc" != 0 ]; then
+        _bo_err=$(ssh_why "$(tr -d '\r' <"$_bv_dir/verr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+        _bo_err=${_bo_err:-it ended with exit $_bo_rc}
+    elif [ ! -s "$_bo_d/.incoming" ] || [ -z "$_bo_fs" ]; then
+        _bo_err="nothing came"
+    elif ! gzip -t "$_bo_d/.incoming" 2>/dev/null; then
+        _bo_err="what came is not whole (gzip -t)"
+    fi
+
+    if [ -n "$_bo_err" ]; then
+        rm -f "$_bo_d/.incoming"
+        backup_state_set "$_bo_d" "error=$_bo_err" "tried=$_bo_now"
+        echo "==> $h_name: ${o_red}no backup of the volume $_bo_vol${o_off}: $_bo_err"
+        _bv_why="${_bv_why:+$_bv_why; }volume $_bo_vol: $_bo_err"
+        return 0
+    fi
+
+    _bo_stamp=$(date -u +%Y%m%d-%H%M%S)
+
+    while [ -n "$(find "$_bo_d" -name "$_bo_stamp.*" 2>/dev/null)" ]; do
+        sleep 1
+        _bo_stamp=$(date -u +%Y%m%d-%H%M%S)
+    done
+
+    _bo_file="$_bo_stamp.$_bo_fs.ptcl.gz"
+    chmod 600 "$_bo_d/.incoming"
+    mv -f "$_bo_d/.incoming" "$_bo_d/$_bo_file"
+    _bo_size=$(backup_size "$_bo_d/$_bo_file")
+    backup_state_set "$_bo_d" "vol=$_bo_vol" "file=$_bo_file" "at=$_bo_now" "size=$_bo_size" "fs=$_bo_fs" "tool=$_bo_tool" "of=$3" "note=$_bo_note" "error="
+    backup_files "$_bo_d" | tail -n +"$(($(conf_number BACKUP_VOLUME_KEEP 2 1 100) + 1))" | while IFS= read -r _bo_old; do
+        rm -f "$_bo_d/$_bo_old"
+    done
+    echo "==> $h_name: volume $_bo_vol ${o_green}saved${o_off} as volumes/${_bo_d##*/}/$_bo_file ($_bo_size of $3, $_bo_fs, $_bo_tool)${_bo_note:+ ($_bo_note)}"
+}
+
+# volumes_show STORE INDENT - the volumes known of a host with their last
+# backup, a line each
+# shellcheck disable=SC2317,SC2329
+volumes_show() {
+    [ -f "$1/volumes/list" ] || return 0
+
+    while IFS='	' read -r _vs_vol _vs_bytes _vs_fs _vs_how; do
+        _vs_d=$(volume_dir "$1" "$_vs_vol")
+        _vs_f=$(backup_state "$_vs_d" file)
+        _vs_gb=$(awk -v b="$_vs_bytes" 'BEGIN { printf "%.1fG", b / 1073741824 }')
+
+        case "$_vs_how" in
+        partclone.*)
+            if [ -n "$_vs_f" ] && [ -f "$_vs_d/$_vs_f" ]; then
+                printf '%s%s  %6s  volume %s (%s, %s)  volumes/%s/%s\n' "$2" "$(backup_when "$_vs_f")" "$(backup_state "$_vs_d" size)" "$_vs_vol" "$_vs_fs" "$_vs_gb" "${_vs_d##*/}" "$_vs_f"
+            else
+                printf '%svolume %s (%s, %s): never taken\n' "$2" "$_vs_vol" "$_vs_fs" "$_vs_gb"
+            fi
+
+            _vs_e=$(backup_state "$_vs_d" error)
+
+            if [ -n "$_vs_e" ]; then
+                printf '%s  the last try failed: %s\n' "$2" "$_vs_e"
+            fi
+            ;;
+        esac
+    done <"$1/volumes/list"
+}
+
 # backup_host NAME DIR - fetch one host's backup into its directory, and
-# of a diskless host its whole boot medium; a job of jobs_run
+# of a diskless host its whole boot medium and the volumes on its boot
+# device; a job of jobs_run
 # shellcheck disable=SC2317,SC2329
 backup_host() {
     _bh_dir=$2
@@ -14410,7 +15104,15 @@ backup_host() {
             backup_state_set "$_bh_store" "error=boot medium: $_bm_why" "tried=$_bh_now" 2>/dev/null || true
             phase_set "$_bh_dir" "failed: boot medium: $_bm_why"
         else
-            phase_set "$_bh_dir" "$_bh_was"
+            backup_volumes_of "$h_name" "$_bh_dir" "$_bh_store"
+            rm -f "$_bh_dir/watch"
+
+            if [ -n "$_bv_why" ]; then
+                backup_state_set "$_bh_store" "error=$_bv_why" "tried=$_bh_now" 2>/dev/null || true
+                phase_set "$_bh_dir" "failed: $_bv_why"
+            else
+                phase_set "$_bh_dir" "$_bh_was"
+            fi
         fi
     fi
 
@@ -14476,6 +15178,7 @@ backup_list_show() {
             printf '       %s  %6s  medium/%s  the boot medium, restore-usb.sh in it\n' "$(backup_when "$_bl_f")" "$(backup_size "$_bl_s/medium/$_bl_f/medium.tar")" "$_bl_f"
         done
 
+        volumes_show "$_bl_s" "       "
         _bl_m=$(backup_state "$_bl_s/medium" miss)
 
         if [ -n "$_bl_m" ]; then
@@ -15181,6 +15884,15 @@ while [ $# -gt 0 ]; do
     --reboot) reboot_now=1 ;;
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
+    --volumes) backup_volumes=all ;;
+    --no-volumes) backup_volumes=none ;;
+    --volumes=*)
+        backup_volumes=${1#--volumes=}
+
+        case "$backup_volumes" in
+        '' | *[!A-Za-z0-9._+/:,@-]*) fail "--volumes= takes VG/LV or HOST:VG/LV, separated by commas" ;;
+        esac
+        ;;
     --backups) backup_list=1 ;;
     --restore) restore=1 ;;
     --restore=*)

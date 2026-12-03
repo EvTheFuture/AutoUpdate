@@ -5825,19 +5825,54 @@ cat >"$work/mbin/blkid" <<'STUB'
 case "${1:-}" in
 /dev/sdb1) echo '/dev/sdb1: LABEL="ALPINE USB" UUID="1A2B-3C4D" TYPE="vfat"' ;;
 /dev/sdb2) echo '/dev/sdb2: UUID="pv-uuid" TYPE="LVM2_member"' ;;
+/dev/vg0/lv_images) echo '/dev/vg0/lv_images: LABEL="images" UUID="u1" TYPE="ext4"' ;;
+/dev/vg0/lv_backup) echo '/dev/vg0/lv_backup: UUID="u2" TYPE="xfs"' ;;
+/dev/vg0/lv_swap) echo '/dev/vg0/lv_swap: UUID="u3" TYPE="swap"' ;;
 '') printf '/dev/sdb1: LABEL="ALPINE USB" UUID="1A2B-3C4D" TYPE="vfat"\n/dev/sdb2: UUID="pv-uuid" TYPE="LVM2_member"\n' ;;
 esac
 STUB
-for mt in pvs vgs; do
-    printf '#!/bin/sh\necho "  %s says"\n' "$mt" >"$work/mbin/$mt"
-done
+printf '#!/bin/sh\necho "  vgs says"\n' >"$work/mbin/vgs"
+cat >"$work/mbin/pvs" <<'STUB'
+#!/bin/sh
+case "$*" in
+*noheadings*) printf '  /dev/sdb2 vg0\n  /dev/nvme0n1p3 vgdata\n' ;;
+*) printf '  PV         PV UUID  VG  PSize\n  /dev/sdb2 pv-uuid vg0 28.61g\n' ;;
+esac
+STUB
 cat >"$work/mbin/lvs" <<'STUB'
 #!/bin/sh
 case "$*" in
-*noheadings*) printf '  vg0 lv_images 20.00g\n  vg0 lv_backup 2.00g\n' ;;
+*noheadings*vg0) printf '  lv_images|21474836480|-wi-ao----\n  lv_backup|2147483648|-wi-a-----\n  lv_swap|1073741824|-wi-ao----\n  autoupgrade-backup-99|1073741824|swi-a-s---\n' ;;
 *) echo "  lvs says" ;;
 esac
 STUB
+# partclone: the image is a line that names what it read
+cat >"$work/mbin/partclone.extfs" <<'STUB'
+#!/bin/sh
+if [ -n "${PC_FAIL:-}" ]; then
+    echo "partclone: bitmap of the file system is broken" >&2
+    exit 1
+fi
+echo "IMAGE of $3"
+STUB
+cat >"$work/mbin/lvcreate" <<'STUB'
+#!/bin/sh
+echo "lvcreate $*" >>"$LVLOG"
+if [ -n "${LV_NOSNAP:-}" ]; then
+    echo "  Volume group vg0 has insufficient free space" >&2
+    exit 5
+fi
+STUB
+cat >"$work/mbin/lvremove" <<'STUB'
+#!/bin/sh
+echo "lvremove $*" >>"$LVLOG"
+STUB
+printf '#!/bin/sh\necho 21474836480\n' >"$work/mbin/blockdev"
+LVLOG="$work/lv.log"
+export LVLOG
+mkdir -p "$broot/dev/vg0"
+: >"$broot/dev/vg0/lv_images"
+: >"$broot/dev/vg0/lv_backup"
 cat >"$work/mbin/vgcfgbackup" <<'STUB'
 #!/bin/sh
 echo "vg0 { }" >"$(printf '%s' "$2" | sed 's/%s/vg0/')"
@@ -5846,12 +5881,24 @@ chmod +x "$work/mbin"/*
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
 assert_contains "medium saved" "$bout" "==> b2: boot medium saved in medium/"
 assert_contains "medium what it is" "$bout" "sdb1 (vfat, FAT32) on sdb, 2 partition(s), boot loader: syslinux; restore-usb.sh writes a new stick from it"
-assert_contains "medium what is in no backup, said every time" "$bout" "==> b2: in no backup: the other partitions of sdb: sdb2 (LVM2_member, 28.6G); the LVM volumes vg0/lv_images 20.00g, vg0/lv_backup 2.00g (their layout is saved, their contents are not)"
+assert_contains "medium what is in no backup, said every time" "$bout" "==> b2: in no backup: the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap); the volume group(s) on other disks: vgdata (their layout is saved, their contents are not)"
+assert_not_contains "medium: the partition of the volumes is taken care of" "$bout" "the other partitions"
+# The LVM volumes on the boot device: partclone of a snapshot, the first
+# time without being asked
+assert_contains "volume saved" "$bout" "==> b2: volume vg0/lv_images saved as volumes/vg0__lv_images/"
+assert_contains "volume saved: what and how" "$bout" " of 20.0G, ext4, partclone.extfs)"
+bvol=$(find "$work/b-store/b2/volumes/vg0__lv_images" -name '*.ext4.ptcl.gz')
+assert_contains "volume: the image, read from the snapshot" "$(gzip -dc "$bvol")" "IMAGE of /dev/vg0/autoupgrade-backup-"
+assert_contains "volume: the snapshot was made" "$(cat "$work/lv.log")" "lvcreate -s -L 1024m -n autoupgrade-backup-"
+assert_contains "volume: and removed" "$(cat "$work/lv.log")" "lvremove -fy vg0/autoupgrade-backup-"
+assert_eq "volume private" "700 600" "$(stat -c %a "$work/b-store/b2/volumes/vg0__lv_images") $(stat -c %a "$bvol")"
+assert_eq "volumes: the list, a snapshot is none of them" "vg0/lv_images 21474836480 ext4 partclone.extfs|vg0/lv_backup 2147483648 xfs !partclone.xfs|vg0/lv_swap 1073741824 swap -" "$(tr '\t' ' ' <"$work/b-store/b2/volumes/list" | paste -s -d '|' -)"
 bmed=$(find "$work/b-store/b2/medium" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort | tail -n 1)
 assert_eq "medium the files" "./boot/syslinux/ldlinux.sys|./boot/vmlinuz-lts|./dl.apkovl.tar.gz" "$(tar -tf "$bmed/medium.tar" | grep -v '/$' | grep -v 'keep$' | LC_ALL=C sort | paste -s -d '|' -)"
 assert_eq "medium the apkovl is in it" "apkovl bytes" "$(tar -xOf "$bmed/medium.tar" ./dl.apkovl.tar.gz)"
 assert_eq "medium the first sectors up to the first partition" "$((2048 * 512))" "$(wc -c <"$bmed/meta/head.bin" | tr -d ' ')"
 assert_eq "medium the boot code" "MBR code" "$(head -c 8 "$bmed/meta/head.bin")"
+assert_eq "medium the boot sector of the boot partition, as it was" "FAT32" "$(dd if="$bmed/meta/partboot.bin" bs=1 skip=82 count=5 2>/dev/null)"
 assert_contains "medium the partition table" "$(cat "$bmed/meta/sfdisk.dump")" "/dev/sdb1 : start=2048, size=2097152, type=c, bootable"
 assert_eq "medium the partitions" "sdb1 1 2048 2097152 vfat 1A2B-3C4D ALPINE USB|sdb2 2 2099200 60000000 LVM2_member pv-uuid " "$(tr '\t' ' ' <"$bmed/meta/parts" | paste -s -d '|' -)"
 minfo=$(cat "$bmed/meta/info")
@@ -5866,7 +5913,10 @@ assert_eq "medium the layout of the volumes" "vg0 { }" "$(cat "$bmed/meta/lvm/vg
 assert_contains "medium lvs" "$(cat "$bmed/meta/lvm/lvs.txt")" "lvs says"
 assert_eq "medium private" "700 600 700" "$(stat -c %a "$bmed") $(stat -c %a "$bmed/medium.tar") $(stat -c %a "$bmed/restore-usb.sh")"
 mreadme=$(cat "$bmed/README.txt")
-assert_contains "medium readme: what is not in it" "$mreadme" "the LVM volumes vg0/lv_images 20.00g, vg0/lv_backup 2.00g."
+assert_contains "medium readme: what is not in it" "$mreadme" "the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap)"
+assert_contains "medium readme: the volumes" "$mreadme" "  vg0/lv_images  ext4, 20480 MiB"
+assert_contains "medium readme: a volume that is not taken" "$mreadme" "  vg0/lv_swap  swap, 1024 MiB  (not taken: no file system partclone reads)"
+assert_contains "medium readme: where the images are" "$mreadme" "gzip -dc ../../volumes/VG__LV/NEWEST.ptcl.gz | partclone.restore -s - -o /dev/VG/LV"
 assert_contains "medium readme: the file system with its UUID and label" "$mreadme" "mkfs.fat -F 32 -i 1A2B3C4D -n ALPINE USB /dev/sdX1"
 assert_contains "medium readme: the boot loader" "$mreadme" "syslinux --install -d boot/syslinux /dev/sdX1"
 assert_eq "medium checksums" "" "$(cd "$bmed" && sha256sum -c SHA256SUMS 2>&1 | grep -v ': OK$')"
@@ -5879,7 +5929,47 @@ assert_contains "restore-usb.sh: help" "$($AU_TEST_SHELL "$bmed/restore-usb.sh" 
 mkept=$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
 assert_contains "medium unchanged" "$bout" "==> b2: boot medium unchanged since"
-assert_contains "medium unchanged: still said what is in no backup" "$bout" "==> b2: in no backup: the other partitions of sdb"
+assert_contains "medium unchanged: still said what is in no backup" "$bout" "==> b2: in no backup: the LVM volumes vg0/lv_backup"
+assert_contains "volume: not again within BACKUP_VOLUME_DAYS" "$bout" "==> b2: volume vg0/lv_images (ext4, 20.0G): not taken now, its backup is 0 day(s) old"
+# The control center reads the medium with a head that reads on past what
+# it prints, as busybox's does: the tar after it must not be lost
+mkdir -p "$work/bbhead"
+cat >"$work/bbhead/head" <<'STUB'
+#!/bin/sh
+case "$1" in
+-c)
+    cat >/dev/null
+    exit 0
+    ;;
+esac
+PATH=${PATH#*:}
+exec head "$@"
+STUB
+chmod +x "$work/bbhead/head"
+echo kernel1b >"$broot/media/usb/boot/vmlinuz-lts"
+assert_contains "medium: no head -c on the stream" "$(PATH="$work/bbhead:$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium saved in medium/"
+# Which volumes: all, none, the named ones
+assert_contains "volumes: --volumes takes them now" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)" "==> b2: volume vg0/lv_images saved"
+assert_not_contains "volumes: --no-volumes" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --no-volumes b2)" "volume vg0/lv_images saved"
+assert_contains "volumes: named with its host" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes=b2:vg0/lv_images b2)" "==> b2: volume vg0/lv_images saved"
+assert_contains "volumes: named" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes=vg0/lv_images b2)" "==> b2: volume vg0/lv_images saved"
+assert_not_contains "volumes: another host's" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes=b1:vg0/lv_images b2)" "volume vg0/lv_images saved"
+assert_contains "volumes: what the option takes" "$(deploy_backup --backup '--volumes=a b' b2)" "--volumes= takes VG/LV or HOST:VG/LV"
+assert_eq "volumes: no more images kept than BACKUP_VOLUME_KEEP" 2 "$(find "$work/b-store/b2/volumes/vg0__lv_images" -name '*.ptcl.gz' | grep -c .)"
+# No room for a snapshot: from the volume as it is, and said
+bout=$(LV_NOSNAP=1 PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)
+assert_contains "volume without a snapshot" "$bout" "(no snapshot (Volume group vg0 has insufficient free space): taken from the volume as it is)"
+assert_contains "volume without a snapshot: the volume itself" "$(gzip -dc "$(find "$work/b-store/b2/volumes/vg0__lv_images" -name '*.ptcl.gz' | sort | tail -n 1)")" "IMAGE of /dev/vg0/lv_images"
+# partclone fails: no backup of it, the host's backup failed, the older
+# images stay
+bout=$(PC_FAIL=1 PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)
+rc=$?
+assert_contains "volume failed: said" "$bout" "==> b2: no backup of the volume vg0/lv_images: partclone: bitmap of the file system is broken"
+assert_rc "volume failed: the backup failed" 1
+assert_contains "volume failed: in the state of the host" "$(cat "$work/b-store/b2/state")" "error=volume vg0/lv_images: partclone: bitmap"
+assert_eq "volume failed: the older images stay" 2 "$(find "$work/b-store/b2/volumes/vg0__lv_images" -name '*.ptcl.gz' | grep -c .)"
+PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2 >/dev/null
+assert_eq "volume there again: no error left" "" "$(sed -n 's/^error=//p' "$work/b-store/b2/state")"
 assert_eq "medium none more kept" "$mkept" "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)"
 echo kernel2 >"$broot/media/usb/boot/vmlinuz-lts"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
@@ -5894,7 +5984,8 @@ assert_eq "medium the oldest go" 2 "$(find "$work/b-store/b2/medium" -name mediu
 rm -f "$work/b-deploy.conf"
 bout=$(deploy_backup --backups b2)
 assert_contains "backups list: the boot medium" "$bout" "the boot medium, restore-usb.sh in it"
-assert_contains "backups list: what is in no backup" "$bout" "in no backup: the other partitions of sdb: sdb2"
+assert_contains "backups list: what is in no backup" "$bout" "in no backup: the LVM volumes vg0/lv_backup"
+assert_contains "backups list: a volume with its image" "$bout" "volume vg0/lv_images (ext4, 20.0G)  volumes/vg0__lv_images/"
 # Without the medium a diskless host has no backup that brings it back
 printf '# no medium named\n' >"$broot/etc/lbu/lbu.conf.keep"
 cp "$broot/etc/lbu/lbu.conf" "$work/lbu.keep"
