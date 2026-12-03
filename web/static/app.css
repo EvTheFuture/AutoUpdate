@@ -830,23 +830,40 @@ ul {
 
 .net-head {
     display: flex;
-    flex-wrap: wrap;
     align-items: baseline;
     gap: 0 0.9rem;
     font-size: 0.85rem;
 }
 
 .net-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 600;
 }
 
+/* The same columns under every interface, the numbers flush right */
 .net-now {
-    display: inline-flex;
-    gap: 0.9rem;
+    display: grid;
+    grid-template-columns: 1.4rem 5.6rem 2rem 5.6rem;
+    justify-content: start;
+    column-gap: 0.4rem;
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.net-value {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.net-out:not(.net-value) {
+    padding-left: 0.6rem;
 }
 
 .net-peak {
     margin-left: auto;
+    white-space: nowrap;
 }
 
 .net-in {

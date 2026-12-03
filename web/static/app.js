@@ -1009,19 +1009,29 @@
             return "";
         }
 
+        // Logs are rotated: what they gained over the last week says how
+        // fast they grow (the oldest of the points kept, a week old)
+        const first = (info.logh || "").split(",")[0].split(":").map(Number);
+        const had = first.length === 2 && first[0] > 0 ? Number(info.logat) - first[0] : 0;
+
+        if (had >= 561600) {
+            const day = (size - first[1]) / had * 86400;
+            const free = Number(info.logfree);
+            let text = `${sizeText(size)}, ${day < 0 ? "-" : "+"}${sizeText(Math.abs(day))} a day over the last ${Math.round(had / 86400)} days (log rotation counted in)`;
+
+            if (day > 0 && free >= 0) {
+                text += `, their disk is full in ${free / day > 3650 ? "years" : Math.floor(free / day) + " day(s)"} at that rate`;
+            }
+
+            return text;
+        }
+
         if (!/^[0-9]+$/.test(info.logkb0 || "") || !(span >= 1800)) {
             return sizeText(size) + ", how fast they grow is known after a second answer half an hour later";
         }
 
-        const day = (size - before) / span * 86400;
-        const free = Number(info.logfree);
-        let text = `${sizeText(size)}, ${day < 0 ? "-" : "+"}${sizeText(Math.abs(day))} a day`;
-
-        if (day > 0 && free >= 0) {
-            text += `, their disk is full in ${free / day > 3650 ? "years" : Math.floor(free / day) + " day(s)"} at that rate`;
-        }
-
-        return text;
+        const hour = (size - before) / span * 3600;
+        return `${sizeText(size)}, ${hour < 0 ? "-" : "+"}${sizeText(Math.abs(hour))} an hour now; what they gain in a week, log rotation counted in, is known in ${7 - Math.floor(had / 86400)} day(s)`;
     }
 
     // The WireGuard watchdog of a host: on, and of every interface it has
@@ -1570,12 +1580,16 @@
         }
 
         head.appendChild(el("span", "mono net-name", name));
-        const going = el("span", "mono net-now");
-        going.appendChild(el("span", "net-in", "in " + rate((sample.rx || {})[name] || 0)));
-        going.appendChild(el("span", "net-out", "out " + rate((sample.tx || {})[name] || 0)));
-        head.appendChild(going);
         head.appendChild(el("span", "mono dim net-peak", "top " + rate(peak)));
         node.appendChild(head);
+        // Under the name, in columns that are the same for every
+        // interface: what comes in, what goes out
+        const going = el("div", "mono net-now");
+        going.appendChild(el("span", "net-in", "in"));
+        going.appendChild(el("span", "net-in net-value", rate((sample.rx || {})[name] || 0)));
+        going.appendChild(el("span", "net-out", "out"));
+        going.appendChild(el("span", "net-out net-value", rate((sample.tx || {})[name] || 0)));
+        node.appendChild(going);
         const lines = graph(list, [[(one) => (one.rx || {})[name], "is-in"], [(one) => (one.tx || {})[name], "is-out"]], spanOf || 300, Math.max(peak, 125), gap || 15, false);
         lines.classList.add("graph-net");
         node.appendChild(lines);

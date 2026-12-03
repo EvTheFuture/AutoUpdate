@@ -3530,7 +3530,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_WARN_DAYS EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -6334,6 +6334,25 @@ status_merge() {
                         $7 = $7 " logkb0=" val(o[7], "logkb") " logat0=" was
                     else if (val(o[7], "logat0") ~ /^[0-9]+$/)
                         $7 = $7 " logkb0=" val(o[7], "logkb0") " logat0=" val(o[7], "logat0")
+                    # And a point a day of the last week (logh=AT:KIB,...):
+                    # an hour of growing says little where logs are
+                    # rotated, what they gain over a week has that in it
+                    lh = val(o[7], "logh")
+                    ln = split(lh, lp, ",")
+                    last = (ln > 0) ? lp[ln] : ""
+                    sub(/:.*/, "", last)
+                    if (was ~ /^[0-9]+$/ && val(o[7], "logkb") ~ /^[0-9]+$/ && (ln == 0 || was - last >= 72000))
+                        lh = lh (lh == "" ? "" : ",") was ":" val(o[7], "logkb")
+                    ln = split(lh, lp, ",")
+                    lh = ""
+                    for (li = 1; li <= ln; li++) {
+                        last = lp[li]
+                        sub(/:.*/, "", last)
+                        if (lp[li] ~ /^[0-9]+:[0-9]+$/ && val($7, "logat") - last <= 691200 && ln - li < 10)
+                            lh = lh (lh == "" ? "" : ",") lp[li]
+                    }
+                    if (lh != "")
+                        $7 = $7 " logh=" lh
                 }
             }
             if (!($1 in row))
@@ -8165,15 +8184,30 @@ center_view() {
             }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
-            # The logs: how fast they grow, from two answers at least
-            # half an hour apart. Said when above lgw MB a day, or when
-            # their file system would be full within a week
+            # The logs. Logs are rotated: what they gain in an hour says
+            # little, so how fast they grow is what they gained over the
+            # last week (the oldest point of logh=, a week old). Said
+            # when above lgw MB a day or when their file system would be
+            # full within a week at that. The rate of now (two answers
+            # half an hour apart) only counts when it fills the file
+            # system within a day, before any rotation comes
+            lgnow = 0
             if (inf["logkb"] ~ /^[0-9]+$/ && inf["logkb0"] ~ /^[0-9]+$/ && inf["logat"] - inf["logat0"] >= 1800) {
                 lgd = (inf["logkb"] - inf["logkb0"]) / (inf["logat"] - inf["logat0"]) * 86400
-                if (lgd > 0 && inf["logfree"] ~ /^[0-9]+$/ && inf["logfree"] / lgd < 7)
-                    note("logs fill their disk in " (inf["logfree"] / lgd < 1 ? "less than a day" : int(inf["logfree"] / lgd) " day(s)") " (+" size_text(lgd) " a day)", 2)
-                else if (lgw > 0 && lgd > lgw * 1024)
-                    note("logs grow " size_text(lgd) " a day", 1)
+                if (lgd > 0 && inf["logfree"] ~ /^[0-9]+$/ && inf["logfree"] / lgd < 1) {
+                    lgnow = 1
+                    note("logs fill their disk in less than a day as they grow now (+" size_text(lgd / 24) " an hour)", 2)
+                }
+            }
+            if (!lgnow && inf["logkb"] ~ /^[0-9]+$/ && split(inf["logh"], lgh, ",") > 0) {
+                split(lgh[1], lgp, ":")
+                if (inf["logat"] - lgp[1] >= 561600) {
+                    lgd = (inf["logkb"] - lgp[2]) / (inf["logat"] - lgp[1]) * 86400
+                    if (lgd > 0 && inf["logfree"] ~ /^[0-9]+$/ && inf["logfree"] / lgd < 7)
+                        note("logs fill their disk in " int(inf["logfree"] / lgd) " day(s) (+" size_text(lgd) " a day over the last week)", 2)
+                    else if (lgw > 0 && lgd > lgw * 1024)
+                        note("logs grow " size_text(lgd) " a day over the last week", 1)
+                }
             }
             # The WireGuard watchdog: a tunnel it could not bring back,
             # one it is at, or how often it did in the last day
@@ -9052,8 +9086,9 @@ center_snap_table() {
 }
 
 # center_logs_line - for the details: the size of the logs of the host
-# and how fast they grow (logkb=, and the earlier logkb0= with their
-# times, of $_ci_info)
+# and how fast they grow: over the last week where a week of answers is
+# there (logh=, with log rotation in it), else as of now (logkb0=), of
+# $_ci_info
 center_logs_line() {
     printf '%s\n' "$_ci_info" | tr ' ' '\n' | awk -F = '
         # size_text KIB - "412 MB", "1.3 GB", "800 KB"
@@ -9074,14 +9109,27 @@ center_logs_line() {
                 exit
 
             out = size_text(v["logkb"])
+            week = 0
+            had = 0
 
-            if (v["logkb0"] ~ /^[0-9]+$/ && v["logat"] - v["logat0"] >= 1800) {
-                d = (v["logkb"] - v["logkb0"]) / (v["logat"] - v["logat0"]) * 86400
-                out = out ", " (d < 0 ? "-" : "+") size_text(d < 0 ? -d : d) " a day"
+            if (split(v["logh"], h, ",") > 0) {
+                split(h[1], p, ":")
+                had = v["logat"] - p[1]
 
-                if (d > 0 && v["logfree"] ~ /^[0-9]+$/)
-                    out = out ", their disk is full in " (v["logfree"] / d > 3650 ? "years" : int(v["logfree"] / d) " day(s)") " at that rate"
-            } else
+                if (had >= 561600) {
+                    week = 1
+                    d = (v["logkb"] - p[2]) / had * 86400
+                    out = out ", " (d < 0 ? "-" : "+") size_text(d < 0 ? -d : d) " a day over the last " int(had / 86400 + 0.5) " days (log rotation counted in)"
+
+                    if (d > 0 && v["logfree"] ~ /^[0-9]+$/)
+                        out = out ", their disk is full in " (v["logfree"] / d > 3650 ? "years" : int(v["logfree"] / d) " day(s)") " at that rate"
+                }
+            }
+
+            if (!week && v["logkb0"] ~ /^[0-9]+$/ && v["logat"] - v["logat0"] >= 1800) {
+                d = (v["logkb"] - v["logkb0"]) / (v["logat"] - v["logat0"]) * 3600
+                out = out ", " (d < 0 ? "-" : "+") size_text(d < 0 ? -d : d) " an hour now; what they gain in a week, log rotation counted in, is known in " (7 - int(had / 86400)) " day(s)"
+            } else if (!week)
                 out = out ", how fast they grow is known after a second answer half an hour later"
 
             print out
@@ -11672,6 +11720,7 @@ center_settings() {
             "bdir	Backups are kept in	$(backup_dir) (BACKUP_DIR)" \
             "bkeep	Backups kept of a host	$(backup_keep) (BACKUP_KEEP)" \
             "bwarn	A backup is old after	$(backup_warn) days (BACKUP_WARN_DAYS, 0 never)" \
+            "builds	Signed builds kept	$(conf_number BUILDS_KEEP 5 0 1000) (BUILDS_KEEP, 0 all)" \
             "near	A guest's run is near its dom0's	within $(run_near) min (RUN_NEAR_MIN, 0 never)" \
             "conf	Program settings file	$deploy_conf" \
             "-		" \
@@ -11780,9 +11829,10 @@ center_settings() {
 
             center_load
             ;;
-        bkeep | bwarn | near)
+        bkeep | bwarn | near | builds)
             case "$choice" in
             bkeep) set -- BACKUP_KEEP "Backups kept of each host" "$(backup_keep)" 1 ;;
+            builds) set -- BUILDS_KEEP "Signed builds kept, the oldest go when a new one comes (0: all)" "$(conf_number BUILDS_KEEP 5 0 1000)" 0 ;;
             bwarn) set -- BACKUP_WARN_DAYS "Days after which a backup shows as old (0: never)" "$(backup_warn)" 0 ;;
             near) set -- RUN_NEAR_MIN "Minutes within which a guest's run is near its dom0's (0: never)" "$(run_near)" 0 ;;
             esac
@@ -12219,6 +12269,30 @@ build_sign() {
     printf '%s\n' "$_bs_name" >"$_bs_dir/current"
     signed_build="$_bs_dir/$_bs_name"
     echo "signed $signed_build ($_bs_ver${_bs_rev:+, $_bs_rev})"
+    builds_prune
+}
+
+# builds_prune - after a new build came: the builds beyond the newest
+# BUILDS_KEEP (5; 0 keeps all) go, the oldest first, never the one that
+# is deployed from here
+builds_prune() {
+    _bp_keep=$(conf_number BUILDS_KEEP 5 0 1000)
+
+    if [ "$_bp_keep" = 0 ]; then
+        return 0
+    fi
+
+    _bp_dir=$(builds_dir)
+    _bp_gone=$(build_list | awk -F '\t' -v keep="$_bp_keep" 'NR > keep && $8 != "yes" { print $2 }')
+
+    for _bp_name in $_bp_gone; do
+        build_name_ok "$_bp_name" || continue
+        rm -f "$_bp_dir/$_bp_name" "$_bp_dir/$_bp_name.sig" "$_bp_dir/${_bp_name%.tar}.aubuild"
+    done
+
+    if [ -n "$_bp_gone" ]; then
+        echo "removed $(printf '%s\n' "$_bp_gone" | wc -l | tr -d ' ') older build(s), the newest $_bp_keep are kept (BUILDS_KEEP): $(printf '%s\n' "$_bp_gone" | tr '\n' ' ' | sed 's/ $//')"
+    fi
 }
 
 # build_stamp TAR - what the BUILD in a build says: "VERSION REV STAMP"
@@ -12363,6 +12437,7 @@ build_take_in() {
     mv -f "$stage/take/$_bt_name" "$stage/take/$_bt_name.sig" "$_bt_dir/"
     printf '%s\n' "$_bt_name" >"$_bt_dir/current"
     echo "took the build $_bt_name ($1${2:+, $2}): the one that is deployed from here now; each host checks its signature"
+    builds_prune
 }
 
 # build_name_ok NAME - NAME is the file name of a build

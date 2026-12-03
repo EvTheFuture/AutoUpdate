@@ -171,10 +171,14 @@ The machine with the page does not need root on the hosts:
   going on. The bar says "asked 12m ago", and a host whose answer is
   older than three such intervals says so in its notes.
 - The logs of a host: its panel shows the size of `/var/log` and how fast
-  it grows ("412 MB, +3 MB a day"), worked out from two answers at least
-  half an hour apart. The overview has a yellow note above
-  `LOG_GROWTH_WARN_MB` (500) a day and a red one when the file system the
-  logs are on would be full within a week at that rate.
+  it grows. Logs are rotated, so an hour of growing says little: the
+  rate is what they gained over the last week ("412 MB, +3 MB a day over
+  the last 7 days"), from a point a day the control center keeps. Until
+  a week of answers is there the panel says what they gain an hour now
+  and when the week is known. The overview has a yellow note above
+  `LOG_GROWTH_WARN_MB` (500) a day over the week and a red one when the
+  file system the logs are on would be full within a week at that rate,
+  or within a day at the rate of now.
 - Live measurements. The details of a host have a part Live: CPU and
   memory as lines of the last five minutes that move on every
   `WATCH_STEP` seconds (2), the load, how full the disks are (with what

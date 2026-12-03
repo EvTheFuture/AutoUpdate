@@ -7272,6 +7272,40 @@ assert_contains "build use: no such build" "$(bt --build-use autoupgrade-0.0.0-n
 assert_contains "build drop: not a name" "$(bt --build-drop ../../etc/passwd)" "is no name of a build"
 assert_contains "build drop: the one deployed" "$(bt --build-drop "$gnew")" "removed the build $gnew; $gother is the one that is deployed from here now"
 assert_contains "build drop: the last" "$(bt --build-drop "$gother")" "no signed build is left here"
+# No more builds than BUILDS_KEEP: when a new one comes the oldest go,
+# but never the one that is deployed
+eval "$(sed -n '/^builds_prune() {/,/^}/p; /^build_name_ok() {/,/^}/p' "$top/tools/deploy.sh")"
+# bp_run KEEP - the builds left of five (b5 the newest, b2 the one
+# deployed) after a prune that keeps KEEP, and what it says
+bp_run() {
+    (
+        mkdir -p "$work/bp"
+        rm -f "$work/bp/"*
+
+        for bp_n in 1 2 3 4 5; do
+            : >"$work/bp/autoupgrade-0.0.$bp_n-b$bp_n.tar"
+            : >"$work/bp/autoupgrade-0.0.$bp_n-b$bp_n.tar.sig"
+        done
+
+        # shellcheck disable=SC2317,SC2329
+        builds_dir() { printf '%s' "$work/bp"; }
+        # shellcheck disable=SC2317,SC2329
+        conf_number() { printf '%s' "$BP_KEEP"; }
+        # shellcheck disable=SC2317,SC2329
+        build_list() {
+            for bp_n in 5 4 3 2 1; do
+                printf 'build\tautoupgrade-0.0.%s-b%s.tar\t0.0.%s\tb%s\t%s\t10\tyes\t%s\n' "$bp_n" "$bp_n" "$bp_n" "$bp_n" "$bp_n" "$([ "$bp_n" = 2 ] && echo yes || echo no)"
+            done
+        }
+        BP_KEEP=$1
+        builds_prune
+        find "$work/bp" -name '*.tar' | wc -l | tr -d ' '
+    )
+}
+assert_contains "builds kept: the oldest go" "$(bp_run 3)" "removed 1 older build(s), the newest 3 are kept (BUILDS_KEEP): autoupgrade-0.0.1-b1.tar"
+assert_contains "builds kept: but not the one that is deployed" "$(bp_run 3)" "4"
+assert_eq "builds kept: 0 keeps all" "5" "$(bp_run 0)"
+assert_eq "builds kept: enough room, nothing goes" "5" "$(bp_run 5)"
 assert_eq "build drop: all gone" "" "$(ls "$work/bt/data/autoupgrade/builds")"
 rm -f "$work/bt/$gother.sig"
 assert_contains "build as a tar: its signature is needed" "$(bt --build-take "$work/bt/$gother")" "are both needed"
@@ -8257,17 +8291,23 @@ lm_merge() {
         cut -f 7 "$work/lm/cache"
     )
 }
-assert_eq "logs: the answer before goes along" "next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000" \
+assert_eq "logs: the answer before goes along, and is the first point of the week" "next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000 logh=5000:1000" \
     "$(lm_merge 'next=- logkb=1000 logat=5000' 'next=- logkb=2000 logat=10000')"
-assert_eq "logs: an answer minutes later keeps the earlier one" "next=- logkb=2100 logat=10300 logkb0=1000 logat0=5000" \
-    "$(lm_merge 'next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000' 'next=- logkb=2100 logat=10300')"
-assert_eq "logs: half an hour later the one before is the earlier one" "next=- logkb=2100 logat=12000 logkb0=2000 logat0=10000" \
-    "$(lm_merge 'next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000' 'next=- logkb=2100 logat=12000')"
+assert_eq "logs: an answer minutes later keeps the earlier one" "next=- logkb=2100 logat=10300 logkb0=1000 logat0=5000 logh=5000:1000" \
+    "$(lm_merge 'next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000 logh=5000:1000' 'next=- logkb=2100 logat=10300')"
+assert_eq "logs: half an hour later the one before is the earlier one" "next=- logkb=2100 logat=12000 logkb0=2000 logat0=10000 logh=5000:1000" \
+    "$(lm_merge 'next=- logkb=2000 logat=10000 logkb0=1000 logat0=5000 logh=5000:1000' 'next=- logkb=2100 logat=12000')"
+assert_eq "logs: a point a day, not one an hour" "next=- logkb=2200 logat=95000 logkb0=2100 logat0=91000 logh=5000:1000,91000:2100" \
+    "$(lm_merge 'next=- logkb=2100 logat=91000 logkb0=2000 logat0=87000 logh=5000:1000' 'next=- logkb=2200 logat=95000')"
+assert_eq "logs: points older than eight days go" "next=- logkb=2200 logat=800000 logkb0=2100 logat0=790000 logh=200000:1500,790000:2100" \
+    "$(lm_merge 'next=- logkb=2100 logat=790000 logkb0=2000 logat0=780000 logh=5000:1000,200000:1500' 'next=- logkb=2200 logat=800000')"
 assert_eq "logs: a host from before says none" "next=-" "$(lm_merge 'next=-' 'next=-')"
 assert_eq "logs: the first answer with a size" "next=- logkb=5 logat=100" "$(lm_merge 'next=-' 'next=- logkb=5 logat=100')"
 eval "$(sed -n '/^center_logs_line() {/,/^}/p' "$top/tools/deploy.sh")"
-assert_eq "details: the logs and their growth" "412 MB, +100 MB a day, their disk is full in 20 day(s) at that rate" \
-    "$(_ci_info='next=- logkb=421888 logfree=2048000 logat=186400 logkb0=319488 logat0=100000' center_logs_line)"
+assert_eq "details: the logs and what they gained over a week" "1000 MB, +100 MB a day over the last 7 days (log rotation counted in), their disk is full in 20 day(s) at that rate" \
+    "$(_ci_info='next=- logkb=1024000 logfree=2048000 logat=704800 logkb0=1020000 logat0=700000 logh=100000:307200,190000:400000' center_logs_line)"
+assert_eq "details: the logs before a week of answers" "412 MB, +50 MB an hour now; what they gain in a week, log rotation counted in, is known in 6 day(s)" \
+    "$(_ci_info='next=- logkb=421888 logfree=2048000 logat=186400 logkb0=319488 logat0=179200 logh=100000:300000' center_logs_line)"
 assert_eq "details: the logs after one answer" "412 MB, how fast they grow is known after a second answer half an hour later" \
     "$(_ci_info='next=- logkb=421888 logfree=2048000 logat=186400' center_logs_line)"
 assert_eq "details: no size, no line" "" "$(_ci_info='next=- logkb=-' center_logs_line)"
@@ -8276,11 +8316,15 @@ lg_note() {
     DEPLOY_CONF="${2:-$work/none.conf}" DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sl-status.cache" DEPLOY_LOG="$work/s.log" \
         $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	'
 }
-assert_contains "overview: logs that grow fast" "$(lg_note 'logkb=2048000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000')" "1:logs grow 1000 MB a day"
-assert_not_contains "overview: logs that grow slowly say nothing" "$(lg_note 'logkb=1034000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000')" "logs "
-assert_contains "overview: logs that fill their disk" "$(lg_note 'logkb=1124000 logfree=300000 logat=186400 logkb0=1024000 logat0=100000')" "2:logs fill their disk in 3 day(s) (+97 MB a day)"
+# What logs gain in an hour says nothing where they are rotated: the note
+# is about the last week
+assert_not_contains "overview: logs that grow fast for an hour say nothing" "$(lg_note 'logkb=2048000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000 logh=100000:1024000')" "logs "
+assert_contains "overview: logs that grew fast over a week" "$(lg_note 'logkb=8192000 logfree=900000000 logat=704800 logkb0=8190000 logat0=700000 logh=100000:1024000')" "1:logs grow 1000 MB a day over the last week"
+assert_not_contains "overview: logs that are rotated and gained little over the week say nothing" "$(lg_note 'logkb=1100000 logfree=900000000 logat=704800 logkb0=600000 logat0=700000 logh=100000:1024000')" "logs "
+assert_contains "overview: logs that fill their disk within a week" "$(lg_note 'logkb=1724000 logfree=300000 logat=704800 logkb0=1720000 logat0=700000 logh=100000:1024000')" "2:logs fill their disk in 3 day(s) (+97 MB a day over the last week)"
+assert_contains "overview: logs that fill their disk today are said at once" "$(lg_note 'logkb=2048000 logfree=500000 logat=186400 logkb0=1024000 logat0=100000')" "2:logs fill their disk in less than a day as they grow now (+41 MB an hour)"
 printf 'LOG_GROWTH_WARN_MB=5\nREFRESH_EVERY_MIN=30\nWATCH_STEP=1\n' >"$work/lg.conf"
-assert_contains "overview: the limit is a setting" "$(lg_note 'logkb=1034000 logfree=900000000 logat=186400 logkb0=1024000 logat0=100000' "$work/lg.conf")" "1:logs grow 9 MB a day"
+assert_contains "overview: the limit is a setting" "$(lg_note 'logkb=1094000 logfree=900000000 logat=704800 logkb0=1090000 logat0=700000 logh=100000:1024000' "$work/lg.conf")" "1:logs grow 9 MB a day over the last week"
 lmeta=$(DEPLOY_CONF="$work/lg.conf" DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^meta	' | tr '\t' ' ')
 assert_contains "export: the refresh by itself, set" "$lmeta" "meta refresh_every 30"
 assert_contains "export: the refresh when a page opens, by default" "$lmeta" "meta refresh_on_open 45"
