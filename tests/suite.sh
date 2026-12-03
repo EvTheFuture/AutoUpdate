@@ -3277,7 +3277,28 @@ if command -v xz >/dev/null 2>&1; then
     assert_eq "xen guest not told: unpacks" no "$(dom0_loads auto)"
     echo "dabomb gzip,xz,lzma,zstd $xd_id" >"$xt"
     chmod 644 "$xt"
-    assert_eq "xen guest told: the dom0 loads it" yes "$(dom0_loads auto)"
+    # A PV guest may be booted by grub in the guest (pvgrub2), which leaves
+    # no BOOT_IMAGE= behind and reads no zstd: its kernels are unpacked
+    # whatever its dom0 unpacks ("error: not xen image" otherwise)
+    assert_eq "xen PV guest told: unpacks all the same" no "$(dom0_loads auto)"
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        XEN_GUEST_KERNEL=auto
+        check_xen_guest_kernel
+    )
+    assert_contains "check: a PV guest" "$out" "a PV guest may be booted by grub in the guest, which reads no zstd, so what the dom0 dabomb unpacks (gzip, xz, lzma, zstd) does not count"
+    out=$(
+        AU_ROOT=$xg
+        AU_XEN_DOM0=$xt
+        AU_MODE=run
+        XEN_GUEST_KERNEL=auto
+        cp "$work/vmlinuz-told" "$work/vmlinuz-pv"
+        xen_kernel_verify 6.12.0-1-amd64 "$work/vmlinuz-pv"
+    )
+    assert_contains "xen verify on a PV guest that was told: unpacked" "$out" "kernel image for Xen (PV) unpacked (xz"
+    echo PVH >"$xg/sys/hypervisor/guest_type"
+    assert_eq "xen PVH guest told: the dom0 loads it" yes "$(dom0_loads auto)"
     assert_eq "xen guest told, decompress says always" no "$(dom0_loads decompress)"
     echo 'BOOT_IMAGE=/boot/vmlinuz root=/dev/xvda2' >"$xg/proc/cmdline"
     assert_eq "xen guest told, grub in the guest loads it" no "$(dom0_loads auto)"
@@ -3344,6 +3365,7 @@ if command -v xz >/dev/null 2>&1; then
     out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 AU_ROOT=$xg $AU_TEST_SHELL "$AU_BIN" --config "$work/told.conf" --decompress-kernel "$work/vmlinuz-told" 2>&1)
     assert_contains "xen hook told for another hypervisor" "$out" "unpacked (xz) for Xen"
     rm -f "$xt"
+    echo PV >"$xg/sys/hypervisor/guest_type"
 fi
 
 unset -f uname

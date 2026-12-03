@@ -351,6 +351,20 @@ if [ -d "$DESTDIR/etc/kernel/postinst.d" ] || { [ -z "$DESTDIR" ] && [ -f /etc/d
     sed "s|/usr/local/sbin/autoupgrade|$PREFIX/sbin/autoupgrade|" \
         "$top/etc/kernel/zz-autoupgrade-xen-kernel" >"$hook"
     chmod 755 "$hook"
+
+    # The kernels that are installed already, as the hook would have left
+    # them: one that an earlier version left as packaged for a guest that
+    # needs it unpacked is unpacked now, before the guest boots into it.
+    # Does nothing where kernels are not unpacked
+    if [ -z "$DESTDIR" ] && [ -d /sys/hypervisor ]; then
+
+        for image in /boot/vmlinuz-*; do
+
+            if [ -f "$image" ]; then
+                "$PREFIX/sbin/autoupgrade" --decompress-kernel "$image" || true
+            fi
+        done
+    fi
 fi
 
 # Diskless Alpine: keep the script in the apkovl (/etc is kept already)

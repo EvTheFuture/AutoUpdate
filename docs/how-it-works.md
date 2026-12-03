@@ -325,8 +325,13 @@ HVM guests or other systems. `--check` shows whether a kernel would be
 unpacked.
 
 A dom0 whose loader unpacks the compression itself needs none of this, and
-`auto` then leaves the kernel as packaged. The guest cannot see that by
-itself, so it is told:
+for a PVH guest that the dom0 loads `auto` then leaves the kernel as
+packaged. A PV guest always unpacks: it may be booted by grub inside the
+guest (pvgrub2: grub's Xen build as the guest's kernel), it cannot tell
+that from being loaded by the dom0, and that grub reads no zstd ("error:
+not xen image" with the kernel of Debian 13). An unpacked kernel loads
+either way. The PVH guest cannot see what its dom0 unpacks by itself, so
+it is told:
 
 1. The dom0 looks at the libraries its `libxenguest` is linked against
    (`libzstd` for zstd, `liblzma` for xz and lzma, `libz` for gzip,
@@ -336,10 +341,10 @@ itself, so it is told:
 2. At a deploy to a guest that this dom0 reported as running, the control
    center passes the list on, with the dom0's name and its hypervisor
    (version and build). The guest keeps it in `/etc/autoupgrade/xen-dom0`.
-3. The guest leaves a new kernel as packaged when its compression is in
+3. A PVH guest leaves a new kernel as packaged when its compression is in
    that list, the dom0 is what loads the kernel (pygrub or `kernel=` in the
-   domain's configuration, not grub inside a PV guest), and the hypervisor
-   it runs on is still the one it was told for. A guest that was moved to
+   domain's configuration, not grub in the guest), and the hypervisor it
+   runs on is still the one it was told for. A guest that was moved to
    another dom0, or whose dom0 got another Xen, unpacks again until the
    next deploy tells it anew.
 
@@ -347,7 +352,10 @@ The dom0 has to be asked once with this version (a deploy to it, or a
 refresh after one) before its guests are told, so the first deploy to all
 hosts brings the detection and the next one the result. A guest whose dom0
 is not a host of the control center goes on unpacking; `XEN_GUEST_KERNEL="keep"`
-says the same by hand. Kernels that were unpacked earlier stay as they are.
+leaves kernels as packaged by hand, also on a PV guest that you know the
+dom0 loads. Kernels that were unpacked earlier stay as they are. On Debian
+a deploy also goes through the kernels in `/boot` that are installed
+already and unpacks those the guest needs unpacked.
 
 ## Docker containers
 

@@ -10,8 +10,10 @@
 #
 # A dom0 knows what its loader unpacks (the libraries libxenguest is
 # linked against). The control center reads that from the dom0 and tells
-# its guests at a deploy; a guest that was told keeps a kernel of such a
-# compression as it is packaged (xen_kernel_dom0_loads).
+# its guests at a deploy; a PVH guest that was told, and that the dom0
+# loads, keeps a kernel of such a compression as it is packaged
+# (xen_kernel_dom0_loads). A PV guest always unpacks: it may be booted by
+# grub (pvgrub2) without a way to know, and that grub reads no zstd.
 #
 # Only standard tools are used: od, head, tail and the unpacker of the
 # payload (gzip, xz, bzip2, lzop, lz4 or zstd).
@@ -149,9 +151,14 @@ xen_dom0_current() {
 # packaged, so it need not be unpacked: XEN_GUEST_KERNEL=auto, the dom0
 # loads the kernel (pygrub or kernel= in the guest's configuration; grub
 # in the guest loads it itself), it said it unpacks the compression of
-# IMAGE, and the hypervisor is still the one it said that for
+# IMAGE, and the hypervisor is still the one it said that for.
+#
+# Never for a PV guest: grub's loader for PV guests (pvgrub2) leaves no
+# BOOT_IMAGE= on the command line, so such a guest cannot tell grub from
+# the dom0, and that grub reads no zstd ("error: not xen image" with the
+# kernel of Debian 13). An unpacked kernel loads either way
 xen_kernel_dom0_loads() {
-    if [ "$XEN_GUEST_KERNEL" != auto ] || xen_guest_grub || ! xen_dom0_current; then
+    if [ "$XEN_GUEST_KERNEL" != auto ] || [ "$(xen_guest_type)" != PVH ] || xen_guest_grub || ! xen_dom0_current; then
         return 1
     fi
 

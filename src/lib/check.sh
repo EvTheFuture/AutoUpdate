@@ -171,7 +171,10 @@ check_xen_guest_kernel() {
     set -- $_cg_told
     _cg_fmt=$(printf '%s' "$2" | sed 's/,/, /g')
 
-    if xen_guest_grub; then
+    if [ "$(xen_guest_type)" != PVH ]; then
+        # A PV guest cannot tell grub in the guest (pvgrub2) from the dom0
+        check_item info "$_cg_base; a PV guest may be booted by grub in the guest, which reads no zstd, so what the dom0 $1 unpacks ($_cg_fmt) does not count: unpacked kernels load either way (XEN_GUEST_KERNEL=keep leaves them as packaged)"
+    elif xen_guest_grub; then
         check_item info "$_cg_base; grub in the guest loads them, so what the dom0 $1 unpacks ($_cg_fmt) does not count"
     elif ! xen_dom0_current; then
         check_item info "$_cg_base; the hypervisor here ($(xen_hv_id || echo unknown)) is not the one the control center told about ($1: $3), so nothing is kept as packaged until a deploy tells again"
