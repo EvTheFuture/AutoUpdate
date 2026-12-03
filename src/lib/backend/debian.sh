@@ -175,10 +175,54 @@ debian_upgrade() {
         return 0
     fi
 
-    # What apt and dpkg said was wrong, for the report
-    tail -c "+$((_du_from + 1))" "$AU_LOG_FILE" 2>/dev/null | grep -E '^(E:|dpkg: error)' | tail -n 6 >"$AU_TMP/upgrade-why"
-    echo "packages may be half installed: dpkg --configure -a and apt-get -f install show what is left${AU_RELEASE_TARGET:+, or go back to the snapshot}" >>"$AU_TMP/upgrade-why"
+    # What was wrong, for the report: each package dpkg stopped at with
+    # the line before it (what its script said), each once
+    tail -c "+$((_du_from + 1))" "$AU_LOG_FILE" 2>/dev/null | awk '
+        /^dpkg: error processing package / {
+            name = $5
+            line = name ": " (before != "" ? before : "its script failed")
+
+            if (!(line in seen)) {
+                seen[line] = 1
+                print line
+                found = 1
+            }
+
+            next
+        }
+        /^E: / && !/Sub-process .*dpkg returned an error code/ {
+            if (!($0 in seen)) {
+                seen[$0] = 1
+                other = other $0 "\n"
+            }
+        }
+        NF { before = $0 }
+        END {
+            printf "%s", other
+
+            if (!found && other == "")
+                print "E: dpkg returned an error, the log has what it was"
+        }' | tail -n 8 >"$AU_TMP/upgrade-why"
+
+    # Everything of the new release is in and only single packages are
+    # not configured: said so, and what the release needs before a reboot
+    # is still done (run_main)
+    _du_broken=$(debian_unconfigured | words_line)
+
+    if [ -n "$_du_broken" ] && LC_ALL=C apt-get -s full-upgrade 2>/dev/null | grep -q '^0 upgraded, 0 newly installed, 0 to remove'; then
+        printf '%s\n' "$_du_broken" >"$AU_TMP/upgrade-partial"
+        echo "the other packages are installed and configured; after the cause is fixed: dpkg --configure -a" >>"$AU_TMP/upgrade-why"
+    else
+        echo "packages may be half installed: dpkg --configure -a and apt-get -f install show what is left${AU_RELEASE_TARGET:+, or go back to the snapshot}" >>"$AU_TMP/upgrade-why"
+    fi
+
     return 1
+}
+
+# debian_unconfigured - the packages that are unpacked but not configured,
+# a line each
+debian_unconfigured() {
+    dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 ~ /^i[UFHWt]/ { print $2 }'
 }
 
 # debian_apt ARGS... - apt-get without questions, into the log

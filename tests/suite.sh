@@ -2106,6 +2106,13 @@ STUB
 cat >"$work/relbin/dpkg-query" <<'STUB'
 #!/bin/sh
 case "$*" in
+*'Status-Abbrev} ${Package}'*)
+    case "$*" in
+    *linux-image-*) printf '%s' "${REL_KERNELS:-}" ;;
+    *) printf 'ii  bash\n%s' "${REL_BROKEN:+iF  $REL_BROKEN
+}" ;;
+    esac
+    ;;
 *linux-image-*) printf '%s' "${REL_KERNELS:-}" ;;
 *Version*openssh-server) printf '%s' "${REL_SSH:-1:9.2p1-2+deb12u7}" ;;
 *) case " ${REL_PKGS:-} " in *" $4 "*) printf 'ii ' ;; *) exit 1 ;; esac ;;
@@ -2114,6 +2121,13 @@ STUB
 cat >"$work/relbin/apt-get" <<'STUB'
 #!/bin/sh
 case " $* " in
+*" -s "*)
+    if [ -n "${REL_BROKEN:-}" ]; then
+        echo "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+    else
+        echo "12 upgraded, 3 newly installed, 1 to remove and 0 not upgraded."
+    fi
+    ;;
 *" -f install "*) echo "apt-get -f install" >>"$REL_WORK/rel-cmds" ;;
 *" upgrade "*) echo "apt-get upgrade --without-new-pkgs" >>"$REL_WORK/rel-cmds" ;;
 *)
@@ -2124,6 +2138,15 @@ case " $* " in
 
     n=$(($(cat "$REL_WORK/rel-count") + 1))
     echo "$n" >"$REL_WORK/rel-count"
+
+    if [ "$n" -le "${REL_FAILS:-0}" ] && [ -n "${REL_BROKEN:-}" ]; then
+        echo "Setting up $REL_BROKEN (1:9.20.30-1~deb13u1) ..."
+        echo "/etc/bind/named.conf:11: parsing failed: file not found"
+        echo "dpkg: error processing package $REL_BROKEN (--configure):"
+        echo " installed $REL_BROKEN package post-installation script subprocess returned error exit status 1"
+        echo "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+        exit 100
+    fi
 
     if [ "$n" -le "${REL_FAILS:-0}" ]; then
         echo "E: Could not perform immediate configuration on 'libc6'"
@@ -2276,7 +2299,8 @@ rel_up() {
         echo 0 >"$work/rel-count"
         PATH="$work/relbin:$PATH"
         REL_WORK=$work
-        export REL_WORK REL_FAILS
+        export REL_WORK REL_FAILS REL_BROKEN
+        rm -f "$work/upgrade-partial"
         # shellcheck disable=SC2317,SC2329
         dpkg() { echo "dpkg $*" >>"$work/rel-cmds"; }
         debian_upgrade "" "$work/plan"
@@ -2292,7 +2316,17 @@ uout=$(REL_FAILS=2 rel_up)
 assert_contains "release upgrade: failed twice is failed" "$uout" "rc=1"
 assert_contains "release upgrade: why, for the report" "$(cat "$work/upgrade-why")" "E: Could not perform immediate configuration on 'libc6'"
 assert_contains "release upgrade: and what to do" "$(cat "$work/upgrade-why")" "dpkg --configure -a and apt-get -f install show what is left, or go back to the snapshot"
-rm -f "$work/upgrade-why"
+assert_eq "release upgrade: half way is not the release reached" no "$([ -f "$work/upgrade-partial" ] && echo yes || echo no)"
+# All packages are in and one could not be configured (the script of
+# bind9 on a configuration that no longer fits): said with its cause,
+# each once, and kept for the steps that still have to come
+uout=$(REL_FAILS=2 REL_BROKEN=bind9 rel_up)
+assert_contains "release upgrade: one package not configured is a failure" "$uout" "rc=1"
+assert_eq "release upgrade: the package and what its script said, once" "bind9: /etc/bind/named.conf:11: parsing failed: file not found" "$(sed -n 1p "$work/upgrade-why")"
+assert_eq "release upgrade: and what is left to do" "the other packages are installed and configured; after the cause is fixed: dpkg --configure -a" "$(sed -n 2p "$work/upgrade-why")"
+assert_eq "release upgrade: nothing else in the report" 2 "$(grep -c . "$work/upgrade-why")"
+assert_eq "release upgrade: the packages that are left, for the steps before a reboot" "bind9" "$(cat "$work/upgrade-partial")"
+rm -f "$work/upgrade-why" "$work/upgrade-partial"
 
 assert_eq "codename index" 4 "$(debian_codename_index trixie)"
 assert_eq "next codename" forky "$(

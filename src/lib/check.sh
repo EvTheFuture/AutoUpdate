@@ -519,7 +519,8 @@ plan_classify() {
 plan_report() {
     _pr_removes=$(printf '%s\n' "$AU_PLAN_REMOVE_PKGS" | wc -w | tr -d ' ')
 
-    if [ "$_pr_removes" -gt 0 ]; then
+    # In a release upgrade the guards say it, with what is no library
+    if [ "$_pr_removes" -gt 0 ] && [ -z "${AU_RELEASE_TARGET:-}" ]; then
         check_item warn "the upgrade would remove $_pr_removes package(s)"
     fi
 

@@ -396,6 +396,20 @@ run_main() {
             lkg_restore_modules
         fi
 
+        # A release upgrade that is in except for packages that could not
+        # be configured: what the new release needs before the system
+        # boots again is done all the same. No reboot by itself
+        if [ -n "${AU_RELEASE_TARGET:-}" ] && [ -s "$AU_TMP/upgrade-partial" ]; then
+            _rm_broken=$(words_line <"$AU_TMP/upgrade-partial")
+
+            if be_has release_after; then
+                be release_after "$AU_RELEASE_TARGET"
+            fi
+
+            run_finish FAILED "the release upgrade to $AU_RELEASE_TARGET is in, but could not configure: $_rm_broken" "$AU_EXIT_FAIL"
+            return
+        fi
+
         run_finish FAILED "upgrade failed" "$AU_EXIT_FAIL"
         return
     fi

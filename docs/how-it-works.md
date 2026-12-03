@@ -456,8 +456,14 @@ read in the control center before anybody starts.
 When `full-upgrade` fails, what is unpacked is configured
 (`dpkg --configure -a`), apt repairs (`apt-get -f install`) and the
 upgrade is tried once more with `APT::Immediate-Configure=0`. When that
-fails too the run ends FAILED with what apt said; the snapshot is the way
-back.
+fails too the run ends FAILED; the report names each package dpkg stopped
+at with what its script said (`bind9: /etc/bind/named.conf:11: parsing
+failed: file not found`). When everything of the new release is in and
+only such packages are left unconfigured (a service whose old
+configuration no longer fits), the steps below are still done, so the
+host can be rebooted once the cause is fixed and `dpkg --configure -a`
+has run; autoupgrade does not reboot it by itself in that run. Otherwise
+the snapshot is the way back.
 
 After the upgrade, before any reboot (Debian 13):
 
