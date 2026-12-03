@@ -5315,12 +5315,13 @@ cat >"$work/tidy.conf" <<'HOSTS'
 
 dom0 root@10.0.0.1   alt=10.9.0.1
 other root@10.0.0.9 alt-wait=3 wait=1
+many root@10.0.0.8 on=dom0 alt=10.9.0.8 alt-wait=2 alt=10.0.0.8 alt-via=root@gw port=22
 # the guest
 g1  root@10.0.0.2  on=dom0 port=2222 # a note
 HOSTS
 tout=$(DEPLOY_HOSTS="$work/tidy.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --tidy-hosts 2>&1)
 assert_contains "tidy says so" "$tout" "hosts file tidied"
-assert_eq "tidy result" "# head||dom0   root@10.0.0.1  alt=10.9.0.1|# the guest|g1     root@10.0.0.2  port=2222  on=dom0  # a note||other  root@10.0.0.9  wait=1 alt-wait=3" \
+assert_eq "tidy result: the routes of a host stay in their order" "# head||dom0   root@10.0.0.1  alt=10.9.0.1|many   root@10.0.0.8  port=22 alt=10.9.0.8 alt-wait=2 alt=10.0.0.8 alt-via=root@gw  on=dom0|# the guest|g1     root@10.0.0.2  port=2222                                                     on=dom0  # a note||other  root@10.0.0.9  wait=1 alt-wait=3" \
     "$(paste -s -d '|' "$work/tidy.conf")"
 assert_eq "tidy keeps the old" yes "$([ -f "$work/tidy.conf.bak" ] && echo yes || echo no)"
 cp "$work/tidy.conf" "$work/tidy.again"
@@ -5473,7 +5474,7 @@ assert_contains "refresh new host key" "$dout" \
     "==> rb: unreachable (host key not known yet: accept it once in a shell to it (s in --center, or tools/deploy.sh --configure rb))"
 assert_not_contains "refresh no carriage return" "$dout" "$(printf '\r')"
 dout=$(deploy_routes --route nowhere --status)
-assert_contains "routes bad value" "$dout" "--route takes auto, primary or alt"
+assert_contains "routes bad value" "$dout" "--route takes auto, primary, alt, or alt2, alt3... for a further route of the host"
 # wait= and alt-wait=: how long each route may take to connect
 printf 'rc   root@10.99.0.3  wait=1  alt=10.8.0.7  alt-wait=3\n' >>"$work/r-hosts.conf"
 rm -f "$work/ssh.log"
@@ -5481,6 +5482,36 @@ dout=$(FAKESSH_DOWN="10.99.0.3" deploy_routes --refresh --route auto rc)
 assert_contains "wait primary" "$(grep 'root@10.99.0.3' "$work/ssh.log")" "-o BatchMode=yes -o ConnectTimeout=1 "
 assert_contains "alt-wait alternative" "$(grep 'root@10.8.0.7' "$work/ssh.log")" "-o BatchMode=yes -o ConnectTimeout=3 "
 assert_contains "wait alternative taken" "$dout" "route: the alternative, root@10.8.0.7"
+# More routes than two: every alt= starts the next one, with the alt-via=
+# and alt-wait= that follow it; tried in the order of the line
+printf 'rm   root@10.99.0.4  wait=1  alt=10.8.0.4  alt-wait=2  alt=10.8.0.44 alt-via=root@relay alt-wait=4\n' >>"$work/r-hosts.conf"
+rm -f "$work/ssh.log"
+dout=$(FAKESSH_DOWN="10.99.0.4 10.8.0.4" deploy_routes --refresh --route auto rm)
+assert_contains "three routes: the first said" "$dout" "route: root@10.99.0.4 does not answer"
+assert_contains "three routes: the second said" "$dout" "route: root@10.8.0.4 does not answer"
+assert_contains "three routes: the third taken" "$dout" "route: the alternative, root@10.8.0.44 via root@relay"
+assert_contains "three routes: the wait of the second" "$(grep 'root@10.8.0.4 ' "$work/ssh.log")" "ConnectTimeout=2 "
+assert_eq "three routes: the one that worked is kept by its name" "alt2" "$(awk -F '\t' '$1 == "rm" { print $2 }' "$work/routes.cache")"
+# ... and tried first the next time: nothing is said about the others
+dout=$(FAKESSH_DOWN="10.99.0.4 10.8.0.4" deploy_routes --refresh --route auto rm)
+assert_not_contains "three routes: the last one that worked first" "$dout" "does not answer"
+assert_contains "three routes: and it is the alternative" "$dout" "route: the alternative, root@10.8.0.44 via root@relay"
+# When that one is gone the others follow in the order of the line, each once
+dout=$(FAKESSH_DOWN="10.99.0.4 10.8.0.4 10.8.0.44" deploy_routes --refresh --route auto rm)
+assert_contains "three routes: none answers" "$dout" "none of the 3 routes answered"
+assert_eq "three routes: each tried once, the last that worked first" "root@10.8.0.44 via root@relay|root@10.99.0.4|root@10.8.0.4" \
+    "$(printf '%s\n' "$dout" | sed -n 's/^route: \(.*\) does not answer.*/\1/p' | paste -s -d '|' -)"
+# One of them by its name, and a name the host does not have
+dout=$(FAKESSH_DOWN="10.99.0.4" deploy_routes --refresh --route alt rm)
+assert_contains "three routes: --route alt is the second" "$dout" "route: the alternative, root@10.8.0.4"
+assert_contains "three routes: --route alt9" "$(deploy_routes --refresh --route alt9 rm)" "rm has no route alt9 (its routes: primary alt alt2)"
+# Written the old way round, one other route is still one
+printf 'ro   root@10.99.0.5  alt-via=root@relay  alt=10.8.0.5\n' >>"$work/r-hosts.conf"
+dout=$(FAKESSH_DOWN="10.99.0.5" deploy_routes --refresh --route auto ro)
+assert_contains "alt-via before alt: one route" "$dout" "route: the alternative, root@10.8.0.5 via root@relay"
+printf 'x root@h alt-via=a alt-via=b\n' >"$work/t-bad.conf"
+assert_contains "alt-via twice for one route" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "x has alt-via= twice for one route: each further route starts with its alt="
+sed -i '/^rm  \|^ro  /d' "$work/r-hosts.conf"
 printf 'x root@h wait=x\n' >"$work/t-bad.conf"
 assert_contains "wait= takes seconds" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'wait=x' for x takes seconds"
 # Several jump hosts: a forward through the first to the second's sshd,

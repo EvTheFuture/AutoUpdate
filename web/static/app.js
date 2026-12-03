@@ -2291,6 +2291,7 @@
         ["alt", "Second address", "tried when the first does not answer"],
         ["alt-via", "Second jump host", "the jump host of the second route"],
         ["alt-wait", "Second wait", "seconds to wait on the second route"],
+        ["routes", "Further routes", "tried after it, in this order: alt=address [alt-via=jump] [alt-wait=seconds] for each"],
         ["gate-user", "Gate user", "restricted user, if not the usual"],
         ["on", "On", "the host it runs on (its dom0)"],
         ["group", "Group", "the group it is shown under"],

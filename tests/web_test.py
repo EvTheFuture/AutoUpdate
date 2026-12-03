@@ -764,6 +764,39 @@ class WebTest(unittest.TestCase):
         self.assertGreaterEqual(len(first["samples"]), 3)
         connection.close()
 
+    def test_host_routes(self):
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        # More routes than two: the first other one in the fields it had,
+        # the further ones as their words
+        opts = web.host_opts(
+            "wait=1 alt=root@10.99.91.101 alt-wait=2 alt=root@192.168.31.20 alt-via=root@10.99.90.9 on=big".split()
+        )
+        self.assertEqual(opts, {
+            "wait": "1", "alt": "root@10.99.91.101", "alt-wait": "2", "on": "big",
+            "routes": "alt=root@192.168.31.20 alt-via=root@10.99.90.9",
+        })
+        # One other route, written the other way round, is one route
+        self.assertEqual(web.host_opts("alt-via=root@gw alt=10.0.0.5".split()), {"alt-via": "root@gw", "alt": "10.0.0.5"})
+
+        session = self.login()
+
+        def line(data):
+            return self.ask("POST", "/api/hosts/line", dict(data, password=PASSWORD), session)
+
+        base = {"host": "web", "dest": "root@10.0.0.2"}
+        self.assertEqual(line(dict(base, opts={"routes": "alt=10.0.0.7"}))[0], 400)
+        self.assertEqual(line(dict(base, opts={"alt": "10.0.0.9", "routes": "alt-via=root@gw"}))[0], 400)
+        self.assertEqual(line(dict(base, opts={"alt": "10.0.0.9", "routes": "alt=10.0.0.7 on=db"}))[0], 400)
+        status, _, _ = line(dict(base, opts={
+            "alt": "10.0.0.9", "alt-wait": "2", "on": "db", "routes": "alt=10.0.0.7 alt-via=root@gw alt-wait=3",
+        }))
+        self.assertEqual(status, 200)
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("line web root@10.0.0.2 alt=10.0.0.9 alt-wait=2 alt=10.0.0.7 alt-via=root@gw alt-wait=3 on=db", handle.read())
+
     def test_dashboard(self):
         session = self.login()
         # Nothing chosen yet; the session says what there is

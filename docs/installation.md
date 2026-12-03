@@ -165,6 +165,7 @@ minibomb   root@192.168.139.21 port=2222
 vpn-home   root@10.99.0.1     via=root@192.168.132.253  alt=10.8.0.5
 vpn-cabin  root@10.99.0.1     via=root@192.168.140.1:2222  alt-via=root@relay.example.org group=cabin
 ddns       root@192.168.30.30 wait=1 alt-via=root@10.99.90.21
+wg-1-th    root@192.168.31.20 wait=1 alt=10.99.91.101 alt-wait=2 alt=192.168.31.20 alt-via=root@10.99.90.9 on=minibomb
 ```
 
 The caches (`status.cache`, `routes.cache`, `center.open`) and the
@@ -454,6 +455,22 @@ alternative, ...`). The route that worked is kept in `routes.cache`
 (`DEPLOY_ROUTES` moves it) and tried first next time, so away from the
 office no time is lost on the office address. `--route primary` or
 `--route alt` (or `DEPLOY_ROUTE`) takes one route without trying.
+
+A host can have more routes than two. Every `alt=` starts a further one,
+and the `alt-via=` and `alt-wait=` that follow it belong to it; they are
+tried in the order of the line, after the one that worked last:
+
+```
+wg-1-th   root@192.168.31.20 wait=1 alt=10.99.91.101 alt-wait=2 alt=192.168.31.20 alt-via=root@10.99.90.9
+```
+
+tries `192.168.31.20` for a second, then `10.99.91.101` directly for two,
+then `192.168.31.20` through `10.99.90.9`. A route through a jump host to
+the usual address names that address in its `alt=`. `--route alt2` takes
+the third one without trying (`alt` the second, `alt3` the fourth). Tidying
+the hosts file keeps the routes in their order. In the web page the second
+route has its fields and the further ones are one field, Further routes,
+with the same words.
 
 `via=` and `alt-via=` take more than one jump host, separated by commas, in
 the order they are passed:

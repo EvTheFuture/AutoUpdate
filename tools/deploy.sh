@@ -54,9 +54,10 @@
 #                          reach the host through JUMP: a local port forward
 #                          (ssh -L) to it is opened first, the host key is
 #                          kept under "ADDRESS-via-JUMP"
-#   --route auto|primary|alt
-#                          the route for hosts with two (auto: the one that
-#                          answers; DEPLOY_ROUTE sets it too)
+#   --route auto|primary|alt|altN
+#                          the route for hosts with more than one (auto:
+#                          the one that answers; alt2, alt3... a further
+#                          one; DEPLOY_ROUTE sets it too)
 #   --all                  every host of the hosts file; without one, every
 #                          host of the deployment log not uninstalled
 #   --outdated             the hosts of --all with an older version than
@@ -311,7 +312,9 @@
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
-# is tried first next time (routes.cache). via= and alt-via= take more
+# is tried first next time (routes.cache). alt= again starts a further
+# route, with the alt-via= and alt-wait= that follow it: as many as
+# wanted, tried in the order of the line. via= and alt-via= take more
 # than one jump host, separated by commas, in the order they are passed
 # (via=root@gw,root@inner:2222: through gw to inner, from there to the
 # host). wait= and alt-wait= are the
@@ -4008,7 +4011,7 @@ hosts_names() {
 
 # host_resolve ARG - h_name, h_dest, h_port and h_via for a name of the
 # hosts file, otherwise ARG itself with -p and --via. A host with alt= or
-# alt-via= has a second route (h_dest2, h_via2): the alt address (or the
+# alt-via= has more routes (h_alts, the first of them in h_dest2): the alt address (or the
 # usual one) through alt-via (or directly)
 host_resolve() {
     h_name=$1
@@ -4016,14 +4019,15 @@ host_resolve() {
     h_port=$port
     h_via=$via
     h_dest2=""
-    h_via2=""
     h_wait=""
     h_wait1=""
-    h_wait2=""
+    h_alts=""
     h_snap=""
     h_named=0
+    _hr_open=0
     _hr_alt=""
     _hr_altvia=""
+    _hr_altwait=""
     h_gate_user=""
     # In a variable, not a file: hosts are looked up in parallel jobs
     _hr_all=$(hosts_lines)
@@ -4084,7 +4088,11 @@ host_resolve() {
 
             case "$_hr_opt" in
             via=*) h_via=${_hr_opt#via=} ;;
-            *) _hr_altvia=${_hr_opt#alt-via=} ;;
+            *)
+                [ -z "$_hr_altvia" ] || fail "$(hosts_file): $h_name has alt-via= twice for one route: each further route starts with its alt="
+                _hr_altvia=${_hr_opt#alt-via=}
+                _hr_open=1
+                ;;
             esac
             ;;
         wait=* | alt-wait=*)
@@ -4095,10 +4103,24 @@ host_resolve() {
 
             case "$_hr_opt" in
             wait=*) h_wait1=${_hr_opt#wait=} ;;
-            *) h_wait2=${_hr_opt#alt-wait=} ;;
+            *)
+                [ -z "$_hr_altwait" ] || fail "$(hosts_file): $h_name has alt-wait= twice for one route: each further route starts with its alt="
+                _hr_altwait=${_hr_opt#alt-wait=}
+                _hr_open=1
+                ;;
             esac
             ;;
-        alt=*) _hr_alt=${_hr_opt#alt=} ;;
+        alt=*)
+            # Another route. One that has its address already is complete:
+            # this alt= starts the next one, tried after it
+            if [ -n "$_hr_alt" ]; then
+                host_alt_add
+            fi
+
+            _hr_alt=${_hr_opt#alt=}
+            _hr_open=1
+            [ -n "$_hr_alt" ] || fail "$(hosts_file): alt= for $h_name takes an address"
+            ;;
         as=*)
             # The name in the file of a host on several lines (hosts_scan)
             ;;
@@ -4135,25 +4157,53 @@ host_resolve() {
     h_dest1=$h_dest
     h_via1=$h_via
     h_wait=$h_wait1
+    host_alt_add
 
-    if [ -z "$_hr_alt$_hr_altvia" ]; then
+    if [ -z "$h_alts" ]; then
         return 0
     fi
 
-    # The alternative address takes the user of the usual one unless it
-    # names its own
-    h_dest2=${_hr_alt:-$h_dest}
+    # The first of the other routes: a host that has one has more than
+    # one way to it
+    route_use alt
+    h_dest2=$h_dest
+    route_use primary
+}
 
-    case "$h_dest2" in
+# host_alt_add - the route host_resolve has read (alt= with the alt-via=
+# and alt-wait= that go with it) to the other routes of the host, h_alts:
+# a line each, in the order they are tried: ADDRESS, JUMP HOSTS, SECONDS,
+# with - for none
+host_alt_add() {
+    if [ "$_hr_open" = 0 ]; then
+        return 0
+    fi
+
+    # Without an address of its own it is the usual one (through alt-via);
+    # the address takes the user of the usual one unless it names its own
+    _ha_dest=${_hr_alt:-$h_dest}
+
+    case "$_ha_dest" in
     *@*) ;;
     *)
         case "$h_dest" in
-        *@*) h_dest2="${h_dest%@*}@$h_dest2" ;;
+        *@*) _ha_dest="${h_dest%@*}@$_ha_dest" ;;
         esac
         ;;
     esac
 
-    h_via2=$_hr_altvia
+    h_alts="$h_alts$_ha_dest ${_hr_altvia:--} ${_hr_altwait:--}
+"
+    _hr_open=0
+    _hr_alt=""
+    _hr_altvia=""
+    _hr_altwait=""
+}
+
+# route_names - the routes of the host as --route and the routes cache
+# name them, in the order they are tried: primary, alt, alt2, alt3...
+route_names() {
+    printf '%s' "$h_alts" | awk 'BEGIN { printf "primary" } { printf " alt%s", (NR == 1 ? "" : NR) } END { print "" }'
 }
 
 # hosts_tidy FILE - the hosts file in columns: a host under the one its
@@ -4218,10 +4268,18 @@ hosts_tidy() {
             cn = ""
             pl = ""
             # The way there first, in a fixed order, then where it is shown
+            # More than one other route (alt= again): their words stay in
+            # the order of the line, each alt= with what follows it
+            alts = 0
+            for (i = 3; i <= nt; i++)
+                if (index(t[i], "alt=") == 1)
+                    alts++
             for (o = 1; o <= 9; o++) {
                 key = (o == 1 ? "port=" : o == 2 ? "wait=" : o == 3 ? "via=" : o == 4 ? "alt=" : o == 5 ? "alt-via=" : o == 6 ? "alt-wait=" : o == 7 ? "group=" : o == 8 ? "on=" : "snap=")
+                if (alts > 1 && (o == 5 || o == 6))
+                    continue
                 for (i = 3; i <= nt; i++)
-                    if (index(t[i], key) == 1) {
+                    if (index(t[i], key) == 1 || (alts > 1 && o == 4 && t[i] ~ /^alt-(via|wait)=/)) {
                         if (o <= 6)
                             cn = cn (cn == "" ? "" : " ") t[i]
                         else
@@ -4724,16 +4782,38 @@ hosts_tree() {
         }' "$stage/tree.names" "$stage/tree.hosts" "$stage/tree.cache"
 }
 
-# route_use primary|alt - take that route for h_dest and h_via
+# route_use primary|alt|altN - take that route for h_dest, h_via and
+# h_wait (alt is the first of the other routes, alt2 the second...). A
+# route the host does not have is its usual one
 route_use() {
-    if [ "$1" = alt ]; then
-        h_dest=$h_dest2
-        h_via=$h_via2
-        h_wait=$h_wait2
-    else
-        h_dest=$h_dest1
-        h_via=$h_via1
-        h_wait=$h_wait1
+    h_dest=$h_dest1
+    h_via=$h_via1
+    h_wait=$h_wait1
+
+    case "$1" in
+    alt) _ru_n=1 ;;
+    alt[1-9] | alt[1-9][0-9]) _ru_n=${1#alt} ;;
+    *) return 0 ;;
+    esac
+
+    _ru_line=$(printf '%s' "$h_alts" | sed -n "${_ru_n}p")
+
+    if [ -z "$_ru_line" ]; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $_ru_line
+    h_dest=$1
+    h_via=$2
+    h_wait=$3
+
+    if [ "$h_via" = - ]; then
+        h_via=""
+    fi
+
+    if [ "$h_wait" = - ]; then
+        h_wait=""
     fi
 }
 
@@ -4815,12 +4895,24 @@ route_probe_why() {
 # reached when that is not the name itself
 host_label() {
     _hl_d1=$(label_dest "$h_dest1")
-    _hl_d2=$(label_dest "$h_dest2")
     _hl_d=$(label_dest "$h_dest")
 
     if [ -n "$h_dest2" ]; then
-        printf '%s (%s%s, or %s%s)' "$h_name" "$_hl_d1" "${h_via1:+ via $h_via1}" "$_hl_d2" \
-            "${h_via2:+ via $h_via2}"
+        printf '%s (%s%s' "$h_name" "$_hl_d1" "${h_via1:+ via $h_via1}"
+
+        while read -r _hl_a _hl_v _hl_w; do
+            [ -n "$_hl_a" ] || continue
+
+            if [ "$_hl_v" = - ]; then
+                _hl_v=""
+            fi
+
+            printf ', or %s%s' "$(label_dest "$_hl_a")" "${_hl_v:+ via $_hl_v}"
+        done <<ALTS
+$h_alts
+ALTS
+
+        printf ')'
     elif [ "$_hl_d" = "$h_name" ] && [ -z "$h_via" ]; then
         printf '%s' "$h_name"
     elif [ "$_hl_d" = "$h_name" ]; then
@@ -4850,9 +4942,10 @@ host_title() {
     fi
 }
 
-# host_connect - h_opts and h_target for ssh. A host with two routes takes
-# the one that answers (the one that worked last is tried first, --route
-# picks one); within a run the choice is kept
+# host_connect - h_opts and h_target for ssh. A host with several routes
+# takes the first that answers: the one that worked last, then the others
+# in the order of its line (--route picks one); within a run the choice
+# is kept
 host_connect() {
     if [ -z "$h_dest2" ]; then
         route_connect
@@ -4867,15 +4960,39 @@ host_connect() {
         return
     fi
 
+    _hc_all=$(route_names)
+
     case "$route_mode" in
-    primary) _hc_order=primary ;;
-    alt) _hc_order=alt ;;
+    auto)
+        # The one that worked last first, when the host still has it
+        _hc_last=$(route_last)
+        _hc_first=""
+
+        for _hc_r in $_hc_all; do
+
+            if [ "$_hc_r" = "$_hc_last" ]; then
+                _hc_first=$_hc_r
+            fi
+        done
+
+        _hc_order=$_hc_first
+
+        for _hc_r in $_hc_all; do
+
+            if [ "$_hc_r" != "$_hc_first" ]; then
+                _hc_order="$_hc_order${_hc_order:+ }$_hc_r"
+            fi
+        done
+        ;;
     *)
-        if [ "$(route_last)" = alt ]; then
-            _hc_order="alt primary"
-        else
-            _hc_order="primary alt"
-        fi
+        # Said and given up, not a fail: this runs in the job of a host
+        case " $_hc_all " in
+        *" $route_mode "*) _hc_order=$route_mode ;;
+        *)
+            echo "$h_name has no route $route_mode (its routes: $_hc_all)" >&2
+            return 1
+            ;;
+        esac
         ;;
     esac
 
@@ -4917,7 +5034,7 @@ host_connect() {
         return 1
     fi
 
-    if [ "$_hc_r" = alt ]; then
+    if [ "$_hc_r" != primary ]; then
         echo "route: the alternative, $(route_text)"
     fi
 
@@ -4986,20 +5103,21 @@ gate_hop() {
         }
         {
             u = du
-            alt = ""
+            alt = 0
             two = 0
 
             for (i = 3; i <= NF; i++) {
                 if ($i ~ /^gate-user=/)
                     u = substr($i, 11)
                 else if ($i ~ /^alt=/) {
-                    alt = addr(substr($i, 5))
+                    if (addr(substr($i, 5)) == a)
+                        alt = 1
                     two = 1
                 } else if ($i ~ /^alt-via=/)
                     two = 1
             }
 
-            if (addr($2) == a || alt == a) {
+            if (addr($2) == a || alt) {
                 print u, (two ? $1 : "-")
                 found = 1
                 exit
@@ -5204,22 +5322,33 @@ gate_opens() {
             alt = ""
             altvia = ""
 
+            # Every other route: an alt= after one that has its address
+            # starts the next
+            g = 0
+            galt[0] = ""
+            gvia[0] = ""
+
             for (k = 3; k <= NF; k++) {
                 if ($k ~ /^port=/)
                     port = substr($k, 6)
                 else if ($k ~ /^via=/)
                     via = substr($k, 5)
-                else if ($k ~ /^alt=/)
-                    alt = addr(substr($k, 5))
-                else if ($k ~ /^alt-via=/)
-                    altvia = substr($k, 9)
+                else if ($k ~ /^alt=/) {
+                    if (galt[g] != "") {
+                        g++
+                        gvia[g] = ""
+                    }
+                    galt[g] = addr(substr($k, 5))
+                } else if ($k ~ /^alt-via=/)
+                    gvia[g] = substr($k, 9)
             }
 
             if (via != "")
                 route(via, addr($2), port)
 
-            if (altvia != "")
-                route(altvia, (alt != "" ? alt : addr($2)), port)
+            for (x = 0; x <= g; x++)
+                if (gvia[x] != "")
+                    route(gvia[x], (galt[x] != "" ? galt[x] : addr($2)), port)
         }
         END { print out }'
 }
@@ -5905,8 +6034,8 @@ deploy_host() {
         _dh_gate_user=" HD_GATE_USER='${h_gate_user:-$(gate_user_default)}'"
 
         # A jump host: what its gate forwards to for the hosts behind it
-        # shellcheck disable=SC2086
-        _dh_open=$(gate_opens "${h_dest1#*@}" ${h_dest2:+"${h_dest2#*@}"})
+        # shellcheck disable=SC2046
+        _dh_open=$(gate_opens "${h_dest1#*@}" $(printf '%s' "$h_alts" | awk '{ sub(/^.*@/, "", $1); print $1 }'))
 
         case "$_dh_open" in
         *[!A-Za-z0-9.:,_-]*) echo "$h_name: its gate forwards nowhere: an address behind it has a character no address has ($_dh_open)" >&2 ;;
@@ -7108,7 +7237,8 @@ refresh_host() {
         if [ -z "$_rh_why" ] && [ -n "$h_dest2" ]; then
             # Each route and why, as said above
             _rh_why=$(sed -n 's/^route: \(.*\) does not answer (\(.*\))$/\1: \2/p' "$_rh_dir/routes" | paste -s -d '|' - | sed 's/|/; /g')
-            _rh_why="neither route answered${_rh_why:+: $_rh_why}"
+            _rh_n=$(printf '%s' "$h_alts" | grep -c .)
+            _rh_why="$([ "$_rh_n" -gt 1 ] && echo "none of the $((_rh_n + 1)) routes" || echo "neither route") answered${_rh_why:+: $_rh_why}"
         elif [ -z "$_rh_why" ] && [ "${job_limit:-0}" -gt 0 ]; then
             _rh_why="no answer within ${job_limit}s"
         fi
@@ -8662,7 +8792,20 @@ center_info() {
         "$(center_line Address "$(label_dest "$h_dest")${h_port:+ port $h_port}${h_via:+ via $h_via}$([ "$access" = gate ] && echo ", through the gate")")"
 
     if [ -n "$h_dest2" ]; then
-        set -- "$@" "$(center_line Also "$h_dest2${h_via2:+ via $h_via2}")"
+        _ci_n=0
+
+        while read -r _ci_a _ci_v _ci_w; do
+            [ -n "$_ci_a" ] || continue
+            _ci_n=$((_ci_n + 1))
+
+            if [ "$_ci_v" = - ]; then
+                _ci_v=""
+            fi
+
+            set -- "$@" "$(center_line "$([ "$_ci_n" = 1 ] && echo Also || echo "Then")" "$_ci_a${_ci_v:+ via $_ci_v}")"
+        done <<ALTS
+$h_alts
+ALTS
     fi
 
     _ci_on=$(center_guest_line "$_ci_key")
@@ -11003,24 +11146,37 @@ gate_opens_all() {
             alt = ""
             altvia = ""
 
+            # Every other route: an alt= after one that has its address
+            # starts the next
+            g = 0
+            galt[0] = ""
+            gvia[0] = ""
+
             for (k = 3; k <= NF; k++) {
                 if ($k ~ /^port=/)
                     port = substr($k, 6)
                 else if ($k ~ /^via=/)
                     via = substr($k, 5)
-                else if ($k ~ /^alt=/)
-                    alt = addr(substr($k, 5))
-                else if ($k ~ /^alt-via=/)
-                    altvia = substr($k, 9)
+                else if ($k ~ /^alt=/) {
+                    if (galt[g] != "") {
+                        g++
+                        gvia[g] = ""
+                    }
+                    galt[g] = addr(substr($k, 5))
+                } else if ($k ~ /^alt-via=/)
+                    gvia[g] = substr($k, 9)
             }
 
-            second[NR] = alt
+            for (x = 0; x <= g; x++)
+                if (galt[x] != "")
+                    second[NR] = second[NR] " " galt[x] " "
 
             if (via != "")
                 route(via, addr($2), port)
 
-            if (altvia != "")
-                route(altvia, (alt != "" ? alt : addr($2)), port)
+            for (x = 0; x <= g; x++)
+                if (gvia[x] != "")
+                    route(gvia[x], (galt[x] != "" ? galt[x] : addr($2)), port)
         }
         END {
             for (r = 1; r <= NR; r++) {
@@ -11028,7 +11184,7 @@ gate_opens_all() {
                 split("", seen)
 
                 for (p = 1; p <= pairs; p++) {
-                    if (pair_at[p] != first[r] && (second[r] == "" || pair_at[p] != second[r]))
+                    if (pair_at[p] != first[r] && index(second[r], " " pair_at[p] " ") == 0)
                         continue
 
                     if (!(pair_to[p] in seen)) {
@@ -12619,7 +12775,7 @@ host_key_look() {
 
     # Each route without a jump host, the usual one first (alt= is the
     # same host, so its key is the same)
-    for _hk_route in primary alt; do
+    for _hk_route in $(route_names); do
         route_use "$_hk_route"
 
         if [ -z "$h_dest" ] || [ -n "$h_via" ] || [ -s "$stage/hk.scan" ]; then
@@ -12633,7 +12789,7 @@ host_key_look() {
     done
 
     # Then each route behind a jump host, through its forward
-    for _hk_route in primary alt; do
+    for _hk_route in $(route_names); do
         route_use "$_hk_route"
 
         if [ -z "$h_dest" ] || [ -z "$h_via" ] || [ -s "$stage/hk.scan" ]; then
@@ -14308,8 +14464,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$route_mode" in
-auto | primary | alt) ;;
-*) fail "--route takes auto, primary or alt" ;;
+auto | primary | alt | alt[1-9] | alt[1-9][0-9]) ;;
+*) fail "--route takes auto, primary, alt, or alt2, alt3... for a further route of the host" ;;
 esac
 
 access=$(access_mode)

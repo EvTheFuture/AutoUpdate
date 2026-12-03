@@ -360,15 +360,34 @@ def parse_export(text):
             continue
 
         row["dest"] = words[0]
-        row["opts"] = {}
-
-        for word in words[1:]:
-            key, equals, value = word.partition("=")
-
-            if equals:
-                row["opts"][key] = value
+        row["opts"] = host_opts(words[1:])
 
     return {"meta": meta, "rows": rows, "rebooting": rebooting}
+
+
+def host_opts(words):
+    """The options of a host's line, by their name. A host may have more
+    routes than two: an alt= after one that has its address starts the
+    next. The first is in alt, alt-via and alt-wait, the further ones are
+    kept as their words, in routes."""
+    opts = {}
+    more = []
+
+    for word in words:
+        key, equals, value = word.partition("=")
+
+        if not equals:
+            continue
+
+        if key in ("alt", "alt-via", "alt-wait") and (more or (key == "alt" and "alt" in opts)):
+            more.append(word)
+        else:
+            opts[key] = value
+
+    if more:
+        opts["routes"] = " ".join(more)
+
+    return opts
 
 
 # A line of autoupgrade-host-watch: keys as these and numbers, nothing else
@@ -1768,7 +1787,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(400, "the address of the host: [USER@]ADDRESS")
             return
 
-        if not isinstance(opts, dict) or any(key not in HOST_OPTS for key in opts):
+        if not isinstance(opts, dict) or any(key not in HOST_OPTS and key != "routes" for key in opts):
             self.refuse(400, "an option the hosts file does not have")
             return
 
@@ -1776,6 +1795,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         for key in HOST_OPTS:
             value = opts.get(key, "")
+
+            # The further routes come after the second one: their words
+            # as they are written in the file, each route from its alt=
+            if key == "gate-user":
+                more = opts.get("routes", "")
+
+                if not isinstance(more, str) or len(more) > 2000:
+                    self.refuse(400, "the further routes, as words")
+                    return
+
+                more = more.split()
+
+                if more and (not more[0].startswith("alt=") or not opts.get("alt")):
+                    self.refuse(400, "further routes come after the second address, and each starts with alt=ADDRESS")
+                    return
+
+                for word in more:
+                    name, _, what = word.partition("=")
+
+                    if name not in ("alt", "alt-via", "alt-wait") or not OPT_RE.match(what):
+                        self.refuse(400, f"a further route takes alt=, alt-via= and alt-wait=, not '{word[:40]}'")
+                        return
+
+                words.extend(more)
 
             if value == "":
                 continue
