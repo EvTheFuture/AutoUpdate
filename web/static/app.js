@@ -1296,6 +1296,8 @@
         box: null,
         boxHost: "",
         opened: 0,
+        // Every interface in the panel, not only the four busiest
+        allNets: false,
     };
     const SVG = "http://www.w3.org/2000/svg";
     // The first version whose hosts can be measured
@@ -1442,47 +1444,130 @@
         return value >= bad ? "t-2" : (value >= warn ? "t-1" : "");
     }
 
-    // The values pick(sample) of the last SPAN seconds as a line that
-    // moves to the left, from 0 at the bottom to TOP. A gap in the
+    // The last SPAN seconds as lines that move to the left, from 0 at the
+    // bottom to TOP: one line for each of SERIES ([pick(sample), class]),
+    // the first with the area under it when AREA. A gap in the
     // measurements is a gap in the line
-    function graph(list, pick, spanOf, top, gap) {
+    function graph(list, series, spanOf, top, gap, area) {
         const width = 300;
         const height = 56;
         const end = now();
         const node = svg("svg", { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", class: "graph", "aria-hidden": "true" });
         node.appendChild(svg("line", { class: "graph-mid", x1: 0, x2: width, y1: height / 2, y2: height / 2 }));
-        let part = [];
-        let before = 0;
 
-        const draw = () => {
-            if (part.length > 1) {
-                const first = part[0].split(",")[0];
-                const last = part[part.length - 1].split(",")[0];
-                node.appendChild(svg("polygon", { class: "graph-area", points: `${first},${height} ${part.join(" ")} ${last},${height}` }));
-                node.appendChild(svg("polyline", { class: "graph-line", points: part.join(" ") }));
+        series.forEach(([pick, cls], index) => {
+            let part = [];
+            let before = 0;
+
+            const draw = () => {
+                if (part.length > 1) {
+                    const first = part[0].split(",")[0];
+                    const last = part[part.length - 1].split(",")[0];
+
+                    if (area && index === 0) {
+                        node.appendChild(svg("polygon", { class: "graph-area", points: `${first},${height} ${part.join(" ")} ${last},${height}` }));
+                    }
+
+                    node.appendChild(svg("polyline", { class: "graph-line " + cls, points: part.join(" ") }));
+                }
+
+                part = [];
+            };
+
+            for (const sample of list) {
+                const value = pick(sample);
+
+                if (value === undefined || sample.at < end - spanOf) {
+                    continue;
+                }
+
+                if (before && sample.at - before > gap) {
+                    draw();
+                }
+
+                const x = width - (end - sample.at) / spanOf * width;
+                const y = height - 1 - Math.min(value, top) / top * (height - 2);
+                part.push(x.toFixed(1) + "," + y.toFixed(1));
+                before = sample.at;
             }
 
-            part = [];
-        };
+            draw();
+        });
+
+        return node;
+    }
+
+    // "412 MB", "1.3 GB", "2.4 TB" for a number of KiB of a disk
+    function diskSize(kib) {
+        const units = [["TB", 1024 * 1024 * 1024], ["GB", 1024 * 1024], ["MB", 1024]];
+
+        for (const [unit, size] of units) {
+            if (kib >= size) {
+                const value = kib / size;
+                return (value >= 100 ? Math.round(value) : value.toFixed(1)) + " " + unit;
+            }
+        }
+
+        return Math.round(kib) + " KB";
+    }
+
+    // "34 GB used, 16 GB free of 50 GB" for a file system of a sample, or
+    // "" when the host does not say (before 0.9.36)
+    function diskRoom(sample, mount) {
+        const size = (sample.dsize || {})[mount];
+        const used = (sample.dused || {})[mount];
+        const free = (sample.dfree || {})[mount];
+
+        if (size === undefined || free === undefined) {
+            return "";
+        }
+
+        return (used === undefined ? "" : diskSize(used) + " used, ") + `${diskSize(free)} free of ${diskSize(size)}`;
+    }
+
+    // The network interfaces of a host, the ones with the most traffic
+    // in the last five minutes first (by name where there is none)
+    function busyInterfaces(list) {
+        const sums = new Map();
+        const from = now() - 300;
 
         for (const sample of list) {
-            const value = pick(sample);
-
-            if (value === undefined || sample.at < end - spanOf) {
+            if (sample.at < from) {
                 continue;
             }
 
-            if (before && sample.at - before > gap) {
-                draw();
+            for (const name of Object.keys(sample.rx || {})) {
+                sums.set(name, (sums.get(name) || 0) + sample.rx[name] + ((sample.tx || {})[name] || 0));
             }
-
-            const x = width - (end - sample.at) / spanOf * width;
-            const y = height - 1 - Math.min(value, top) / top * (height - 2);
-            part.push(x.toFixed(1) + "," + y.toFixed(1));
-            before = sample.at;
         }
 
-        draw();
+        return [...sums.keys()].sort((a, b) => sums.get(b) - sums.get(a) || a.localeCompare(b));
+    }
+
+    // One interface: its name, what goes in and out right now, and both
+    // as lines of the last five minutes on a scale of its own
+    function netLine(list, sample, name) {
+        const node = el("div", "net");
+        const head = el("div", "net-head");
+        const from = now() - 300;
+        let peak = 0;
+
+        for (const one of list) {
+            if (one.at >= from) {
+                peak = Math.max(peak, (one.rx || {})[name] || 0, (one.tx || {})[name] || 0);
+            }
+        }
+
+        head.appendChild(el("span", "mono net-name", name));
+        const going = el("span", "mono net-now");
+        going.appendChild(el("span", "net-in", "in " + rate((sample.rx || {})[name] || 0)));
+        going.appendChild(el("span", "net-out", "out " + rate((sample.tx || {})[name] || 0)));
+        head.appendChild(going);
+        head.appendChild(el("span", "mono dim net-peak", "top " + rate(peak)));
+        node.appendChild(head);
+        const lines = graph(list, [[(one) => (one.rx || {})[name], "is-in"], [(one) => (one.tx || {})[name], "is-out"]], 300, Math.max(peak, 125), 15, false);
+        lines.classList.add("graph-net");
+        node.appendChild(lines);
         return node;
     }
 
@@ -1492,7 +1577,7 @@
         head.appendChild(el("span", "gauge-name", label));
         head.appendChild(el("span", "gauge-value " + (tone || ""), percent(value)));
         node.appendChild(head);
-        node.appendChild(graph(list, pick, 300, 100, 15));
+        node.appendChild(graph(list, [[pick, ""]], 300, 100, 15, true));
         return node;
     }
 
@@ -1514,6 +1599,14 @@
             live.box = el("section", "livebox");
             live.boxHost = row.key;
             live.opened = Date.now();
+            // The box is drawn anew every second: one listener on it,
+            // not one on a button that is gone by then
+            live.box.addEventListener("click", (event) => {
+                if (event.target.closest && event.target.closest(".nets-more")) {
+                    live.allNets = !live.allNets;
+                    paintPanel();
+                }
+            });
         }
 
         paintPanel();
@@ -1568,29 +1661,45 @@
             const line = el("span", "live-line");
             line.appendChild(meter(full, fullTone(full, 90, 97)));
             line.appendChild(el("span", "mono " + fullTone(full, 90, 97), percent(full)));
-            line.appendChild(el("span", "mono dim", mount));
+            line.appendChild(el("span", "mono", mount));
+            const room = diskRoom(sample, mount);
+
+            if (room) {
+                line.appendChild(el("span", "mono dim", room));
+            }
+
             return line;
         }));
-        // The interfaces with the most traffic first
-        const ifs = Object.keys(sample.rx || {}).sort((a, b) => (sample.rx[b] + (sample.tx || {})[b] || 0) - (sample.rx[a] + (sample.tx || {})[a] || 0));
-        liveFact(facts, "Network", ifs.slice(0, 4).map((name) => {
-            const line = el("span", "live-line");
-            line.appendChild(el("span", "mono", name));
-            line.appendChild(el("span", "mono dim", `in ${rate(sample.rx[name])}, out ${rate((sample.tx || {})[name] || 0)}`));
-            return line;
-        }).concat(ifs.length > 4 ? [el("span", "dim", `and ${ifs.length - 4} more with less traffic`)] : []));
         liveFact(facts, "WireGuard", Object.keys(sample.wg || {}).sort().map((name) => {
             const line = el("span", "live-line");
             const quietFor = sample.wg[name];
             line.appendChild(el("span", "mono", name));
             line.appendChild(el("span", "mono " + (quietFor > 180 ? "t-1" : "dim"), `handshake ${span(quietFor)} ago`));
             const most = Math.max(300, ...list.map((one) => (one.wg || {})[name] || 0));
-            const hour = graph(list, (one) => (one.wg || {})[name], 3600, most, 90);
+            const hour = graph(list, [[(one) => (one.wg || {})[name], ""]], 3600, most, 90, false);
             hour.classList.add("graph-small");
             line.appendChild(hour);
             return line;
         }));
-        live.box.replaceChildren(head, gauges, facts);
+        // The network: every interface a graph, the busy ones first
+        const ifs = busyInterfaces(list);
+        const nets = el("div", "nets");
+
+        if (ifs.length) {
+            const title = el("div", "nets-head");
+            title.appendChild(el("span", "gauge-name", "Network"));
+
+            if (ifs.length > 4) {
+                const more = el("button", "btn quiet nets-more", live.allNets ? "the four busiest" : `all ${ifs.length}`);
+                more.type = "button";
+                title.appendChild(more);
+            }
+
+            nets.appendChild(title);
+            ifs.slice(0, live.allNets ? ifs.length : 4).forEach((name) => nets.appendChild(netLine(list, sample, name)));
+        }
+
+        live.box.replaceChildren(head, gauges, nets, facts);
     }
 
     // CPU, memory and the fullest disk of a host, for its row in the
@@ -1624,7 +1733,8 @@
         if (disks.length) {
             const tone = fullTone(disks[0][1], 90, 97);
             const full = el("span", "meters-value " + tone, percent(disks[0][1]));
-            full.title = "the fullest file system: " + disks[0][0];
+            const room = diskRoom(sample, disks[0][0]);
+            full.title = "the fullest file system: " + disks[0][0] + (room ? ", " + room : "");
             node.appendChild(el("span", "meters-name", "disk"));
             node.appendChild(full);
         }

@@ -7504,6 +7504,7 @@ assert_not_contains "gate watch: no lo" "$out" "rx:lo="
 assert_not_contains "gate watch: no vif" "$out" "rx:vif"
 assert_contains "gate watch: the handshake the watchdog saw" "$(printf '%s' "$out" | grep -c ' wg:wg0=3[4-9]')" 1
 assert_contains "gate watch: a disk" "$(printf '%s' "$out" | grep -c ' disk:[^ ]*=[0-9]')" 1
+assert_contains "gate watch: its size, what is used and what is free" "$(printf '%s' "$out" | grep -c ' dsize:[^ ]*=[0-9][0-9]* dused:[^ ]*=[0-9][0-9]* dfree:[^ ]*=[0-9]')" 1
 assert_contains "gate watch: the time" "$(printf '%s' "$out" | grep -c '^ts=[0-9][0-9]* ')" 1
 gate_ask "watch 0"
 assert_contains "gate watch: not zero" "$out" "watch takes the seconds between two lines, 1 to 60"

@@ -81,4 +81,18 @@ assert.strictEqual(rate(1920), "15 kbit/s");
 assert.strictEqual(rate(262500), "2.1 Mbit/s");
 assert.strictEqual(rate(125000000), "1.0 Gbit/s");
 
+// The size of a disk in words, and what is used and free of it
+const sizeFrom = source.indexOf('    // "412 MB", "1.3 GB", "2.4 TB"');
+const sizeTo = source.indexOf("    // The network interfaces of a host", sizeFrom);
+assert.ok(sizeFrom > 0 && sizeTo > sizeFrom, "diskSize is where it was");
+const [diskSize, diskRoom] = new Function(`${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom];`)();
+assert.strictEqual(diskSize(512), "512 KB");
+assert.strictEqual(diskSize(2048), "2.0 MB");
+assert.strictEqual(diskSize(52428800), "50.0 GB");
+assert.strictEqual(diskSize(209715200), "200 GB");
+assert.strictEqual(diskSize(2684354560), "2.5 TB");
+assert.strictEqual(diskRoom({ dsize: { "/": 52428800 }, dused: { "/": 35651584 }, dfree: { "/": 16777216 } }, "/"),
+    "34.0 GB used, 16.0 GB free of 50.0 GB");
+assert.strictEqual(diskRoom({ disk: { "/": 68 } }, "/"), "");
+
 console.log("page: all passed");

@@ -20,6 +20,8 @@
 #   mem swap  percent used
 #   disk:M    percent used of the file system at M (real ones, at most 8,
 #             looked at every 30 s)
+#   dsize:M   its size in KiB, dused:M what is used of it and dfree:M
+#             what is free for a user
 #   rx:IF     bytes a second received since the line before, tx:IF sent
 #             (not lo, nor the interfaces of guests and containers)
 #   wg:IF     seconds since the newest handshake of the WireGuard
@@ -106,6 +108,9 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
             seen[f[1]] = 1
             count++
             disks = disks " disk:" f[6] "=" (f[5] + 0)
+
+            if (f[2] ~ /^[0-9]+$/ && f[3] ~ /^[0-9]+$/ && f[4] ~ /^[0-9]+$/)
+                disks = disks " dsize:" f[6] "=" f[2] " dused:" f[6] "=" f[3] " dfree:" f[6] "=" f[4]
         }
 
         close(cmd)

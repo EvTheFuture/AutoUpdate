@@ -15,6 +15,8 @@
     --kelp: #57d6a6;
     --sodium: #f3c14f;
     --flare: #ff7468;
+    /* What goes out, next to the ice of what comes in */
+    --dusk: #c3a6f7;
 
     --ui: Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", source-sans-pro, sans-serif;
     --mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace;
@@ -803,6 +805,62 @@ ul {
 .graph-area {
     fill: var(--ice);
     opacity: 0.14;
+}
+
+/* The network: in and out in one graph, each interface on its own scale */
+.nets {
+    display: grid;
+    gap: 0.7rem;
+}
+
+.nets:empty {
+    display: none;
+}
+
+.nets-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.nets-more {
+    padding: 0.25rem 0.5rem;
+    font-size: 0.8rem;
+}
+
+.net-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.9rem;
+    font-size: 0.85rem;
+}
+
+.net-name {
+    font-weight: 600;
+}
+
+.net-now {
+    display: inline-flex;
+    gap: 0.9rem;
+}
+
+.net-peak {
+    margin-left: auto;
+}
+
+.net-in {
+    color: var(--ice);
+}
+
+.net-out,
+.graph-line.is-out {
+    color: var(--dusk);
+    stroke: var(--dusk);
+}
+
+.graph-net {
+    height: 2.6rem;
 }
 
 .graph-small {

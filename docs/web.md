@@ -177,10 +177,12 @@ The machine with the page does not need root on the hosts:
   logs are on would be full within a week at that rate.
 - Live measurements. The details of a host have a part Live: CPU and
   memory as lines of the last five minutes that move on every
-  `WATCH_STEP` seconds (2), the load, how full the disks are, what goes
-  in and out of the network interfaces, and for the WireGuard interfaces
-  the watchdog looks after the age of the newest handshake, with a small
-  line of the last hour. Live view in the bar (`L`) puts CPU, memory and
+  `WATCH_STEP` seconds (2), the load, how full the disks are (with what
+  is used and free of their size, from a host with 0.9.36), what goes in
+  and out of each network interface as two lines of the last five minutes
+  (the four busiest interfaces, all of them on a click), and for the
+  WireGuard interfaces the watchdog looks after the age of the newest
+  handshake, with a small line of the last hour. Live view in the bar (`L`) puts CPU, memory and
   the fullest disk into the rows of the overview, for the first
   `WATCH_MAX` (8) hosts on screen, every `WATCH_STEP_ROWS` seconds (5);
   not on a phone, where the details have it. A host is measured only
