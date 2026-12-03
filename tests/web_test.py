@@ -664,6 +664,7 @@ class WebTest(unittest.TestCase):
         sample = web.parse_sample("ts=1796300000 up=12 load1=0.50 cpu=3.5 mem=40.0 disk:/=61.3 rx:eth0=5 wg:wg0=17")
         self.assertEqual(sample["cpu"], 3.5)
         self.assertEqual(sample["disk"], {"/": 61.3})
+        self.assertEqual(web.parse_sample("ts=1 disk:/media/usb=99 dro:/media/usb=1")["dro"], {"/media/usb": 1.0})
         self.assertEqual(sample["rx"], {"eth0": 5.0})
         self.assertEqual(sample["wg"], {"wg0": 17.0})
         sample = web.parse_sample("ts=5 wgup:wg0=1 wgs:wg0=2 wgp:wg0=3 wgf:wg0=0")

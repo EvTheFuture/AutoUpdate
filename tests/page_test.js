@@ -85,7 +85,7 @@ assert.strictEqual(rate(125000000), "1.0 Gbit/s");
 const sizeFrom = source.indexOf('    // "412 MB", "1.3 GB", "2.4 TB"');
 const sizeTo = source.indexOf("    // The network interfaces of a host", sizeFrom);
 assert.ok(sizeFrom > 0 && sizeTo > sizeFrom, "diskSize is where it was");
-const [diskSize, diskRoom] = new Function(`${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom];`)();
+const [diskSize, diskRoom, disksOf] = new Function(`${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom, disksOf];`)();
 assert.strictEqual(diskSize(512), "512 KB");
 assert.strictEqual(diskSize(2048), "2.0 MB");
 assert.strictEqual(diskSize(52428800), "50.0 GB");
@@ -94,5 +94,10 @@ assert.strictEqual(diskSize(2684354560), "2.5 TB");
 assert.strictEqual(diskRoom({ dsize: { "/": 52428800 }, dused: { "/": 35651584 }, dfree: { "/": 16777216 } }, "/"),
     "34.0 GB used, 16.0 GB free of 50.0 GB");
 assert.strictEqual(diskRoom({ disk: { "/": 68 } }, "/"), "");
+// A file system mounted read-only is never the fullest one
+assert.deepStrictEqual(disksOf({ disk: { "/": 12, "/media/usb": 99, "/var": 40 }, dro: { "/media/usb": 1 } }),
+    [["/var", 40, false], ["/", 12, false], ["/media/usb", 99, true]]);
+assert.deepStrictEqual(disksOf({ disk: { "/": 68 } }), [["/", 68, false]]);
+assert.deepStrictEqual(disksOf({}), []);
 
 console.log("page: all passed");

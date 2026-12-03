@@ -223,6 +223,12 @@ The machine with the page does not need root on the hosts:
   `BACKUP_DIR`, the `GATE_` and `SIGN_` settings), is shown and not
   changed from the web: that is done in the file or with `S` in the
   terminal.
+- A file system that is mounted read-only (the boot medium of a diskless
+  Alpine, the root of a PiKVM) is shown with "read-only", without colour,
+  and is never the fullest one of a row or a tile: it does not fill. The
+  images that are full by their making (the modloop of a diskless Alpine,
+  a snap, an ISO) are not shown at all, and the root in memory of a
+  diskless host is. That needs 0.9.45 on the host.
 - After an update of the control center, a page that is still open has
   the old files. The server names the version of the page's files; a page
   that finds another one loads itself anew right after the next login,

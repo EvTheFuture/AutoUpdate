@@ -1470,6 +1470,11 @@
         return value >= bad ? "t-2" : (value >= warn ? "t-1" : "");
     }
 
+    // The colour of a file system of disksOf: none when it is read-only
+    function diskTone(disk) {
+        return disk[2] ? "" : fullTone(disk[1], 90, 97);
+    }
+
     // The last SPAN seconds as lines that move to the left, from 0 at the
     // bottom to TOP: one line for each of SERIES ([pick(sample), class]),
     // the first with the area under it when AREA. A gap in the
@@ -1549,6 +1554,18 @@
         }
 
         return (used === undefined ? "" : diskSize(used) + " used, ") + `${diskSize(free)} free of ${diskSize(size)}`;
+    }
+
+    // The file systems of a sample as [mount, percent, read-only]: the
+    // ones that can fill first, and of them the fullest first. One that
+    // is mounted read-only does not fill: it is never the fullest one and
+    // gets no colour
+    function disksOf(sample) {
+        const fixed = sample.dro || {};
+
+        return Object.entries(sample.disk || {})
+            .map(([mount, full]) => [mount, full, Boolean(fixed[mount])])
+            .sort((a, b) => (a[2] - b[2]) || (b[1] - a[1]));
     }
 
     // The WireGuard interfaces of a sample: every one the host has
@@ -1736,15 +1753,16 @@
             liveFact(facts, "Load", [el("span", "mono", sample.load1.toFixed(2) + (sample.swap ? `, swap ${percent(sample.swap)} used` : ""))]);
         }
 
-        liveFact(facts, "Disks", Object.entries(sample.disk || {}).sort((a, b) => b[1] - a[1]).map(([mount, full]) => {
+        liveFact(facts, "Disks", disksOf(sample).map((disk) => {
+            const [mount, full, fixed] = disk;
             const line = el("span", "live-line");
-            line.appendChild(meter(full, fullTone(full, 90, 97)));
-            line.appendChild(el("span", "mono " + fullTone(full, 90, 97), percent(full)));
+            line.appendChild(meter(full, diskTone(disk)));
+            line.appendChild(el("span", "mono " + diskTone(disk), percent(full)));
             line.appendChild(el("span", "mono", mount));
             const room = diskRoom(sample, mount);
 
-            if (room) {
-                line.appendChild(el("span", "mono dim", room));
+            if (room || fixed) {
+                line.appendChild(el("span", "mono dim", [room, fixed ? "read-only" : ""].filter(Boolean).join(", ")));
             }
 
             return line;
@@ -1815,13 +1833,13 @@
             }
         }
 
-        const disks = Object.entries(sample.disk || {}).sort((a, b) => b[1] - a[1]);
+        const disks = disksOf(sample);
 
         if (disks.length) {
-            const tone = fullTone(disks[0][1], 90, 97);
+            const tone = diskTone(disks[0]);
             const full = el("span", "meters-value " + tone, percent(disks[0][1]));
             const room = diskRoom(sample, disks[0][0]);
-            full.title = "the fullest file system: " + disks[0][0] + (room ? ", " + room : "");
+            full.title = (disks[0][2] ? "read-only, the only kind there is: " : "the fullest file system: ") + disks[0][0] + (room ? ", " + room : "");
             node.appendChild(el("span", "meters-name", "disk"));
             node.appendChild(full);
         }
@@ -1948,21 +1966,21 @@
                 parts.push(netLine(list, sample, ifs[0], shown, 45));
             }
 
-            const disks = Object.entries(sample.disk || {}).sort((a, b) => b[1] - a[1]);
+            const disks = disksOf(sample);
 
             if (disks.length) {
-                const [mount, full] = disks[0];
+                const [mount, full, fixed] = disks[0];
                 const line = el("div", "live-line tile-disk");
-                line.appendChild(meter(full, fullTone(full, 90, 97)));
-                line.appendChild(el("span", "mono " + fullTone(full, 90, 97), percent(full)));
+                line.appendChild(meter(full, diskTone(disks[0])));
+                line.appendChild(el("span", "mono " + diskTone(disks[0]), percent(full)));
                 line.appendChild(el("span", "mono", mount));
                 const room = diskRoom(sample, mount);
 
-                if (room) {
-                    line.appendChild(el("span", "mono dim", room));
+                if (room || fixed) {
+                    line.appendChild(el("span", "mono dim", [room, fixed ? "read-only" : ""].filter(Boolean).join(", ")));
                 }
 
-                line.title = disks.length > 1 ? `the fullest of ${disks.length} file systems` : "";
+                line.title = disks.length > 1 ? `the fullest of ${disks.length} file systems, the read-only ones not counted` : "";
                 parts.push(line);
             }
         }

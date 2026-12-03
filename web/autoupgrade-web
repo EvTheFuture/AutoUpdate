@@ -392,7 +392,7 @@ def host_opts(words):
 
 # A line of autoupgrade-host-watch: keys as these and numbers, nothing else
 WATCH_KEY = re.compile(r"^(ts|up|load1|cpu|mem|swap)$")
-WATCH_SUB = re.compile(r"^(disk|dsize|dused|dfree|rx|tx|wg|wgup|wgs|wgp|wgf):([A-Za-z0-9/._@-]{1,64})$")
+WATCH_SUB = re.compile(r"^(disk|dsize|dused|dfree|dro|rx|tx|wg|wgup|wgs|wgp|wgf):([A-Za-z0-9/._@-]{1,64})$")
 WATCH_VAL = re.compile(r"^[0-9]{1,15}(\.[0-9]{1,6})?$")
 TAB_RE = re.compile(r"^[A-Za-z0-9]{8,32}$")
 # No more hosts on a dashboard than a hosts file would have

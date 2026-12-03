@@ -7913,6 +7913,34 @@ gate_ask "watch 2x"
 assert_contains "gate watch: a number" "$out" "watch takes the seconds between two lines, 1 to 60"
 gate_ask "watch 2 /etc/shadow"
 assert_contains "gate watch: nothing else" "$out" "watch takes the seconds between two lines and nothing else"
+# The file systems: a root in memory counts, an image that is full by its
+# making does not, and one mounted read-only is told as that
+mkdir -p "$work/dfbin"
+cat >"$work/dfbin/df" <<'DFEOF'
+#!/bin/sh
+cat <<'OUT'
+Filesystem     1024-blocks    Used Available Capacity Mounted on
+devtmpfs             10240       0     10240       0% /dev
+tmpfs              4000000  400000   3600000      10% /
+tmpfs               800000     100    799900       1% /run
+/dev/sda1          1000000  990000     10000      99% /media/sda1
+/dev/loop0          150000  150000         0     100% /.modloop
+/dev/loop1           60000   60000         0     100% /snap/core/1
+/dev/vg/data       9000000 4500000   4500000      50% /srv
+OUT
+DFEOF
+chmod +x "$work/dfbin/df"
+printf 'tmpfs / tmpfs rw,relatime 0 0\n/dev/sda1 /media/sda1 vfat ro,relatime,fmask=0022 0 0\n/dev/loop0 /.modloop squashfs ro,relatime 0 0\n/dev/loop1 /snap/core/1 squashfs ro,nodev 0 0\n/dev/vg/data /srv ext4 rw,errors=remount-ro 0 0\n' >"$groot/proc/mounts"
+dout=$(PATH="$work/dfbin:$PATH" ROOT="$groot" HOST_WATCH_LINES=1 $AU_TEST_SHELL "$top/extras/gate/autoupgrade-host-watch" 1 2>&1)
+assert_contains "watch: a root in memory is a disk" "$dout" " disk:/=10 dsize:/=4000000 "
+assert_not_contains "watch: another tmpfs is none" "$dout" "disk:/run="
+assert_not_contains "watch: the modloop is full by its making" "$dout" "modloop"
+assert_not_contains "watch: a snap too" "$dout" "/snap/"
+assert_contains "watch: the boot medium, read-only" "$dout" " disk:/media/sda1=99 dsize:/media/sda1=1000000 dused:/media/sda1=990000 dfree:/media/sda1=10000 dro:/media/sda1=1"
+assert_contains "watch: a disk that is written to" "$dout" " disk:/srv=50 "
+assert_not_contains "watch: errors=remount-ro is not read-only" "$dout" "dro:/srv"
+assert_not_contains "watch: nor is the root" "$dout" "dro:/="
+rm -f "$groot/proc/mounts"
 # CPU and rates come from two readings: here the files stand still
 assert_not_contains "watch: no CPU from one reading" "$out" " cpu="
 # deploy.sh --watch NAME STEP: the same lines through the control center

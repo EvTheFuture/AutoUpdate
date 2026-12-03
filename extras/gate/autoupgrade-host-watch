@@ -18,10 +18,13 @@
 #   load1     the load of the last minute
 #   cpu       percent busy since the line before
 #   mem swap  percent used
-#   disk:M    percent used of the file system at M (real ones, at most 8,
-#             looked at every 30 s)
+#   disk:M    percent used of the file system at M (real ones and a
+#             root in memory, at most 8, looked at every 30 s; not the
+#             images that are full by their making: squashfs, iso9660,
+#             erofs, cramfs, romfs)
 #   dsize:M   its size in KiB, dused:M what is used of it and dfree:M
 #             what is free for a user
+#   dro:M     1 when it is mounted read-only: it does not fill
 #   rx:IF     bytes a second received since the line before, tx:IF sent
 #             (not lo, nor the interfaces of guests and containers)
 #   wgup:IF   a WireGuard interface: 1 when it is up, 0 when not (from
@@ -95,8 +98,33 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
         close(file)
     }
 
-    # disks_read - how full the real file systems are, in the text disks
+    # mounts_read - of what kind the file systems are and which of them
+    # are mounted read-only: fstype[] and readonly[] by where they are
+    # mounted; of two at one place the later one is the one that is seen
+    function mounts_read(    file, line, f) {
+        file = root "/proc/mounts"
+        split("", fstype)
+        split("", readonly)
+
+        while ((getline line < file) > 0) {
+
+            if (split(line, f, " ") < 4)
+                continue
+
+            fstype[f[2]] = f[3]
+            readonly[f[2]] = (("," f[4] ",") ~ /,ro,/) ? 1 : 0
+        }
+
+        close(file)
+    }
+
+    # disks_read - how full the real file systems are, in the text disks.
+    # A root in memory (diskless) is one of them: when it is full the host
+    # is in trouble. An image that is full by its making (the modloop of a
+    # diskless Alpine, a snap) is none, and one mounted read-only is told
+    # as that
     function disks_read(    cmd, line, f, n, seen, count) {
+        mounts_read()
         cmd = "df -P 2>/dev/null"
         disks = ""
         count = 0
@@ -104,7 +132,13 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
         while ((cmd | getline line) > 0) {
             n = split(line, f, " ")
 
-            if (n < 6 || f[1] == "Filesystem" || f[1] ~ /^(tmpfs|devtmpfs|none|shm|overlay|udev|run|cgroup.*|efivarfs|dev|proc|sysfs)$/)
+            if (n < 6 || f[1] == "Filesystem")
+                continue
+
+            if (f[1] ~ /^(tmpfs|devtmpfs|none|shm|overlay|udev|run|cgroup.*|efivarfs|dev|proc|sysfs)$/ && !(f[6] == "/" && f[1] ~ /^(tmpfs|none|overlay)$/))
+                continue
+
+            if ((f[6] in fstype) && fstype[f[6]] ~ /^(squashfs|iso9660|erofs|cramfs|romfs)$/)
                 continue
 
             if ((f[1] in seen) || f[6] !~ /^[A-Za-z0-9\/._-]+$/ || f[5] !~ /^[0-9]+%$/ || count >= 8)
@@ -116,6 +150,9 @@ exec awk -v step="$step" -v root="$ROOT" -v most="${HOST_WATCH_LINES:-0}" -v now
 
             if (f[2] ~ /^[0-9]+$/ && f[3] ~ /^[0-9]+$/ && f[4] ~ /^[0-9]+$/)
                 disks = disks " dsize:" f[6] "=" f[2] " dused:" f[6] "=" f[3] " dfree:" f[6] "=" f[4]
+
+            if ((f[6] in readonly) && readonly[f[6]])
+                disks = disks " dro:" f[6] "=1"
         }
 
         close(cmd)
