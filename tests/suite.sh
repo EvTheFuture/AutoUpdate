@@ -5960,7 +5960,7 @@ printf '#!/bin/sh\necho "  vgs says"\n' >"$work/mbin/vgs"
 cat >"$work/mbin/pvs" <<'STUB'
 #!/bin/sh
 case "$*" in
-*noheadings*) printf '  /dev/sdb2 vg0\n  /dev/nvme0n1p3 vgdata\n' ;;
+*noheadings*) printf '  %s vg0\n  /dev/nvme0n1p3 vgdata\n' "${PVS_NAME:-/dev/sdb2}" ;;
 *) printf '  PV         PV UUID  VG  PSize\n  /dev/sdb2 pv-uuid vg0 28.61g\n' ;;
 esac
 STUB
@@ -6009,7 +6009,7 @@ chmod +x "$work/mbin"/*
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
 assert_contains "medium saved" "$bout" "==> b2: boot medium saved in medium/"
 assert_contains "medium what it is" "$bout" "sdb1 (vfat, FAT32) on sdb, 2 partition(s), boot loader: syslinux; restore-usb.sh writes a new stick from it"
-assert_contains "medium what is in no backup, said every time" "$bout" "==> b2: in no backup: the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap); the volume group(s) on other disks: vgdata (their layout is saved, their contents are not)"
+assert_contains "medium what is in no backup, said every time" "$bout" "==> b2: in no backup: the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap); the volume group(s) on other disks: vgdata on /dev/nvme0n1p3 (their layout is saved, their contents are not)"
 assert_not_contains "medium: the partition of the volumes is taken care of" "$bout" "the other partitions"
 # The LVM volumes on the boot device: partclone of a snapshot, the first
 # time without being asked
@@ -6021,6 +6021,34 @@ assert_contains "volume: the snapshot was made" "$(cat "$work/lv.log")" "lvcreat
 assert_contains "volume: and removed" "$(cat "$work/lv.log")" "lvremove -fy vg0/autoupgrade-backup-"
 assert_eq "volume private" "700 600" "$(stat -c %a "$work/b-store/b2/volumes/vg0__lv_images") $(stat -c %a "$bvol")"
 assert_eq "volumes: the list, a snapshot is none of them" "vg0/lv_images 21474836480 ext4 partclone.extfs|vg0/lv_backup 2147483648 xfs !partclone.xfs|vg0/lv_swap 1073741824 swap -" "$(tr '\t' ' ' <"$work/b-store/b2/volumes/list" | paste -s -d '|' -)"
+# A physical volume pvs names otherwise than the kernel does (by-id, or a
+# name from when the stick was another sdX): found by its device number
+echo 8:18 >"$broot/sys/block/sdb/sdb2/dev"
+mkdir -p "$broot/dev/disk/by-id"
+: >"$broot/dev/disk/by-id/usb-stick-part2"
+cat >"$work/mbin/stat" <<'STUB'
+#!/bin/sh
+case "$*" in
+"-L -c %t %T "*/dev/disk/by-id/usb-stick-part2)
+    echo "8 12"
+    exit 0
+    ;;
+esac
+for s in /usr/bin/stat /bin/stat; do
+    if [ -x "$s" ]; then
+        exec "$s" "$@"
+    fi
+done
+exit 1
+STUB
+chmod +x "$work/mbin/stat"
+PVS_NAME=/dev/disk/by-id/usb-stick-part2 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
+assert_contains "volumes: a physical volume by another name" "$(cat "$work/b-store/b2/volumes/list")" "vg0/lv_images	21474836480	ext4	partclone.extfs"
+assert_not_contains "volumes: and not on another disk" "$(cat "$work/b-store/b2/medium/look")" "vg0 on"
+PVS_NAME=/dev/sda2 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
+assert_contains "volumes: one that is not on the stick says where it is" "$(cat "$work/b-store/b2/medium/look")" "the volume group(s) on other disks: vg0 on /dev/sda2, vgdata on /dev/nvme0n1p3"
+rm -f "$work/mbin/stat" "$broot/sys/block/sdb/sdb2/dev"
+PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
 bmed=$(find "$work/b-store/b2/medium" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort | tail -n 1)
 assert_eq "medium the files" "./boot/syslinux/ldlinux.sys|./boot/vmlinuz-lts|./dl.apkovl.tar.gz" "$(tar -tf "$bmed/medium.tar" | grep -v '/$' | grep -v 'keep$' | LC_ALL=C sort | paste -s -d '|' -)"
 assert_eq "medium the apkovl is in it" "apkovl bytes" "$(tar -xOf "$bmed/medium.tar" ./dl.apkovl.tar.gz)"

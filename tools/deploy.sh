@@ -10733,9 +10733,25 @@ center_take_ask() {
 
         # What the hosts said is in no backup: the volume groups on other
         # disks, what no tool on the host can read
+        # Whole, over as many lines as it takes
+        sed 's/^/In no backup, /' "$stage/c.vmiss" | awk '{
+            line = ""
+            n = split($0, w, " ")
+
+            for (i = 1; i <= n; i++) {
+                if (line != "" && length(line) + 1 + length(w[i]) > 112) {
+                    print line
+                    line = "    " w[i]
+                } else
+                    line = (line == "" ? w[i] : line " " w[i])
+            }
+
+            print line
+        }' >"$stage/c.vmiss.lines"
+
         while IFS= read -r _cva_l; do
-            set -- "$@" "$(ui_cut "In no backup, $_cva_l" 116)"
-        done <"$stage/c.vmiss"
+            set -- "$@" "$(ui_cut "$_cva_l" 116)"
+        done <"$stage/c.vmiss.lines"
 
         _cva_l="[ ]"
 
@@ -14457,6 +14473,51 @@ m_tool() {
 
     echo "!$1"
 }
+# m_pvpart PV - the partition of the boot device (or the device itself)
+# that holds the physical volume PV as pvs names it; nothing when it is
+# on another disk. Another name of it (/dev/disk/by-id/..., a name from
+# when the stick was another sdX, a device mapper alias) is found by its
+# device number, one under the device mapper (crypt) by its slaves
+m_pvpart() {
+    m_x=${1#/dev/}
+
+    if [ -e "$m_sys/$m_disk/$m_x/partition" ] || [ "$m_x" = "$m_disk" ]; then
+        echo "$m_x"
+        return 0
+    fi
+
+    m_dn=$(stat -L -c '%t %T' "$ROOT$1" 2>/dev/null) || return 0
+    set -- $m_dn
+
+    if [ $# != 2 ]; then
+        return 0
+    fi
+
+    m_dn="$((0x$1)):$((0x$2))"
+
+    for m_d in "$m_sys/$m_disk" "$m_sys/$m_disk"/*/; do
+        m_d=${m_d%/}
+
+        if [ "$(cat "$m_d/dev" 2>/dev/null)" = "$m_dn" ]; then
+            echo "${m_d##*/}"
+            return 0
+        fi
+    done
+
+    for m_d in "$m_sys"/*/; do
+        m_d=${m_d%/}
+        [ "$(cat "$m_d/dev" 2>/dev/null)" = "$m_dn" ] || continue
+
+        for m_s in "$m_d"/slaves/*; do
+            m_s=${m_s##*/}
+
+            if [ -e "$m_sys/$m_disk/$m_s/partition" ]; then
+                echo "$m_s"
+                return 0
+            fi
+        done
+    done
+}
 if command -v pvs >/dev/null 2>&1; then
     mkdir -p "$m_meta/lvm"
     pvs -o pv_name,pv_uuid,vg_name,pv_size 2>/dev/null >"$m_meta/lvm/pvs.txt"
@@ -14469,13 +14530,13 @@ if command -v pvs >/dev/null 2>&1; then
 
     while read -r m_pv m_vg; do
         [ -n "$m_vg" ] || continue
-        m_pvn=${m_pv#/dev/}
+        m_pvn=$(m_pvpart "$m_pv")
 
-        if [ -e "$m_sys/$m_disk/$m_pvn/partition" ] || [ "$m_pvn" = "$m_disk" ]; then
+        if [ -n "$m_pvn" ]; then
             m_here="$m_here $m_vg"
             m_pvparts="$m_pvparts $m_pvn"
         else
-            m_else="$m_else $m_vg"
+            m_else="$m_else $m_vg($m_pv)"
         fi
     done <"$m_tmp/pvs"
 
@@ -14514,7 +14575,7 @@ if command -v pvs >/dev/null 2>&1; then
         m_miss="the LVM volumes ${m_cannot#, }"
     fi
 
-    m_else=$(printf '%s\n' $m_else | sort -u | grep -v '^$' | paste -s -d ',' - | sed 's/,/, /g')
+    m_else=$(printf '%s\n' $m_else | sort -u | grep -v '^$' | sed 's/(\(.*\))$/ on \1/' | paste -s -d ',' - | sed 's/,/, /g')
 
     if [ -n "$m_else" ]; then
         m_miss="${m_miss:+$m_miss; }the volume group(s) on other disks: $m_else"
