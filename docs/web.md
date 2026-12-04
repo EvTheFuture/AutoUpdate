@@ -352,11 +352,12 @@ the daemon only.
 
 "Back up" (`p`) first asks the chosen hosts what is on their boot
 devices and which paths their `BACKUP_EXTRA` names; nothing is
-fetched. Hosts that have nothing but settings are backed up without a
-question. For the others a dialog shows every part, the boot medium and
-each LVM volume of the boot device of a diskless one, each path of
-`BACKUP_EXTRA` of any host (by default taken at every backup and sent
-only when it changed; one that is not there is shown with that): a tick,
+fetched. Then a dialog shows every part: the system of each host (`/etc`
+and the package lists, or the apkovl), the boot medium and each LVM
+volume of the boot device of a diskless one, each path of `BACKUP_EXTRA`
+of any host (the system and the paths by default taken at every backup
+and sent only when they changed; a path that is not there is shown with
+that): a tick,
 its size, the days its backup may get old, and what this backup does
 with it ("taken: no backup yet", "taken: backup 9 days old", "skipped:
 backup 2 days old", "left out"). A volume that cannot be taken is

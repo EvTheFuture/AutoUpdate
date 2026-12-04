@@ -217,7 +217,7 @@ config_defaults() {
     PIKVM_CONFLICTS="ask"
     PIKVM_UPDATER="auto"
     BACKUP_PATHS=""
-    BACKUP_EXTRA=""
+    BACKUP_EXTRA="/usr/local"
     HOLD_ALLOW=""
     SNAPSHOT="no"
     SNAPSHOT_DATASETS=""

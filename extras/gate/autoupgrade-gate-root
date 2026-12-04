@@ -6,11 +6,11 @@
 #
 #   info            sh autoupgrade-host-info (what a refresh asks)
 #   au MODE         autoupgrade MODE, MODE from the list below
-#   backup settings SUM
+#   backup settings SUM | backup settings skip
 #                   the settings of the host as the control center keeps
 #                   them (/etc and the package lists, or the apkovl of a
 #                   diskless one), on stdout; nothing when their sum is
-#                   SUM (- for none)
+#                   SUM (- for none), or with skip (only what it is)
 #   backup medium SUM LOOK
 #                   the boot medium of a diskless host and what is known
 #                   of its device; LOOK 1: only what is there
@@ -163,16 +163,18 @@ backup)
     case "$what" in
     settings)
         if [ $# != 2 ]; then
-            refuse "backup settings takes the sum of the backup there is, or -"
+            refuse "backup settings takes the sum of the backup there is, or -, or skip"
         fi
 
         case "$2" in
         -) sum="" ;;
+        # Only what it is, no data: the system is not taken this time
+        skip) sum=skip ;;
         *[!a-f0-9]* | '') refuse "not a sum" ;;
         *) sum=$2 ;;
         esac
 
-        if [ ${#sum} != 0 ] && [ ${#sum} != 64 ]; then
+        if [ "$sum" != skip ] && [ ${#sum} != 0 ] && [ ${#sum} != 64 ]; then
             refuse "not a sum"
         fi
 

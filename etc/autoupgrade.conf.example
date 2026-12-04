@@ -465,11 +465,12 @@ BACKUP_PATHS=""
 
 # Paths backed up each on its own as a tar.gz, besides the above and the
 # boot medium (absolute, separated by spaces, letters, digits and
-# . _ @ + / - only): BACKUP_EXTRA="/srv/www /root". Every backup looks
-# whether one changed and fetches only what did; the dialog of a backup
-# shows each with its days. Set by a root deploy only (not through the
-# gate): it widens what a backup reads as root
-BACKUP_EXTRA=""
+# . _ @ + / - only): BACKUP_EXTRA="/usr/local /srv/www /root". Every
+# backup looks whether one changed and fetches only what did; the dialog
+# of a backup shows each with its days. Without this line /usr/local,
+# when it is there; "" for none. Set by a root deploy only (not through
+# the gate): it widens what a backup reads as root
+BACKUP_EXTRA="/usr/local"
 
 # --- WireGuard watchdog ---------------------------------------------------
 

@@ -949,8 +949,10 @@ class WebTest(unittest.TestCase):
             self.assertEqual((status, names["names"]), (200, ["srv/www/", "srv/www/index.html"]))
             status, _, data = self.ask("POST", "/api/backup/look", {"hosts": ["web"]}, session)
             rows = [(row["item"], row["on"], row["days"], row["how"], row["why"], row["at"]) for row in data["rows"]]
-            self.assertEqual(rows, [("/srv/www", True, 0, "tar", "", now - 100), ("/nothere", False, 0, "tar", "not there on the host", 0)])
-            parts = [{"host": "web", "item": "/srv/www", "on": True, "days": 0}, {"host": "web", "item": "/nothere", "on": False, "days": 0}]
+            self.assertEqual(rows, [("system", True, 0, "tar", "", 0), ("/srv/www", True, 0, "tar", "", now - 100),
+                                    ("/nothere", False, 0, "tar", "not there on the host", 0)])
+            parts = [{"host": "web", "item": "/srv/www", "on": True, "days": 0}, {"host": "web", "item": "/nothere", "on": False, "days": 0},
+                     {"host": "web", "item": "system", "on": True, "days": 0}]
             status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["web"], "parts": parts}, session)
             self.assertEqual((status, data["taken"]), (200, ["web:/srv/www"]))
             parts[1]["on"] = True
@@ -982,11 +984,11 @@ class WebTest(unittest.TestCase):
         status, _, data = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)
         self.assertEqual(status, 200)
         self.assertEqual([(row["host"], row["item"], row["on"], row["days"], row["how"], row["why"]) for row in data["rows"]], [
-            ("db", "medium", True, 0, "tar", ""), ("db", "vg0/lv_images", True, 7, "ext4", ""), ("db", "vg0/lv_new", True, 7, "ext4", ""),
+            ("db", "system", True, 0, "tar", ""), ("db", "medium", True, 0, "tar", ""), ("db", "vg0/lv_images", True, 7, "ext4", ""), ("db", "vg0/lv_new", True, 7, "ext4", ""),
             ("db", "vg0/lv_swap", False, 7, "swap", "swap"),
             ("db", "vg0/lv_x", False, 7, "xfs", "no partclone on the host (apk add partclone)")])
         self.assertEqual(data["miss"], [{"host": "db", "miss": "the volume group(s) on other disks: vgdata"}])
-        self.assertEqual((data["rows"][0]["bytes"], data["rows"][1]["at"], data["rows"][2]["at"]), (1024000, now - 3 * 86400, 0))
+        self.assertEqual((data["rows"][1]["bytes"], data["rows"][2]["at"], data["rows"][3]["at"]), (1024000, now - 3 * 86400, 0))
 
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
             self.assertIn("--backup-look db", handle.read())
@@ -995,7 +997,7 @@ class WebTest(unittest.TestCase):
         # ago is skipped with its seven days
         parts = [{"host": "db", "item": "medium", "on": True, "days": 0}, {"host": "db", "item": "vg0/lv_images", "on": True, "days": 7},
                  {"host": "db", "item": "vg0/lv_new", "on": True, "days": 7}, {"host": "db", "item": "vg0/lv_swap", "on": False, "days": 7},
-                 {"host": "db", "item": "vg0/lv_x", "on": False, "days": 7}]
+                 {"host": "db", "item": "vg0/lv_x", "on": False, "days": 7}, {"host": "db", "item": "system", "on": True, "days": 0}]
         status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts}, session)
         self.assertEqual((status, data["taken"]), (200, ["db:medium", "db:vg0/lv_new"]))
         self.assertFalse(os.path.exists(os.path.join(store, "preset")))
@@ -1011,18 +1013,19 @@ class WebTest(unittest.TestCase):
         self.assertEqual((status, data["taken"]), (200, ["db:medium", "db:vg0/lv_images"]))
 
         with open(os.path.join(store, "preset"), encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "days medium 0\ndays vg0/lv_images 1\ndays vg0/lv_new never\n")
+            self.assertEqual(handle.read(), "days medium 0\ndays vg0/lv_images 1\ndays vg0/lv_new never\ndays system 0\n")
 
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(store, "preset")).st_mode), 0o600)
         rows = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)[2]["rows"]
         self.assertEqual([(row["item"], row["on"], row["days"]) for row in rows],
-                         [("medium", True, 0), ("vg0/lv_images", True, 1), ("vg0/lv_new", False, 7), ("vg0/lv_swap", False, 7), ("vg0/lv_x", False, 7)])
-        # Nothing ticked: the settings alone
+                         [("system", True, 0), ("medium", True, 0), ("vg0/lv_images", True, 1), ("vg0/lv_new", False, 7), ("vg0/lv_swap", False, 7),
+                          ("vg0/lv_x", False, 7)])
+        # Nothing ticked: not even the system
         none = [dict(part, on=False) for part in parts]
-        self.assertEqual(self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": none}, session)[2]["taken"], [])
+        self.assertEqual(self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": none}, session)[2]["taken"], ["db:-system"])
 
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
-            self.assertIn("--backup --only= db\n", handle.read())
+            self.assertIn("--backup --only=db:-system db\n", handle.read())
 
         # Only parts the look found, each once, with days that are days
         bad = lambda body: self.ask("POST", "/api/backup/take", body, session)[0]
@@ -1033,7 +1036,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], days="7")] + parts[3:]}), 400)
         self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], host="web")] + parts[3:]}), 400)
         # A volume that cannot be taken cannot be ticked
-        status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts[:3] + [dict(parts[3], on=True), parts[4]]}, session)
+        status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts[:3] + [dict(parts[3], on=True)] + parts[4:]}, session)
         self.assertEqual((status, data["error"]), (400, "vg0/lv_swap of db cannot be taken: swap"))
         self.assertEqual(bad({"hosts": ["nohost"], "parts": []}), 400)
 

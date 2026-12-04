@@ -560,7 +560,9 @@ your machine. What it fetches:
   (`BACKUP_PATHS="/etc /root /usr/local/bin"`).
 - `BACKUP_EXTRA` in the host's `autoupgrade.conf` names paths that are
   backed up each on its own, besides all of the above, from any host
-  (`BACKUP_EXTRA="/srv/www /root"`): `NAME/extra/srv__www/STAMP.tar.gz`.
+  (`BACKUP_EXTRA="/usr/local /srv/www /root"`):
+  `NAME/extra/srv__www/STAMP.tar.gz`. Without the line it is `/usr/local`
+  (when it is there); `BACKUP_EXTRA=""` takes none.
   The look before a backup lists them with their size, the dialog (`p`
   in the overview, Back up in the web page) shows each with its tick and
   days, and by default every backup takes each one: it is sent only when
@@ -622,7 +624,10 @@ your machine. What it fetches:
   `NAME/preset` next to the backups (`days medium 0`,
   `days vg0/lv_images 30`, `days vg0/lv_scratch never`).
   - `p` in the overview first asks the hosts what is on their boot
-    devices (nothing is fetched), then shows it: every part with its
+    devices (nothing is fetched), then shows it: every part, the system
+    of each host first (`/etc` and the package lists, or the apkovl;
+    `days system N` in the preset, 0 by default: at every backup, sent
+    only when it changed), with its
     tick, size, days and what this backup does with it ("TAKEN: no
     backup yet", "TAKEN: backup 9 days old", "skipped: backup 2 days
     old", "left out"; a volume that cannot be taken with the reason,
@@ -642,8 +647,8 @@ your machine. What it fetches:
   - `P` in the overview and `--backup` on the command line (a timer)
     take of every host what is due by its preset, without asking, and
     say of each part whether it was taken or why not.
-  - `--backup --only=medium,VG/LV,HOST:VG/LV`: besides the settings just
-    these, now. `--backup --volumes`: every volume now;
+  - `--backup --only=medium,VG/LV,HOST:VG/LV`: besides the system just
+    these, now; `HOST:-system` (or `-system`) leaves the system out. `--backup --volumes`: every volume now;
     `--volumes=VG/LV,HOST:VG/LV`: the ones named; `--no-volumes`: none.
     `--backup-look`: only ask what is there.
   `restore-usb.sh` asks, after the stick is written, whether to make the

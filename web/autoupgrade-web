@@ -297,11 +297,12 @@ def volume_cannot(fs, how):
 
 
 def take_rows(store, host, volume_days):
-    """What a backup can take of a host besides its settings, as the last
-    look found it: of a diskless one the boot medium and the volumes of its
-    boot device, of any the paths its BACKUP_EXTRA names. Each with its tick and days from the preset of the host, its
-    size and when it was last taken; a volume that cannot be taken with
-    the reason."""
+    """What a backup can take of a host, as the last look found it: its
+    system (/etc and the package lists, or the apkovl), of a diskless one
+    the boot medium and the volumes of its boot device, of any the paths
+    its BACKUP_EXTRA names. Each with its tick and days from the preset of
+    the host, its size and when it was last taken; a volume that cannot be
+    taken with the reason."""
     rows = []
     preset = preset_of(store)
 
@@ -309,6 +310,12 @@ def take_rows(store, host, volume_days):
         days = preset.get(item, default)
         rows.append({"host": host, "item": item, "bytes": size, "how": how, "at": at, "why": why,
                      "on": days != "never" and not why, "days": default if days == "never" or why else days})
+
+    # The system: the size of its last backup
+    system = state_lines(os.path.join(store, "state"))
+    last = os.path.join(store, system.get("file", "x/"))
+    size = os.path.getsize(last) if BACKUP_FILE_RE.match(system.get("file", "")) and plain_file(last) else 0
+    row("system", size, "apkovl" if system.get("kind") == "apkovl" else "tar", number(system.get("checked", "")) or 0, 0)
 
     look = state_lines(os.path.join(store, "medium", "look"))
 
@@ -2314,8 +2321,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             chosen[key] = (part["on"], days)
 
         now = time.time()
-        only = [f"{host}:{item}" for (host, item), (on, days) in chosen.items()
-                if on and (not known[(host, item)]["at"] or now - known[(host, item)]["at"] >= days * 86400)]
+        # What is ticked and due; the system is taken unless it is left out
+        due = {key: on and (not known[key]["at"] or now - known[key]["at"] >= days * 86400) for key, (on, days) in chosen.items()}
+        only = [f"{host}:{item}" for (host, item), taken in due.items() if taken and item != "system"]
+        only += [f"{host}:-system" for (host, item), taken in due.items() if not taken and item == "system"]
 
         if data.get("remember") is True:
             for host in hosts:

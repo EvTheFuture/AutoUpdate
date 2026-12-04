@@ -3886,8 +3886,8 @@
 
         state.take.rows = answer.data.rows;
         state.take.clock = answer.data.clock;
-        $("take-text").textContent = "The settings of every host are always taken. Also what is ticked (the boot medium and volumes of diskless hosts, "
-            + "the paths of BACKUP_EXTRA), when its backup is older than its days (0 takes it at every backup).";
+        $("take-text").textContent = "What is ticked is taken when its backup is older than its days (0 takes it at every backup): "
+            + "the system of each host, the boot medium and volumes of diskless ones, the paths of BACKUP_EXTRA.";
         const list = $("take-rows");
 
         answer.data.rows.forEach((row, index) => {
@@ -3899,7 +3899,7 @@
             tick.dataset.take = index;
             const name = rowOf(row.host);
             const what = el("span", "take-what");
-            what.appendChild(el("span", "mono", `${name ? name.name : row.host}  ${row.item === "medium" ? "boot medium" : row.item}`));
+            what.appendChild(el("span", "mono", `${name ? name.name : row.host}  ${takeLabel(row)}`));
             what.appendChild(el("span", "dim", `${diskSize(row.bytes / 1024)}, ${row.how}`));
             const days = el("input", "take-days");
             days.type = "number";
@@ -3932,6 +3932,15 @@
     }
 
     // What the dialog says of each part, from its tick and its days
+    // The name of a part of a host in the dialog
+    function takeLabel(row) {
+        if (row.item === "system") {
+            return row.how === "apkovl" ? "system (the apkovl)" : "system (/etc, packages)";
+        }
+
+        return row.item === "medium" ? "boot medium" : row.item;
+    }
+
     function takePaint() {
         const take = state.take;
 
@@ -3953,7 +3962,7 @@
                 return;
             }
 
-            const [taken, words] = takeDoes(on, row.at, days, take.clock, row.item === "medium" || row.item.startsWith("/"));
+            const [taken, words] = takeDoes(on, row.at, days, take.clock, row.item === "medium" || row.item === "system" || row.item.startsWith("/"));
             does.textContent = words;
             does.className = "take-does " + (taken ? "t-good" : "dim");
         });

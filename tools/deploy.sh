@@ -307,9 +307,11 @@
 #                          only when ticked there. Without one: the
 #                          medium at every backup, a volume every
 #                          BACKUP_VOLUME_DAYS (7)
-#   --only=LIST            with --backup: besides the settings only the
-#                          things of LIST: medium, VG/LV, each also as
-#                          HOST:medium and HOST:VG/LV
+#   --only=LIST            with --backup: besides the system (/etc and the
+#                          package lists, or the apkovl) only the things
+#                          of LIST: medium, VG/LV, a path of BACKUP_EXTRA,
+#                          each also as HOST:ITEM; -system (HOST:-system)
+#                          leaves the system out
 #   --ignore guest:HOST:NAME
 #                          leave a guest that HOST reported, and that is
 #                          not in the hosts file, out of the overview (H
@@ -548,8 +550,9 @@ backup_mode=0
 # The volumes a backup takes: auto, all, none, or a list of VG/LV and
 # HOST:VG/LV
 backup_volumes=auto
-# --only=LIST: what a backup takes besides the settings, "medium" and
-# VG/LV, each also as HOST:ITEM. --backup-look: only ask the hosts what
+# --only=LIST: what a backup takes besides the system, "medium", VG/LV
+# and paths, each also as HOST:ITEM; "-system" leaves the system out.
+# --backup-look: only ask the hosts what
 # is on their boot devices
 backup_only=""
 backup_look=0
@@ -10593,6 +10596,26 @@ center_take_ask() {
 
     for _cva_h in "$@"; do
         _cva_s=$(backup_store "$_cva_h")
+        # Its system: /etc and the package lists, or the apkovl; the size
+        # of its last backup
+        _cva_days=$(preset_days "$_cva_s" system)
+        _cva_on=1
+
+        if [ "$_cva_days" = never ]; then
+            _cva_on=0
+            _cva_days=0
+        fi
+
+        _cva_f=$(backup_state "$_cva_s" file)
+        _cva_b=0
+
+        if [ -n "$_cva_f" ] && [ -f "$_cva_s/$_cva_f" ]; then
+            _cva_b=$(file_bytes "$_cva_s/$_cva_f")
+        fi
+
+        _cva_kind=$(backup_state "$_cva_s" kind)
+        _cva_at=$(backup_state "$_cva_s" checked)
+        printf '%s\t%s\tsystem\t%s\t%s\t%s\t%s\t\n' "$_cva_on" "$_cva_h" "${_cva_b:-0}" "${_cva_kind:-tar}" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
 
         if [ -f "$_cva_s/medium/look" ]; then
             _cva_days=$(preset_days "$_cva_s" medium)
@@ -10702,7 +10725,9 @@ center_take_ask() {
                     split(line[i], f, "\t")
                     age = now - f[6]
 
-                    if (f[3] == "medium")
+                    if (f[3] == "system")
+                        what = sprintf("%-26.26s %7.1fM %-6.6s", (f[5] == "apkovl" ? "system (the apkovl)" : "system (/etc, packages)"), f[4] / 1048576, f[5])
+                    else if (f[3] == "medium")
                         what = sprintf("%-26.26s %7.1fM %-6.6s", "boot medium", f[4] / 1048576, f[5])
                     else if (substr(f[3], 1, 1) == "/")
                         what = sprintf("%-26.26s %7.1fM %-6.6s", f[3], f[4] / 1048576, f[5])
@@ -10716,15 +10741,15 @@ center_take_ask() {
                     else if (f[6] == 0)
                         does = "TAKEN: no backup yet"
                     else if (age >= f[7] * 86400)
-                        does = "TAKEN: backup " span(age) " old" (f[3] == "medium" || substr(f[3], 1, 1) == "/" ? ", sent if changed" : "")
+                        does = "TAKEN: backup " span(age) " old" (f[3] == "medium" || f[3] == "system" || substr(f[3], 1, 1) == "/" ? ", sent if changed" : "")
                     else
                         does = "skipped: backup " span(age) " old"
 
                     printf "%s %s %-14.14s %s %4s  %s\n", (i == pos ? ">" : " "), (f[8] != "" ? " - " : f[1] == 1 ? "[x]" : "[ ]"), f[2], what, (f[8] != "" ? "" : f[7] " d"), does
                 }
             }' "$stage/c.vsel" >"$stage/c.vlines"
-        set -- "The settings of every host are always taken. Also what is ticked (the boot medium and volumes" \
-            "of diskless hosts, the paths of BACKUP_EXTRA), when its backup is older than its days (d: 0 every backup):" "" \
+        set -- "What is ticked is taken when its backup is older than its days (d: 0 at every backup): the system" \
+            "of each host, the boot medium and volumes of diskless ones, the paths of BACKUP_EXTRA:" "" \
             "        HOST           PART                          SIZE HOW     DAYS  THIS BACKUP"
 
         while IFS= read -r _cva_l; do
@@ -10833,7 +10858,21 @@ center_take_ask() {
     fi
 
     # What is ticked and old enough
-    c_take_opt="--only=$(awk -F '\t' -v now="$_cva_now" '$1 == 1 && ($6 == 0 || now - $6 >= $7 * 86400) { printf "%s%s:%s", s, $2, $3; s = "," }' "$stage/c.vsel")"
+    # The system is taken unless it is named as left out
+    c_take_opt="--only=$(awk -F '\t' -v now="$_cva_now" '
+        {
+            due = $1 == 1 && ($6 == 0 || now - $6 >= $7 * 86400)
+
+            if ($3 == "system") {
+                if (!due) {
+                    printf "%s%s:-system", s, $2
+                    s = ","
+                }
+            } else if (due) {
+                printf "%s%s:%s", s, $2, $3
+                s = ","
+            }
+        }' "$stage/c.vsel")"
     return 0
 }
 
@@ -14125,7 +14164,10 @@ if [ "$b_diskless" = 1 ] && [ -z "$b_paths" ]; then
             fi
         fi
 
-        if [ "$b_new" = "$LAST" ]; then
+        if [ "$LAST" = skip ]; then
+            echo "#skipped"
+            b_rc=0
+        elif [ "$b_new" = "$LAST" ]; then
             echo "#same"
             b_rc=0
         else
@@ -14213,7 +14255,10 @@ if [ -n "$b_miss" ]; then
     echo "#note not there:$b_miss"
 fi
 
-if [ "$b_new" = "$LAST" ]; then
+if [ "$LAST" = skip ]; then
+    echo "#skipped"
+    b_rc=0
+elif [ "$b_new" = "$LAST" ]; then
     echo "#same"
     b_rc=0
 else
@@ -15436,7 +15481,7 @@ preset_days() {
     case "$_pd_n" in
     never) echo never ;;
     '' | *[!0-9]*)
-        if [ "$2" = medium ] || [ "${2#/}" != "$2" ]; then
+        if [ "$2" = medium ] || [ "$2" = system ] || [ "${2#/}" != "$2" ]; then
             echo 0
         else
             backup_volume_days
@@ -15693,6 +15738,12 @@ remote_extra_script() {
     cat <<'SCRIPT'
 x_paths=$(sed -n 's/^[ \t]*BACKUP_EXTRA=//p' "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null |
     tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//")
+# Not set at all: /usr/local, and that only when it is there
+x_default=0
+if ! grep -q '^[ \t]*BACKUP_EXTRA=' "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null; then
+    x_paths=/usr/local
+    x_default=1
+fi
 x_rel() {
     case "$1" in
     *[!A-Za-z0-9._@+/-]* | */../* | */.. | /../* | /.. | */./* | */. | //*) return 1 ;;
@@ -15716,7 +15767,7 @@ if [ "$MODE" = look ]; then
 
         if [ -e "$ROOT/$x_r" ]; then
             echo "#extra /$x_r $(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')"
-        else
+        elif [ "$x_default" = 0 ]; then
             echo "#extra /$x_r -"
         fi
     done
@@ -15840,6 +15891,25 @@ extra_wanted() {
     fi
 
     preset_due "$3" "$1" "$2"
+}
+
+# system_wanted AT STORE - true when this backup takes the system of the
+# host (its settings: /etc and the package lists, or the apkovl), last
+# checked at AT (empty: never): with --only=LIST unless it names
+# HOST:-system (or -system), otherwise when its preset has it due (by
+# default at every backup, and sent only when it changed)
+# shellcheck disable=SC2317,SC2329
+system_wanted() {
+    if [ -n "$backup_only" ]; then
+
+        case ",$backup_only," in
+        *",-system,"* | *",$h_name:-system,"*) return 1 ;;
+        esac
+
+        return 0
+    fi
+
+    preset_due "$2" system "$1"
 }
 
 # backup_extras_of NAME DIR STORE - the paths of BACKUP_EXTRA of a host,
@@ -16179,24 +16249,47 @@ backup_host() {
     : >"$_bh_dir/head"
 
     # shellcheck disable=SC2086
+    # The system of the host: by its preset, or as the dialog said. One
+    # that is not taken is still asked about (skip): the host says what it
+    # is, and whether it is diskless
+    _bh_skip=""
+
+    if [ -z "$_bh_why" ] && ! system_wanted "$(backup_state "$_bh_store" checked)" "$_bh_store"; then
+        _bh_skip=skip
+    fi
+
     if [ -z "$_bh_why" ] && host_connect 2>"$_bh_dir/err"; then
         phase_set "$_bh_dir" fetching
-        _bh_cmd=$(backup_remote_cmd "$_bh_last")
-        {
-            limited $ssh_cmd $h_opts "$h_target" "$_bh_cmd" 2>"$_bh_dir/err" && _bh_rc=0 || _bh_rc=$?
-            echo "$_bh_rc" >"$_bh_dir/rc"
-        } | {
-            while IFS= read -r _bh_line; do
 
-                case "$_bh_line" in
-                "#data")
-                    cat >"$_bh_store/.incoming"
-                    break
-                    ;;
-                "#"*) printf '%s\n' "$_bh_line" >>"$_bh_dir/head" ;;
-                esac
-            done
-        } || true
+        for _bh_try in 1 2; do
+            _bh_cmd=$(backup_remote_cmd "${_bh_skip:-$_bh_last}")
+            : >"$_bh_dir/head"
+            # shellcheck disable=SC2086
+            {
+                limited $ssh_cmd $h_opts "$h_target" "$_bh_cmd" 2>"$_bh_dir/err" && _bh_rc=0 || _bh_rc=$?
+                echo "$_bh_rc" >"$_bh_dir/rc"
+            } | {
+                while IFS= read -r _bh_line; do
+
+                    case "$_bh_line" in
+                    "#data")
+                        cat >"$_bh_store/.incoming"
+                        break
+                        ;;
+                    "#"*) printf '%s\n' "$_bh_line" >>"$_bh_dir/head" ;;
+                    esac
+                done
+            } || true
+
+            # A gate older than 0.9.63 knows no skip: then it is taken
+            if [ -n "$_bh_skip" ] && grep -q 'not a sum' "$_bh_dir/err" 2>/dev/null; then
+                _bh_skip=""
+                continue
+            fi
+
+            break
+        done
+
         _bh_rc=$(cat "$_bh_dir/rc" 2>/dev/null || echo 255)
         _bh_kind=$(sed -n 's/^#kind //p' "$_bh_dir/head" | head -n 1)
         _bh_sum=$(sed -n 's/^#sum //p' "$_bh_dir/head" | head -n 1 | tr -cd 'a-f0-9')
@@ -16219,6 +16312,18 @@ backup_host() {
             _bh_why=${_bh_why:-it ended with exit $_bh_rc}
         elif [ -z "$_bh_sum" ]; then
             _bh_why="no answer to make sense of"
+        elif grep -qx '#skipped' "$_bh_dir/head"; then
+            _bh_at=$(backup_state "$_bh_store" checked)
+
+            if [ -z "$_bh_at" ]; then
+                echo "==> $h_name: ${o_yellow}in no backup${o_off}: its system was never taken and is left out now"
+            elif [ "$(preset_days "$_bh_store" system)" = never ] && [ -z "$backup_only" ]; then
+                echo "==> $h_name: system: never taken by the preset of the host; its backup is $(( (_bh_now - _bh_at) / 86400 )) day(s) old"
+            else
+                echo "==> $h_name: system: not taken now, its backup is $(( (_bh_now - _bh_at) / 86400 )) day(s) old"
+            fi
+
+            phase_set "$_bh_dir" "done: system not taken"
         elif grep -qx '#same' "$_bh_dir/head"; then
             backup_state_set "$_bh_store" "checked=$_bh_now" "note=$_bh_note" "error="
             _bh_since=$(backup_state "$_bh_store" file)
@@ -17161,7 +17266,7 @@ while [ $# -gt 0 ]; do
         backup_only=${1#--only=}
 
         case "$backup_only" in
-        *[!A-Za-z0-9._+/:,@-]*) fail "--only= takes medium, VG/LV, a path of BACKUP_EXTRA, HOST:medium, HOST:VG/LV or HOST:PATH, separated by commas" ;;
+        *[!A-Za-z0-9._+/:,@-]*) fail "--only= takes medium, VG/LV, a path of BACKUP_EXTRA, -system (the system left out), each also as HOST:..., separated by commas" ;;
         '') backup_only=- ;;
         esac
         ;;
