@@ -15736,9 +15736,26 @@ if [ "$x_new" = "$LAST" ]; then
     exit 0
 fi
 
-echo "#size $(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')"
+x_kb=$(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')
+echo "#size $x_kb"
 echo "#data"
-tar -C "$ROOT/" -czf - "$x_r"
+tar -C "$ROOT/" -czf - "$x_r" &
+x_pid=$!
+
+# How far it is, on the error output as partclone says it: what tar has
+# read of the size du gave (the data comes compressed, its size says
+# nothing of that)
+(
+    while [ -r "/proc/$x_pid/io" ]; do
+        awk -v kb="${x_kb:-0}" '$1 == "rchar:" && kb > 0 { p = int($2 * 100 / (kb * 1024)); printf "Completed: %d%%\r", (p > 99 ? 99 : p) }' "/proc/$x_pid/io" >&2 2>/dev/null
+        sleep 2
+    done
+) &
+x_watch=$!
+wait "$x_pid"
+x_rc=$?
+kill "$x_watch" 2>/dev/null
+exit "$x_rc"
 SCRIPT
 }
 
@@ -15865,7 +15882,9 @@ backup_extra() {
 
     phase_set "$_bx_dir" "fetching $_bx_p"
     echo "$_bx_d/.incoming" >"$_bx_dir/watch"
-    rm -f "$_bx_dir/total" "$_bx_dir/pcent"
+    rm -f "$_bx_dir/total"
+    # The host says how far it is on its error output
+    echo "$_bx_dir/xerr" >"$_bx_dir/pcent"
     # Like a volume: a path can be large
     job_limit=$((backup_limit * 36))
     # shellcheck disable=SC2086
@@ -15885,7 +15904,10 @@ backup_extra() {
         done
     } || true
     job_limit=$backup_limit
-    rm -f "$_bx_dir/watch"
+    rm -f "$_bx_dir/watch" "$_bx_dir/pcent"
+    # What it said, without how far it was
+    tr '\r' '\n' <"$_bx_dir/xerr" 2>/dev/null | grep -v '^Completed: [0-9]*%$' >"$_bx_dir/xerr.new" || true
+    mv -f "$_bx_dir/xerr.new" "$_bx_dir/xerr"
     _bx_rc=$(cat "$_bx_dir/xrc" 2>/dev/null || echo 255)
     _bx_sum=$(sed -n 's/^#sum //p' "$_bx_dir/xhead" | head -n 1 | tr -cd 'a-f0-9')
     _bx_err=$(sed -n 's/^#error //p' "$_bx_dir/xhead" | head -n 1)
