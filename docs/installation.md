@@ -572,18 +572,30 @@ your machine. What it fetches:
   kept. It needs `partclone` on the host (`apk add partclone`).
   A volume with swap, without a file system `blkid` knows, or with one
   partclone does not read is not taken, and that is said.
-  Which volumes a backup takes:
-  - `--backup` alone: the ones never taken, and the ones whose image is
-    older than `BACKUP_VOLUME_DAYS` (7; 0: at every backup);
-  - `--backup --volumes`: all of them now;
-    `--backup --volumes=VG/LV,HOST:VG/LV`: the ones named;
-    `--backup --no-volumes`: none;
-  - `p` and `P` in the overview ask: the volumes as the last backup
-    found them, all ticked, each with its size and when it was last
-    taken. Space ticks, `a` all, `n` none, Enter starts, Esc calls the
-    backup off. A host whose volumes are not known yet (its first
-    backup) is asked right after its settings and boot medium were
-    fetched.
+  What a backup takes of a diskless host besides its settings goes by
+  the preset of the host: for the boot medium and for every volume the
+  days its backup may get old before it is taken again, or that it is
+  never taken by itself. Without a preset the medium is looked at at
+  every backup (0 days; it is sent only when it changed) and a volume is
+  taken every `BACKUP_VOLUME_DAYS` (7). The preset is the file
+  `NAME/preset` next to the backups (`days medium 0`,
+  `days vg0/lv_images 30`, `days vg0/lv_scratch never`).
+  - `p` in the overview first asks the hosts what is on their boot
+    devices (nothing is fetched), then shows it: every part with its
+    tick, size, days and what this backup does with it ("TAKEN: no
+    backup yet", "TAKEN: backup 9 days old", "skipped: backup 2 days
+    old", "left out"). Space ticks, `a` all, `n` none, `d` sets the days
+    of the part under the cursor (0 takes it now and at every backup),
+    Enter starts, Esc calls the backup off. Ticks and days hold for this
+    backup; with "Remember this" ticked (`r`, or Space on it) they
+    become the preset of the hosts shown.
+  - `P` in the overview and `--backup` on the command line (a timer)
+    take of every host what is due by its preset, without asking, and
+    say of each part whether it was taken or why not.
+  - `--backup --only=medium,VG/LV,HOST:VG/LV`: besides the settings just
+    these, now. `--backup --volumes`: every volume now;
+    `--volumes=VG/LV,HOST:VG/LV`: the ones named; `--no-volumes`: none.
+    `--backup-look`: only ask what is there.
   `restore-usb.sh` asks, after the stick is written, whether to make the
   volume groups again (`pvcreate --uuid ... --restorefile`,
   `vgcfgrestore`) and write the newest images back
@@ -595,8 +607,9 @@ your machine. What it fetches:
   A diskless host whose boot medium or a volume that was wanted could
   not be fetched counts as having no backup: the BACKUP column shows it
   and the exit status is 1.
-  While a medium or a volume is fetched, the box of the overview says
-  which and how much came so far.
+  While a medium or a volume is fetched, the box of the overview has a
+  bar for it: percent, how much came and of how much (the medium by its
+  size, a volume by what partclone says of its progress).
 
 A host first says what it has as a checksum (every file's content, owner,
 mode and link target; times do not count, an apkovl by its sha256). When

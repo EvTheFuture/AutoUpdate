@@ -91,7 +91,9 @@
 #                          older ones, u deploy and run, b the same with
 #                          reboot-if-needed, U release upgrade, B the same
 #                          with reboot-if-needed, t test notification, p
-#                          fetch a backup (P from every host). And l log,
+#                          fetch a backup, after asking what to take of
+#                          the diskless ones (P from every host with the
+#                          preset of each, without asking). And l log,
 #                          s ssh, e configure, a add a guest, n
 #                          rename, Enter a menu of all for a host, ? help.
 #                          O reboots the row's host now, after naming
@@ -287,9 +289,21 @@
 #                          partclone from a snapshot (NAME/volumes)
 #   --volumes[=LIST]       with --backup: take every such volume now, or
 #                          the ones of LIST (VG/LV or HOST:VG/LV, commas).
-#                          Without it: the ones never taken or older than
-#                          BACKUP_VOLUME_DAYS (7)
+#                          Without it: the ones due by the preset
 #   --no-volumes           with --backup: no volumes
+#   --preset               with --backup: what is due by the preset of
+#                          each host, which is also what --backup alone
+#                          takes (P in the overview). The preset has the
+#                          days after which a part is taken again, set
+#                          with d where p asks: 0 at every backup, never
+#                          only when ticked there. Without one: the
+#                          medium at every backup, a volume every
+#                          BACKUP_VOLUME_DAYS (7)
+#   --only=LIST            with --backup: besides the settings only the
+#                          things of LIST: medium, VG/LV, each also as
+#                          HOST:medium and HOST:VG/LV
+#   --backup-look          ask the hosts what is on their boot devices
+#                          and fetch nothing (what p does before it asks)
 #   --backups              list the backups kept of the hosts named (all
 #                          without names), the newest first
 #   --restore[=WHICH]      send a backup of the host named back to it,
@@ -513,6 +527,11 @@ backup_mode=0
 # The volumes a backup takes: auto, all, none, or a list of VG/LV and
 # HOST:VG/LV
 backup_volumes=auto
+# --only=LIST: what a backup takes besides the settings, "medium" and
+# VG/LV, each also as HOST:ITEM. --backup-look: only ask the hosts what
+# is on their boot devices
+backup_only=""
+backup_look=0
 backup_list=0
 restore=0
 restore_which=""
@@ -6786,16 +6805,28 @@ jobs_progress() {
 
         if [ -f "$1/$_jp_i/start" ] && [ ! -f "$1/$_jp_i/end" ]; then
 
-            # A job that says which file it fills: its step and the size
+            # A job that says which file it fills: its step, how far it is
+            # in percent (of the bytes that are to come, or as partclone
+            # says it on the error output of the host) and the size
             if [ -f "$1/$_jp_i/watch" ]; then
                 _jp_f=$(cat "$1/$_jp_i/watch")
                 _jp_s=""
+                _jp_p=""
 
                 if [ -f "$_jp_f" ]; then
-                    _jp_s=", $(backup_size "$_jp_f") so far"
+                    _jp_s="$(backup_size "$_jp_f") here"
+
+                    if [ -s "$1/$_jp_i/total" ]; then
+                        _jp_p=$(awk -v h="$(file_bytes "$_jp_f")" -v t="$(cat "$1/$_jp_i/total")" 'BEGIN { if (t > 0) { p = int(h * 100 / t); print (p > 99 ? 99 : p) } }')
+                        _jp_s="$(backup_size "$_jp_f") of $(awk -v t="$(cat "$1/$_jp_i/total")" 'BEGIN { if (t >= 1073741824) printf "%.2fG", t / 1073741824; else printf "%.1fM", t / 1048576 }')"
+                    fi
                 fi
 
-                printf '%s: %s%s\n' "$(cat "$1/$_jp_i/name")" "$(cat "$1/$_jp_i/phase" 2>/dev/null)" "$_jp_s"
+                if [ -f "$1/$_jp_i/pcent" ]; then
+                    _jp_p=$(tail -c 400 "$(cat "$1/$_jp_i/pcent")" 2>/dev/null | tr '\r' '\n' | sed -n 's/.*Completed: *\([0-9]*\)[0-9.]*%.*/\1/p' | tail -n 1)
+                fi
+
+                printf '%s\t%s\t%s\t%s\n' "$(cat "$1/$_jp_i/name")" "$(cat "$1/$_jp_i/phase" 2>/dev/null)" "$_jp_p" "$_jp_s"
             else
                 cat "$1/$_jp_i/name"
             fi
@@ -10352,28 +10383,63 @@ center_log() {
 # how many of TOTAL hosts are DONE ("answered"), a bar, who it waits for
 center_progress() {
     _cpg_shown=""
+    _cpg_first=1
 
     while kill -0 "$1" 2>/dev/null; do
         _cpg_done=0
         _cpg_wait=""
+        : >"$stage/c.fetch"
 
         if [ -f "$stage/c.progress" ]; then
             _cpg_done=$(head -n 1 "$stage/c.progress" | cut -d ' ' -f 1)
-            _cpg_wait=$(sed 1d "$stage/c.progress" | tr '\n' ' ')
+            _cpg_wait=$(sed 1d "$stage/c.progress" | cut -f 1 | tr '\n' ' ')
+            # The hosts that fetch something large, a bar each (four at most)
+            sed 1d "$stage/c.progress" | awk -F '\t' 'NF >= 4 && n < 4 {
+                n++
+                bar = ""
+                filled = ($3 == "" ? 0 : int($3 * 24 / 100))
+
+                for (i = 0; i < 24; i++)
+                    bar = bar (i < filled ? "#" : ".")
+
+                step = $2
+                sub(/^fetching /, "", step)
+                printf "%-12.12s [%s] %4s  %-20.20s %-.20s\n", $1, bar, ($3 == "" ? "" : $3 "%"), $4, step
+            }' >"$stage/c.fetch"
         fi
 
         _cpg_bar=$(awk -v d="${_cpg_done:-0}" -v t="$2" 'BEGIN { n = int(d * 30 / (t > 0 ? t : 1)); s = ""; for (i = 0; i < 30; i++) s = s (i < n ? "#" : "."); print s }')
-        _cpg_text="$_cpg_bar $_cpg_done/$2|${_cpg_wait:-starting}"
+        _cpg_text="$_cpg_bar $_cpg_done/$2|${_cpg_wait:-starting}|$(cat "$stage/c.fetch")"
 
         if [ "$_cpg_text" != "$_cpg_shown" ]; then
-            ui_box_draw "$3 $2 host(s)" "Waiting for: $(ui_cut "${_cpg_wait:-the first answers}" 60)" \
-                "[$_cpg_bar] $_cpg_done of $2 $4"
+            # Lines of one width, so the box stays where it is, and nothing
+            # under it is painted again: that is what made it flicker
+            set -- "$1" "$2" "$3" "$4" "$(printf '%-88s' "[$_cpg_bar] $_cpg_done of $2 $4")"
+
+            while IFS= read -r _cpg_l; do
+                set -- "$@" "$_cpg_l"
+            done <"$stage/c.fetch"
+
+            if [ "$_cpg_first" = 0 ] && [ "$#" = "$_cpg_lines" ]; then
+                scr_dirty=0
+            fi
+
+            _cpg_lines=$#
+            _cpg_pid=$1
+            _cpg_n=$2
+            _cpg_title=$3
+            _cpg_word=$4
+            shift 4
+            ui_box_draw "$_cpg_title $_cpg_n host(s)" "Waiting for: $(ui_cut "${_cpg_wait:-the first answers}" 80)" "$@"
+            set -- "$_cpg_pid" "$_cpg_n" "$_cpg_title" "$_cpg_word"
+            _cpg_first=0
             _cpg_shown=$_cpg_text
         fi
 
-        sleep 0.3 2>/dev/null || sleep 1
+        sleep 0.5 2>/dev/null || sleep 1
     done
 
+    scr_dirty=1
     wait "$1" || true
 }
 
@@ -10385,17 +10451,38 @@ center_refresh() {
     center_load
 }
 
-# center_volumes_ask NAME... - which volumes of these hosts a backup takes:
-# the LVM volumes on their boot devices as the last backup found them,
-# all ticked, each with when it was last taken. Sets c_vol_opt (the option
-# for deploy.sh, --no-volumes when none is ticked, nothing when no host
-# has volumes) ; false when the backup is called off
-center_volumes_ask() {
-    c_vol_opt=""
+# center_take_ask NAME... - what a backup takes of these hosts besides
+# their settings: the boot medium and the LVM volumes on the boot device
+# of the diskless ones, as the look just before found them. Every part
+# has a tick (it is part of the backups of its host) and its days (how
+# old its backup may get before it is taken again), both from the preset
+# of the host, and the dialog says of each what this backup does with
+# it: taken, or skipped because its backup is young enough. Ticks and
+# days can be changed for this backup; with "Remember this" ticked they
+# become the preset of the hosts. Sets c_take_opt (the option for
+# deploy.sh; nothing when no host has such things); false when the
+# backup is called off
+center_take_ask() {
+    c_take_opt=""
     : >"$stage/c.vsel"
 
     for _cva_h in "$@"; do
         _cva_s=$(backup_store "$_cva_h")
+
+        if [ -f "$_cva_s/medium/look" ]; then
+            _cva_days=$(preset_days "$_cva_s" medium)
+            _cva_on=1
+
+            if [ "$_cva_days" = never ]; then
+                _cva_on=0
+                _cva_days=0
+            fi
+
+            _cva_kb=$(sed -n 's/^kb=//p' "$_cva_s/medium/look" | tr -cd '0-9')
+            _cva_at=$(backup_state "$_cva_s/medium" changed)
+            printf '%s\t%s\tmedium\t%s\t%s\t%s\t%s\n' "$_cva_on" "$_cva_h" "$((${_cva_kb:-0} * 1024))" "tar" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
+        fi
+
         [ -f "$_cva_s/volumes/list" ] || continue
 
         while IFS='	' read -r _cva_vol _cva_bytes _cva_fs _cva_how; do
@@ -10405,8 +10492,16 @@ center_volumes_ask() {
             *) continue ;;
             esac
 
+            _cva_days=$(preset_days "$_cva_s" "$_cva_vol")
+            _cva_on=1
+
+            if [ "$_cva_days" = never ]; then
+                _cva_on=0
+                _cva_days=$(backup_volume_days)
+            fi
+
             _cva_at=$(backup_state "$(volume_dir "$_cva_s" "$_cva_vol")" at)
-            printf '1\t%s\t%s\t%s\t%s\t%s\n' "$_cva_h" "$_cva_vol" "$_cva_bytes" "$_cva_fs" "${_cva_at:-0}" >>"$stage/c.vsel"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_cva_on" "$_cva_h" "$_cva_vol" "$_cva_bytes" "$_cva_fs" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
         done <"$_cva_s/volumes/list"
     done
 
@@ -10416,18 +10511,30 @@ center_volumes_ask() {
 
     _cva_n=$(grep -c . "$stage/c.vsel")
     _cva_pos=1
+    _cva_rem=0
 
     while :; do
         ui_term_raw
         ui_measure
         # As many lines as fit, around the one the cursor is on
-        _cva_rows=$((${_um_rows:-24} - 10))
+        _cva_rows=$((${_um_rows:-24} - 13))
 
         if [ "$_cva_rows" -lt 3 ]; then
             _cva_rows=3
         fi
 
-        awk -F '\t' -v pos="$_cva_pos" -v rows="$_cva_rows" -v now="$(date +%s)" '
+        _cva_now=$(date +%s)
+        awk -F '\t' -v pos="$_cva_pos" -v rows="$_cva_rows" -v now="$_cva_now" '
+            # "3 days", "5 h", "12 min"
+            function span(s) {
+                if (s < 7200)
+                    return int(s / 60) " min"
+
+                if (s < 172800)
+                    return int(s / 3600) " h"
+
+                return int(s / 86400) " days"
+            }
             { line[NR] = $0 }
             END {
                 first = pos - int(rows / 2)
@@ -10442,27 +10549,45 @@ center_volumes_ask() {
                     split(line[i], f, "\t")
                     age = now - f[6]
 
-                    if (f[6] == 0)
-                        last = "never taken"
-                    else if (age < 7200)
-                        last = "taken " int(age / 60) " min ago"
-                    else if (age < 172800)
-                        last = "taken " int(age / 3600) " h ago"
+                    if (f[3] == "medium")
+                        what = sprintf("%-22.22s %7.1fM %-6.6s", "boot medium", f[4] / 1048576, f[5])
                     else
-                        last = "taken " int(age / 86400) " days ago"
+                        what = sprintf("%-22.22s %7.1fG %-6.6s", f[3], f[4] / 1073741824, f[5])
 
-                    printf "%s %s %s  %s  %.1fG %s  %s\n", (i == pos ? ">" : " "), (f[1] == 1 ? "[x]" : "[ ]"), f[2], f[3], f[4] / 1073741824, f[5], last
+                    if (f[1] != 1)
+                        does = "left out"
+                    else if (f[6] == 0)
+                        does = "TAKEN: no backup yet"
+                    else if (age >= f[7] * 86400)
+                        does = "TAKEN: backup " span(age) " old" (f[3] == "medium" ? ", sent if changed" : "")
+                    else
+                        does = "skipped: backup " span(age) " old"
+
+                    printf "%s %s %-14.14s %s %4d d  %s\n", (i == pos ? ">" : " "), (f[1] == 1 ? "[x]" : "[ ]"), f[2], what, f[7], does
                 }
             }' "$stage/c.vsel" >"$stage/c.vlines"
-        set -- "The settings and the boot medium are always taken. The LVM volumes" \
-            "on the boot devices are read with partclone from a snapshot:" ""
+        set -- "The settings of every host are always taken. Of the diskless hosts also what is ticked," \
+            "when its backup is older than its days (d: 0 takes it at every backup):" "" \
+            "        HOST           PART                      SIZE HOW     DAYS  THIS BACKUP"
 
         while IFS= read -r _cva_l; do
-            set -- "$@" "$(ui_cut "$_cva_l" 70)"
+            set -- "$@" "$(ui_cut "$_cva_l" 116)"
         done <"$stage/c.vlines"
 
-        set -- "$@" "" "$(awk -F '\t' '$1 == 1 { n++; b += $4 } END { printf "%d of %d ticked, %.1fG of volumes (only the blocks in use are sent)", n, NR, b / 1073741824 }' "$stage/c.vsel")"
-        ui_box_draw "Backup: which volumes" "Space ticks, a all, n none, Enter starts, Esc calls it off" "$@"
+        _cva_l="[ ]"
+
+        if [ "$_cva_rem" = 1 ]; then
+            _cva_l="[x]"
+        fi
+
+        if [ "$_cva_pos" -gt "$_cva_n" ]; then
+            _cva_l="> $_cva_l"
+        else
+            _cva_l="  $_cva_l"
+        fi
+
+        set -- "$@" "" "$_cva_l Remember this: ticks and days become the preset of these hosts (P and --backup go by it)"
+        ui_box_draw "Backup: what to take" "Space ticks, a all, n none, d days, Enter starts, Esc calls it off" "$@"
 
         case "$(tui_key)" in
         up | k)
@@ -10471,13 +10596,17 @@ center_volumes_ask() {
             fi
             ;;
         down | j)
-            if [ "$_cva_pos" -lt "$_cva_n" ]; then
+            if [ "$_cva_pos" -le "$_cva_n" ]; then
                 _cva_pos=$((_cva_pos + 1))
             fi
             ;;
         ' ' | x)
-            awk -F '\t' -v OFS='\t' -v pos="$_cva_pos" 'NR == pos { $1 = 1 - $1 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
-            mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+            if [ "$_cva_pos" -gt "$_cva_n" ]; then
+                _cva_rem=$((1 - _cva_rem))
+            else
+                awk -F '\t' -v OFS='\t' -v pos="$_cva_pos" 'NR == pos { $1 = 1 - $1 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+                mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+            fi
             ;;
         a | A)
             awk -F '\t' -v OFS='\t' '{ $1 = 1; print }' "$stage/c.vsel" >"$stage/c.vsel.new"
@@ -10487,67 +10616,81 @@ center_volumes_ask() {
             awk -F '\t' -v OFS='\t' '{ $1 = 0; print }' "$stage/c.vsel" >"$stage/c.vsel.new"
             mv -f "$stage/c.vsel.new" "$stage/c.vsel"
             ;;
+        r | R) _cva_rem=$((1 - _cva_rem)) ;;
+        d | D)
+            # The days of the part the cursor is on
+            if [ "$_cva_pos" -le "$_cva_n" ]; then
+                _cva_item=$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 2,3 | tr '\t' ' ')
+
+                if ui_prompt "Days a backup of $_cva_item may get old before it is taken again (0: at every backup)" "$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 7)"; then
+
+                    case "$answer" in
+                    '' | *[!0-9]* | ?????*) ;;
+                    *)
+                        awk -F '\t' -v OFS='\t' -v pos="$_cva_pos" -v d="$answer" 'NR == pos { $7 = d + 0; $1 = 1 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+                        mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+                        ;;
+                    esac
+                fi
+
+                scr_dirty=1
+            fi
+            ;;
         enter | y | Y) break ;;
         esc | q | eof) return 1 ;;
         esac
     done
 
-    c_vol_opt=$(awk -F '\t' '$1 == 1 { printf "%s%s:%s", s, $2, $3; s = "," }' "$stage/c.vsel")
+    # Remembered: the preset of every host that was shown
+    if [ "$_cva_rem" = 1 ]; then
 
-    if [ -n "$c_vol_opt" ]; then
-        c_vol_opt="--volumes=$c_vol_opt"
-    else
-        c_vol_opt="--no-volumes"
+        cut -f 2 "$stage/c.vsel" | sort -u >"$stage/c.vhosts"
+
+        while IFS= read -r _cva_h; do
+            _cva_s=$(backup_store "$_cva_h")
+            awk -F '\t' -v h="$_cva_h" '$2 == h { print "days " $3 " " ($1 == 1 ? $7 : "never") }' "$stage/c.vsel" >"$_cva_s/preset"
+            chmod 600 "$_cva_s/preset"
+        done <"$stage/c.vhosts"
     fi
 
+    # What is ticked and old enough
+    c_take_opt="--only=$(awk -F '\t' -v now="$_cva_now" '$1 == 1 && ($6 == 0 || now - $6 >= $7 * 86400) { printf "%s%s:%s", s, $2, $3; s = "," }' "$stage/c.vsel")"
     return 0
 }
 
-# center_backup_pass OPTION NAME... - one run of --backup, a box says how
-# far it is; its output is added to what the backup said so far
+# center_backup_pass TITLE OPTION NAME... - one run of --backup, a box
+# says how far it is; its output is added to what the backup said so far
 center_backup_pass() {
-    _cbp_opt=$1
-    shift
+    _cbp_title=$1
+    _cbp_opt=$2
+    shift 2
     rm -f "$stage/c.progress"
     DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --backup "$_cbp_opt" "$@" >"$stage/c.backup.pass" 2>&1 </dev/null &
-    center_progress "$!" "$#" "Backup: fetching from" "done"
+    center_progress "$!" "$#" "$_cbp_title" "done"
     cat "$stage/c.backup.pass" >>"$stage/c.backup"
 }
 
-# center_backup NAME... - fetch their backups; of diskless hosts with LVM
-# volumes on the boot device it is asked first which volumes to take.
+# center_backup HOW NAME... - fetch their backups. HOW ask: the hosts are
+# asked what is on their boot devices, then it is asked what to take, and
+# that is fetched. HOW preset: no question, every host with its preset.
 # Then how it went in a line, or in the pager when a host gave none
 center_backup() {
+    _cbk_how=$1
+    shift
     : >"$stage/c.backup"
-    _cbk_new=""
 
-    # A host whose volumes are not known yet is asked after its medium
-    # was fetched, which finds them
-    for _cbk_h in "$@"; do
+    if [ "$_cbk_how" = preset ]; then
+        center_backup_pass "Backup with the presets: fetching from" --preset "$@"
+    else
+        center_backup_pass "Backup: looking what is there on" --backup-look "$@"
+        : >"$stage/c.backup"
 
-        if [ ! -f "$(backup_store "$_cbk_h")/volumes/list" ]; then
-            _cbk_new="$_cbk_new $_cbk_h"
+        if ! center_take_ask "$@"; then
+            c_msg="backup called off, nothing fetched"
+            return 0
         fi
-    done
 
-    if ! center_volumes_ask "$@"; then
-        c_msg="backup called off, nothing fetched"
-        return 0
-    fi
-
-    center_backup_pass "${c_vol_opt:---no-volumes}" "$@"
-    _cbk_found=""
-
-    for _cbk_h in $_cbk_new; do
-
-        if [ -f "$(backup_store "$_cbk_h")/volumes/list" ]; then
-            _cbk_found="$_cbk_found $_cbk_h"
-        fi
-    done
-
-    # shellcheck disable=SC2086
-    if [ -n "$_cbk_found" ] && center_volumes_ask $_cbk_found && [ -n "$c_vol_opt" ] && [ "$c_vol_opt" != --no-volumes ]; then
-        center_backup_pass "$c_vol_opt" $_cbk_found
+        center_backup_pass "Backup: fetching from" "${c_take_opt:---no-volumes}" "$@"
     fi
 
     center_load
@@ -10555,14 +10698,15 @@ center_backup() {
     _cbk_same=$(grep -c '^==> .*: unchanged ' "$stage/c.backup" || true)
     _cbk_bad=$(grep -c '^==> .*: no backup' "$stage/c.backup" || true)
     _cbk_vols=$(grep -c '^==> .*: volume .* saved' "$stage/c.backup" || true)
+    _cbk_med=$(grep -c '^==> .*: boot medium .*saved' "$stage/c.backup" || true)
 
     if [ "$_cbk_bad" -gt 0 ] || [ $((_cbk_saved + _cbk_same)) = 0 ]; then
         ui_pager "Backup" "$stage/c.backup"
     else
-        c_msg="backup: $_cbk_saved saved, $_cbk_same unchanged"
+        c_msg="backup: settings $_cbk_saved saved, $_cbk_same unchanged"
 
-        if [ "$_cbk_vols" -gt 0 ]; then
-            c_msg="$c_msg, $_cbk_vols volume(s) saved"
+        if [ $((_cbk_med + _cbk_vols)) -gt 0 ]; then
+            c_msg="$c_msg; $_cbk_med boot medium(s) and $_cbk_vols volume(s) saved"
         fi
 
         c_msg="$c_msg, in $(backup_dir)"
@@ -10714,7 +10858,7 @@ center_act() {
         return 0
         ;;
     p)
-        center_backup "$@"
+        center_backup ask "$@"
         return 0
         ;;
     t)
@@ -13598,11 +13742,19 @@ backup_when() {
     printf '%s' "$1" | sed 's/^\(....\)\(..\)\(..\)-\(..\)\(..\).*/\1-\2-\3 \4:\5 UTC/'
 }
 
+# file_bytes FILE - its size in bytes, without reading it (busybox wc -c
+# reads the whole file, which is much for an image that is still coming)
+file_bytes() {
+    stat -c %s "$1" 2>/dev/null || wc -c <"$1"
+}
+
 # backup_size FILE - its size for a reader: 812K, 2.1M
 # shellcheck disable=SC2317,SC2329
 backup_size() {
-    wc -c <"$1" | awk '{
-        if ($1 >= 1048576)
+    file_bytes "$1" | awk '{
+        if ($1 >= 1073741824)
+            printf "%.2fG", $1 / 1073741824
+        else if ($1 >= 1048576)
             printf "%.1fM", $1 / 1048576
         else if ($1 >= 1024)
             printf "%dK", $1 / 1024
@@ -13836,11 +13988,21 @@ backup_prune() {
 # root: its whole boot medium, what it takes to write a new stick that
 # boots. "#" lines (kind, sum, desc, note, miss, error), then "#same" when
 # its sum is $LASTM, or "#meta N", N bytes of a tar.gz with what is known
-# of the device, and after "#data" the files of the medium as a tar.
+# of the device, and after "#data" the files of the medium as a tar. With
+# LOOK=1 only the "#" lines ("#look" for a medium that changed, "#nothing"
+# on a host that is not diskless): what is there, nothing fetched.
 # $ROOT is a test root
 # shellcheck disable=SC2317,SC2329
 remote_medium_script() {
     cat <<'SCRIPT'
+# A look at a host that is not diskless: nothing to say
+if [ "$LOOK" = 1 ]; then
+    if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')" != alpine ] ||
+        [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" != tmpfs ]; then
+        echo "#nothing"
+        exit 0
+    fi
+fi
 m_media=$(sed -n 's/^[ \t]*LBU_MEDIA=//p' "$ROOT/etc/lbu/lbu.conf" 2>/dev/null | tail -n 1 | tr -d "\"'")
 if [ -z "$m_media" ]; then
     echo "#error LBU_MEDIA is not set in /etc/lbu/lbu.conf: which is the boot medium?"
@@ -14132,8 +14294,13 @@ if [ -n "$m_miss" ]; then
     echo "#miss $m_miss"
 fi
 sed 's/^/#vol /' "$m_meta/volumes"
+echo "#size $(sed -n 's/^kb=//p' "$m_meta/info")"
 if [ "$m_new" = "$LASTM" ]; then
     echo "#same"
+    exit 0
+fi
+if [ "$LOOK" = 1 ]; then
+    echo "#look"
     exit 0
 fi
 tar -C "$m_tmp" -czf "$m_tmp/meta.tar.gz" meta || exit 3
@@ -14580,8 +14747,20 @@ backup_medium() {
     : >"$_bm_dir/mhead"
     phase_set "$_bm_dir" "fetching the boot medium"
     echo "$_bm_store/.incoming/medium.tar" >"$_bm_dir/watch"
+    _bm_look=0
+
+    # Left out, or only asked what is there: the host still says what is
+    # on its boot device, and nothing of the medium comes
+    if [ "$backup_look" = 1 ] || ! medium_wanted "$3"; then
+        _bm_look=1
+        phase_set "$_bm_dir" "looking at the boot device"
+        rm -f "$_bm_dir/watch"
+    fi
+
+    rm -f "$_bm_dir/total" "$_bm_dir/pcent"
     _bm_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
 LASTM='$_bm_last'
+LOOK='$_bm_look'
 $(remote_medium_script)")
     # A whole stick takes longer than the settings
     job_limit=$((backup_limit * 6))
@@ -14600,12 +14779,26 @@ $(remote_medium_script)")
                 cat >"$_bm_store/.incoming/medium.tar"
                 break
                 ;;
+            "#size "*)
+                # How much is to come, for the bar
+                echo "$(($(printf '%s' "${_bm_line#\#size }" | tr -cd '0-9') * 1024))" >"$_bm_dir/total"
+                printf '%s\n' "$_bm_line" >>"$_bm_dir/mhead"
+                ;;
             "#"*) printf '%s\n' "$_bm_line" >>"$_bm_dir/mhead" ;;
             esac
         done
     } || true
     job_limit=$backup_limit
     _bm_rc=$(cat "$_bm_dir/mrc" 2>/dev/null || echo 255)
+    # What the dialog of the control center shows of the medium, when the
+    # host said what it has; what was known of a host that gave no answer
+    # stays
+    if grep -q '^#sum ' "$_bm_dir/mhead"; then
+        {
+            echo "desc=$(sed -n 's/^#desc //p' "$_bm_dir/mhead" | head -n 1)"
+            echo "kb=$(sed -n 's/^#size //p' "$_bm_dir/mhead" | head -n 1 | tr -cd '0-9')"
+        } >"$_bm_store/look" 2>/dev/null
+    fi
     _bm_sum=$(sed -n 's/^#sum //p' "$_bm_dir/mhead" | head -n 1 | tr -cd 'a-f0-9')
     _bm_desc=$(sed -n 's/^#desc //p' "$_bm_dir/mhead" | head -n 1)
     _bm_note=$(sed -n 's/^#note //p' "$_bm_dir/mhead" | paste -s -d ';' - | sed 's/;/; /g')
@@ -14619,8 +14812,22 @@ $(remote_medium_script)")
     elif [ "$_bm_rc" != 0 ] && [ "$_bm_rc" != 1 ]; then
         _bm_why=$(ssh_why "$(tr -d '\r' <"$_bm_dir/merr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
         _bm_why=${_bm_why:-it ended with exit $_bm_rc}
+    elif grep -qx '#nothing' "$_bm_dir/mhead"; then
+        rm -f "$_bm_store/look"
     elif [ -z "$_bm_sum" ]; then
         _bm_why="no answer to make sense of"
+    elif grep -qx '#look' "$_bm_dir/mhead"; then
+
+        if [ "$backup_look" != 1 ]; then
+            backup_state_set "$_bm_store" "note=$_bm_note" "miss=$_bm_miss"
+            _bm_had=$(backup_state "$_bm_store" file)
+
+            if [ -n "$_bm_had" ]; then
+                echo "==> $h_name: boot medium ${o_yellow}left out${o_off}$([ -n "$backup_only" ] || printf ' (by the preset: %s)' "$(preset_days "$3" medium | sed 's/^[0-9]*$/every & day(s)/')"); it changed since its backup of $(backup_when "$_bm_had") ($_bm_desc)"
+            else
+                echo "==> $h_name: ${o_yellow}in no backup${o_off}: the boot medium is left out and was never taken ($_bm_desc)"
+            fi
+        fi
     elif grep -qx '#same' "$_bm_dir/mhead"; then
         backup_state_set "$_bm_store" "checked=$_bm_now" "note=$_bm_note" "miss=$_bm_miss" "error="
         echo "==> $h_name: boot medium ${o_green}unchanged${o_off} since $(backup_when "$(backup_state "$_bm_store" file)") ($_bm_desc)"
@@ -14766,12 +14973,8 @@ echo "#fs $v_fs"
 echo "#tool $v_bin"
 echo "#bytes $(blockdev --getsize64 "$v_path" 2>/dev/null)"
 echo "#data"
-LC_ALL=C "$v_bin" --clone --source "$v_src" --output - 2>"$v_log"
-v_rc=$?
-if [ "$v_rc" != 0 ]; then
-    grep -v '^$' "$v_log" | tail -n 3 >&2
-fi
-exit "$v_rc"
+LC_ALL=C "$v_bin" --clone --source "$v_src" --output -
+exit $?
 SCRIPT
 }
 
@@ -14789,17 +14992,82 @@ volume_dir() {
     printf '%s/volumes/%s' "$1" "$(printf '%s' "$2" | sed 's|/|__|' | tr -c 'A-Za-z0-9._+-' '_')"
 }
 
-# volume_wanted VOL AT - true when this backup takes the volume, which was
-# last taken at AT (empty: never): all of them with --volumes, the named
-# ones with --volumes=LIST (VG/LV or HOST:VG/LV), none with --no-volumes,
-# and otherwise the ones never taken or older than BACKUP_VOLUME_DAYS
+# preset_days STORE ITEM - after how many days a backup that was not told
+# what to take takes ITEM again ("medium" or a volume VG/LV): a number, or
+# "never". It is the line "days ITEM N" of the file STORE/preset, the
+# preset of the host; without one 0 for the medium (every backup looks
+# whether it changed) and BACKUP_VOLUME_DAYS for a volume
+# shellcheck disable=SC2317,SC2329
+preset_days() {
+    _pd_n=""
+
+    if [ -f "$1/preset" ]; then
+        _pd_n=$(awk -v item="$2" '$1 == "days" && $2 == item { n = $3 } END { print n }' "$1/preset")
+    fi
+
+    case "$_pd_n" in
+    never) echo never ;;
+    '' | *[!0-9]*)
+        if [ "$2" = medium ]; then
+            echo 0
+        else
+            backup_volume_days
+        fi
+        ;;
+    *) echo "$_pd_n" ;;
+    esac
+}
+
+# preset_due STORE ITEM AT - true when the preset has ITEM taken now: it
+# was last taken at AT (empty: never), and its days are over
+# shellcheck disable=SC2317,SC2329
+preset_due() {
+    _pu_days=$(preset_days "$1" "$2")
+
+    if [ "$_pu_days" = never ]; then
+        return 1
+    fi
+
+    [ -z "$3" ] || [ $(($(date +%s) - $3)) -ge $((_pu_days * 86400)) ]
+}
+
+# medium_wanted STORE - true when this backup takes the boot medium: with
+# --only=LIST when it is named, otherwise when it is due by the preset
+# shellcheck disable=SC2317,SC2329
+medium_wanted() {
+    if [ -n "$backup_only" ]; then
+
+        case ",$backup_only," in
+        *",medium,"* | *",$h_name:medium,"*) return 0 ;;
+        esac
+
+        return 1
+    fi
+
+    preset_due "$1" medium "$(backup_state "$1/medium" changed)"
+}
+
+# volume_wanted VOL AT STORE - true when this backup takes the volume,
+# which was last taken at AT (empty: never). --only=LIST: the named ones
+# (VG/LV or HOST:VG/LV). --volumes: all, --volumes=LIST: the named ones,
+# --no-volumes: none. Otherwise (and with --preset) the ones due by the
+# preset of the host
 # shellcheck disable=SC2317,SC2329
 volume_wanted() {
+    if [ -n "$backup_only" ]; then
+
+        case ",$backup_only," in
+        *",$1,"* | *",$h_name:$1,"*) return 0 ;;
+        esac
+
+        return 1
+    fi
+
     case "$backup_volumes" in
     none) return 1 ;;
     all) return 0 ;;
-    auto)
-        [ -z "$2" ] || [ $(($(date +%s) - $2)) -ge $(($(backup_volume_days) * 86400)) ]
+    auto | preset)
+        preset_due "$3" "$1" "$2"
         return
         ;;
     esac
@@ -14841,10 +15109,16 @@ backup_volumes_of() {
         _bv_at=$(backup_state "$_bv_d" at)
         _bv_gb=$(awk -v b="$_bv_bytes" 'BEGIN { printf "%.1fG", b / 1073741824 }')
 
-        if ! volume_wanted "$_bv_vol" "$_bv_at"; then
+        if ! volume_wanted "$_bv_vol" "$_bv_at" "$_bv_store"; then
 
-            if [ -n "$_bv_at" ]; then
-                echo "==> $h_name: volume $_bv_vol ($_bv_fs, $_bv_gb): not taken now, its backup is $(( ($(date +%s) - _bv_at) / 86400 )) day(s) old"
+            _bv_days=$(preset_days "$_bv_store" "$_bv_vol")
+
+            if [ "$_bv_days" = never ] && [ -z "$backup_only" ] && [ -z "$_bv_at" ]; then
+                echo "==> $h_name: ${o_yellow}in no backup${o_off}: the volume $_bv_vol ($_bv_fs, $_bv_gb) is never taken by the preset of the host, and was never taken"
+            elif [ "$_bv_days" = never ] && [ -z "$backup_only" ]; then
+                echo "==> $h_name: volume $_bv_vol ($_bv_fs, $_bv_gb): never taken by the preset of the host; its backup is $(( ($(date +%s) - _bv_at) / 86400 )) day(s) old"
+            elif [ -n "$_bv_at" ]; then
+                echo "==> $h_name: volume $_bv_vol ($_bv_fs, $_bv_gb): not taken now, its backup is $(( ($(date +%s) - _bv_at) / 86400 )) day(s) old (every $_bv_days by the preset)"
             else
                 echo "==> $h_name: ${o_yellow}in no backup${o_off}: the volume $_bv_vol ($_bv_fs, $_bv_gb) was never taken and is left out now"
             fi
@@ -14869,6 +15143,8 @@ backup_volume() {
     : >"$_bv_dir/vhead"
     phase_set "$_bv_dir" "fetching the volume $_bo_vol ($3)"
     echo "$_bo_d/.incoming" >"$_bv_dir/watch"
+    rm -f "$_bv_dir/total"
+    echo "$_bv_dir/verr" >"$_bv_dir/pcent"
     _bo_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
 VOL='$_bo_vol'
 SNAP_MB='$(conf_number BACKUP_SNAPSHOT_MB 1024 16 1048576)'
@@ -14909,7 +15185,7 @@ $(remote_volume_script)")
     elif [ "$_bo_rc" = 124 ]; then
         _bo_err="no end within $((backup_limit * 36))s"
     elif [ "$_bo_rc" != 0 ]; then
-        _bo_err=$(ssh_why "$(tr -d '\r' <"$_bv_dir/verr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+        _bo_err=$(ssh_why "$(tr '\r' '\n' <"$_bv_dir/verr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via \|Completed:\|^Elapsed:' | tail -n 1)")
         _bo_err=${_bo_err:-it ended with exit $_bo_rc}
     elif [ ! -s "$_bo_d/.incoming" ] || [ -z "$_bo_fs" ]; then
         _bo_err="nothing came"
@@ -14970,6 +15246,39 @@ volumes_show() {
             ;;
         esac
     done <"$1/volumes/list"
+}
+
+# look_host NAME DIR - what is on the boot device of a host, for the
+# dialog that asks what to take: nothing is fetched; a job of jobs_run
+# shellcheck disable=SC2317,SC2329
+look_host() {
+    _lh_dir=$2
+    _lh_store=$(backup_store "$1")
+    phase_set "$_lh_dir" "connecting"
+
+    if ! host_resolve "$1" || ! host_connect "$_lh_dir/err" "$_lh_dir"; then
+        phase_set "$_lh_dir" "failed: not reached"
+        tunnel_close
+        return 1
+    fi
+
+    if mkdir -p "$_lh_store" 2>/dev/null && chmod 700 "$_lh_store"; then
+        backup_medium "$h_name" "$_lh_dir" "$_lh_store" >/dev/null
+        sed -n 's/^#vol //p' "$_lh_dir/mhead" >"$_lh_dir/vols"
+
+        # What was known of a host that gave no answer stays
+        if [ -s "$_lh_dir/vols" ]; then
+            mkdir -p "$_lh_store/volumes" && chmod 700 "$_lh_store/volumes"
+            cp "$_lh_dir/vols" "$_lh_store/volumes/list"
+        elif grep -q '^#sum \|^#nothing$' "$_lh_dir/mhead"; then
+            rm -f "$_lh_store/volumes/list"
+        fi
+    fi
+
+    # A host that is not diskless has nothing there
+    rmdir "$_lh_store/medium" 2>/dev/null || true
+    phase_set "$_lh_dir" "done: looked"
+    tunnel_close
 }
 
 # backup_host NAME DIR - fetch one host's backup into its directory, and
@@ -15130,8 +15439,16 @@ backup_run() {
         fail "cannot keep backups in $(backup_dir)"
     fi
 
-    echo "Backup of $# host(s) into $(backup_dir), $jobs at a time ..."
     rm -rf "$stage/backup"
+
+    if [ "$backup_look" = 1 ]; then
+        jobs_run "$stage/backup" look_host "$@" >/dev/null
+        job_limit=0
+        ssh_extra=$ssh_interactive
+        return 0
+    fi
+
+    echo "Backup of $# host(s) into $(backup_dir), $jobs at a time ..."
     jobs_run "$stage/backup" backup_host "$@"
     jobs_count "$stage/backup"
     job_limit=0
@@ -15545,7 +15862,7 @@ center_main() {
             ;;
         P)
             # shellcheck disable=SC2046
-            center_backup $(all_targets)
+            center_backup preset $(all_targets)
             ;;
         l)
             # Live while autoupgrade runs there
@@ -15592,7 +15909,8 @@ center_main() {
                 "t            a test notification" \
                 "v            the output of the run going on (or the last);" \
                 "             Ctrl-C there goes back, the run goes on" \
-                "p            fetch a backup     P  from every host" \
+                "p            fetch a backup, asks what to take" \
+                "P            from every host, the preset of each" \
                 "C            cancel the reboot autoupgrade waits to do" \
                 "O            reboot the row's host now; what goes down" \
                 "             with it (a dom0's guests, the guests on a" \
@@ -15885,6 +16203,19 @@ while [ $# -gt 0 ]; do
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
     --volumes) backup_volumes=all ;;
+    --preset) backup_volumes=preset ;;
+    --backup-look)
+        backup_mode=1
+        backup_look=1
+        ;;
+    --only=*)
+        backup_only=${1#--only=}
+
+        case "$backup_only" in
+        *[!A-Za-z0-9._+/:,@-]*) fail "--only= takes medium, VG/LV, HOST:medium or HOST:VG/LV, separated by commas" ;;
+        '') backup_only=- ;;
+        esac
+        ;;
     --no-volumes) backup_volumes=none ;;
     --volumes=*)
         backup_volumes=${1#--volumes=}

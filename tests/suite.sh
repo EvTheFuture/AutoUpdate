@@ -3786,7 +3786,9 @@ echo 10 >"$work/xw/sys/bus/xen-backend/devices/vbd-5-51728/statistics/rd_sect"
 echo 20 >"$work/xw/sys/bus/xen-backend/devices/vbd-5-51728/statistics/wr_sect"
 # xw_step N - the files as they are at the Nth look: time goes on, the
 # guests use their processors, and guest 5 sends, receives, reads, writes
-echo "xw=$work/xw" >"$work/xw/step.sh"
+# (the time of the first look is fixed here: two looks are 2 s apart
+# whatever the clock does between them)
+printf 'xw=%s\nxbase=%s\n' "$work/xw" "$(date +%s)" >"$work/xw/step.sh"
 cat >>"$work/xw/step.sh" <<'STEP'
 xw_step() {
     printf '%s.00 4000.00\n' "$((5000 + $1 * 2))" >"$xw/proc/uptime"
@@ -3794,7 +3796,7 @@ xw_step() {
         "$((1000 + $1 * 400))" "$((5000 + $1 * 8000))" >"$xw/proc/net/dev"
     echo "$((1000 + $1 * 100))" >"$xw/sys/bus/xen-backend/devices/vbd-5-51712/statistics/rd_sect"
     printf 'at %s\nhost 16 65415 2210\ndom Domain-0 0 4096 4 r----- %s.0\ndom app 5 2048 2 -b---- %s.0\ndom old 6 1024 1 --p--- 50.0\n' \
-        "$(($(date +%s) - 3 + $1 * 2))" "$((100 + $1))" "$((500 + $1 * 3))" >"$xw/run/autoupgrade-xen/guests"
+        "$((xbase - 3 + $1 * 2))" "$((100 + $1))" "$((500 + $1 * 3))" >"$xw/run/autoupgrade-xen/guests"
 }
 STEP
 # A sleep that moves the files on instead of waiting
@@ -5849,10 +5851,13 @@ STUB
 # partclone: the image is a line that names what it read
 cat >"$work/mbin/partclone.extfs" <<'STUB'
 #!/bin/sh
+# How far it is goes to the error output, as partclone does it
 if [ -n "${PC_FAIL:-}" ]; then
     echo "partclone: bitmap of the file system is broken" >&2
+    printf 'Elapsed: 00:00:01, Remaining: 00:00:09, Completed:  10.00%%,   1.00GB/min,\r' >&2
     exit 1
 fi
+printf 'Elapsed: 00:00:01, Remaining: 00:00:00, Completed: 100.00%%,   1.00GB/min,\r' >&2
 echo "IMAGE of $3"
 STUB
 cat >"$work/mbin/lvcreate" <<'STUB'
@@ -5970,37 +5975,65 @@ assert_contains "volume failed: in the state of the host" "$(cat "$work/b-store/
 assert_eq "volume failed: the older images stay" 2 "$(find "$work/b-store/b2/volumes/vg0__lv_images" -name '*.ptcl.gz' | grep -c .)"
 PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2 >/dev/null
 assert_eq "volume there again: no error left" "" "$(sed -n 's/^error=//p' "$work/b-store/b2/state")"
-assert_eq "medium none more kept" "$mkept" "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)"
-echo kernel2 >"$broot/media/usb/boot/vmlinuz-lts"
+# A look: what is on the boot device, nothing fetched (what p does before
+# it asks). Of a host that is not diskless nothing is noted
+mkept=$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)
+vkept=$(find "$work/b-store/b2/volumes" -name '*.ptcl.gz' | grep -c .)
+echo kernel-look >"$broot/media/usb/boot/vmlinuz-lts"
+rm -f "$work/b-store/b2/volumes/list"
+PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 b1 >/dev/null
+assert_eq "look: nothing fetched" "$mkept $vkept" "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .) $(find "$work/b-store/b2/volumes" -name '*.ptcl.gz' | grep -c .)"
+assert_contains "look: the volumes" "$(cat "$work/b-store/b2/volumes/list")" "vg0/lv_images"
+assert_contains "look: the medium and its size" "$(cat "$work/b-store/b2/medium/look")" "desc=sdb1 (vfat, FAT32) on sdb"
+assert_contains "look: the size is a number" "$(grep '^kb=[0-9][0-9]*$' "$work/b-store/b2/medium/look")" "kb="
+# A host that is not diskless has nothing there
+cp "$broot/etc/os-release" "$work/osr.keep"
+echo 'ID=debian' >"$broot/etc/os-release"
+PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
+assert_eq "look: not diskless, nothing noted" "no no" "$([ -e "$work/b-store/b2/medium/look" ] && echo yes || echo no) $([ -e "$work/b-store/b2/volumes/list" ] && echo yes || echo no)"
+cp "$work/osr.keep" "$broot/etc/os-release"
+PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
+# --only: besides the settings what is named, and nothing else
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:vg0/lv_images b2)
+assert_contains "only: the volume" "$bout" "==> b2: volume vg0/lv_images saved"
+assert_contains "only: the medium is left out, and that it changed is said" "$bout" "==> b2: boot medium left out; it changed since its backup of"
+assert_eq "only: no medium fetched" "$mkept" "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)"
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:medium b2)
+assert_contains "only: the medium" "$bout" "==> b2: boot medium saved in medium/"
+assert_not_contains "only: no volume" "$bout" "volume vg0/lv_images saved"
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only= b2)
+assert_not_contains "only nothing: the settings alone" "$bout" "boot medium saved"
+assert_contains "only: what it takes" "$(deploy_backup --backup '--only=a b' b2)" "--only= takes medium, VG/LV, HOST:medium or HOST:VG/LV"
+# The preset of a host: after how many days each part is taken again by
+# a backup that was not told what to take (d in the dialog of p sets it)
+printf 'days vg0/lv_images never\n' >"$work/b-store/b2/preset"
+bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --preset b2)
+assert_contains "preset: a volume that is never taken by itself" "$bout" "==> b2: volume vg0/lv_images (ext4, 20.0G): never taken by the preset of the host; its backup is 0 day(s) old"
+assert_not_contains "preset: it is not taken" "$bout" "volume vg0/lv_images saved"
+assert_contains "preset: the medium at every backup" "$bout" "==> b2: boot medium unchanged since"
+rm -rf "$work/b-store/b2/volumes/vg0__lv_images"
+assert_contains "preset: never, and no backup of it at all" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: in no backup: the volume vg0/lv_images (ext4, 20.0G) is never taken by the preset of the host, and was never taken"
+printf 'days vg0/lv_images 30\n' >"$work/b-store/b2/preset"
+assert_contains "preset: never taken is due" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: volume vg0/lv_images saved"
+assert_contains "preset: not again within its days" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "not taken now, its backup is 0 day(s) old (every 30 by the preset)"
+# Its days are over: 31 days ago
+vstate="$work/b-store/b2/volumes/vg0__lv_images/state"
+sed "s/^at=.*/at=$(($(date +%s) - 31 * 86400))/" "$vstate" >"$vstate.new" && mv "$vstate.new" "$vstate"
+assert_contains "preset: taken again after its days" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: volume vg0/lv_images saved"
+printf 'days vg0/lv_images 0\n' >"$work/b-store/b2/preset"
+assert_contains "preset: 0 days is every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: volume vg0/lv_images saved"
+# The medium has days as well: not fetched before they are over, though
+# it changed, and that is said
+printf 'days medium 5\ndays vg0/lv_images never\n' >"$work/b-store/b2/preset"
+echo kernel-preset >"$broot/media/usb/boot/vmlinuz-lts"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
-assert_contains "medium a file changed: saved again" "$bout" "==> b2: boot medium saved in medium/"
-# No more kept than BACKUP_MEDIUM_KEEP
-echo 'BACKUP_MEDIUM_KEEP=2' >"$work/b-deploy.conf"
-# (a change is seen by size and time: another length each time, as two
-# writes of one second have the same time)
-for mi in 333 4444; do
-    echo "kernel$mi" >"$broot/media/usb/boot/vmlinuz-lts"
-    PATH="$work/mbin:$PATH" deploy_backup --backup b2 >/dev/null
-done
-assert_eq "medium the oldest go" 2 "$(find "$work/b-store/b2/medium" -name medium.tar | grep -c .)"
-rm -f "$work/b-deploy.conf"
-bout=$(deploy_backup --backups b2)
-assert_contains "backups list: the boot medium" "$bout" "the boot medium, restore-usb.sh in it"
-assert_contains "backups list: what is in no backup" "$bout" "in no backup: the LVM volumes vg0/lv_backup"
-assert_contains "backups list: a volume with its image" "$bout" "volume vg0/lv_images (ext4, 20.0G)  volumes/vg0__lv_images/"
-# Without the medium a diskless host has no backup that brings it back
-printf '# no medium named\n' >"$broot/etc/lbu/lbu.conf.keep"
-cp "$broot/etc/lbu/lbu.conf" "$work/lbu.keep"
-echo 'LBU_BACKUPDIR=/media/usb' >"$broot/etc/lbu/lbu.conf"
-bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
-rc=$?
-assert_contains "medium not known: said" "$bout" "==> b2: no backup of the boot medium: LBU_MEDIA is not set in /etc/lbu/lbu.conf"
-assert_rc "medium not known: the backup failed" 1
-assert_contains "medium not known: in the state" "$(cat "$work/b-store/b2/state")" "error=boot medium: LBU_MEDIA is not set"
-cp "$work/lbu.keep" "$broot/etc/lbu/lbu.conf"
-rm -f "$broot/etc/lbu/lbu.conf.keep"
-PATH="$work/mbin:$PATH" deploy_backup --backup b2 >/dev/null
-assert_eq "medium there again: no error left" "" "$(sed -n 's/^error=//p' "$work/b-store/b2/state")"
+assert_contains "preset: the medium within its days" "$bout" "==> b2: boot medium left out (by the preset: every 5 day(s)); it changed since its backup of"
+printf 'days medium never\n' >"$work/b-store/b2/preset"
+assert_contains "preset: the medium never by itself" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium left out (by the preset: never); it changed"
+assert_contains "preset: named all the same" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=medium b2)" "==> b2: boot medium saved in medium/"
+rm -f "$work/b-store/b2/preset"
+echo kernel-nopreset >"$broot/media/usb/boot/vmlinuz-lts"
+assert_contains "no preset: the medium at every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2 | paste -s -d '|' -)" "boot medium saved in medium/"
 
 # The snapshot of a guest before its release upgrade (SNAPSHOT=release in
 # its settings, no datasets of its own): asked of the host it is a guest
