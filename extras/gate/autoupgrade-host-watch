@@ -91,19 +91,28 @@ if [ "${1:-}" = wg ]; then
 
         awk -F '\t' -v name="$wg_if" -v looked="$(stat -c %Y "$wg_file" 2>/dev/null || echo 0)" '
             function key(k) {
-                return length(k) >= 40 && length(k) <= 48 && k ~ /^[A-Za-z0-9+\/=]+$/
+                return length(k) >= 40 && only(k, "[A-Za-z0-9+/=]", 48)
             }
 
             function num(n) {
                 return n ~ /^[0-9]+$/ && length(n) <= 20
             }
 
+            # only(V, SET, MOST) - V is of the characters of SET (a bracket
+            # expression as a string: busybox awk reads escapes in one
+            # differently) and not longer than MOST
+            function only(v, set, most,    t) {
+                t = v
+                gsub(set, "", t)
+                return v != "" && t == "" && length(v) <= most
+            }
+
             $1 == "if" && NF == 3 && key($2) && num($3) {
                 print "if\t" name "\t" (looked ~ /^[0-9]+$/ ? looked : 0) "\t" $2 "\t" $3
             }
 
-            $1 == "peer" && NF == 8 && key($2) && ($3 == "(none)" || ($3 ~ /^[0-9A-Fa-f.:%\[\]]+$/ && length($3) <= 64)) &&
-                ($4 == "(none)" || ($4 ~ /^[0-9A-Fa-f.:\/,]+$/ && length($4) <= 4096)) &&
+            $1 == "peer" && NF == 8 && key($2) && ($3 == "(none)" || only($3, "[][0-9A-Fa-f.:%]", 64)) &&
+                ($4 == "(none)" || only($4, "[0-9A-Fa-f.:/,]", 4096)) &&
                 num($5) && num($6) && num($7) && ($8 == "off" || num($8)) {
                 print "peer\t" name "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $8
             }' "$wg_file"
