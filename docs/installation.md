@@ -588,7 +588,10 @@ your machine. What it fetches:
     devices (nothing is fetched), then shows it: every part with its
     tick, size, days and what this backup does with it ("TAKEN: no
     backup yet", "TAKEN: backup 9 days old", "skipped: backup 2 days
-    old", "left out"). Space ticks, `a` all, `n` none, `d` sets the days
+    old", "left out"; a volume that cannot be taken with the reason,
+    "cannot: partclone.extfs is not on the host: apk add partclone",
+    and under the list what each host said is in no backup). Space
+    ticks, `a` all, `n` none, `d` sets the days
     of the part under the cursor (0 takes it now and at every backup),
     Enter starts, Esc calls the backup off. Ticks and days hold for this
     backup; with "Remember this" ticked (`r`, or Space on it) they

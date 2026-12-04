@@ -10468,6 +10468,7 @@ center_refresh() {
 center_take_ask() {
     c_take_opt=""
     : >"$stage/c.vsel"
+    : >"$stage/c.vmiss"
 
     for _cva_h in "$@"; do
         _cva_s=$(backup_store "$_cva_h")
@@ -10483,28 +10484,32 @@ center_take_ask() {
 
             _cva_kb=$(sed -n 's/^kb=//p' "$_cva_s/medium/look" | tr -cd '0-9')
             _cva_at=$(backup_state "$_cva_s/medium" changed)
-            printf '%s\t%s\tmedium\t%s\t%s\t%s\t%s\n' "$_cva_on" "$_cva_h" "$((${_cva_kb:-0} * 1024))" "tar" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
+            printf '%s\t%s\tmedium\t%s\t%s\t%s\t%s\t\n' "$_cva_on" "$_cva_h" "$((${_cva_kb:-0} * 1024))" "tar" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
+        fi
+
+        if [ -f "$_cva_s/medium/look" ]; then
+            _cva_m=$(sed -n 's/^miss=//p' "$_cva_s/medium/look")
+
+            if [ -n "$_cva_m" ]; then
+                printf '%s: %s\n' "$_cva_h" "$_cva_m" >>"$stage/c.vmiss"
+            fi
         fi
 
         [ -f "$_cva_s/volumes/list" ] || continue
 
         while IFS='	' read -r _cva_vol _cva_bytes _cva_fs _cva_how; do
-
-            case "$_cva_how" in
-            partclone.*) ;;
-            *) continue ;;
-            esac
-
             _cva_days=$(preset_days "$_cva_s" "$_cva_vol")
             _cva_on=1
+            # A volume that cannot be taken is shown with the reason
+            _cva_no=$(volume_cannot "$_cva_fs" "$_cva_how")
 
-            if [ "$_cva_days" = never ]; then
+            if [ "$_cva_days" = never ] || [ -n "$_cva_no" ]; then
                 _cva_on=0
                 _cva_days=$(backup_volume_days)
             fi
 
             _cva_at=$(backup_state "$(volume_dir "$_cva_s" "$_cva_vol")" at)
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_cva_on" "$_cva_h" "$_cva_vol" "$_cva_bytes" "$_cva_fs" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_cva_on" "$_cva_h" "$_cva_vol" "$_cva_bytes" "$_cva_fs" "${_cva_at:-0}" "$_cva_days" "$_cva_no" >>"$stage/c.vsel"
         done <"$_cva_s/volumes/list"
     done
 
@@ -10557,7 +10562,9 @@ center_take_ask() {
                     else
                         what = sprintf("%-22.22s %7.1fG %-6.6s", f[3], f[4] / 1073741824, f[5])
 
-                    if (f[1] != 1)
+                    if (f[8] != "")
+                        does = "cannot: " f[8]
+                    else if (f[1] != 1)
                         does = "left out"
                     else if (f[6] == 0)
                         does = "TAKEN: no backup yet"
@@ -10566,7 +10573,7 @@ center_take_ask() {
                     else
                         does = "skipped: backup " span(age) " old"
 
-                    printf "%s %s %-14.14s %s %4d d  %s\n", (i == pos ? ">" : " "), (f[1] == 1 ? "[x]" : "[ ]"), f[2], what, f[7], does
+                    printf "%s %s %-14.14s %s %4s  %s\n", (i == pos ? ">" : " "), (f[8] != "" ? " - " : f[1] == 1 ? "[x]" : "[ ]"), f[2], what, (f[8] != "" ? "" : f[7] " d"), does
                 }
             }' "$stage/c.vsel" >"$stage/c.vlines"
         set -- "The settings of every host are always taken. Of the diskless hosts also what is ticked," \
@@ -10576,6 +10583,12 @@ center_take_ask() {
         while IFS= read -r _cva_l; do
             set -- "$@" "$(ui_cut "$_cva_l" 116)"
         done <"$stage/c.vlines"
+
+        # What the hosts said is in no backup: the volume groups on other
+        # disks, what no tool on the host can read
+        while IFS= read -r _cva_l; do
+            set -- "$@" "$(ui_cut "In no backup, $_cva_l" 116)"
+        done <"$stage/c.vmiss"
 
         _cva_l="[ ]"
 
@@ -10607,12 +10620,12 @@ center_take_ask() {
             if [ "$_cva_pos" -gt "$_cva_n" ]; then
                 _cva_rem=$((1 - _cva_rem))
             else
-                awk -F '\t' -v OFS='\t' -v pos="$_cva_pos" 'NR == pos { $1 = 1 - $1 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+                awk -F '\t' -v OFS='\t' -v pos="$_cva_pos" 'NR == pos && $8 == "" { $1 = 1 - $1 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
                 mv -f "$stage/c.vsel.new" "$stage/c.vsel"
             fi
             ;;
         a | A)
-            awk -F '\t' -v OFS='\t' '{ $1 = 1; print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+            awk -F '\t' -v OFS='\t' '{ if ($8 == "") $1 = 1; print }' "$stage/c.vsel" >"$stage/c.vsel.new"
             mv -f "$stage/c.vsel.new" "$stage/c.vsel"
             ;;
         n | N)
@@ -10622,7 +10635,7 @@ center_take_ask() {
         r | R) _cva_rem=$((1 - _cva_rem)) ;;
         d | D)
             # The days of the part the cursor is on
-            if [ "$_cva_pos" -le "$_cva_n" ]; then
+            if [ "$_cva_pos" -le "$_cva_n" ] && [ -z "$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 8)" ]; then
                 _cva_item=$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 2,3 | tr '\t' ' ')
 
                 if ui_prompt "Days a backup of $_cva_item may get old before it is taken again (0: at every backup)" "$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 7)"; then
@@ -10651,7 +10664,7 @@ center_take_ask() {
 
         while IFS= read -r _cva_h; do
             _cva_s=$(backup_store "$_cva_h")
-            awk -F '\t' -v h="$_cva_h" '$2 == h { print "days " $3 " " ($1 == 1 ? $7 : "never") }' "$stage/c.vsel" >"$_cva_s/preset"
+            awk -F '\t' -v h="$_cva_h" '$2 == h && $8 == "" { print "days " $3 " " ($1 == 1 ? $7 : "never") }' "$stage/c.vsel" >"$_cva_s/preset"
             chmod 600 "$_cva_s/preset"
         done <"$stage/c.vhosts"
     fi
@@ -14079,7 +14092,13 @@ m_disk=$m_part
 m_num=""
 if [ -e "$m_sys/$m_part/partition" ]; then
     m_num=$(cat "$m_sys/$m_part/partition")
-    m_disk=$(basename "$(readlink -f "$m_sys/$m_part/..")")
+    # The disk is the one whose directory has the partition in it
+    for m_d in "$m_sys"/*; do
+
+        if [ -e "$m_d/$m_part/partition" ]; then
+            m_disk=${m_d##*/}
+        fi
+    done
 fi
 m_tmp=$(mktemp -d) || exit 3
 mkdir -p "$m_tmp/meta"
@@ -14270,6 +14289,9 @@ if command -v pvs >/dev/null 2>&1; then
     if [ ! -s "$m_tmp/pvs" ]; then
         rm -rf "$m_meta/lvm"
     fi
+fi
+if ! command -v pvs >/dev/null 2>&1 && ls "$m_sys" 2>/dev/null | grep -q '^dm-'; then
+    m_miss="${m_miss:+$m_miss; }volumes of the device mapper, and no pvs on the host to tell which (apk add lvm2)"
 fi
 # The other partitions: one that holds the volumes above is taken care of
 m_rest=""
@@ -14836,6 +14858,7 @@ $(remote_medium_script)")
         {
             echo "desc=$(sed -n 's/^#desc //p' "$_bm_dir/mhead" | head -n 1)"
             echo "kb=$(sed -n 's/^#size //p' "$_bm_dir/mhead" | head -n 1 | tr -cd '0-9')"
+            echo "miss=$(sed -n 's/^#miss //p' "$_bm_dir/mhead" | head -n 1)"
         } >"$_bm_store/look" 2>/dev/null
     fi
     _bm_sum=$(sed -n 's/^#sum //p' "$_bm_dir/mhead" | head -n 1 | tr -cd 'a-f0-9')
@@ -14968,7 +14991,13 @@ v_bdev=$(awk -v m="/media/$v_media" '$2 == m { d = $1 } END { print d }' "$ROOT/
 v_bdev=${v_bdev#/dev/}
 v_disk=$v_bdev
 if [ -n "$v_bdev" ] && [ -e "$ROOT/sys/class/block/$v_bdev/partition" ]; then
-    v_disk=$(basename "$(readlink -f "$ROOT/sys/class/block/$v_bdev/..")")
+
+    for v_d in "$ROOT/sys/class/block"/*; do
+
+        if [ -e "$v_d/$v_bdev/partition" ]; then
+            v_disk=${v_d##*/}
+        fi
+    done
 fi
 v_on=0
 if [ -n "$v_disk" ]; then
@@ -15054,6 +15083,22 @@ backup_volume_days() {
 # shellcheck disable=SC2317,SC2329
 volume_dir() {
     printf '%s/volumes/%s' "$1" "$(printf '%s' "$2" | sed 's|/|__|' | tr -c 'A-Za-z0-9._+-' '_')"
+}
+
+# volume_cannot FSTYPE HOW - why a volume of the list cannot be taken,
+# nothing when it can (HOW is the partclone program the host has)
+volume_cannot() {
+    case "$2" in
+    partclone.*) ;;
+    !*) echo "${2#!} is not on the host: apk add partclone" ;;
+    *)
+        case "$1" in
+        swap) echo "swap" ;;
+        - | '') echo "no file system that blkid knows" ;;
+        *) echo "$1, which partclone does not read" ;;
+        esac
+        ;;
+    esac
 }
 
 # preset_days STORE ITEM - after how many days a backup that was not told

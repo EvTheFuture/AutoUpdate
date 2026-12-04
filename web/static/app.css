@@ -533,6 +533,20 @@ ul {
     font: 600 0.95rem/1.2 var(--ui);
 }
 
+.guests-name {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fog);
+    font: italic 0.88rem/1.2 var(--ui);
+    text-align: left;
+    cursor: pointer;
+}
+
+.guests-name:hover {
+    color: var(--foam);
+}
+
 .row.group .inside {
     grid-column: 3 / -1;
     gap: 0.9rem;
@@ -1607,6 +1621,20 @@ input[type="file"]::file-selector-button {
 
 .take-does {
     flex: 1 1 13rem;
+    font-size: 0.85rem;
+}
+
+.take-row.cannot {
+    cursor: default;
+}
+
+.take-row.cannot .take-what,
+.take-row.cannot .take-every {
+    opacity: 0.55;
+}
+
+.take-miss {
+    margin: 0.6rem 0 0;
     font-size: 0.85rem;
 }
 

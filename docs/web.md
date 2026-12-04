@@ -323,6 +323,12 @@ the password again; for two minutes after it was given it is not asked
 again. Through the gate, what the gate cannot do yet (a log, say) ends
 with what `deploy.sh` says in the log of the run.
 
+In the list of hosts a group has a box: it picks every host of the
+group, folded or not, or none when all are picked. The guests of a dom0
+that are not in the hosts file are one line under it ("5 guests not in
+the hosts file"), folded until it is opened; the page remembers which
+are open.
+
 Backups work through the gate (0.9.50 on the hosts) and are kept on the
 machine the web runs on, in its `BACKUP_DIR`, readable by the user of
 the daemon only.
@@ -333,7 +339,11 @@ backed up without a question. For the diskless ones a dialog shows every
 part, the boot medium and each LVM volume of the boot device: a tick,
 its size, the days its backup may get old, and what this backup does
 with it ("taken: no backup yet", "taken: backup 9 days old", "skipped:
-backup 2 days old", "left out"). Ticks and days start from the preset
+backup 2 days old", "left out"). A volume that cannot be taken is
+shown all the same, without a box, with the reason ("partclone.extfs
+is not on the host: apk add partclone", "swap"), and under the list what
+each host said is in no backup (volume groups on other disks, say).
+Ticks and days start from the preset
 of the host and can be changed for this backup; 0 days takes a part
 now. "All" and "None" tick everything or nothing. With "Remember this"
 ticked they become the preset of the hosts shown, an unticked part as

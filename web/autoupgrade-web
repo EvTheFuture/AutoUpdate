@@ -196,7 +196,7 @@ def backups_of(store):
         folder = fields[0].replace("/", "__", 1)
         path = os.path.join(volumes, folder)
         entry = {"vol": fields[0], "bytes": int(fields[1]) if fields[1].isdigit() else 0, "fs": fields[2][:20],
-                 "taken": fields[3].startswith("partclone."), "images": []}
+                 "taken": fields[3].startswith("partclone."), "why": volume_cannot(fields[2][:20], fields[3][:40]), "images": []}
         vol_state = state_lines(os.path.join(path, "state"))
         entry["error"] = vol_state.get("error", "")
         entry["at"] = int(vol_state["at"]) if vol_state.get("at", "").isdigit() else 0
@@ -233,18 +233,37 @@ def preset_of(store):
     return days
 
 
+def volume_cannot(fs, how):
+    """Why a volume of the list cannot be taken, "" when it can (HOW is
+    the partclone program the host has), as deploy.sh says it."""
+    if how.startswith("partclone."):
+        return ""
+
+    if how.startswith("!"):
+        return f"{how[1:]} is not on the host: apk add partclone"
+
+    if fs == "swap":
+        return "swap"
+
+    if fs in ("-", ""):
+        return "no file system that blkid knows"
+
+    return f"{fs}, which partclone does not read"
+
+
 def take_rows(store, host, volume_days):
     """What a backup can take of a diskless host besides its settings, as
     the last look found it: the boot medium and the volumes of its boot
-    device partclone reads. Each with its tick and days from the preset
-    of the host, its size and when it was last taken."""
+    device. Each with its tick and days from the preset of the host, its
+    size and when it was last taken; a volume that cannot be taken with
+    the reason."""
     rows = []
     preset = preset_of(store)
 
-    def row(item, size, how, at, default):
+    def row(item, size, how, at, default, why=""):
         days = preset.get(item, default)
-        rows.append({"host": host, "item": item, "bytes": size, "how": how, "at": at,
-                     "on": days != "never", "days": default if days == "never" else days})
+        rows.append({"host": host, "item": item, "bytes": size, "how": how, "at": at, "why": why,
+                     "on": days != "never" and not why, "days": default if days == "never" or why else days})
 
     look = state_lines(os.path.join(store, "medium", "look"))
 
@@ -253,10 +272,14 @@ def take_rows(store, host, volume_days):
         row("medium", (number(look.get("kb")) or 0) * 1024, "tar", number(changed) or 0, 0)
 
     for entry in backups_of(store)["volumes"]:
-        if entry["taken"]:
-            row(entry["vol"], entry["bytes"], entry["fs"], entry["at"], volume_days)
+        row(entry["vol"], entry["bytes"], entry["fs"], entry["at"], volume_days, entry["why"])
 
     return rows
+
+
+def take_miss(store):
+    """What the last look of a host said is in no backup."""
+    return state_lines(os.path.join(store, "medium", "look")).get("miss", "")
 
 
 def fetch_of(path):
@@ -2117,7 +2140,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rows = self.take_table(hosts)
 
         if rows is not None:
-            self.say(200, {"rows": rows, "clock": time.time()})
+            miss = [{"host": host, "miss": take_miss(self.backup_store(host))} for host in hosts]
+            self.say(200, {"rows": rows, "miss": [one for one in miss if one["miss"]], "clock": time.time()})
 
     def backup_take(self, session, data):
         """A backup of these hosts: their settings, and of the parts the
@@ -2151,6 +2175,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.refuse(400, "a part of the list, ticked or not, with its days from 0 to 3650")
                 return
 
+            if part["on"] and known[key]["why"]:
+                self.refuse(400, f"{key[1]} of {key[0]} cannot be taken: {known[key]['why']}")
+                return
+
             chosen[key] = (part["on"], days)
 
         now = time.time()
@@ -2159,7 +2187,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if data.get("remember") is True:
             for host in hosts:
-                lines = [f"days {item} {days if on else 'never'}\n" for (name, item), (on, days) in chosen.items() if name == host]
+                lines = [f"days {item} {days if on else 'never'}\n" for (name, item), (on, days) in chosen.items()
+                         if name == host and not known[(name, item)]["why"]]
 
                 if not lines:
                     continue

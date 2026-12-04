@@ -14,6 +14,7 @@
         skew: 0,
         picked: new Set(),
         closed: new Set(),
+        guestsOpen: new Set(),
         filter: "all",
         query: "",
         // What the side panel shows: {type: "host", key}, {type: "runs"} or {type: "run", id}
@@ -518,7 +519,47 @@
                 .map((r) => ({ row: r, flat: true }));
         }
 
-        return rows.filter((r) => r.path.every((key) => !state.closed.has(key))).map((r) => ({ row: r, flat: false }));
+        return foldGuests(rows.filter((r) => r.path.every((key) => !state.closed.has(key)))).map((r) => ({ row: r, flat: false }));
+    }
+
+    // The guests of a dom0 that are not in the hosts file, in one line
+    // under it, until that line is opened
+    function foldGuests(rows) {
+        const count = new Map();
+
+        for (const row of rows) {
+            if (row.kind === "guest") {
+                const parent = row.path[row.path.length - 1] || "";
+                count.set(parent, (count.get(parent) || 0) + 1);
+            }
+        }
+
+        const said = new Set();
+        const out = [];
+
+        for (const row of rows) {
+            if (row.kind !== "guest") {
+                out.push(row);
+                continue;
+            }
+
+            const parent = row.path[row.path.length - 1] || "";
+
+            if (!said.has(parent)) {
+                said.add(parent);
+                const n = count.get(parent);
+                out.push({
+                    kind: "guests", key: "guests:" + parent, parent, depth: row.depth, path: row.path, sub: 0,
+                    name: `${n} guest${n === 1 ? "" : "s"} not in the hosts file`,
+                });
+            }
+
+            if (state.guestsOpen.has(parent)) {
+                out.push(row);
+            }
+        }
+
+        return out;
     }
 
     // The reboots that wait, as the terminal asks about them: cancel,
@@ -824,10 +865,50 @@
     function buildRow(row, flat) {
         const depth = "d" + (flat ? 0 : Math.min(row.depth, 6));
 
+        if (row.kind === "guests") {
+            const node = el("div", `row is-guest guests ${depth}`);
+            node.setAttribute("role", "row");
+            node.appendChild(el("div", "pick"));
+            const who = el("div", "who");
+            const open = state.guestsOpen.has(row.parent);
+            const fold = el("button", "fold", open ? "−" : "+");
+            fold.type = "button";
+            fold.dataset.foldGuests = row.parent;
+            fold.dataset.fid = row.key + ":fold";
+            fold.setAttribute("aria-expanded", String(open));
+            fold.setAttribute("aria-label", (open ? "Hide " : "Show ") + row.name);
+            who.appendChild(fold);
+            const name = el("button", "name guests-name", row.name);
+            name.type = "button";
+            name.dataset.foldGuests = row.parent;
+            who.appendChild(name);
+            node.appendChild(who);
+            node.appendChild(el("div", "inside", open ? "a in the terminal adds one" : ""));
+            return node;
+        }
+
         if (row.kind !== "host") {
             const node = el("div", `row ${row.kind === "group" ? "group" : "is-guest"} ${depth}`);
             node.setAttribute("role", "row");
-            node.appendChild(el("div", "pick"));
+
+            // A group: its box picks every host in it, or none when all are
+            const pick = el(row.kind === "group" ? "label" : "div", "pick");
+
+            if (row.kind === "group") {
+                const under = hosts().filter((one) => one.path.includes(row.key)).map((one) => one.key);
+                const some = under.filter((key) => state.picked.has(key)).length;
+                const box = el("input");
+                box.type = "checkbox";
+                box.dataset.pickGroup = row.key;
+                box.dataset.fid = row.key + ":pick";
+                box.checked = under.length > 0 && some === under.length;
+                box.indeterminate = some > 0 && some < under.length;
+                box.disabled = under.length === 0;
+                box.setAttribute("aria-label", "Pick every host of " + row.name);
+                pick.appendChild(box);
+            }
+
+            node.appendChild(pick);
             const who = el("div", "who");
             who.appendChild(foldButton(row, flat));
 
@@ -3598,6 +3679,7 @@
             const tick = el("input", "");
             tick.type = "checkbox";
             tick.checked = row.on;
+            tick.disabled = Boolean(row.why);
             tick.dataset.take = index;
             const name = rowOf(row.host);
             const what = el("span", "take-what");
@@ -3609,6 +3691,7 @@
             days.max = 3650;
             days.inputMode = "numeric";
             days.value = row.days;
+            days.disabled = Boolean(row.why);
             days.dataset.takeDays = index;
             days.title = "days its backup may get old before it is taken again";
             const every = el("span", "take-every");
@@ -3616,8 +3699,15 @@
             const does = el("span", "take-does", "");
             does.dataset.takeDoes = index;
             line.append(tick, what, every, does);
+            line.classList.toggle("cannot", Boolean(row.why));
             list.appendChild(line);
         });
+
+        // What the hosts said is in no backup
+        for (const one of answer.data.miss || []) {
+            const name = rowOf(one.host);
+            list.appendChild(el("p", "t-1 take-miss", `In no backup, ${name ? name.name : one.host}: ${one.miss}`));
+        }
 
         dialog.querySelector(".take-tools").hidden = false;
         $("take-remember-row").hidden = false;
@@ -3634,6 +3724,12 @@
             const field = $("take-rows").querySelector(`[data-take-days="${index}"]`);
             const days = Number(field.value);
             const does = $("take-rows").querySelector(`[data-take-does="${index}"]`);
+
+            if (row.why) {
+                does.textContent = `cannot: ${row.why}`;
+                does.className = "take-does t-1";
+                return;
+            }
 
             if (field.value === "" || !Number.isInteger(days) || days < 0 || days > 3650) {
                 does.textContent = "days from 0 to 3650";
@@ -3847,6 +3943,13 @@
             state.closed = new Set();
         }
 
+        // The guests not in the hosts file start folded
+        try {
+            state.guestsOpen = new Set(JSON.parse(localStorage.getItem("au-guests-open") || "[]"));
+        } catch (error) {
+            state.guestsOpen = new Set();
+        }
+
         $("login-form").addEventListener("submit", login);
         $("live").addEventListener("click", () => {
             if (state.outdated) {
@@ -3909,7 +4012,7 @@
         $("take-cancel").addEventListener("click", () => $("take").close());
         $("take-rows").addEventListener("input", takePaint);
         $("take-all").addEventListener("click", () => {
-            $("take-rows").querySelectorAll("[data-take]").forEach((one) => { one.checked = true; });
+            $("take-rows").querySelectorAll("[data-take]:not(:disabled)").forEach((one) => { one.checked = true; });
             takePaint();
         });
         $("take-none").addEventListener("click", () => {
@@ -4000,6 +4103,24 @@
                 return;
             }
 
+            // A group: every host in it, folded or not
+            const group = event.target.dataset.pickGroup;
+
+            if (group) {
+                for (const one of hosts()) {
+                    if (one.path.includes(group)) {
+                        if (event.target.checked) {
+                            state.picked.add(one.key);
+                        } else {
+                            state.picked.delete(one.key);
+                        }
+                    }
+                }
+
+                render();
+                return;
+            }
+
             const key = event.target.dataset.pick;
 
             if (!key) {
@@ -4015,6 +4136,27 @@
             render();
         });
         $("fleet").addEventListener("click", (event) => {
+            const guests = event.target.closest("[data-fold-guests]");
+
+            if (guests) {
+                const parent = guests.dataset.foldGuests;
+
+                if (state.guestsOpen.has(parent)) {
+                    state.guestsOpen.delete(parent);
+                } else {
+                    state.guestsOpen.add(parent);
+                }
+
+                try {
+                    localStorage.setItem("au-guests-open", JSON.stringify([...state.guestsOpen]));
+                } catch (error) {
+                    // Kept for this visit only then
+                }
+
+                renderFleet();
+                return;
+            }
+
             const fold = event.target.closest("[data-fold]");
 
             if (fold) {

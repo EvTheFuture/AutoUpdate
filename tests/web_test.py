@@ -913,8 +913,10 @@ class WebTest(unittest.TestCase):
         now = int(time.time())
 
         for name, text in (
-                ("medium/look", "desc=sdb1 (vfat) on sdb\nkb=1000\n"), ("medium/state", f"changed={now - 100}\n"),
-                ("volumes/list", "vg0/lv_images\t2147483648\text4\tpartclone.extfs\nvg0/lv_new\t1073741824\text4\tpartclone.extfs\nvg0/lv_swap\t1\tswap\t-\n"),
+                ("medium/look", "desc=sdb1 (vfat) on sdb\nkb=1000\nmiss=the volume group(s) on other disks: vgdata\n"),
+                ("medium/state", f"changed={now - 100}\n"),
+                ("volumes/list", "vg0/lv_images\t2147483648\text4\tpartclone.extfs\nvg0/lv_new\t1073741824\text4\tpartclone.extfs\n"
+                                 "vg0/lv_swap\t1\tswap\t-\nvg0/lv_x\t5\txfs\t!partclone.xfs\n"),
                 ("volumes/vg0__lv_images/state", f"at={now - 3 * 86400}\n")):
             with open(os.path.join(store, name), "w", encoding="utf-8") as handle:
                 handle.write(text)
@@ -925,8 +927,11 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/backup/look", {"hosts": []}, session)[0], 400)
         status, _, data = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)
         self.assertEqual(status, 200)
-        self.assertEqual([(row["host"], row["item"], row["on"], row["days"], row["how"]) for row in data["rows"]], [
-            ("db", "medium", True, 0, "tar"), ("db", "vg0/lv_images", True, 7, "ext4"), ("db", "vg0/lv_new", True, 7, "ext4")])
+        self.assertEqual([(row["host"], row["item"], row["on"], row["days"], row["how"], row["why"]) for row in data["rows"]], [
+            ("db", "medium", True, 0, "tar", ""), ("db", "vg0/lv_images", True, 7, "ext4", ""), ("db", "vg0/lv_new", True, 7, "ext4", ""),
+            ("db", "vg0/lv_swap", False, 7, "swap", "swap"),
+            ("db", "vg0/lv_x", False, 7, "xfs", "partclone.xfs is not on the host: apk add partclone")])
+        self.assertEqual(data["miss"], [{"host": "db", "miss": "the volume group(s) on other disks: vgdata"}])
         self.assertEqual((data["rows"][0]["bytes"], data["rows"][1]["at"], data["rows"][2]["at"]), (1024000, now - 3 * 86400, 0))
 
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
@@ -935,7 +940,8 @@ class WebTest(unittest.TestCase):
         # Taken: what is ticked and old enough. The volume of three days
         # ago is skipped with its seven days
         parts = [{"host": "db", "item": "medium", "on": True, "days": 0}, {"host": "db", "item": "vg0/lv_images", "on": True, "days": 7},
-                 {"host": "db", "item": "vg0/lv_new", "on": True, "days": 7}]
+                 {"host": "db", "item": "vg0/lv_new", "on": True, "days": 7}, {"host": "db", "item": "vg0/lv_swap", "on": False, "days": 7},
+                 {"host": "db", "item": "vg0/lv_x", "on": False, "days": 7}]
         status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts}, session)
         self.assertEqual((status, data["taken"]), (200, ["db:medium", "db:vg0/lv_new"]))
         self.assertFalse(os.path.exists(os.path.join(store, "preset")))
@@ -955,7 +961,8 @@ class WebTest(unittest.TestCase):
 
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(store, "preset")).st_mode), 0o600)
         rows = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)[2]["rows"]
-        self.assertEqual([(row["item"], row["on"], row["days"]) for row in rows], [("medium", True, 0), ("vg0/lv_images", True, 1), ("vg0/lv_new", False, 7)])
+        self.assertEqual([(row["item"], row["on"], row["days"]) for row in rows],
+                         [("medium", True, 0), ("vg0/lv_images", True, 1), ("vg0/lv_new", False, 7), ("vg0/lv_swap", False, 7), ("vg0/lv_x", False, 7)])
         # Nothing ticked: the settings alone
         none = [dict(part, on=False) for part in parts]
         self.assertEqual(self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": none}, session)[2]["taken"], [])
@@ -966,11 +973,14 @@ class WebTest(unittest.TestCase):
         # Only parts the look found, each once, with days that are days
         bad = lambda body: self.ask("POST", "/api/backup/take", body, session)[0]
         self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2]}), 409)
-        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], item="vg0/lv_swap")]}), 400)
-        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[0], parts[2]]}), 400)
-        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], days=5000)]}), 400)
-        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], days="7")]}), 400)
-        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], host="web")]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], item="vg0/lv_none")] + parts[3:]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[0]] + parts[2:]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], days=5000)] + parts[3:]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], days="7")] + parts[3:]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], host="web")] + parts[3:]}), 400)
+        # A volume that cannot be taken cannot be ticked
+        status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts[:3] + [dict(parts[3], on=True), parts[4]]}, session)
+        self.assertEqual((status, data["error"]), (400, "vg0/lv_swap of db cannot be taken: swap"))
         self.assertEqual(bad({"hosts": ["nohost"], "parts": []}), 400)
 
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:

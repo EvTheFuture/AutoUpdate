@@ -5986,6 +5986,7 @@ assert_eq "look: nothing fetched" "$mkept $vkept" "$(find "$work/b-store/b2/medi
 assert_contains "look: the volumes" "$(cat "$work/b-store/b2/volumes/list")" "vg0/lv_images"
 assert_contains "look: the medium and its size" "$(cat "$work/b-store/b2/medium/look")" "desc=sdb1 (vfat, FAT32) on sdb"
 assert_contains "look: the size is a number" "$(grep '^kb=[0-9][0-9]*$' "$work/b-store/b2/medium/look")" "kb="
+assert_contains "look: what is in no backup, for the dialog" "$(cat "$work/b-store/b2/medium/look")" "miss=the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap)"
 # A host that is not diskless has nothing there
 cp "$broot/etc/os-release" "$work/osr.keep"
 echo 'ID=debian' >"$broot/etc/os-release"
