@@ -2563,9 +2563,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.refuse(400, "the build and its signature (.tar and .tar.sig) are both needed")
                 return None
 
-        if not self.stepped(session, data, "build"):
-            return None
-
+        # No password again here: the control center takes only a build
+        # whose signature verifies, and no older one; deploying it asks
         try:
             if tar is None:
                 code, out, err = self.app.fleet.call(["--build-take", "-"], stdin=text, timeout=120)

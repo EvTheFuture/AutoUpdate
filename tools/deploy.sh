@@ -195,8 +195,10 @@
 #                          clipboard when that is possible: for Build on
 #                          the web page, or --build-take there
 #   --build-take FILE|-    on a control center: take the build of such a
-#                          text into the builds directory (no older one
-#                          than the one there)
+#                          text into the builds directory: only when its
+#                          signature verifies against SIGN_PUBKEY (or the
+#                          .pub of SIGN_KEY), no older one than the one
+#                          there
 #                          FILE may be the build itself (its .tar,
 #                          with its .tar.sig next to it)
 #   --build-show           the signed build here: name, version, commit
@@ -13214,10 +13216,64 @@ build_take() {
     build_take_in "$_bt_name"
 }
 
+# sign_pubkey - the public key builds are signed with: SIGN_PUBKEY, else
+# the .pub next to SIGN_KEY; nothing when neither is there
+sign_pubkey() {
+    _sp_pub=$(deploy_conf_str SIGN_PUBKEY)
+    _sp_key=$(deploy_conf_str SIGN_KEY)
+
+    if [ -z "$_sp_pub" ] && [ -n "$_sp_key" ] && [ -f "$_sp_key.pub" ]; then
+        _sp_pub=$(pubkey_of "$_sp_key")
+    fi
+
+    printf '%s\n' "$_sp_pub" | sed '/^$/d'
+}
+
+# build_verify FILE - the signature FILE.sig of the build FILE verifies
+# against the key builds are signed with, as a host's gate checks it;
+# else the reason on stdout and 1
+build_verify() {
+    _bv_pub=$(sign_pubkey)
+
+    if [ -z "$_bv_pub" ]; then
+        echo "neither SIGN_PUBKEY nor SIGN_KEY (with its .pub) is set in $deploy_conf: no signature can be checked here"
+        return 1
+    fi
+
+    case "$_bv_pub" in
+    *'
+'* | *'"'*)
+        echo "SIGN_PUBKEY is not one public key"
+        return 1
+        ;;
+    esac
+
+    if ! command -v ssh-keygen >/dev/null 2>&1; then
+        echo "ssh-keygen is not here to check the signature (openssh-keygen)"
+        return 1
+    fi
+
+    printf 'autoupgrade namespaces="autoupgrade-build" %s\n' "$_bv_pub" >"$stage/take.signers"
+
+    if ! ssh-keygen -Y verify -f "$stage/take.signers" -I autoupgrade -n autoupgrade-build \
+        -s "$1.sig" <"$1" >/dev/null 2>&1; then
+        echo "its signature does not verify against the key builds are signed with (SIGN_PUBKEY or SIGN_KEY)"
+        return 1
+    fi
+
+    return 0
+}
+
 # build_take_in NAME - the build NAME and its signature in $stage/take
-# into the builds directory, as the one to deploy
+# into the builds directory, as the one to deploy; its signature is
+# checked first, before anything in it is read. Each host checks it again
 build_take_in() {
     _bt_name=$1
+
+    if ! _bt_why=$(build_verify "$stage/take/$_bt_name"); then
+        fail "--build-take: $_bt_name is not taken: $_bt_why"
+    fi
+
     # shellcheck disable=SC2046
     set -- $(build_stamp "$stage/take/$_bt_name")
 
@@ -16807,19 +16863,37 @@ if [ "$sign_only" = 1 ] || [ -n "$publish_to" ]; then
             cp "$signed_build" "$signed_build.sig" "$_pb_dir/current" "$publish_to/"
             echo "published to $publish_to"
         else
-            # The control center keeps it in its builds directory and says
-            # which key and addresses its hosts shall let in
+            # The public key builds are signed with, type and key only:
+            # the control center checks the builds it is given against it
+            _pb_sp=$(sign_pubkey | awk 'NR == 1 { print $1, $2 }')
+
+            case "$_pb_sp" in
+            *[!A-Za-z0-9+/=@.\ -]* | "" | *" ") _pb_sp="" ;;
+            esac
+
+            # The control center keeps it in its builds directory, takes the
+            # signing key when it has none, and says which key and
+            # addresses its hosts shall let in
             # shellcheck disable=SC2016,SC2086
             if ! (cd "$_pb_dir" && tar -cf - "$_pb_name" "$_pb_name.sig" current) |
                 $ssh_cmd $ssh_extra "$publish_to" 'd=${XDG_DATA_HOME:-$HOME/.local/share}/autoupgrade/builds
                     c=${XDG_CONFIG_HOME:-$HOME/.config}/autoupgrade
+                    s="'"$_pb_sp"'"
                     mkdir -p "$d" && tar -xf - -C "$d" || exit 1
                     echo "#published $d"
+                    if [ -n "$s" ] && ! grep -Eq "^[[:space:]]*SIGN_(PUB)?KEY=" "$c/deploy.conf" 2>/dev/null; then
+                        mkdir -p "$c" && printf "SIGN_PUBKEY=\"%s\"\n" "$s" >>"$c/deploy.conf" && echo "#signpub $c/deploy.conf"
+                    fi
                     if [ -f "$c/gate_key.pub" ]; then echo "#pubkey $(head -n 1 "$c/gate_key.pub")"; fi' >"$stage/publish.out"; then
                 fail "--publish: $publish_to did not take the build"
             fi
 
             echo "published to $publish_to: $(sed -n 's/^#published //p' "$stage/publish.out")"
+
+            if grep -q '^#signpub ' "$stage/publish.out"; then
+                echo "it checks the builds it is given against the signing key now: SIGN_PUBKEY set in $(sed -n 's/^#signpub //p' "$stage/publish.out")"
+            fi
+
             _pb_key=$(sed -n 's/^#pubkey //p' "$stage/publish.out" | head -n 1)
 
             # Its key joins the keys of the gate, next to this machine's
@@ -16959,17 +17033,13 @@ gate_setup_env() {
     fi
 
     _gs_from=$(deploy_conf_str GATE_FROM)
-    _gs_sign=$(deploy_conf_str SIGN_PUBKEY)
-
     _gs_sk=$(deploy_conf_str SIGN_KEY)
 
-    if [ -z "$_gs_sign" ] && [ -n "$_gs_sk" ]; then
-        if [ ! -f "$_gs_sk.pub" ]; then
-            fail "--gate: SIGN_KEY names $_gs_sk, and no $_gs_sk.pub is there: its public half, which the hosts get ($me --gate-setup goes through it; ssh-keygen -y -f KEY >KEY.pub makes it of a key)"
-        fi
-
-        _gs_sign=$(pubkey_of "$_gs_sk")
+    if [ -z "$(deploy_conf_str SIGN_PUBKEY)" ] && [ -n "$_gs_sk" ] && [ ! -f "$_gs_sk.pub" ]; then
+        fail "--gate: SIGN_KEY names $_gs_sk, and no $_gs_sk.pub is there: its public half, which the hosts get ($me --gate-setup goes through it; ssh-keygen -y -f KEY >KEY.pub makes it of a key)"
     fi
+
+    _gs_sign=$(sign_pubkey)
 
     _gs_more=$(gate_clients_more)
 

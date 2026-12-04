@@ -440,12 +440,11 @@ class WebTest(unittest.TestCase):
         # A build is far larger than other bodies: taken from a session only
         text = "-----BEGIN AUTOUPGRADE BUILD-----\nname=autoupgrade-1.2.3-abc.tar sum=1\n" + "QUJD" * 40000 + "\n-----END AUTOUPGRADE BUILD-----\n"
         self.assertEqual(self.ask("POST", "/api/build", {"text": text})[0], 413)
-        status, _, data = post({"text": text})
-        self.assertEqual((status, data.get("stepup")), (403, True))
-        status, _, data = post({"text": text.replace("QUJD", "damaged", 1), "password": PASSWORD})
+        # No password again: the control center checks the signature
+        status, _, data = post({"text": text.replace("QUJD", "damaged", 1)})
         self.assertEqual(status, 409)
         self.assertIn("damaged or cut off", data["error"])
-        status, _, data = post({"text": text, "password": PASSWORD})
+        status, _, data = post({"text": text})
         self.assertEqual(status, 200)
         self.assertIn("took the build", data["message"])
         self.assertEqual(data["build"]["version"], "1.2.3")
@@ -460,7 +459,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(post(dict(files, name="../evil.tar", password=PASSWORD))[0], 400)
         self.assertEqual(post(dict(files, sig="", password=PASSWORD))[0], 400)
         self.assertEqual(post(dict(files, tar="not base64!", password=PASSWORD))[0], 400)
-        status, _, data = post(dict(files, password=PASSWORD))
+        status, _, data = post(files)
         self.assertEqual(status, 200)
         self.assertIn("took the build autoupgrade-1.2.4-new.tar", data["message"])
 

@@ -270,9 +270,13 @@ The machine with the page does not need root on the hosts:
   the signing key is (both files at once, `autoupgrade-....tar` and its
   `.tar.sig`), or the one `.aubuild` file that `Y` in the overview of
   the terminal (`autoupgrade-deploy --bundle`) writes, or paste that
-  text. All of it with the password again and in the audit log. A build
-  has to be no older than the one in use; each host checks its signature
-  when it is deployed. In the terminal: `--build-list`, `--build-use
+  text. The control center takes a build only when its signature
+  verifies against the key builds are signed with (`SIGN_PUBKEY` in its
+  `deploy.conf`, which `--publish` sets when it is not there, or the
+  `.pub` next to `SIGN_KEY`), before anything in it is read, and only
+  when it is no older than the one in use. So an upload needs no
+  password again; Use and Delete do, and all of it is in the audit log.
+  Each host checks the signature again when the build is deployed. In the terminal: `--build-list`, `--build-use
   NAME`, `--build-drop NAME`, `--build-take FILE` (a `.tar` with its
   `.sig` next to it, or a `.aubuild`).
 - Host keys asks every host for its ssh host key at once

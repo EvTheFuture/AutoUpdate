@@ -7619,7 +7619,7 @@ gate_own() {
 gate_laptop() {
     PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="${GATE_CONF:-$ghome/conf/laptop.conf}" \
         DEPLOY_HOSTS="$ghome/laptop-hosts.conf" DEPLOY_STATUS="$ghome/laptop-status" DEPLOY_LOG="$ghome/laptop.log" \
-        SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$groot" DESTDIR="$groot" INIT=openrc AU_GATE_STAGED=1 \
+        SSH="${GATE_SSH:-$AU_FIXTURES/bin/tools/fakessh}" DEPLOY_REMOTE_ROOT="$groot" DESTDIR="$groot" INIT=openrc AU_GATE_STAGED=1 \
         HD_GATE_HOW="${GATE_HOW:-doas}" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
     gate_own
 }
@@ -7816,6 +7816,13 @@ gfile=$(printf '%s\n' "$gout" | sed -n 's/^the build as a text: \(.*\.aubuild\) 
 assert_contains "bundle said" "$gout" "Choose that file in Build on the web page"
 assert_eq "bundle starts as one" "-----BEGIN AUTOUPGRADE BUILD-----" "$(sed -n 1p "$gfile")"
 assert_contains "bundle cut off" "$(sed -n '1,20p' "$gfile" | bt --build-take -)" "no whole build there"
+# The control center takes only a build whose signature verifies against
+# the key builds are signed with, and has to know that key
+assert_contains "bundle: no key to check it against" "$(bt --build-take "$gfile")" "is not taken: neither SIGN_PUBKEY nor SIGN_KEY"
+printf 'SIGN_PUBKEY="%s"\n' "$(cat "$ghome/other_key.pub")" >"$work/bt/deploy.conf"
+assert_contains "bundle: signed with another key" "$(bt --build-take "$gfile")" "its signature does not verify against the key builds are signed with"
+assert_eq "bundle: nothing taken" 0 "$(find "$work/bt/data/autoupgrade/builds" -name 'autoupgrade-*' 2>/dev/null | wc -l | tr -d ' ')"
+printf 'SIGN_PUBKEY="%s"\n' "$(cat "$ghome/sign_key.pub")" >"$work/bt/deploy.conf"
 assert_contains "bundle damaged" "$(sed '5s/^..../AAAA/' "$gfile" | bt --build-take -)" "damaged or cut off"
 gout=$( (echo "pasted from a mail:"; sed 's/$/\r/' "$gfile"; echo "bye") | bt --build-take -)
 gname=$(basename "$gfile" .aubuild).tar
@@ -7833,6 +7840,11 @@ assert_contains "older bundle not taken" "$(bt --build-take "$work/bt/old.aubuil
 mkdir -p "$work/bt/fake"
 printf 'version=7.7.7\nrev=abc1234\nstamp=%s\n' "$(($(date +%s) + 5))" >"$work/bt/fake/BUILD"
 (cd "$work/bt/fake" && tar -cf autoupgrade-7.7.7-abc1234.tar BUILD && echo sig >autoupgrade-7.7.7-abc1234.tar.sig)
+# Not signed: its stamp is not even read, so it cannot hold back later
+# builds
+assert_contains "build with a bad signature not taken" "$(bt --build-take "$work/bt/fake/autoupgrade-7.7.7-abc1234.tar")" "its signature does not verify"
+PATH="$work/gbin:$PATH" ssh-keygen -Y sign -f "$ghome/sign_key" -n autoupgrade-build \
+    <"$work/bt/fake/autoupgrade-7.7.7-abc1234.tar" >"$work/bt/fake/autoupgrade-7.7.7-abc1234.tar.sig"
 bt --build-take "$work/bt/fake/autoupgrade-7.7.7-abc1234.tar" >/dev/null
 printf 'h1 10.6.0.1\n' >"$work/bt/hosts.conf"
 assert_eq "gate: the version deployed is the build's in use" "7.7.7 (abc1234)" "$(DEPLOY_ACCESS=gate bt --export | awk -F '\t' '$1 == "meta" && $2 == "version" { print $3 }')"
@@ -7956,7 +7968,7 @@ printf 'SIGN_KEY="%s"\n' "$ghome/sign_key" >"$ghome/conf/half2.conf"
 rm -f "$work/gc.bg" "$work/gc.bg1"
 # shellcheck disable=SC2317,SC2329
 (
-    eval "$(sed -n '/^center_gate() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+    eval "$(sed -n '/^center_gate() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^sign_pubkey() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
     stage=$work
     access=root
     S_WARN=""
@@ -8024,7 +8036,7 @@ gact() {
     rm -f "$work/gact/box" "$work/gact/bg"
     printf '%s\n' "$1" | tr ' ' '\n' >"$work/gact/keys"
     (
-        eval "$(sed -n '/^gate_opens_all() {/,/^}/p;/^center_act() {/,/^}/p;/^center_gate_lacking() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^ui_cut() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
+        eval "$(sed -n '/^gate_opens_all() {/,/^}/p;/^center_act() {/,/^}/p;/^center_gate_lacking() {/,/^}/p;/^center_gate_ready() {/,/^}/p;/^gate_setup_env() {/,/^}/p;/^gate_only_root() {/,/^}/p;/^deploy_conf_str() {/,/^}/p;/^gate_key() {/,/^}/p;/^gate_clients_file() {/,/^}/p;/^gate_clients_more() {/,/^}/p;/^pubkey_of() {/,/^}/p;/^sign_pubkey() {/,/^}/p;/^ui_cut() {/,/^}/p;/^fail() {/,/^}/p' "$top/tools/deploy.sh")"
         stage=$work/gact
         me=deploy.sh
         access=$4
@@ -8301,6 +8313,23 @@ assert_contains "gate sign without a key" "$(DEPLOY_CONF="$ghome/conf/server.con
 mkdir -p "$work/gpub"
 assert_contains "gate publish" "$(gate_laptop --publish "$work/gpub")" "published to $work/gpub"
 assert_eq "gate publish files" yes "$([ -s "$work/gpub/${gbuild##*/}" ] && [ -s "$work/gpub/${gbuild##*/}.sig" ] && [ -s "$work/gpub/current" ] && echo yes || echo no)"
+# --publish over ssh: the control center takes the key builds are signed
+# with when it has none, and keeps one it has
+mkdir -p "$work/gpubh"
+cat >"$work/gbin/pubssh" <<'STUB'
+#!/bin/sh
+# Stand-in for ssh: the last word runs as the user of the control center
+eval "last=\${$#}"
+exec env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$PUBSSH_HOME" sh -c "$last"
+STUB
+chmod +x "$work/gbin/pubssh"
+gout=$(GATE_SSH="$work/gbin/pubssh" PUBSSH_HOME="$work/gpubh" gate_laptop --publish cc@center)
+assert_contains "gate publish over ssh" "$gout" "published to cc@center: $work/gpubh/.local/share/autoupgrade/builds"
+assert_contains "gate publish: the signing key set there" "$gout" "SIGN_PUBKEY set in $work/gpubh/.config/autoupgrade/deploy.conf"
+assert_eq "gate publish: its public key, type and key" "SIGN_PUBKEY=\"$(awk '{ print $1, $2 }' "$ghome/sign_key.pub")\"" "$(cat "$work/gpubh/.config/autoupgrade/deploy.conf")"
+gout=$(GATE_SSH="$work/gbin/pubssh" PUBSSH_HOME="$work/gpubh" gate_laptop --publish cc@center)
+assert_not_contains "gate publish again: the key is kept" "$gout" "SIGN_PUBKEY set"
+assert_eq "gate publish again: once" 1 "$(grep -c SIGN_PUBKEY "$work/gpubh/.config/autoupgrade/deploy.conf")"
 
 # The deploy: the build is verified on the host, a setting is written by
 # the host, and a value that tries to be a command stays a value

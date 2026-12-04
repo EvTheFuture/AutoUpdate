@@ -411,6 +411,7 @@ In `deploy.conf` of a control center:
 | `GATE_FROM` | none | for `--gate`, when wanted: the addresses that key is let in from on every host, with commas (`10.0.0.5,10.99.90.0/24`), as `from=` on its line. Not set: from anywhere, and a firewall on the host narrows it |
 | `GATE_CLIENTS` | `gate_clients` next to `deploy.conf` | for `--gate`: a file with more clients, a line each: a public key, with its addresses before it when wanted |
 | `SIGN_KEY` | none | the private key builds are signed with; its `.pub` goes to the hosts with `--gate` |
+| `SIGN_PUBKEY` | the `.pub` of `SIGN_KEY` | the public key builds are signed with, where the private key is not: a control center checks every build it is given (`--build-take`, Upload on the web page) against it. `--publish` over ssh sets it there when neither is set |
 
 Another user name later is a `--gate` deploy again: it needs root, and
 removes the user of before. A name that exists on the host and is not the

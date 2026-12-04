@@ -3319,7 +3319,7 @@
             title: "Upload this build",
             text: "Take this build and deploy it from here from now on?",
             items: [name],
-            note: "Hosts install it only when its signature is from the signing key they were set up with.",
+            note: "Taken only when its signature is from the signing key; each host checks it again when it is installed.",
             ok: "Upload it",
             run: (password) => api("/api/build", password ? Object.assign({ password }, body) : body),
             done: (answer) => {
