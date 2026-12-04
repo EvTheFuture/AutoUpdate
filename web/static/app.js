@@ -1172,6 +1172,10 @@
             if (changed) {
                 renderSettings();
             }
+        } else if (panel.type === "backups") {
+            if (changed) {
+                renderBackups(panel.key);
+            }
         } else if (panel.type === "runs") {
             renderRuns();
         } else if (changed) {
@@ -1258,6 +1262,12 @@
         fact(facts, "Up since", row.boot ? `${stamp(row.boot)} (${age(row.boot)})` : "");
         fact(facts, "Packages changed", row.pkgs ? `${stamp(row.pkgs)} (${age(row.pkgs)} ago)` : "");
         fact(facts, "Backup here", row.bk_at ? `${stamp(row.bk_at)} (${age(row.bk_at)} old)` : row.bk_txt);
+        const kept = el("button", "btn quiet", "Browse and download");
+        kept.type = "button";
+        kept.dataset.backups = key;
+        const keptAt = el("dd", "");
+        keptAt.appendChild(kept);
+        facts.append(el("dt", "", "Backups kept"), keptAt);
         fact(facts, "Xen loader", xenLoader(row.info));
         fact(facts, "WireGuard watchdog", wgWatch(row.info));
         fact(facts, "Logs", logsFact(row.info));
@@ -2578,6 +2588,183 @@
 
     // The settings that are numbers or choices (deploy.conf), as a form.
     // What names a file or a key is shown and not changed here
+    // "20261203-101500.tar.gz" or "medium/20261203-101500": when it was
+    // made (the names are in UTC)
+    function backupWhen(id) {
+        const m = /([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})/.exec(id);
+
+        if (!m) {
+            return "";
+        }
+
+        const at = Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6]) / 1000;
+        return `${stamp(at)} (${age(at)} old)`;
+    }
+
+    // One backup in a line: when, how large, what, and its buttons.
+    // names: its file names can be shown
+    function backupLine(host, id, size, what, names, label) {
+        const line = el("div", "bk-line");
+        line.appendChild(el("span", "bk-when", backupWhen(id)));
+        line.appendChild(el("span", "mono bk-size", diskSize(size / 1024)));
+        line.appendChild(el("span", "dim bk-what", what));
+        const acts = el("span", "bk-acts");
+
+        if (names) {
+            const show = el("button", "btn quiet", "Files");
+            show.type = "button";
+            show.dataset.bkNames = id;
+            show.dataset.host = host;
+            acts.appendChild(show);
+        }
+
+        const get = el("a", "btn quiet", label || "Download");
+        get.href = `/api/backups/get?host=${encodeURIComponent(host)}&id=${encodeURIComponent(id)}`;
+        get.dataset.bkGet = "1";
+        acts.appendChild(get);
+        line.appendChild(acts);
+        return line;
+    }
+
+    // The backups this control center keeps of a host: its settings, its
+    // boot media, the images of its volumes, to look into and to download
+    async function renderBackups(key) {
+        const row = rowOf(key);
+        const body = $("panel-body");
+        $("panel-title").textContent = `${row ? row.name : key}: backups`;
+        body.replaceChildren(el("p", "dim", "Looking what is kept..."));
+        const answer = await api("/api/backups", { host: key });
+
+        if (!state.panel || state.panel.type !== "backups" || state.panel.key !== key) {
+            return;
+        }
+
+        if (!answer.ok) {
+            if (answer.status !== 401) {
+                body.replaceChildren(el("p", "t-2", answer.data.error || "the backups could not be listed"));
+            }
+
+            return;
+        }
+
+        const data = answer.data;
+        state.backups = { unlocked: data.unlocked };
+        const part = el("section", "backups");
+        const back = el("button", "btn quiet", "The host");
+        back.type = "button";
+        back.dataset.openHost = key;
+        part.appendChild(back);
+        part.appendChild(el("p", "dim", "Kept on this control center. A download asks for the password once in a session and is written to the audit log."));
+
+        if (data.error) {
+            part.appendChild(el("p", "t-2", `The last backup failed: ${data.error}`));
+        }
+
+        if (data.miss) {
+            part.appendChild(el("p", "t-1", `In no backup: ${data.miss}`));
+        }
+
+        part.appendChild(el("h3", "settings-group", "Settings"));
+
+        if (!data.settings.length) {
+            part.appendChild(el("p", "dim", "None kept."));
+        }
+
+        for (const one of data.settings) {
+            part.appendChild(backupLine(key, one.id, one.size, /apkovl/.test(one.id) ? "the apkovl" : "/etc and the package lists", /\.tar(\.gz)?$/.test(one.id)));
+        }
+
+        if (data.media.length) {
+            part.appendChild(el("h3", "settings-group", "Boot medium"));
+        }
+
+        for (const one of data.media) {
+            part.appendChild(backupLine(key, one.id, one.size, one.what, true, "Download all (tar)"));
+            const files = el("div", "bk-files");
+
+            for (const file of one.files) {
+                if (file.name === "medium.tar") {
+                    continue;
+                }
+
+                const link = el("a", "mono", file.name);
+                link.href = `/api/backups/get?host=${encodeURIComponent(key)}&id=${encodeURIComponent(one.id + "/" + file.name)}`;
+                link.dataset.bkGet = "1";
+                link.title = diskSize(file.size / 1024);
+                files.appendChild(link);
+            }
+
+            part.appendChild(files);
+        }
+
+        if (data.volumes.length) {
+            part.appendChild(el("h3", "settings-group", "Volumes of the boot device"));
+        }
+
+        for (const one of data.volumes) {
+            const head = el("p", "bk-vol");
+            head.appendChild(el("span", "mono", one.vol));
+            head.appendChild(el("span", "dim", ` ${one.fs}, ${diskSize(one.bytes / 1024)}`
+                + (one.taken ? "" : ", not taken: no file system partclone reads, or partclone is not on the host")));
+            part.appendChild(head);
+
+            if (one.error) {
+                part.appendChild(el("p", "t-2", `The last try failed: ${one.error}`));
+            }
+
+            if (one.taken && !one.images.length) {
+                part.appendChild(el("p", "t-1", "Never taken."));
+            }
+
+            for (const image of one.images) {
+                part.appendChild(backupLine(key, image.id, image.size, "partclone image, gzip", false));
+            }
+        }
+
+        body.replaceChildren(part);
+    }
+
+    // The names of the files in a backup, under its line; again hides them
+    async function backupNames(button) {
+        const line = button.closest(".bk-line");
+        const next = line.nextElementSibling;
+
+        if (next && next.classList.contains("bk-names")) {
+            next.remove();
+            return;
+        }
+
+        const box = el("pre", "bk-names mono", "Reading...");
+        line.after(box);
+        const answer = await api("/api/backups/names", { host: button.dataset.host, id: button.dataset.bkNames });
+
+        if (answer.ok) {
+            box.textContent = answer.data.names.join("\n") + (answer.data.more ? "\n... and more" : "");
+        } else {
+            box.textContent = answer.data.error || "the names could not be read";
+        }
+    }
+
+    // A download: the password once in a session, then the browser takes
+    // the file
+    function backupGet(link) {
+        if (state.backups && state.backups.unlocked) {
+            window.location.assign(link.href);
+            return;
+        }
+
+        ask({
+            title: "Download backups",
+            text: "Backups hold the secrets of a host. The password again, once for this session; every download is written to the audit log.",
+            ok: "Unlock and download",
+            run: (password) => api("/api/backups/unlock", password ? { password } : {}),
+            done: () => {
+                state.backups = { unlocked: true };
+                window.location.assign(link.href);
+            },
+        });
+    }
+
     async function renderSettings(loaded) {
         const body = $("panel-body");
         $("panel-title").textContent = "Settings";
@@ -3727,6 +3914,35 @@
 
             if (event.target.closest("#settings-save")) {
                 saveSettings();
+                return;
+            }
+
+            const kept = event.target.closest("[data-backups]");
+
+            if (kept) {
+                openPanel({ type: "backups", key: kept.dataset.backups });
+                return;
+            }
+
+            const toHost = event.target.closest("[data-open-host]");
+
+            if (toHost) {
+                openPanel({ type: "host", key: toHost.dataset.openHost });
+                return;
+            }
+
+            const names = event.target.closest("[data-bk-names]");
+
+            if (names) {
+                backupNames(names);
+                return;
+            }
+
+            const get = event.target.closest("[data-bk-get]");
+
+            if (get) {
+                event.preventDefault();
+                backupGet(get);
                 return;
             }
 

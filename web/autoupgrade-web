@@ -29,6 +29,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -87,6 +88,146 @@ SCRYPT_P = 1
 SESSION_IDLE = 30 * 60
 SESSION_MAX = 12 * 3600
 STEPUP_FOR = 120
+# The backups the control center keeps of a host, by the names it gives
+# them: a file of the settings or an image of a volume, the directory of
+# a boot medium, the directory of a volume
+BACKUP_FILE_RE = re.compile(r"^[0-9]{8}-[0-9]{6}\.[a-z0-9]{1,12}(\.[a-z0-9]{1,12}){0,3}$")
+BACKUP_STAMP_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
+BACKUP_DIR_RE = re.compile(r"^[A-Za-z0-9._+-]{1,128}$")
+# The names of the files in a backup that a page is shown at most
+BACKUP_NAMES = 20000
+
+
+def state_lines(path):
+    """The key=value lines of a state file of the control center."""
+    values = {}
+
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            for line in file:
+                key, mark, value = line.rstrip("\n").partition("=")
+
+                if mark and re.fullmatch(r"[a-z]{1,16}", key):
+                    values[key] = value[:400]
+    except OSError:
+        pass
+
+    return values
+
+
+def plain_file(path):
+    """True for a file that is one and no link."""
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def backups_of(store):
+    """What is kept of a host in its directory STORE of the backups: the
+    settings, the boot media, the images of its volumes. Every entry has
+    an id, the path under STORE put together here from names that were
+    checked; a download is only ever one of these ids."""
+    found = {"settings": [], "media": [], "volumes": [], "ids": {}}
+
+    def note(ident, path, kind):
+        found["ids"][ident] = (path, kind)
+
+    try:
+        names = sorted(os.listdir(store), reverse=True)
+    except OSError:
+        return found
+
+    for name in names:
+        path = os.path.join(store, name)
+
+        if BACKUP_FILE_RE.match(name) and plain_file(path):
+            found["settings"].append({"id": name, "size": os.path.getsize(path)})
+            note(name, path, "file")
+
+    state = state_lines(os.path.join(store, "state"))
+    found["error"] = state.get("error", "")
+    found["note"] = state.get("note", "")
+    medium = os.path.join(store, "medium")
+    medium_state = state_lines(os.path.join(medium, "state"))
+    found["miss"] = medium_state.get("miss", "")
+    found["medium_error"] = medium_state.get("error", "")
+
+    try:
+        stamps = sorted(os.listdir(medium), reverse=True)
+    except OSError:
+        stamps = []
+
+    for stamp in stamps:
+        path = os.path.join(medium, stamp)
+
+        if not BACKUP_STAMP_RE.match(stamp) or os.path.islink(path) or not plain_file(os.path.join(path, "medium.tar")):
+            continue
+
+        files = []
+
+        for base, dirs, names in os.walk(path):
+            dirs[:] = sorted(one for one in dirs if not os.path.islink(os.path.join(base, one)))
+
+            for name in sorted(names):
+                full = os.path.join(base, name)
+                rel = os.path.relpath(full, path)
+
+                if plain_file(full) and len(files) < 500 and re.fullmatch(r"[A-Za-z0-9._+/-]{1,200}", rel) and ".." not in rel.split("/"):
+                    files.append({"name": rel, "size": os.path.getsize(full)})
+                    note(f"medium/{stamp}/{rel}", full, "file")
+
+        info = state_lines(os.path.join(path, "meta", "info"))
+        found["media"].append({
+            "id": f"medium/{stamp}", "size": os.path.getsize(os.path.join(path, "medium.tar")), "files": files,
+            "what": f"{info.get('part', '')} ({info.get('fstype', '')}) on {info.get('disk', '')}",
+        })
+        note(f"medium/{stamp}", path, "dir")
+
+    volumes = os.path.join(store, "volumes")
+
+    try:
+        with open(os.path.join(volumes, "list"), encoding="utf-8", errors="replace") as file:
+            listed = [line.rstrip("\n").split("\t") for line in file][:200]
+    except OSError:
+        listed = []
+
+    for fields in listed:
+        if len(fields) != 4 or not re.fullmatch(r"[A-Za-z0-9._+-]{1,60}/[A-Za-z0-9._+-]{1,60}", fields[0]):
+            continue
+
+        folder = fields[0].replace("/", "__", 1)
+        path = os.path.join(volumes, folder)
+        entry = {"vol": fields[0], "bytes": int(fields[1]) if fields[1].isdigit() else 0, "fs": fields[2][:20],
+                 "taken": fields[3].startswith("partclone."), "images": []}
+        vol_state = state_lines(os.path.join(path, "state"))
+        entry["error"] = vol_state.get("error", "")
+        entry["at"] = int(vol_state["at"]) if vol_state.get("at", "").isdigit() else 0
+
+        if BACKUP_DIR_RE.match(folder) and os.path.isdir(path) and not os.path.islink(path):
+            for name in sorted(os.listdir(path), reverse=True):
+                full = os.path.join(path, name)
+
+                if BACKUP_FILE_RE.match(name) and plain_file(full):
+                    ident = f"volumes/{folder}/{name}"
+                    entry["images"].append({"id": ident, "size": os.path.getsize(full)})
+                    note(ident, full, "file")
+
+        found["volumes"].append(entry)
+
+    return found
+
+
+def tar_names(path):
+    """The names of the files in a tar (compressed or not), the first
+    BACKUP_NAMES of them, and whether there are more."""
+    names = []
+
+    with tarfile.open(path, "r:*") as tar:
+        for member in tar:
+            if len(names) >= BACKUP_NAMES:
+                return names, True
+
+            names.append(member.name[:300] + ("/" if member.isdir() else ""))
+
+    return names, False
 BODY_MAX = 65536
 # A signed build as a text is far larger; only someone logged in sends one
 BUILD_MAX = 8 * 1024 * 1024
@@ -239,7 +380,8 @@ class Sessions:
         now = time.time()
 
         with self.lock:
-            self.live[token] = {"user": user, "csrf": secrets.token_urlsafe(24), "made": now, "seen": now, "stepup": 0}
+            self.live[token] = {"user": user, "csrf": secrets.token_urlsafe(24), "made": now, "seen": now, "stepup": 0,
+                                "downloads": False}
 
         return token
 
@@ -1341,6 +1483,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.events()
         elif path == "/api/metrics":
             self.metrics()
+        elif path == "/api/backups/get":
+            self.backup_get(session)
         elif len(part) == 5 and part[2] == "runs" and part[4] == "stream":
             self.follow(part[3])
         else:
@@ -1588,6 +1732,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hosts_file(session, data)
         elif path == "/api/hosts/line":
             self.host_line(session, data)
+        elif path == "/api/backups":
+            self.backups(session, data)
+        elif path == "/api/backups/names":
+            self.backup_names(session, data)
+        elif path == "/api/backups/unlock":
+            self.backup_unlock(session, data)
         elif path == "/api/settings":
             self.settings(session, data)
         elif path == "/api/hostkeys/trust":
@@ -1741,6 +1891,149 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"hostkeys asked={len(lines)} exit={code}")
         self.say(200, {"ok": code == 0, "output": (out + err).strip()})
+
+    # --- the backups kept here ----------------------------------------------
+
+    def backup_store(self, host):
+        """The directory of the backups of a host of the overview, or None
+        after the error was sent."""
+        base = self.app.fleet.state["meta"].get("backup_dir", "")
+
+        if not base or not os.path.isabs(base):
+            self.refuse(409, "where the backups are kept is not known yet: the overview has to be read once")
+            return None
+
+        return os.path.join(base, host)
+
+    def backups(self, session, data):
+        """What is kept here of a host: settings, boot media, volumes."""
+        host = self.known_host(data)
+
+        if host is None:
+            return
+
+        store = self.backup_store(host)
+
+        if store is None:
+            return
+
+        found = backups_of(store)
+        del found["ids"]
+        self.say(200, dict(found, host=host, unlocked=bool(session.get("downloads")), clock=time.time()))
+
+    def backup_names(self, session, data):
+        """The names of the files in one backup: of the settings, or of
+        the medium.tar of a boot medium. Names only, nothing of their
+        contents."""
+        host = self.known_host(data)
+
+        if host is None:
+            return
+
+        store = self.backup_store(host)
+
+        if store is None:
+            return
+
+        ident = data.get("id")
+        path, kind = backups_of(store)["ids"].get(ident if isinstance(ident, str) else "", (None, None))
+
+        if path is None:
+            self.refuse(404, "no such backup of that host")
+            return
+
+        if kind == "dir":
+            path = os.path.join(path, "medium.tar")
+        elif not re.search(r"\.tar(\.gz)?$", path):
+            self.refuse(409, "the names in it cannot be shown: it is no tar")
+            return
+
+        try:
+            names, more = tar_names(path)
+        except (OSError, tarfile.TarError, EOFError) as error:
+            self.refuse(500, f"it cannot be read: {error}")
+            return
+
+        self.say(200, {"names": names, "more": more})
+
+    def backup_unlock(self, session, data):
+        """The password again, once: this session may download backups
+        from then on."""
+        if not session.get("downloads"):
+            # Not the short while of other confirmations: asked for here
+            session["stepup"] = 0
+
+            if not self.stepped(session, data, "backup downloads"):
+                return
+
+            session["downloads"] = True
+            self.app.audit(session["user"], self.client_address[0], "backup downloads unlocked for this session")
+
+        self.say(200, {"unlocked": True})
+
+    def backup_get(self, session):
+        """One backup, or a file of a boot medium, to the browser. A boot
+        medium as a whole is its directory as a tar, made while it is
+        sent. Only what backups_of names is ever sent."""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        host = query.get("host", [""])[0]
+        ident = query.get("id", [""])[0]
+
+        if not session.get("downloads"):
+            self.say(403, {"error": "the password again, once in a session, before backups are downloaded", "unlock": True})
+            return
+
+        if not HOST_RE.match(host) or host not in self.app.fleet.hosts():
+            self.refuse(400, "a host that is not in the overview")
+            return
+
+        store = self.backup_store(host)
+
+        if store is None:
+            return
+
+        path, kind = backups_of(store)["ids"].get(ident, (None, None))
+
+        if path is None:
+            self.refuse(404, "no such backup of that host")
+            return
+
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", f"{host}-{ident}") + (".tar" if kind == "dir" else "")
+        self.app.audit(session["user"], self.client_address[0], f"backup download {host} {ident}")
+        self.send_response(200)
+
+        for key, value in HEADERS.items():
+            self.send_header(key, value)
+
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Cache-Control", "no-store")
+
+        try:
+            if kind == "file":
+                self.send_header("Content-Length", str(os.path.getsize(path)))
+                self.end_headers()
+
+                with open(path, "rb") as file:
+                    while True:
+                        block = file.read(1 << 20)
+
+                        if not block:
+                            break
+
+                        self.wfile.write(block)
+            else:
+                # How long it gets is not known before: the end of the
+                # connection is the end of the tar
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+
+                with tarfile.open(fileobj=self.wfile, mode="w|") as tar:
+                    tar.add(path, arcname=os.path.basename(name[:-4]), recursive=True, filter=lambda item: item if item.isfile() or item.isdir() else None)
+        except (OSError, tarfile.TarError):
+            # The browser went away, or the file did
+            self.close_connection = True
 
     def settings(self, session, data):
         """The settings of the control center (deploy.conf) that are

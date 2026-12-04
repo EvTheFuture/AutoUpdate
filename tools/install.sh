@@ -214,6 +214,18 @@ if [ -f "$top/extras/gate/autoupgrade-gate" ]; then
         mv -f "$libexec/autoupgrade-host-info.new" "$libexec/autoupgrade-host-info"
     fi
 
+    # What a backup of this host is made with (written into the build by
+    # the control center, as host-info.sh is): the gate's "backup" runs
+    # them as root
+    for backup_part in settings medium volume; do
+
+        if [ -f "$top/tools/host-backup-$backup_part.sh" ]; then
+            cp "$top/tools/host-backup-$backup_part.sh" "$libexec/autoupgrade-host-backup-$backup_part.new"
+            chmod 755 "$libexec/autoupgrade-host-backup-$backup_part.new"
+            mv -f "$libexec/autoupgrade-host-backup-$backup_part.new" "$libexec/autoupgrade-host-backup-$backup_part"
+        fi
+    done
+
     # The measurements for the live view of the control center: run
     # without root, by the gate's "watch" or over ssh
     if [ -f "$top/extras/gate/autoupgrade-host-watch" ]; then

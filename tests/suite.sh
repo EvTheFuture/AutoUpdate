@@ -7985,7 +7985,7 @@ assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf
 # The gate itself: a few words from a list, nothing else
 gate_ask caps
 assert_rc "gate caps exit" 0
-assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch" "$out"
+assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch,backup" "$out"
 gate_ask info
 assert_rc "gate info exit" 0
 assert_contains "gate info installed" "$out" "#installed $AU_VERSION"
@@ -8102,11 +8102,41 @@ printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/both.conf"
 assert_contains "gate for one call" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --cancel-reboot gw)" "stub autoupgrade --cancel-reboot env=none"
 assert_contains "gate for one call said" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --log gw)" "is not possible through the gate"
 assert_contains "access takes two words" "$(gate_server --access maybe --refresh gw)" "--access takes root or gate"
+# Backups through the gate: the control center without root asks for the
+# settings of a host, its boot medium, a volume; the gate runs files of
+# the build for it and nothing of the request
+gate_ask "backup settings -"
+assert_rc "gate backup settings" 0
+assert_contains "gate backup settings: what kind" "$(printf '%s\n' "$out" | head -n 3)" "#kind tar"
+assert_contains "gate backup settings: the data follows" "$out" "#data"
+gsum=$(printf '%s\n' "$out" | sed -n 's/^#sum //p' | head -n 1)
+gate_ask "backup settings $gsum"
+assert_contains "gate backup settings: nothing when its sum is known" "$out" "#same"
+gate_ask "backup medium - 1"
+assert_eq "gate backup medium: a look at a host that is not diskless" "#nothing" "$out"
+gate_ask "backup volume vg0/lv_images 1024"
+assert_contains "gate backup volume: only a volume of the boot device" "$out" "#error vg0/lv_images is no volume of the boot device of this host"
+for greq in "backup" "backup everything" "backup settings" "backup settings nosum" "backup settings abc" "backup settings - more" \
+    "backup medium -" "backup medium - 2" "backup volume vg0 100" "backup volume vg0/lv 1" "backup volume ../etc/x 100" \
+    "backup volume vg0/lv/x 100" "backup volume vg0/lv 99999999" "backup volume -x/lv 100"; do
+    gate_ask "$greq"
+    assert_rc "gate refuses: $greq" 64
+done
+gout=$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)
+assert_contains "backup through the gate: saved" "$gout" "==> gw: saved "
+assert_eq "backup through the gate: kept here" 1 "$(find "$work/g-store/gw" -name '*.tar.gz' | grep -c .)"
+assert_contains "backup through the gate: what it asked" "$(tail -n 5 "$work/gate-ssh.log")" "backup settings -"
+assert_contains "backup through the gate: unchanged" "$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)" "==> gw: unchanged since"
+# A host whose build is older than this: said, with what to do
+mv "$groot/usr/local/libexec/autoupgrade-host-backup-settings" "$work/hbs.keep"
+gout=$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)
+assert_contains "backup through an older gate" "$gout" "==> gw: no backup: its gate serves no backups yet: deploy 0.9.50 or newer to it"
+mv "$work/hbs.keep" "$groot/usr/local/libexec/autoupgrade-host-backup-settings"
 assert_contains "gate with a jump host" "$(printf 'gw 10.0.0.7 via=root@10.0.0.1\n' >"$ghome/server-hosts.conf"; gate_server --cancel-reboot gw; printf 'gw 10.0.0.7\n' >"$ghome/server-hosts.conf")" \
     "stub autoupgrade --cancel-reboot env=none"
 
 # What the gate cannot do says so before anything is tried
-for gmode in "--log gw" "--backup gw" "--restore gw" "--configure gw" "--uninstall gw" "--config-from gw gw" "--gate gw"; do
+for gmode in "--log gw" "--restore gw" "--configure gw" "--uninstall gw" "--config-from gw gw" "--gate gw"; do
     # shellcheck disable=SC2086
     assert_contains "gate cannot: $gmode" "$(gate_server $gmode)" "is not possible through the gate"
 done

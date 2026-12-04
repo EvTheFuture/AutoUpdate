@@ -21,8 +21,10 @@ Status: the gate carries a refresh, the single actions (reboot, cancel a
 reboot, reboot now, start waiting Xen guests, test notification) and a
 deploy with settings and a run, also a release upgrade with the snapshot
 of a guest taken first on the host that holds its disks, and hosts behind
-jump hosts (`via=`). Not through the gate yet: logs, backups and restore,
-the full screen configure. Never through it: a shell, removing
+jump hosts (`via=`), and backups (since 0.9.50: the settings, the boot
+medium of a diskless host, the LVM volumes of its boot device). Not
+through the gate yet: logs, sending a backup back (`--restore`), the full
+screen configure. Never through it: a shell, removing
 autoupgrade, whole configuration files. `deploy.sh` says so when asked
 for one of these with `ACCESS=gate`.
 
@@ -69,11 +71,23 @@ A request is the command of the ssh call, a few words:
 
 | Request | Does |
 |---|---|
-| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install,snapshot,watch`); needs no root |
+| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install,snapshot,watch,backup`); needs no root |
+| `backup settings SUM` | the settings of the host on stdout, as `--backup` keeps them: `/etc` and the package lists, what `BACKUP_PATHS` names, or the apkovl of a diskless one. SUM is the sum of the backup the control center has (64 hex digits, `-` for none): the same means nothing is sent |
+| `backup medium SUM LOOK` | the boot medium of a diskless Alpine and what is known of its device; LOOK `1` only says what is there (the medium, the volumes), `0` sends it |
+| `backup volume VG/LV MB` | one LVM volume as partclone reads it, from a snapshot of MB MiB (16 to 1048576) that is removed after. Only a volume whose volume group has a physical volume on the boot device: nothing else of the host is read this way |
 | `info` | what a refresh asks: the version, the kind of host, the schedule, the `#info` line |
 | `au MODE` | one mode of autoupgrade: `--check`, `--status`, `--test-notify`, `--install-deps`, `--fallback-entry`, `--reboot`, `--cancel-reboot`, `--reboot-now`, `--xen-start-waiting` |
 | `au --snapshot [WHAT...]` | a snapshot of what is named: datasets, devices or guests (letters, digits and `. _ : / -` only, at least one and at most 16). It makes snapshots named `autoupgrade-...` and removes none but older ones of that name beyond `SNAPSHOT_KEEP`. This is how a release upgrade from the control center has the snapshot of a guest taken on the host that holds its disks |
 | `watch [STEP]` | the measurements of the host, a line every STEP seconds (1 to 60): time, load, CPU, memory, disks (percent used, size, used and free, read-only or not; not the images that are always full), network rates, the WireGuard interfaces (up or not from `/sys`; handshake age, peers and the watchdog's word from the watchdog's state), on a Xen dom0 its guests (state, processors, memory, from the file its `autoupgrade-xen` service writes) and on a host that serves devices to guests what each sends, receives, reads and writes there (`/proc/net/dev`, `/sys/bus/xen-backend`). Served by the gate itself as the restricted user, without root; it reads `/proc`, `/sys`, `df`, a file of the WireGuard watchdog and one of the dom0's service. Ends after ten minutes. For the live view of the web page and `autoupgrade-deploy --watch NAME` |
+
+The three `backup` requests run files of the installed build as root
+(`/usr/local/libexec/autoupgrade-host-backup-settings`, `-medium`,
+`-volume`), the same scripts a control center with root sends. They
+read; the only thing they change on a host is the LVM snapshot of a
+volume, which they remove. What they send holds the secrets of the
+host (`/etc`, the apkovl): whoever has the gate's key can fetch them,
+which is what a control center that keeps the backups needs. A host
+with an older build answers that its gate serves no backups yet.
 | `install WORD...` | a signed build on stdin, installed when its signature verifies |
 
 The gate has two halves. `autoupgrade-gate` runs as the restricted user,

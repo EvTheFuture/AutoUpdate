@@ -17,9 +17,11 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
+import urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 WEB = os.path.join(TOP, "web", "autoupgrade-web")
@@ -31,7 +33,7 @@ case "$1" in
 --export)
     printf 'meta\t%s\t%s\n' version "0.9.0 (abc1234)" now "$(date +%s)" access gate gate_user autoupgrade \
         hosts_file "$AU_T/hosts" status_file "$AU_T/status" rebooting_file "$AU_T/rebooting" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc \
-        watch_step 1 watch_step_rows 3 watch_max 2
+        watch_step 1 watch_step_rows 3 watch_max 2 backup_dir "$AU_T/backups"
     printf 'fields\tkey\tkind\tdepth\tname\tpath\tsub\tstate\tos\tossev\tver\tvsev\tnext\tnsev\tsched\trunat\trun_at\trun_res\trsev\tboot\tpkgs\tbk_at\tbk_txt\tbsev\tsev\tnotes\tinfo\tsystem\tversion\tasof\tgroups\n'
     printf 'row\tgroup:lab\tgroup\t0\tlab\t\t1\n'
     printf 'row\tweb\thost\t1\tweb\tgroup:lab\t0\tok\t-\t0\t0.9.0\t-1\t1900000000\t0\tdaily 03:15 UTC\t03:15\t1796000000\tok\t0\t1795000000\t1796000000\t\t\t0\t1\t1:reboot due, r asks again || 0:running now\tnext=1900000000 gate=autoupgrade running=1\tAlpine Linux 3.24.1\t0.9.0 (abc1234)\t2026-12-01 10:00 UTC\tlab\n'
@@ -791,6 +793,113 @@ class WebTest(unittest.TestCase):
         first = json.loads(response.fp.readline()[len(b"data: "):])
         self.assertGreaterEqual(len(first["samples"]), 3)
         connection.close()
+
+    def test_backups(self):
+        """What is kept of a host: listed, looked into, downloaded after
+        the password was given once in the session."""
+        store = os.path.join(self.dir, "backups", "web")
+        medium = os.path.join(store, "medium", "20261203-101500")
+        volume = os.path.join(store, "volumes", "vg0__lv_images")
+        os.makedirs(os.path.join(medium, "meta"))
+        os.makedirs(volume)
+        inner = os.path.join(self.dir, "inner")
+        os.makedirs(os.path.join(inner, "etc"))
+
+        with open(os.path.join(inner, "etc", "hostname"), "w", encoding="utf-8") as handle:
+            handle.write("web\n")
+
+        with tarfile.open(os.path.join(store, "20261202-080000.tar.gz"), "w:gz") as tar:
+            tar.add(os.path.join(inner, "etc"), arcname="etc")
+
+        with tarfile.open(os.path.join(medium, "medium.tar"), "w") as tar:
+            tar.add(os.path.join(inner, "etc", "hostname"), arcname="./boot/vmlinuz-lts")
+
+        for name, text in (("README.txt", "read me"), ("restore-usb.sh", "#!/bin/sh\n"), ("meta/info", "part=sdb1\nfstype=vfat\ndisk=sdb\n")):
+            with open(os.path.join(medium, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        with open(os.path.join(volume, "20261203-111500.ext4.ptcl.gz"), "wb") as handle:
+            handle.write(b"image bytes")
+
+        with open(os.path.join(volume, "state"), "w", encoding="utf-8") as handle:
+            handle.write("at=1796300000\nerror=\n")
+
+        with open(os.path.join(store, "volumes", "list"), "w", encoding="utf-8") as handle:
+            handle.write("vg0/lv_images\t21474836480\text4\tpartclone.extfs\nvg0/lv_swap\t1073741824\tswap\t-\n")
+
+        with open(os.path.join(store, "medium", "state"), "w", encoding="utf-8") as handle:
+            handle.write("miss=the LVM volumes vg0/lv_swap (swap)\n")
+
+        # What is no backup is not listed: a link out of the store, a name
+        # that is none of ours
+        os.symlink("/etc/passwd", os.path.join(store, "20261201-000000.tar.gz"))
+
+        with open(os.path.join(store, "preset"), "w", encoding="utf-8") as handle:
+            handle.write("days medium 0\n")
+
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/backups", {"host": "web"})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/backups", {"host": "../x"}, session)[0], 400)
+        status, _, data = self.ask("POST", "/api/backups", {"host": "web"}, session)
+        self.assertEqual((status, data["unlocked"]), (200, False))
+        self.assertEqual([one["id"] for one in data["settings"]], ["20261202-080000.tar.gz"])
+        self.assertEqual((data["media"][0]["id"], data["media"][0]["what"]), ("medium/20261203-101500", "sdb1 (vfat) on sdb"))
+        self.assertEqual([one["name"] for one in data["media"][0]["files"]], ["README.txt", "medium.tar", "restore-usb.sh", "meta/info"])
+        self.assertEqual(data["miss"], "the LVM volumes vg0/lv_swap (swap)")
+        self.assertEqual([(one["vol"], one["taken"], len(one["images"])) for one in data["volumes"]], [("vg0/lv_images", True, 1), ("vg0/lv_swap", False, 0)])
+        self.assertEqual(data["volumes"][0]["images"][0]["id"], "volumes/vg0__lv_images/20261203-111500.ext4.ptcl.gz")
+        self.assertNotIn("ids", data)
+        # The names in a backup, nothing of its contents
+        status, _, names = self.ask("POST", "/api/backups/names", {"host": "web", "id": "20261202-080000.tar.gz"}, session)
+        self.assertEqual((status, names["names"]), (200, ["etc/", "etc/hostname"]))
+        status, _, names = self.ask("POST", "/api/backups/names", {"host": "web", "id": "medium/20261203-101500"}, session)
+        self.assertEqual(names["names"], ["./boot/vmlinuz-lts"])
+        self.assertEqual(self.ask("POST", "/api/backups/names", {"host": "web", "id": "../../etc/passwd"}, session)[0], 404)
+        self.assertEqual(self.ask("POST", "/api/backups/names", {"host": "web", "id": "volumes/vg0__lv_images/20261203-111500.ext4.ptcl.gz"}, session)[0], 409)
+        # No download before the password was given again
+        get = "/api/backups/get?host=web&id="
+        status, _, data = self.ask("GET", get + "20261202-080000.tar.gz", headers=session)
+        self.assertEqual((status, data.get("unlock")), (403, True))
+        self.assertEqual(self.ask("GET", get + "20261202-080000.tar.gz")[0], 401)
+        self.assertEqual(self.ask("POST", "/api/backups/unlock", {}, session)[0], 403)
+        self.assertEqual(self.ask("POST", "/api/backups/unlock", {"password": "wrong"}, session)[0], 403)
+        status, _, data = self.ask("POST", "/api/backups/unlock", {"password": PASSWORD}, session)
+        self.assertEqual((status, data), (200, {"unlocked": True}))
+        # Once in the session: another one asks for nothing more
+        self.assertEqual(self.ask("POST", "/api/backups/unlock", {}, session)[0], 200)
+        status, heads, body = self.ask("GET", get + "20261202-080000.tar.gz", headers=session)
+        self.assertEqual((status, heads["Content-Disposition"]), (200, 'attachment; filename="web-20261202-080000.tar.gz"'))
+        self.assertEqual(heads["Cache-Control"], "no-store")
+
+        with open(os.path.join(store, "20261202-080000.tar.gz"), "rb") as handle:
+            self.assertEqual(body, handle.read())
+
+        self.assertEqual(self.ask("GET", get + "volumes/vg0__lv_images/20261203-111500.ext4.ptcl.gz", headers=session)[2], b"image bytes")
+        self.assertEqual(self.ask("GET", get + "medium/20261203-101500/README.txt", headers=session)[2], b"read me")
+        # A boot medium as a whole: its directory as one tar
+        status, heads, body = self.ask("GET", get + "medium/20261203-101500", headers=session)
+        self.assertEqual((status, heads["Content-Disposition"]), (200, 'attachment; filename="web-medium-20261203-101500.tar"'))
+
+        with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+            self.assertEqual(sorted(name for name in tar.getnames() if not name.endswith("meta")),
+                             ["web-medium-20261203-101500", "web-medium-20261203-101500/README.txt", "web-medium-20261203-101500/medium.tar",
+                              "web-medium-20261203-101500/meta/info", "web-medium-20261203-101500/restore-usb.sh"])
+
+        # Only what is listed: no path, no link, no other file of the store
+        for bad in ("../web/20261202-080000.tar.gz", "/etc/passwd", "20261201-000000.tar.gz", "preset", "state", "medium", "volumes/list",
+                    "medium/20261203-101500/../../state", "medium/20261203-101500/meta"):
+            self.assertEqual(self.ask("GET", get + urllib.parse.quote(bad, safe=""), headers=session)[0], 404, bad)
+
+        self.assertEqual(self.ask("GET", "/api/backups/get?host=nohost&id=x", headers=session)[0], 400)
+        # Another session has to give the password itself
+        other = self.login()
+        self.assertEqual(self.ask("GET", get + "20261202-080000.tar.gz", headers=other)[0], 403)
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            audit = handle.read()
+
+        self.assertIn("backup downloads unlocked for this session", audit)
+        self.assertIn("backup download web medium/20261203-101500", audit)
 
     def test_settings(self):
         session = self.login()

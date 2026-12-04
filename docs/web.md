@@ -320,8 +320,29 @@ The machine with the page does not need root on the hosts:
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked
-again. Through the gate, what the gate cannot do yet (backups, say) ends
+again. Through the gate, what the gate cannot do yet (a log, say) ends
 with what `deploy.sh` says in the log of the run.
+
+Backups work through the gate (0.9.50 on the hosts) and are kept on the
+machine the web runs on, in its `BACKUP_DIR`, readable by the user of
+the daemon only. "Back up" takes of every host what is due by its
+preset. The panel of a host has "Backups kept: Browse and download":
+
+- the settings backups, the boot media and the images of the volumes of
+  its boot device, each with its time and size, and what is in no
+  backup;
+- "Files" shows the names of the files in a settings backup or in the
+  `medium.tar` of a boot medium (names, nothing of their contents);
+- "Download" sends a backup to the browser as the file it is; a boot
+  medium as one tar of its directory (`medium.tar`, `restore-usb.sh`,
+  `README.txt`, `meta/`), or one of those files alone.
+
+Before the first download of a session the password is asked for again;
+after that the session downloads without asking. Every download is in
+the audit log with the user, the address and what was taken. The daemon
+sends only what it found itself in the directory of that host: files
+and directories with the names the control center gives them, never a
+path from the request, never a link.
 
 ## Security
 

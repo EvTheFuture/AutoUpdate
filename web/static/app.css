@@ -1555,6 +1555,82 @@ input[type="file"]::file-selector-button {
     width: min(46rem, calc(100vw - 2rem));
 }
 
+/* --- the backups kept of a host --------------------------------------------- */
+
+.backups {
+    display: grid;
+    gap: 0.5rem;
+    justify-items: start;
+}
+
+.backups > * {
+    width: 100%;
+}
+
+.backups > .btn {
+    width: auto;
+}
+
+.bk-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.2rem 0.9rem;
+    padding: 0.35rem 0;
+    border-top: 1px solid var(--seam);
+    font-size: 0.9rem;
+}
+
+.bk-when {
+    flex: 1 1 13rem;
+}
+
+.bk-size {
+    flex: none;
+    width: 5rem;
+    text-align: right;
+}
+
+.bk-what {
+    flex: 1 1 10rem;
+    min-width: 0;
+}
+
+.bk-acts {
+    display: flex;
+    flex: none;
+    gap: 0.4rem;
+}
+
+.bk-acts .btn {
+    padding: 0.25rem 0.6rem;
+    font-size: 0.8rem;
+    text-decoration: none;
+}
+
+.bk-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.9rem;
+    padding: 0 0 0.3rem 0.2rem;
+    font-size: 0.8rem;
+}
+
+.bk-names {
+    max-height: 18rem;
+    margin: 0;
+    padding: 0.5rem 0.7rem;
+    overflow: auto;
+    border: 1px solid var(--seam);
+    border-radius: 6px;
+    font-size: 0.78rem;
+    white-space: pre;
+}
+
+.bk-vol {
+    margin: 0.4rem 0 0;
+}
+
 /* --- the settings of the control center ------------------------------------ */
 
 .settings {

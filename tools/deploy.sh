@@ -9706,6 +9706,7 @@ export_overview() {
         watch_max "$(conf_number WATCH_MAX 8 1 64)"
     printf 'meta\t%s\t%s\n' version "$c_build" program "$(cat "$top/VERSION" 2>/dev/null) ($(top_rev))" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
         hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
+        backup_dir "$(backup_dir)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
     hosts_scan lines | awk '{ print "hostline\t" $0 }'
@@ -12859,6 +12860,22 @@ build_stage() {
     cp "$top/tools/install.sh" "$top/tools/configure.sh" "$top/tools/check-report.sh" "$top/tools/xen-net-setup.sh" \
         "$top/tools/host-deploy.sh" "$top/tools/gate-install.sh" "$top/tools/gate-setup.sh" "$top/tools/wg-watch-setup.sh" "$stage/tools/"
     host_info_file >"$stage/tools/host-info.sh"
+
+    # What a backup of a host is made with: the same scripts a control
+    # center with root sends, as files the gate runs
+    for _bs_part in settings medium volume; do
+        {
+            echo '#!/bin/sh'
+            echo "# autoupgrade-host-backup-$_bs_part - what the gate's \"backup $_bs_part\" runs as root"
+            echo '# (written by tools/deploy.sh into the build; see there for what it prints)'
+
+            case "$_bs_part" in
+            settings) remote_backup_script ;;
+            medium) remote_medium_script ;;
+            volume) remote_volume_script ;;
+            esac
+        } >"$stage/tools/host-backup-$_bs_part.sh"
+    done
     cp -R "$top/extras/xen-net" "$top/extras/gate" "$top/extras/wg-watch" "$stage/extras/"
 }
 
@@ -13971,9 +13988,23 @@ SCRIPT
 # as root, told the sum of the backup here
 # shellcheck disable=SC2317,SC2329
 backup_remote_cmd() {
+    if [ "$access" = gate ]; then
+        echo "backup settings ${1:--}"
+        return 0
+    fi
+
     remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
 LAST='$1'
 $(remote_backup_script)"
+}
+
+# gate_backup_why FILE - when a host refused a backup through its gate
+# because its build is older than backups through the gate: what to do
+# shellcheck disable=SC2317,SC2329
+gate_backup_why() {
+    if [ "$access" = gate ] && grep -q 'gate: refused: unknown request\|serves no backups yet' "$1" 2>/dev/null; then
+        echo "its gate serves no backups yet: deploy 0.9.50 or newer to it"
+    fi
 }
 
 # backup_prune DIR - the backups beyond the newest BACKUP_KEEP go
@@ -14758,10 +14789,14 @@ backup_medium() {
     fi
 
     rm -f "$_bm_dir/total" "$_bm_dir/pcent"
-    _bm_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+    if [ "$access" = gate ]; then
+        _bm_cmd="backup medium ${_bm_last:--} $_bm_look"
+    else
+        _bm_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
 LASTM='$_bm_last'
 LOOK='$_bm_look'
 $(remote_medium_script)")
+    fi
     # A whole stick takes longer than the settings
     job_limit=$((backup_limit * 6))
     # shellcheck disable=SC2086
@@ -14810,7 +14845,8 @@ $(remote_medium_script)")
     elif [ "$_bm_rc" = 124 ]; then
         _bm_why="no end within $((backup_limit * 6))s"
     elif [ "$_bm_rc" != 0 ] && [ "$_bm_rc" != 1 ]; then
-        _bm_why=$(ssh_why "$(tr -d '\r' <"$_bm_dir/merr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+        _bm_why=$(gate_backup_why "$_bm_dir/merr")
+        _bm_why=${_bm_why:-$(ssh_why "$(tr -d '\r' <"$_bm_dir/merr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")}
         _bm_why=${_bm_why:-it ended with exit $_bm_rc}
     elif grep -qx '#nothing' "$_bm_dir/mhead"; then
         rm -f "$_bm_store/look"
@@ -14920,6 +14956,30 @@ esac
 v_vg=${VOL%%/*}
 v_lv=${VOL#*/}
 v_path=/dev/$v_vg/$v_lv
+# Only a volume of the boot device: its volume group has a physical
+# volume on the device the boot medium is on. Nothing else of the host is
+# read this way, whoever asks
+v_media=$(sed -n 's/^[ \t]*LBU_MEDIA=//p' "$ROOT/etc/lbu/lbu.conf" 2>/dev/null | tail -n 1 | tr -d "\"'")
+v_bdev=$(awk -v m="/media/$v_media" '$2 == m { d = $1 } END { print d }' "$ROOT/proc/mounts" 2>/dev/null)
+v_bdev=${v_bdev#/dev/}
+v_disk=$v_bdev
+if [ -n "$v_bdev" ] && [ -e "$ROOT/sys/class/block/$v_bdev/partition" ]; then
+    v_disk=$(basename "$(readlink -f "$ROOT/sys/class/block/$v_bdev/..")")
+fi
+v_on=0
+if [ -n "$v_disk" ]; then
+    for v_pv in $(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v vg="$v_vg" '$2 == vg { print $1 }'); do
+        v_pvn=${v_pv#/dev/}
+
+        if [ -e "$ROOT/sys/class/block/$v_disk/$v_pvn/partition" ] || [ "$v_pvn" = "$v_disk" ]; then
+            v_on=1
+        fi
+    done
+fi
+if [ "$v_on" != 1 ]; then
+    echo "#error $VOL is no volume of the boot device of this host"
+    exit 3
+fi
 if [ ! -e "$ROOT$v_path" ]; then
     echo "#error $v_path is not there (is the volume group active?)"
     exit 3
@@ -15145,10 +15205,14 @@ backup_volume() {
     echo "$_bo_d/.incoming" >"$_bv_dir/watch"
     rm -f "$_bv_dir/total"
     echo "$_bv_dir/verr" >"$_bv_dir/pcent"
-    _bo_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+    if [ "$access" = gate ]; then
+        _bo_cmd="backup volume $_bo_vol $(conf_number BACKUP_SNAPSHOT_MB 1024 16 1048576)"
+    else
+        _bo_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
 VOL='$_bo_vol'
 SNAP_MB='$(conf_number BACKUP_SNAPSHOT_MB 1024 16 1048576)'
 $(remote_volume_script)")
+    fi
     _bo_zip=gzip
 
     if command -v pigz >/dev/null 2>&1; then
@@ -15185,7 +15249,8 @@ $(remote_volume_script)")
     elif [ "$_bo_rc" = 124 ]; then
         _bo_err="no end within $((backup_limit * 36))s"
     elif [ "$_bo_rc" != 0 ]; then
-        _bo_err=$(ssh_why "$(tr '\r' '\n' <"$_bv_dir/verr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via \|Completed:\|^Elapsed:' | tail -n 1)")
+        _bo_err=$(gate_backup_why "$_bv_dir/verr")
+        _bo_err=${_bo_err:-$(ssh_why "$(tr '\r' '\n' <"$_bv_dir/verr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via \|Completed:\|^Elapsed:' | tail -n 1)")}
         _bo_err=${_bo_err:-it ended with exit $_bo_rc}
     elif [ ! -s "$_bo_d/.incoming" ] || [ -z "$_bo_fs" ]; then
         _bo_err="nothing came"
@@ -15339,7 +15404,8 @@ backup_host() {
         elif [ "$_bh_rc" = 124 ]; then
             _bh_why="no end within ${backup_limit}s"
         elif [ "$_bh_rc" != 0 ] && { [ "$_bh_kind" != tar ] || [ "$_bh_rc" != 1 ]; }; then
-            _bh_why=$(ssh_why "$(tr -d '\r' <"$_bh_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")
+            _bh_why=$(gate_backup_why "$_bh_dir/err")
+            _bh_why=${_bh_why:-$(ssh_why "$(tr -d '\r' <"$_bh_dir/err" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")}
 
             if [ "$_bh_rc" = 255 ]; then
                 _bh_why="not reached${_bh_why:+: $_bh_why}"
@@ -17192,7 +17258,6 @@ if [ "$backup_mode" = 1 ]; then
         fail "no hosts in $(hosts_file) or $(deploy_log_file)"
     fi
 
-    gate_only_root "--backup"
     backup_run "$@" && _bk_rc=0 || _bk_rc=1
     exit "$_bk_rc"
 fi

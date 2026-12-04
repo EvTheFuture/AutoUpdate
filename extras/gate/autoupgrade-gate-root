@@ -6,6 +6,21 @@
 #
 #   info            sh autoupgrade-host-info (what a refresh asks)
 #   au MODE         autoupgrade MODE, MODE from the list below
+#   backup settings SUM
+#                   the settings of the host as the control center keeps
+#                   them (/etc and the package lists, or the apkovl of a
+#                   diskless one), on stdout; nothing when their sum is
+#                   SUM (- for none)
+#   backup medium SUM LOOK
+#                   the boot medium of a diskless host and what is known
+#                   of its device; LOOK 1: only what is there
+#   backup volume VG/LV MB
+#                   one LVM volume of the boot device as partclone reads
+#                   it, from a snapshot of MB MiB that is removed after
+#                   The three read; the only thing they change is that
+#                   snapshot. They are files of the build
+#                   (autoupgrade-host-backup-*), nothing of the request
+#                   is run
 #   install WORD... stdin is a tar with build.tar, build.tar.sig and
 #                   settings. build.tar is unpacked only when its
 #                   signature verifies against
@@ -128,6 +143,81 @@ au)
     fi
 
     clean "$prog" "$1"
+    ;;
+backup)
+    what=${1:-}
+
+    case "$what" in
+    settings | medium | volume) ;;
+    *) refuse "backup takes settings, medium or volume" ;;
+    esac
+
+    if [ ! -f "$libexec/autoupgrade-host-backup-$what" ]; then
+        refuse "this host's build serves no backups yet"
+    fi
+
+    case "$what" in
+    settings)
+        if [ $# != 2 ]; then
+            refuse "backup settings takes the sum of the backup there is, or -"
+        fi
+
+        case "$2" in
+        -) sum="" ;;
+        *[!a-f0-9]* | '') refuse "not a sum" ;;
+        *) sum=$2 ;;
+        esac
+
+        if [ ${#sum} != 0 ] && [ ${#sum} != 64 ]; then
+            refuse "not a sum"
+        fi
+
+        clean ROOT="$GATE_ROOT" LAST="$sum" sh "$libexec/autoupgrade-host-backup-settings"
+        ;;
+    medium)
+        if [ $# != 3 ]; then
+            refuse "backup medium takes the sum of the backup there is (or -) and 0 or 1"
+        fi
+
+        case "$2" in
+        -) sum="" ;;
+        *[!a-f0-9]* | '') refuse "not a sum" ;;
+        *) sum=$2 ;;
+        esac
+
+        if [ ${#sum} != 0 ] && [ ${#sum} != 64 ]; then
+            refuse "not a sum"
+        fi
+
+        case "$3" in
+        0 | 1) ;;
+        *) refuse "backup medium takes 0 (fetch) or 1 (look) as its last word" ;;
+        esac
+
+        clean ROOT="$GATE_ROOT" LASTM="$sum" LOOK="$3" sh "$libexec/autoupgrade-host-backup-medium"
+        ;;
+    volume)
+        if [ $# != 3 ]; then
+            refuse "backup volume takes VG/LV and the MiB for its snapshot"
+        fi
+
+        case "$2" in
+        */*/* | /* | */ | *[!A-Za-z0-9._+/-]* | -*) refuse "not a volume: VG/LV" ;;
+        */*) ;;
+        *) refuse "not a volume: VG/LV" ;;
+        esac
+
+        case "$3" in
+        *[!0-9]* | '' | ????????*) refuse "not a number of MiB" ;;
+        esac
+
+        if [ "$3" -lt 16 ] || [ "$3" -gt 1048576 ]; then
+            refuse "the snapshot takes 16 to 1048576 MiB"
+        fi
+
+        clean ROOT="$GATE_ROOT" VOL="$2" SNAP_MB="$3" sh "$libexec/autoupgrade-host-backup-volume"
+        ;;
+    esac
     ;;
 install) ;;
 *) refuse "unknown request" ;;

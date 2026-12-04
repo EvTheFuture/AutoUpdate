@@ -11,6 +11,9 @@
 #   au MODE                one mode of autoupgrade from a list
 #   install WORD...        a signed build on stdin, installed when its
 #                          signature verifies
+#   backup WHAT WORD...    a backup of this host on stdout: its settings,
+#                          its boot medium, one LVM volume of its boot
+#                          device (the root half says what each takes)
 #
 # Everything but caps is handed to autoupgrade-gate-root through doas or
 # sudo (one rule allows exactly that), which checks the request again.
@@ -25,7 +28,7 @@ export LC_ALL PATH
 # root here
 GATE_ROOT=""
 GATE_VERSION=1
-GATE_CAPS="caps,info,au,install,snapshot,watch"
+GATE_CAPS="caps,info,au,install,snapshot,watch,backup"
 root_half="$GATE_ROOT/usr/local/libexec/autoupgrade-gate-root"
 request=${SSH_ORIGINAL_COMMAND:-}
 
@@ -72,7 +75,7 @@ watch)
 
     exec env "ROOT=$GATE_ROOT" "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" "${2:-2}"
     ;;
-info | au | install) ;;
+info | au | install | backup) ;;
 *) refuse "unknown request" ;;
 esac
 
