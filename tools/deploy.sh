@@ -14396,6 +14396,12 @@ if [ -n "$m_num" ]; then
     [ -s "$m_meta/partboot.bin" ] || rm -f "$m_meta/partboot.bin"
 fi
 m_table=none
+m_sfwhy="sfdisk is not on the host"
+m_sfhow="apk add sfdisk"
+if command -v sfdisk >/dev/null 2>&1; then
+    m_sfwhy="sfdisk --dump /dev/$m_disk failed: $(sfdisk --dump "/dev/$m_disk" 2>&1 >/dev/null | grep -v '^$' | tail -n 1 | tr -d '\r')"
+    m_sfhow="it ran as $(id -un 2>/dev/null) with PATH $PATH"
+fi
 if command -v sfdisk >/dev/null 2>&1 && sfdisk --dump "/dev/$m_disk" >"$m_meta/sfdisk.dump" 2>/dev/null && [ -s "$m_meta/sfdisk.dump" ]; then
     m_table=$(sed -n 's/^label: *//p' "$m_meta/sfdisk.dump" | head -n 1)
 else
@@ -14405,10 +14411,10 @@ else
         # "EFI PART" at the start of the second sector: a GPT
         if [ "$(dd if="$ROOT/dev/$m_disk" bs=1 skip=512 count=8 2>/dev/null | tr -cd 'A-Z ')" = "EFI PART" ]; then
             m_table=gpt
-            echo "#note sfdisk is not on the host and the device has a GPT: its partition table is not saved in a form that can be written back (apk add sfdisk)"
+            echo "#note $m_sfwhy and the device has a GPT: its partition table is not saved in a form that can be written back ($m_sfhow)"
         else
             m_table=dos
-            echo "#note sfdisk is not on the host: the partition table is saved with the first sectors only (apk add sfdisk)"
+            echo "#note $m_sfwhy: the partition table is saved with the first sectors only ($m_sfhow)"
         fi
     fi
 fi
@@ -14473,51 +14479,9 @@ m_tool() {
 
     echo "!$1"
 }
-# m_pvpart PV - the partition of the boot device (or the device itself)
-# that holds the physical volume PV as pvs names it; nothing when it is
-# on another disk. Another name of it (/dev/disk/by-id/..., a name from
-# when the stick was another sdX, a device mapper alias) is found by its
-# device number, one under the device mapper (crypt) by its slaves
-m_pvpart() {
-    m_x=${1#/dev/}
-
-    if [ -e "$m_sys/$m_disk/$m_x/partition" ] || [ "$m_x" = "$m_disk" ]; then
-        echo "$m_x"
-        return 0
-    fi
-
-    m_dn=$(stat -L -c '%t %T' "$ROOT$1" 2>/dev/null) || return 0
-    set -- $m_dn
-
-    if [ $# != 2 ]; then
-        return 0
-    fi
-
-    m_dn="$((0x$1)):$((0x$2))"
-
-    for m_d in "$m_sys/$m_disk" "$m_sys/$m_disk"/*/; do
-        m_d=${m_d%/}
-
-        if [ "$(cat "$m_d/dev" 2>/dev/null)" = "$m_dn" ]; then
-            echo "${m_d##*/}"
-            return 0
-        fi
-    done
-
-    for m_d in "$m_sys"/*/; do
-        m_d=${m_d%/}
-        [ "$(cat "$m_d/dev" 2>/dev/null)" = "$m_dn" ] || continue
-
-        for m_s in "$m_d"/slaves/*; do
-            m_s=${m_s##*/}
-
-            if [ -e "$m_sys/$m_disk/$m_s/partition" ]; then
-                echo "$m_s"
-                return 0
-            fi
-        done
-    done
-}
+SCRIPT
+    pvpart_script
+    cat <<'SCRIPT'
 if command -v pvs >/dev/null 2>&1; then
     mkdir -p "$m_meta/lvm"
     pvs -o pv_name,pv_uuid,vg_name,pv_size 2>/dev/null >"$m_meta/lvm/pvs.txt"
@@ -15256,6 +15220,60 @@ $(remote_medium_script)")
     fi
 }
 
+# pvpart_script - shell code for a host: m_pvpart, shared by the scripts of
+# the boot medium and of a volume. It needs m_sys (the block devices in
+# /sys) and m_disk (the boot device)
+# shellcheck disable=SC2317,SC2329
+pvpart_script() {
+    cat <<'SCRIPT'
+# m_pvpart PV - the partition of the boot device (or the device itself)
+# that holds the physical volume PV as pvs names it; nothing when it is
+# on another disk. Another name of it (/dev/disk/by-id/..., a name from
+# when the stick was another sdX, a device mapper alias) is found by its
+# device number, one under the device mapper (crypt) by its slaves
+m_pvpart() {
+    m_x=${1#/dev/}
+
+    if [ -e "$m_sys/$m_disk/$m_x/partition" ] || [ "$m_x" = "$m_disk" ]; then
+        echo "$m_x"
+        return 0
+    fi
+
+    m_dn=$(stat -L -c '%t %T' "$ROOT$1" 2>/dev/null) || return 0
+    set -- $m_dn
+
+    if [ $# != 2 ]; then
+        return 0
+    fi
+
+    m_dn="$((0x$1)):$((0x$2))"
+
+    for m_d in "$m_sys/$m_disk" "$m_sys/$m_disk"/*/; do
+        m_d=${m_d%/}
+
+        if [ "$(cat "$m_d/dev" 2>/dev/null)" = "$m_dn" ]; then
+            echo "${m_d##*/}"
+            return 0
+        fi
+    done
+
+    for m_d in "$m_sys"/*/; do
+        m_d=${m_d%/}
+        [ "$(cat "$m_d/dev" 2>/dev/null)" = "$m_dn" ] || continue
+
+        for m_s in "$m_d"/slaves/*; do
+            m_s=${m_s##*/}
+
+            if [ -e "$m_sys/$m_disk/$m_s/partition" ]; then
+                echo "$m_s"
+                return 0
+            fi
+        done
+    done
+}
+SCRIPT
+}
+
 # remote_volume_script - shell code for a host, run as root: one LVM
 # volume ($VOL, VG/LV) as partclone writes it, only the blocks in use,
 # taken from a snapshot ($SNAP_MB) that is removed after; from the volume
@@ -15295,11 +15313,16 @@ if [ -n "$v_bdev" ] && [ -e "$ROOT/sys/class/block/$v_bdev/partition" ]; then
     done
 fi
 v_on=0
+m_sys=$ROOT/sys/class/block
+m_disk=$v_disk
+SCRIPT
+    pvpart_script
+    cat <<'SCRIPT'
+# Whatever name pvs gives the physical volume: by its device number too
 if [ -n "$v_disk" ]; then
     for v_pv in $(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v vg="$v_vg" '$2 == vg { print $1 }'); do
-        v_pvn=${v_pv#/dev/}
 
-        if [ -e "$ROOT/sys/class/block/$v_disk/$v_pvn/partition" ] || [ "$v_pvn" = "$v_disk" ]; then
+        if [ -n "$(m_pvpart "$v_pv")" ]; then
             v_on=1
         fi
     done

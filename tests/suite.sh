@@ -6045,6 +6045,7 @@ chmod +x "$work/mbin/stat"
 PVS_NAME=/dev/disk/by-id/usb-stick-part2 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
 assert_contains "volumes: a physical volume by another name" "$(cat "$work/b-store/b2/volumes/list")" "vg0/lv_images	21474836480	ext4	partclone.extfs"
 assert_not_contains "volumes: and not on another disk" "$(cat "$work/b-store/b2/medium/look")" "vg0 on"
+assert_contains "volumes: such a volume is fetched too" "$(PVS_NAME=/dev/disk/by-id/usb-stick-part2 PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:vg0/lv_images b2)" "==> b2: volume vg0/lv_images saved as volumes/vg0__lv_images/"
 PVS_NAME=/dev/sda2 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
 assert_contains "volumes: one that is not on the stick says where it is" "$(cat "$work/b-store/b2/medium/look")" "the volume group(s) on other disks: vg0 on /dev/sda2, vgdata on /dev/nvme0n1p3"
 rm -f "$work/mbin/stat" "$broot/sys/block/sdb/sdb2/dev"
