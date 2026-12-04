@@ -5171,6 +5171,36 @@ assert_contains "eol newest" "$etab" "alpine-linux	3.24	2028-06-01	0	1"
 assert_contains "eol supported" "$etab" "alpine-linux	3.23	2027-11-01	0	2"
 assert_contains "eol ended" "$etab" "alpine-linux	3.20	2026-04-01	1	3"
 assert_eq "eol only releases" 3 "$(printf '%s\n' "$etab" | grep -c .)"
+# Ubuntu: a long term release is current until the next one is out,
+# whatever interim releases come after it
+cat >"$work/eolstate/eol/ubuntu.json" <<'JSON'
+{"result":{"releases":[
+  {"name":"25.10","isLts":false,"isEol":false,"eolFrom":"2026-07-09"},
+  {"name":"25.04","isLts":false,"isEol":true,"eolFrom":"2026-01-15"},
+  {"name":"24.04","isLts":true,"isEol":false,"eolFrom":"2029-05-31"},
+  {"name":"22.04","isLts":true,"isEol":false,"eolFrom":"2027-06-01"}
+]}}
+JSON
+etab=$(state_dir="$work/eolstate" eol_table)
+assert_contains "eol lts" "$etab" "ubuntu	24.04	2029-05-31	0	3	1"
+assert_contains "eol interim" "$etab" "ubuntu	25.10	2026-07-09	0	1	0"
+# In the overview (the export has the colour as ossev: -1 green, 3 a newer
+# one is out)
+mkdir -p "$work/eolstate/autoupgrade"
+cp -R "$work/eolstate/eol" "$work/eolstate/autoupgrade/"
+printf 'u24 root@10.1.0.1\nu22 root@10.1.0.2\nu25 root@10.1.0.3\n' >"$work/eol-hosts.conf"
+for eh in u24:24.04 u22:22.04 u25:25.04; do
+    printf '%s\t2026-12-04 01:00 UTC\tok\t0.9.54 (abc)\tUbuntu\tdaily 03:15 +07\tnext=- os=ubuntu osver=%s\n' "${eh%%:*}" "${eh#*:}"
+done >"$work/eol-status.cache"
+eexp=$(XDG_STATE_HOME="$work/eolstate" DEPLOY_HOSTS="$work/eol-hosts.conf" DEPLOY_STATUS="$work/eol-status.cache" DEPLOY_LOG="$work/t.log" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1)
+# eos KEY - the OS cell and its colour of that host
+eos() {
+    printf '%s\n' "$eexp" | awk -F '\t' -v k="$1" '$1 == "fields" { for (i = 2; i <= NF; i++) f[$i] = i } $1 == "row" && $2 == k { print $(f["os"]) "|" $(f["ossev"]) }'
+}
+assert_eq "eol: the newest LTS is green, though an interim one is newer" "ubu 24.04|-1" "$(eos u24)"
+assert_eq "eol: an older LTS is not" "ubu 22.04|3" "$(eos u22)"
+assert_eq "eol: an interim one that ended" "ubu 25.04|2" "$(eos u25)"
 
 # --refresh asks every host in parallel; an older program shows yellow
 sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$hroot/usr/local/sbin/autoupgrade"

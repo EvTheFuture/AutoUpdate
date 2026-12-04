@@ -302,6 +302,12 @@
 #   --only=LIST            with --backup: besides the settings only the
 #                          things of LIST: medium, VG/LV, each also as
 #                          HOST:medium and HOST:VG/LV
+#   --ignore guest:HOST:NAME
+#                          leave a guest that HOST reported, and that is
+#                          not in the hosts file, out of the overview (H
+#                          there shows the ignored ones); repeatable
+#   --unignore guest:HOST:NAME
+#                          show it again
 #   --backup-tools         install what backups of the hosts need and
 #                          they lack, as root: partclone (the LVM volumes
 #                          of a boot device) and sfdisk (the partition
@@ -3977,6 +3983,63 @@ hosts_file() {
     printf '%s' "${DEPLOY_HOSTS:-$conf_dir/hosts.conf}"
 }
 
+# ignored_file - the guests found on a dom0 or a Proxmox VE host that are
+# not to be shown: their keys (guest:HOST:NAME), a line each, next to the
+# hosts file
+ignored_file() {
+    printf '%s' "${DEPLOY_IGNORED:-$(dirname "$(hosts_file)")/guests-ignored}"
+}
+
+# tree_ignored - 1: the tree has the ignored guests too, marked as such
+tree_ignored=0
+
+# guest_ignore yes|no KEY... - leave these guests out of the overview, or
+# show them again
+guest_ignore() {
+    _gi_how=$1
+    shift
+    _gi_file=$(ignored_file)
+
+    for _gi_key in "$@"; do
+
+        case "$_gi_key" in
+        guest:*:*) ;;
+        *) fail "'$_gi_key' is no guest: guest:HOST:NAME, as the overview has it" ;;
+        esac
+
+        if ! printf '%s' "$_gi_key" | grep -Eq '^guest:[A-Za-z0-9._@-]{1,128}:[A-Za-z0-9._@-]{1,64}$'; then
+            fail "'$_gi_key' is no guest: guest:HOST:NAME, as the overview has it"
+        fi
+    done
+
+    mkdir -p "$(dirname "$_gi_file")"
+    : >"$stage/gi.drop"
+
+    if [ "$_gi_how" = no ]; then
+        printf '%s\n' "$@" >"$stage/gi.drop"
+    fi
+
+    {
+        if [ -f "$_gi_file" ]; then
+            cat "$_gi_file"
+        fi
+
+        if [ "$_gi_how" = yes ]; then
+            printf '%s\n' "$@"
+        fi
+    } | grep -vxF -f "$stage/gi.drop" | sort -u >"$_gi_file.new" || true
+    mv -f "$_gi_file.new" "$_gi_file"
+
+    for _gi_key in "$@"; do
+
+        if [ "$_gi_how" = yes ]; then
+            echo "${_gi_key#guest:}: ignored, not shown in the overview any more"
+        else
+            echo "${_gi_key#guest:}: shown again"
+        fi
+    done
+}
+
 # hosts_scan lines|keys - the hosts of the hosts file. A name may be on
 # several lines when each of them has on= another host: such a line is
 # NAME-ON here (ha with on=minibomb is ha-minibomb), as a guest
@@ -4613,7 +4676,14 @@ hosts_tree() {
         cp "$(status_file)" "$stage/tree.cache"
     fi
 
-    awk -F '\t' -v OFS='\t' -v nf="$stage/tree.names" -v hf="$stage/tree.hosts" -v cf="$stage/tree.cache" '
+    : >"$stage/tree.ignored"
+
+    if [ -f "$(ignored_file)" ]; then
+        cp "$(ignored_file)" "$stage/tree.ignored"
+    fi
+
+    awk -F '\t' -v OFS='\t' -v nf="$stage/tree.names" -v hf="$stage/tree.hosts" -v cf="$stage/tree.cache" \
+        -v igf="$stage/tree.ignored" -v showig="$tree_ignored" '
         function short(a) {
             sub(/^.*@/, "", a)
             if (a ~ /^[0-9.]+$/ || a ~ /:/)
@@ -4651,12 +4721,16 @@ hosts_tree() {
         }
         function emit(id, depth, path,   j, p) {
             if (id in isguest)
-                print "guest", depth, id, gdisp[id], path, nk[id] + 0
+                print "guest", depth, id, gdisp[id], path, nk[id] + 0, (id in ign ? "ignored" : "")
             else
                 print "host", depth, id, id, path, nk[id] + 0, (id in hg ? hg[id] : ""), (id in written ? written[id] : "")
             p = (path == "" ? id : path " " id)
             for (j = 1; j <= nk[id]; j++)
                 emit(kid[id, j], depth + 1, p)
+        }
+        FILENAME == igf {
+            ign[$0] = 1
+            next
         }
         FILENAME == nf {
             if ($1 != "" && !($1 in idx)) {
@@ -4723,6 +4797,9 @@ hosts_tree() {
                         continue
                     }
                     id = "guest:" d ":" gu[j]
+                    # One that is ignored is left out, or marked
+                    if ((id in ign) && showig != 1)
+                        continue
                     node[d, g] = id
                     isguest[id] = 1
                     gdisp[id] = gu[j]
@@ -4826,7 +4903,7 @@ hosts_tree() {
                     if (!(name[j] in parent) && (name[j] in grp) && grp[name[j]] == g)
                         emit(name[j], 1, "group:" g)
             }
-        }' "$stage/tree.names" "$stage/tree.hosts" "$stage/tree.cache"
+        }' "$stage/tree.ignored" "$stage/tree.names" "$stage/tree.hosts" "$stage/tree.cache"
 }
 
 # route_use primary|alt|altN - take that route for h_dest, h_via and
@@ -7976,7 +8053,8 @@ eol_table() {
                         if (match(part[k], /"eolFrom":"[0-9-]+"/))
                             eol = substr(part[k], RSTART + 11, RLENGTH - 12)
                         ended = (part[k] ~ /"isEol":true/ ? 1 : 0)
-                        printf "%s\t%s\t%s\t%s\t%d\n", p, name, eol, ended, ++rank
+                        lts = (part[k] ~ /"isLts":true/ ? 1 : 0)
+                        printf "%s\t%s\t%s\t%s\t%d\t%d\n", p, name, eol, ended, ++rank, lts
                     }
                 }' "$_et_f"
         fi
@@ -8175,7 +8253,13 @@ center_view() {
                 oswhy = "OS release out of support on " e
             } else if (eolrank[k] == 1)
                 ossev = -1
-            else {
+            else if (eollts[k] == 1 && (prod in newestlts) && k == prod SUBSEP newestlts[prod])
+                # A long term release is current until the next one is out
+                ossev = -1
+            else if (eollts[k] == 1 && (prod in newestlts)) {
+                ossev = 3
+                oswhy = "a newer LTS release is out: " newestlts[prod]
+            } else {
                 ossev = 3
                 d = newest[prod]
                 oswhy = "a newer OS release is out: " d
@@ -8249,14 +8333,20 @@ center_view() {
             eolday[$1, $2] = $3
             eolend[$1, $2] = $4
             eolrank[$1, $2] = $5
+            eollts[$1, $2] = $6
             if ($5 == 1)
                 newest[$1] = $2
+            # The newest long term release (Ubuntu): the first of the list
+            if ($6 == 1 && !($1 in newestlts))
+                newestlts[$1] = $2
             next
         }
         {
             n++
             kind[n] = $1
             key[n] = $3
+            # A guest that is ignored, shown when H asked for them
+            igd[n] = ($1 == "guest" && $7 == "ignored")
             sub_[n] = $6
             path[n] = $5
             ind = ""
@@ -8545,7 +8635,7 @@ center_view() {
                     if (kind[i] == "host")
                         print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i], gatez[i], snapz[i]
                     else
-                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i]
+                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], (igd[i] ? "ignored" : "")
                 }
                 exit
             }
@@ -8598,12 +8688,12 @@ center_view() {
                         cell(sub_[i] " host" (sub_[i] == 1 ? "" : "s"), 13) " " cell("", 7) " " cell("", 6) " " cell("", 15) " " \
                         cell("", 5) " " cell("", 5) " " cell("", 6) " " t, (hidden ? lst[k] : "")
                 } else if (kind[i] == "guest") {
-                    t = fit("", 0, "guest, not in the hosts file (a adds it)", 0)
+                    t = fit("", 0, (igd[i] ? "ignored (I shows it again, H hides the ignored)" : "guest, not in the hosts file (a adds it, I ignores it)"), 0)
                     if (hidden && bad[k] > 0)
                         t = fit(t, nvis, bad[k] " problem" (bad[k] == 1 ? "" : "s") " inside", 2)
                     if (hidden && warn[k] > 0)
                         t = fit(t, nvis, warn[k] " warning" (warn[k] == 1 ? "" : "s") " inside", 1)
-                    print k, "guest", sub_[i], path[i], "", cell(label[i], nw) " " cell("", 11) "  " cell("-", 13) " " cell("", 7) " " \
+                    print k, "guest", sub_[i], path[i], (igd[i] ? "ignored" : ""), cell(label[i], nw) " " cell("", 11) "  " cell("-", 13) " " cell("", 7) " " \
                         cell("", 6) " " cell("", 15) " " cell("", 5) " " cell("", 5) " " cell("", 6) " " t, \
                         "a guest (Xen domain, Proxmox VM or container) that is not in " hosts (hidden ? "; " lst[k] : "")
                 } else {
@@ -9194,6 +9284,8 @@ center_os_line() {
     _col_eol=$(printf '%s' "$_col_row" | cut -f 3)
     _col_end=$(printf '%s' "$_col_row" | cut -f 4)
     _col_rank=$(printf '%s' "$_col_row" | cut -f 5)
+    _col_lts=$(printf '%s' "$_col_row" | cut -f 6)
+    _col_newlts=$(awk -F '\t' -v p="$_col_p" '$1 == p && $6 == 1 { print $2; exit }' "$stage/c.eol")
     _col_until=""
     _col_since=""
 
@@ -9212,6 +9304,10 @@ center_os_line() {
         printf '%s  %sout of support%s%s; newest %s' "$_col_label" "$S_ERR" "$S_OFF" "$_col_since" "$_col_new"
     elif [ "$_col_rank" = 1 ]; then
         printf '%s  %sthe newest release%s%s' "$_col_label" "$S_GOOD" "$S_OFF" "${_col_until:+, supported$_col_until}"
+    elif [ "$_col_lts" = 1 ] && [ "$(printf '%s' "$_col_row" | cut -f 2)" = "$_col_newlts" ]; then
+        printf '%s  %sthe newest LTS release%s%s; newest %s' "$_col_label" "$S_GOOD" "$S_OFF" "${_col_until:+, supported$_col_until}" "$_col_new"
+    elif [ "$_col_lts" = 1 ]; then
+        printf '%s  %ssupported%s%s; newest LTS %s' "$_col_label" "$S_INFO" "$S_OFF" "$_col_until" "$_col_newlts"
     else
         printf '%s  %ssupported%s%s; newest %s' "$_col_label" "$S_INFO" "$S_OFF" "$_col_until" "$_col_new"
     fi
@@ -9715,6 +9811,7 @@ export_overview() {
         watch_max "$(conf_number WATCH_MAX 8 1 64)"
     printf 'meta\t%s\t%s\n' version "$c_build" program "$(cat "$top/VERSION" 2>/dev/null) ($(top_rev))" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
         hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
+        ignored_file "$(ignored_file)" \
         backup_dir "$(backup_dir)" volume_days "$(backup_volume_days)" \
         backup_auto_days "$(conf_number BACKUP_AUTO_DAYS 0 0 365)" backup_auto_hour "$(conf_number BACKUP_AUTO_HOUR 3 0 23)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
@@ -16111,6 +16208,33 @@ center_main() {
             fi
             ;;
         W) center_start_waiting ;;
+        I)
+            # A guest not in the hosts file: ignored, or shown again
+            if [ "$(center_field 2)" = guest ]; then
+
+                if [ "$(center_field 5)" = ignored ]; then
+                    guest_ignore no "$(center_field 1)" >/dev/null
+                    c_msg="${S_OK}$(center_field 1 | sed 's/^guest://'): shown again$S_OFF"
+                else
+                    guest_ignore yes "$(center_field 1)" >/dev/null
+                    c_msg="$(center_field 1 | sed 's/^guest://'): ignored; H shows the ignored ones"
+                fi
+
+                center_load
+            else
+                c_msg="I ignores a guest (Xen, Proxmox) that is not in $(hosts_file), or shows it again"
+            fi
+            ;;
+        H)
+            tree_ignored=$((1 - tree_ignored))
+            center_load
+
+            if [ "$tree_ignored" = 1 ]; then
+                c_msg="the ignored guests are shown, marked as such; H hides them"
+            else
+                c_msg="the ignored guests are hidden; H shows them"
+            fi
+            ;;
         z) center_snapshot ;;
         w) center_wg_watch ;;
         '*')
@@ -16183,6 +16307,9 @@ center_main() {
                 "             driver domain's disks) is named first" \
                 "W            start the guests a dom0 could not start" \
                 "             again after a driver domain's reboot" \
+                "I            on a guest not in the hosts file: ignore it, so" \
+                "             it is not shown any more; on an ignored one: show it" \
+                "H            show the ignored guests too, or hide them again" \
                 "z            the snapshot before a release upgrade on or" \
                 "             off (the SNAP column; i says who takes it)" \
                 "w            the WireGuard watchdog on or off: it brings" \
@@ -16308,6 +16435,9 @@ fi
 argc=$#
 center=0
 export_mode=0
+# --ignore / --unignore KEY: guests left out of the overview, or shown again
+ignore_how=""
+ignore_keys=""
 
 while [ $# -gt 0 ]; do
 
@@ -16366,6 +16496,17 @@ while [ $# -gt 0 ]; do
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
     --export) export_mode=1 ;;
+    --ignore | --unignore)
+        need_arg $# "$1"
+        ignore_how=yes
+
+        if [ "$1" = --unignore ]; then
+            ignore_how=no
+        fi
+
+        ignore_keys="$ignore_keys $2"
+        shift
+        ;;
     --gate-test)
         gate_test=1
         access_opt=gate
@@ -17358,7 +17499,15 @@ if [ "$log_mode" = 1 ]; then
 fi
 
 # --export: the overview as data
+if [ -n "$ignore_how" ]; then
+    # shellcheck disable=SC2086
+    guest_ignore "$ignore_how" $ignore_keys
+    exit 0
+fi
+
+# The export has the ignored guests too, marked: the web page hides them
 if [ "$export_mode" = 1 ]; then
+    tree_ignored=1
     export_overview
     exit 0
 fi

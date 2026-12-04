@@ -37,6 +37,10 @@ differs:
 - `--check` says when unattended-upgrades is on (it is by default): it
   upgrades too, and the two wait for each other on the apt lock.
 - Snaps are not touched: snapd refreshes them by itself.
+- In the overview the OS of an Ubuntu host is green on the newest LTS
+  release until the next LTS is out, whatever interim releases come
+  after it (endoflife.date says which are LTS); on an interim release it
+  is green while that is the newest release.
 
 ## Deploy from your workstation
 

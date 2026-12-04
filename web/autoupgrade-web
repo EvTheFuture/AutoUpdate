@@ -92,6 +92,8 @@ STEPUP_FOR = 120
 # them: a file of the settings or an image of a volume, the directory of
 # a boot medium, the directory of a volume
 BACKUP_FILE_RE = re.compile(r"^[0-9]{8}-[0-9]{6}\.[a-z0-9]{1,12}(\.[a-z0-9]{1,12}){0,3}$")
+# A guest a host found that is not in the hosts file, as the export keys it
+GUEST_RE = re.compile(r"^guest:[A-Za-z0-9._@-]{1,128}:[A-Za-z0-9._@-]{1,64}$")
 BACKUP_STAMP_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
 BACKUP_DIR_RE = re.compile(r"^[A-Za-z0-9._+-]{1,128}$")
 # The names of the files in a backup that a page is shown at most
@@ -512,6 +514,10 @@ def shape_row(row):
         "path": row.get("path", "").split(),
         "sub": number(row.get("sub")) or 0,
     }
+
+    # A guest found on a host, that is to be left out of the overview
+    if out["kind"] == "guest":
+        out["ignored"] = row.get("state") == "ignored"
 
     if out["kind"] != "host":
         return out
@@ -1056,7 +1062,7 @@ class Fleet:
         meta = self.state["meta"]
         stamp = []
 
-        for name in ("hosts_file", "status_file", "rebooting_file", "conf"):
+        for name in ("hosts_file", "status_file", "rebooting_file", "conf", "ignored_file"):
             try:
                 stamp.append(os.stat(meta.get(name, "")).st_mtime_ns)
             except OSError:
@@ -1865,6 +1871,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.hosts_file(session, data)
         elif path == "/api/hosts/line":
             self.host_line(session, data)
+        elif path == "/api/guests/ignore":
+            self.guest_ignore(session, data)
         elif path == "/api/backups":
             self.backups(session, data)
         elif path == "/api/backups/names":
@@ -2028,6 +2036,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         self.app.audit(session["user"], address, f"hostkeys asked={len(lines)} exit={code}")
         self.say(200, {"ok": code == 0, "output": (out + err).strip()})
+
+    def guest_ignore(self, session, data):
+        """A guest a host found, that is not in the hosts file: left out
+        of the overview (ignore true), or shown again."""
+        key = data.get("key")
+        ignore = data.get("ignore")
+        guests = {row["key"] for row in self.app.fleet.state["rows"] if row.get("kind") == "guest"}
+
+        if not isinstance(ignore, bool) or not isinstance(key, str) or not GUEST_RE.match(key) or key not in guests:
+            self.refuse(400, "a guest of the overview, and ignore true or false")
+            return
+
+        try:
+            code, _, err = self.app.fleet.call(["--ignore" if ignore else "--unignore", key])
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        if code != 0:
+            self.refuse(500, (err.strip() or "it did not work").split("\n")[-1])
+            return
+
+        self.app.audit(session["user"], self.client_address[0], f"guest {key} {'ignored' if ignore else 'shown again'}")
+        self.say(200, {"key": key, "ignored": ignore})
 
     # --- the backups kept here ----------------------------------------------
 

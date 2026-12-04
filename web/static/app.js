@@ -15,6 +15,7 @@
         picked: new Set(),
         closed: new Set(),
         guestsOpen: new Set(),
+        showIgnored: false,
         filter: "all",
         query: "",
         // What the side panel shows: {type: "host", key}, {type: "runs"} or {type: "run", id}
@@ -526,11 +527,13 @@
     // under it, until that line is opened
     function foldGuests(rows) {
         const count = new Map();
+        const ignored = new Map();
 
         for (const row of rows) {
             if (row.kind === "guest") {
                 const parent = row.path[row.path.length - 1] || "";
-                count.set(parent, (count.get(parent) || 0) + 1);
+                const into = row.ignored ? ignored : count;
+                into.set(parent, (into.get(parent) || 0) + 1);
             }
         }
 
@@ -547,14 +550,16 @@
 
             if (!said.has(parent)) {
                 said.add(parent);
-                const n = count.get(parent);
+                const n = count.get(parent) || 0;
+                const off = ignored.get(parent) || 0;
                 out.push({
-                    kind: "guests", key: "guests:" + parent, parent, depth: row.depth, path: row.path, sub: 0,
-                    name: `${n} guest${n === 1 ? "" : "s"} not in the hosts file`,
+                    kind: "guests", key: "guests:" + parent, parent, depth: row.depth, path: row.path, sub: 0, ignoredCount: off,
+                    name: n ? `${n} guest${n === 1 ? "" : "s"} not in the hosts file` : `${off} ignored guest${off === 1 ? "" : "s"}`,
                 });
             }
 
-            if (state.guestsOpen.has(parent)) {
+            // An ignored one only when they are asked for
+            if (state.guestsOpen.has(parent) && (!row.ignored || state.showIgnored)) {
                 out.push(row);
             }
         }
@@ -883,7 +888,18 @@
             name.dataset.foldGuests = row.parent;
             who.appendChild(name);
             node.appendChild(who);
-            node.appendChild(el("div", "inside", open ? "a in the terminal adds one" : ""));
+            const inside = el("div", "inside", open ? "a in the terminal adds one" : "");
+
+            // The ignored ones: shown on asking, for all the dom0s at once
+            if (row.ignoredCount) {
+                const toggle = el("button", "btn quiet guests-ignored",
+                    state.showIgnored ? "Hide the ignored" : `Show ${row.ignoredCount} ignored`);
+                toggle.type = "button";
+                toggle.dataset.showIgnored = row.parent;
+                inside.appendChild(toggle);
+            }
+
+            node.appendChild(inside);
             return node;
         }
 
@@ -922,7 +938,15 @@
             if (row.kind === "group") {
                 node.appendChild(insideText(row));
             } else {
-                node.appendChild(el("div", "inside", "a guest that is not in the hosts file"));
+                // A guest: ignore it, or show it again
+                const inside = el("div", "inside", row.ignored ? "ignored" : "a guest that is not in the hosts file");
+                const button = el("button", "btn quiet guest-ignore", row.ignored ? "Show again" : "Ignore");
+                button.type = "button";
+                button.dataset.ignoreGuest = row.key;
+                button.dataset.ignore = row.ignored ? "0" : "1";
+                inside.appendChild(button);
+                node.appendChild(inside);
+                node.classList.toggle("ignored", Boolean(row.ignored));
             }
 
             return node;
@@ -3943,6 +3967,12 @@
             state.closed = new Set();
         }
 
+        try {
+            state.showIgnored = localStorage.getItem("au-show-ignored") === "1";
+        } catch (error) {
+            state.showIgnored = false;
+        }
+
         // The guests not in the hosts file start folded
         try {
             state.guestsOpen = new Set(JSON.parse(localStorage.getItem("au-guests-open") || "[]"));
@@ -4136,6 +4166,49 @@
             render();
         });
         $("fleet").addEventListener("click", (event) => {
+            const ignore = event.target.closest("[data-ignore-guest]");
+
+            if (ignore) {
+                const key = ignore.dataset.ignoreGuest;
+                const want = ignore.dataset.ignore === "1";
+                ignore.disabled = true;
+                api("/api/guests/ignore", { key, ignore: want }).then((answer) => {
+                    ignore.disabled = false;
+
+                    if (!answer.ok) {
+                        toast(answer.data.error || "that did not work", true);
+                        return;
+                    }
+
+                    // Shown so until the overview has it from deploy.sh
+                    const row = (state.data.rows || []).find((one) => one.key === key);
+
+                    if (row) {
+                        row.ignored = want;
+                    }
+
+                    renderFleet();
+                });
+                return;
+            }
+
+            const shown = event.target.closest("[data-show-ignored]");
+
+            if (shown) {
+                state.showIgnored = !state.showIgnored;
+                state.guestsOpen.add(shown.dataset.showIgnored);
+
+                try {
+                    localStorage.setItem("au-show-ignored", state.showIgnored ? "1" : "");
+                    localStorage.setItem("au-guests-open", JSON.stringify([...state.guestsOpen]));
+                } catch (error) {
+                    // Kept for this visit only then
+                }
+
+                renderFleet();
+                return;
+            }
+
             const guests = event.target.closest("[data-fold-guests]");
 
             if (guests) {

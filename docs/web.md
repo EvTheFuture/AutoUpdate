@@ -329,6 +329,13 @@ that are not in the hosts file are one line under it ("5 guests not in
 the hosts file"), folded until it is opened; the page remembers which
 are open.
 
+A guest that is not in the hosts file has "Ignore": it is not shown any
+more (the line under its dom0 then says "Show 2 ignored", which shows
+the ignored ones of every dom0, struck through, with "Show again").
+The list is the file `guests-ignored` next to the hosts file, the same
+for the web and the terminal (there: `I` on the guest, `H` shows the
+ignored ones; `deploy.sh --ignore guest:HOST:NAME`, `--unignore`).
+
 Backups work through the gate (0.9.50 on the hosts) and are kept on the
 machine the web runs on, in its `BACKUP_DIR`, readable by the user of
 the daemon only.

@@ -37,6 +37,8 @@ case "$1" in
     printf 'fields\tkey\tkind\tdepth\tname\tpath\tsub\tstate\tos\tossev\tver\tvsev\tnext\tnsev\tsched\trunat\trun_at\trun_res\trsev\tboot\tpkgs\tbk_at\tbk_txt\tbsev\tsev\tnotes\tinfo\tsystem\tversion\tasof\tgroups\n'
     printf 'row\tgroup:lab\tgroup\t0\tlab\t\t1\n'
     printf 'row\tweb\thost\t1\tweb\tgroup:lab\t0\tok\t-\t0\t0.9.0\t-1\t1900000000\t0\tdaily 03:15 UTC\t03:15\t1796000000\tok\t0\t1795000000\t1796000000\t\t\t0\t1\t1:reboot due, r asks again || 0:running now\tnext=1900000000 gate=autoupgrade running=1\tAlpine Linux 3.24.1\t0.9.0 (abc1234)\t2026-12-01 10:00 UTC\tlab\n'
+    printf 'row\tguest:web:g1\tguest\t2\tg1\tgroup:lab web\t0\t\n'
+    printf 'row\tguest:web:g2\tguest\t2\tg2\tgroup:lab web\t0\tignored\n'
     printf 'row\tdb\thost\t0\tdb\t\t0\tunknown\t-\t0\t?\t1\t\t0\t-\t-\t\t\t0\t\t\t\t\t0\t1\t1:never asked\t-\t-\t-\t-\t\n'
     printf 'hostline\tweb root@10.0.0.2 port=2222 group=lab\n'
     printf 'hostline\tdb root@10.0.0.3\n'
@@ -125,6 +127,9 @@ case "$1" in
         echo "ts=1 evil=1 cpu=<script> disk:<b>=3 mem=1e9"
         sleep 0.6
     done
+    ;;
+--ignore | --unignore)
+    echo "$*" >>"$AU_T/started"
     ;;
 --backup-look)
     echo "$*" >>"$AU_T/started"
@@ -266,7 +271,7 @@ class WebTest(unittest.TestCase):
         status, _, state = self.ask("GET", "/api/state", headers=session)
         self.assertEqual(status, 200)
         self.assertEqual(state["meta"]["access"], "gate")
-        self.assertEqual([row["key"] for row in state["rows"]], ["group:lab", "web", "db"])
+        self.assertEqual([row["key"] for row in state["rows"]], ["group:lab", "web", "guest:web:g1", "guest:web:g2", "db"])
         web = state["rows"][1]
         self.assertEqual(web["dest"], "root@10.0.0.2")
         self.assertEqual(web["opts"], {"port": "2222", "group": "lab"})
@@ -659,7 +664,7 @@ class WebTest(unittest.TestCase):
         self.assertTrue(heads["Content-Type"].startswith("text/event-stream"))
         self.assertEqual(response.fp.readline(), b"event: state\n")
         data = json.loads(response.fp.readline()[len(b"data: "):])
-        self.assertEqual(len(data["rows"]), 3)
+        self.assertEqual(len(data["rows"]), 5)
         connection.close()
 
     def test_sample_lines(self):
@@ -1034,6 +1039,32 @@ class WebTest(unittest.TestCase):
         fleet.again = False
         fleet.reboots_ask([{"host": "a", "at": 1}], now)
         self.assertEqual((fleet.asking, fleet.again), (None, True))
+
+    def test_guest_ignore(self):
+        """A guest a host found: ignored, shown again, only one of the
+        overview."""
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/guests/ignore", {"key": "guest:web:x", "ignore": True})[0], 401)
+
+        for bad in ({"key": "guest:web:nosuch", "ignore": True}, {"key": "guest:../x:y", "ignore": True},
+                    {"key": "web", "ignore": True}, {"key": "guest:web:g1", "ignore": "yes"}):
+            self.assertEqual(self.ask("POST", "/api/guests/ignore", bad, session)[0], 400, bad)
+
+        rows = {row["key"]: row for row in self.ask("GET", "/api/state", None, session)[2]["rows"]}
+        self.assertEqual((rows["guest:web:g1"]["ignored"], rows["guest:web:g2"]["ignored"]), (False, True))
+        status, _, data = self.ask("POST", "/api/guests/ignore", {"key": "guest:web:g1", "ignore": True}, session)
+        self.assertEqual((status, data), (200, {"key": "guest:web:g1", "ignored": True}))
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("--ignore guest:web:g1", handle.read())
+
+        self.ask("POST", "/api/guests/ignore", {"key": "guest:web:g1", "ignore": False}, session)
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("--unignore guest:web:g1", handle.read())
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            self.assertIn("guest guest:web:g1 ignored", handle.read())
 
     def test_settings(self):
         session = self.login()
