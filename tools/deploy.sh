@@ -3572,7 +3572,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_DIR BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_VOLUME_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_VOLUME_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -9668,6 +9668,7 @@ bg_start() {
 
     # shellcheck disable=SC2016
     DEPLOY_BATCH=1 DEPLOY_BOARD=1 DEPLOY_COLOR=always DEPLOY_REBOOTS="$_cbg_f.reboots" DEPLOY_RESULTS="$_cbg_f.d" \
+        DEPLOY_PROGRESS="$_cbg_f.progress" \
         $_cbg_detach sh -c 'echo "$$" >"$0.pid"; "$@"; echo "$?" >"$0.rc.new"; mv -f "$0.rc.new" "$0.rc"' \
         "$_cbg_f" "$@" >>"$_cbg_f.log" 2>&1 </dev/null &
 
@@ -9677,7 +9678,7 @@ bg_start() {
         _cbg_o=${_cbg_old%.log}
 
         if [ -f "$_cbg_o.rc" ]; then
-            rm -f "$_cbg_o.log" "$_cbg_o.rc" "$_cbg_o.pid" "$_cbg_o.cmd" "$_cbg_o.reboots" "$_cbg_o.seen"
+            rm -f "$_cbg_o.log" "$_cbg_o.rc" "$_cbg_o.pid" "$_cbg_o.cmd" "$_cbg_o.reboots" "$_cbg_o.seen" "$_cbg_o.progress"
         fi
     done
 }
@@ -9706,7 +9707,8 @@ export_overview() {
         watch_max "$(conf_number WATCH_MAX 8 1 64)"
     printf 'meta\t%s\t%s\n' version "$c_build" program "$(cat "$top/VERSION" 2>/dev/null) ($(top_rev))" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
         hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
-        backup_dir "$(backup_dir)" \
+        backup_dir "$(backup_dir)" volume_days "$(backup_volume_days)" \
+        backup_auto_days "$(conf_number BACKUP_AUTO_DAYS 0 0 365)" backup_auto_hour "$(conf_number BACKUP_AUTO_HOUR 3 0 23)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
     hosts_scan lines | awk '{ print "hostline\t" $0 }'
@@ -12735,6 +12737,8 @@ BACKUP_MEDIUM_KEEP	3	1	100	Backups and builds	Backups kept of the boot medium of
 BACKUP_VOLUME_KEEP	2	1	100	Backups and builds	Images kept of each LVM volume on a boot device
 BACKUP_VOLUME_DAYS	7	0	3650	Backups and builds	Days after which a backup that was not told which volumes takes a volume again (0: at every backup)
 BACKUP_SNAPSHOT_MB	1024	16	1048576	Backups and builds	Room in MiB for the LVM snapshot a volume is read from
+BACKUP_AUTO_DAYS	0	0	365	Backups and builds	The web takes a backup of every host by itself every so many days, what is due by the presets (0: never)
+BACKUP_AUTO_HOUR	3	0	23	Backups and builds	The hour of the day, on the clock of the web's machine, at which it does that
 BACKUP_WARN_DAYS	7	0	3650	Backups and builds	Days after which a backup shows as old (0: never)
 BUILDS_KEEP	5	0	1000	Backups and builds	Signed builds kept; the oldest go when a new one comes (0: all)
 TABLE

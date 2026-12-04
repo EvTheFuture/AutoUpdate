@@ -33,7 +33,7 @@ case "$1" in
 --export)
     printf 'meta\t%s\t%s\n' version "0.9.0 (abc1234)" now "$(date +%s)" access gate gate_user autoupgrade \
         hosts_file "$AU_T/hosts" status_file "$AU_T/status" rebooting_file "$AU_T/rebooting" conf "$AU_T/conf" runs_dir "$AU_T/runs" machine cc \
-        watch_step 1 watch_step_rows 3 watch_max 2 backup_dir "$AU_T/backups"
+        watch_step 1 watch_step_rows 3 watch_max 2 backup_dir "$AU_T/backups" volume_days 7 backup_auto_days 0 backup_auto_hour 3
     printf 'fields\tkey\tkind\tdepth\tname\tpath\tsub\tstate\tos\tossev\tver\tvsev\tnext\tnsev\tsched\trunat\trun_at\trun_res\trsev\tboot\tpkgs\tbk_at\tbk_txt\tbsev\tsev\tnotes\tinfo\tsystem\tversion\tasof\tgroups\n'
     printf 'row\tgroup:lab\tgroup\t0\tlab\t\t1\n'
     printf 'row\tweb\thost\t1\tweb\tgroup:lab\t0\tok\t-\t0\t0.9.0\t-1\t1900000000\t0\tdaily 03:15 UTC\t03:15\t1796000000\tok\t0\t1795000000\t1796000000\t\t\t0\t1\t1:reboot due, r asks again || 0:running now\tnext=1900000000 gate=autoupgrade running=1\tAlpine Linux 3.24.1\t0.9.0 (abc1234)\t2026-12-01 10:00 UTC\tlab\n'
@@ -125,6 +125,9 @@ case "$1" in
         echo "ts=1 evil=1 cpu=<script> disk:<b>=3 mem=1e9"
         sleep 0.6
     done
+    ;;
+--backup-look)
+    echo "$*" >>"$AU_T/started"
     ;;
 --bg)
     shift
@@ -900,6 +903,114 @@ class WebTest(unittest.TestCase):
 
         self.assertIn("backup downloads unlocked for this session", audit)
         self.assertIn("backup download web medium/20261203-101500", audit)
+
+    def test_backup_dialog(self):
+        """What a backup takes: the look, the rows with ticks and days, the
+        parts that are due, the preset when it is to be remembered."""
+        store = os.path.join(self.dir, "backups", "db")
+        os.makedirs(os.path.join(store, "medium"))
+        os.makedirs(os.path.join(store, "volumes", "vg0__lv_images"))
+        now = int(time.time())
+
+        for name, text in (
+                ("medium/look", "desc=sdb1 (vfat) on sdb\nkb=1000\n"), ("medium/state", f"changed={now - 100}\n"),
+                ("volumes/list", "vg0/lv_images\t2147483648\text4\tpartclone.extfs\nvg0/lv_new\t1073741824\text4\tpartclone.extfs\nvg0/lv_swap\t1\tswap\t-\n"),
+                ("volumes/vg0__lv_images/state", f"at={now - 3 * 86400}\n")):
+            with open(os.path.join(store, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/backup/look", {"hosts": ["db"]})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/backup/look", {"hosts": ["nohost"]}, session)[0], 400)
+        self.assertEqual(self.ask("POST", "/api/backup/look", {"hosts": []}, session)[0], 400)
+        status, _, data = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)
+        self.assertEqual(status, 200)
+        self.assertEqual([(row["host"], row["item"], row["on"], row["days"], row["how"]) for row in data["rows"]], [
+            ("db", "medium", True, 0, "tar"), ("db", "vg0/lv_images", True, 7, "ext4"), ("db", "vg0/lv_new", True, 7, "ext4")])
+        self.assertEqual((data["rows"][0]["bytes"], data["rows"][1]["at"], data["rows"][2]["at"]), (1024000, now - 3 * 86400, 0))
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("--backup-look db", handle.read())
+
+        # Taken: what is ticked and old enough. The volume of three days
+        # ago is skipped with its seven days
+        parts = [{"host": "db", "item": "medium", "on": True, "days": 0}, {"host": "db", "item": "vg0/lv_images", "on": True, "days": 7},
+                 {"host": "db", "item": "vg0/lv_new", "on": True, "days": 7}]
+        status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts}, session)
+        self.assertEqual((status, data["taken"]), (200, ["db:medium", "db:vg0/lv_new"]))
+        self.assertFalse(os.path.exists(os.path.join(store, "preset")))
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("--backup --only=db:medium,db:vg0/lv_new db", handle.read())
+
+        # Its days set to one for this backup: taken now. Remembered: the
+        # preset of the host, an unticked part as never
+        parts[1]["days"] = 1
+        parts[2]["on"] = False
+        status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts, "remember": True}, session)
+        self.assertEqual((status, data["taken"]), (200, ["db:medium", "db:vg0/lv_images"]))
+
+        with open(os.path.join(store, "preset"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "days medium 0\ndays vg0/lv_images 1\ndays vg0/lv_new never\n")
+
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(store, "preset")).st_mode), 0o600)
+        rows = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)[2]["rows"]
+        self.assertEqual([(row["item"], row["on"], row["days"]) for row in rows], [("medium", True, 0), ("vg0/lv_images", True, 1), ("vg0/lv_new", False, 7)])
+        # Nothing ticked: the settings alone
+        none = [dict(part, on=False) for part in parts]
+        self.assertEqual(self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": none}, session)[2]["taken"], [])
+
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
+            self.assertIn("--backup --only= db\n", handle.read())
+
+        # Only parts the look found, each once, with days that are days
+        bad = lambda body: self.ask("POST", "/api/backup/take", body, session)[0]
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2]}), 409)
+        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], item="vg0/lv_swap")]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[0], parts[2]]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], days=5000)]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], days="7")]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": [parts[0], parts[1], dict(parts[2], host="web")]}), 400)
+        self.assertEqual(bad({"hosts": ["nohost"], "parts": []}), 400)
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            self.assertIn("action=backup hosts=db only=db:medium,db:vg0/lv_images remember=True run=", handle.read())
+
+    def test_backup_progress_and_schedule(self):
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        # What a run fetches, from the file deploy.sh writes next to its log
+        path = os.path.join(self.dir, "p.progress")
+
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("0 3\nmini\tfetching the boot medium\t31\t128.3M of 412.0M\nnvme\tfetching the volume vg0/lv (20.0G)\t\t1.42G here\nother\n")
+
+        self.assertEqual(web.fetch_of(path), [
+            {"host": "mini", "step": "fetching the boot medium", "percent": 31, "sizes": "128.3M of 412.0M"},
+            {"host": "nvme", "step": "fetching the volume vg0/lv (20.0G)", "percent": None, "sizes": "1.42G here"}])
+        self.assertEqual(web.fetch_of(path + ".none"), [])
+        # The backup by itself: in its hour, every so many days, once
+        web.state_dir = lambda: os.path.join(self.dir, "auto")
+        fleet = web.Fleet("x")
+        fleet.hosts = lambda: {"b", "a"}
+        started = []
+        said = []
+        fleet.start = lambda action, hosts, more=(): started.append((action, hosts)) or "run1"
+        fleet.audit = lambda who, address, words: said.append((who, words))
+        now = time.time()
+        hour = str(time.localtime(now).tm_hour)
+        fleet.auto_backup({"backup_auto_days": "0", "backup_auto_hour": hour}, now)
+        fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": str((int(hour) + 5) % 24)}, now)
+        self.assertEqual(started, [])
+        fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": hour}, now)
+        fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": hour}, now + 600)
+        self.assertEqual(started, [("backup", ["a", "b"])])
+        self.assertEqual(said, [("schedule", "action=backup hosts=all by the schedule run=run1")])
+        fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": hour}, now + 86400)
+        self.assertEqual(len(started), 2)
+        fleet.auto_backup({"backup_auto_days": "3", "backup_auto_hour": hour}, now + 2 * 86400)
+        self.assertEqual(len(started), 2)
 
     def test_settings(self):
         session = self.login()

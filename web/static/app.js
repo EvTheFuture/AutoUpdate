@@ -1625,6 +1625,28 @@
         });
     }
 
+    // What a backup does with a part of a host that is ticked ON, whose
+    // backup was made AT (0: never) and may get DAYS old, at the time NOW:
+    // [taken, words]
+    function takeDoes(on, at, days, now, medium) {
+        if (!on) {
+            return [false, "left out"];
+        }
+
+        if (!at) {
+            return [true, "taken: no backup yet"];
+        }
+
+        const old = now - at;
+        const words = old < 7200 ? `${Math.floor(old / 60)} min` : (old < 172800 ? `${Math.floor(old / 3600)} h` : `${Math.floor(old / 86400)} days`);
+
+        if (old >= days * 86400) {
+            return [true, `taken: backup ${words} old` + (medium ? ", sent if changed" : "")];
+        }
+
+        return [false, `skipped: backup ${words} old`];
+    }
+
     // The driver domains a dom0 names in the deps word of its info,
     // "GUEST:DOMAIN+~DOMAIN,GUEST:DOMAIN" (~: the network only)
     function backendsOf(deps) {
@@ -3308,6 +3330,22 @@
             line.textContent = `${runName(run)} (${run.cmd}): ${runWord(run)}`;
             line.className = "run-state" + (!run.alive && run.rc !== "0" ? " t-2" : "");
         }
+
+        // What it fetches right now: a bar for every host
+        const bars = $("run-fetch");
+
+        if (bars) {
+            bars.replaceChildren(...((run && run.fetch) || []).map((one) => {
+                const row = el("div", "fetch");
+                const name = rowOf(one.host);
+                row.appendChild(el("span", "mono fetch-host", name ? name.name : one.host));
+                row.appendChild(meter(one.percent === null ? 0 : one.percent, ""));
+                row.appendChild(el("span", "mono fetch-pct", one.percent === null ? "" : `${one.percent}%`));
+                row.appendChild(el("span", "mono dim", one.sizes));
+                row.appendChild(el("span", "dim", one.step.replace(/^fetching /, "")));
+                return row;
+            }));
+        }
     }
 
     // What a terminal would show of a log: its lines, with the moves a
@@ -3481,6 +3519,9 @@
         const line = el("p", "run-state", "");
         line.id = "run-state";
         body.appendChild(line);
+        const bars = el("div", "run-fetch");
+        bars.id = "run-fetch";
+        body.appendChild(bars);
         const pre = el("pre", "log");
         body.appendChild(pre);
         runHeading(id);
@@ -3512,7 +3553,141 @@
         });
     }
 
+    // A backup: the hosts are asked what is on their boot devices, then
+    // the dialog shows every part with its tick, its days and what this
+    // backup does with it. Hosts that have nothing but settings are
+    // backed up without a question
+    async function takeAsk(keys) {
+        const dialog = $("take");
+        state.take = { keys, rows: [], clock: 0 };
+        $("take-text").textContent = `Asking ${keys.length === 1 ? "the host" : `${keys.length} hosts`} what is on the boot device. Nothing is fetched yet.`;
+        $("take-rows").replaceChildren();
+        $("take-error").hidden = true;
+        $("take-ok").disabled = true;
+        $("take-remember").checked = false;
+        $("take-remember-row").hidden = true;
+        dialog.querySelector(".take-tools").hidden = true;
+        dialog.showModal();
+        const answer = await api("/api/backup/look", { hosts: keys });
+
+        if (state.take.keys !== keys || !dialog.open) {
+            return;
+        }
+
+        if (!answer.ok) {
+            $("take-text").textContent = "";
+            $("take-error").textContent = answer.data.error || "the hosts could not be asked";
+            $("take-error").hidden = false;
+            return;
+        }
+
+        if (!answer.data.rows.length) {
+            dialog.close();
+            send("backup", keys, "");
+            return;
+        }
+
+        state.take.rows = answer.data.rows;
+        state.take.clock = answer.data.clock;
+        $("take-text").textContent = "The settings of every host are always taken. Of the diskless hosts also what is ticked, "
+            + "when its backup is older than its days (0 takes it at every backup).";
+        const list = $("take-rows");
+
+        answer.data.rows.forEach((row, index) => {
+            const line = el("label", "take-row");
+            const tick = el("input", "");
+            tick.type = "checkbox";
+            tick.checked = row.on;
+            tick.dataset.take = index;
+            const name = rowOf(row.host);
+            const what = el("span", "take-what");
+            what.appendChild(el("span", "mono", `${name ? name.name : row.host}  ${row.item === "medium" ? "boot medium" : row.item}`));
+            what.appendChild(el("span", "dim", `${diskSize(row.bytes / 1024)}, ${row.how}`));
+            const days = el("input", "take-days");
+            days.type = "number";
+            days.min = 0;
+            days.max = 3650;
+            days.inputMode = "numeric";
+            days.value = row.days;
+            days.dataset.takeDays = index;
+            days.title = "days its backup may get old before it is taken again";
+            const every = el("span", "take-every");
+            every.append(days, el("span", "dim", "days"));
+            const does = el("span", "take-does", "");
+            does.dataset.takeDoes = index;
+            line.append(tick, what, every, does);
+            list.appendChild(line);
+        });
+
+        dialog.querySelector(".take-tools").hidden = false;
+        $("take-remember-row").hidden = false;
+        $("take-ok").disabled = false;
+        takePaint();
+    }
+
+    // What the dialog says of each part, from its tick and its days
+    function takePaint() {
+        const take = state.take;
+
+        take.rows.forEach((row, index) => {
+            const on = $("take-rows").querySelector(`[data-take="${index}"]`).checked;
+            const field = $("take-rows").querySelector(`[data-take-days="${index}"]`);
+            const days = Number(field.value);
+            const does = $("take-rows").querySelector(`[data-take-does="${index}"]`);
+
+            if (field.value === "" || !Number.isInteger(days) || days < 0 || days > 3650) {
+                does.textContent = "days from 0 to 3650";
+                does.className = "take-does t-2";
+                return;
+            }
+
+            const [taken, words] = takeDoes(on, row.at, days, take.clock, row.item === "medium");
+            does.textContent = words;
+            does.className = "take-does " + (taken ? "t-good" : "dim");
+        });
+    }
+
+    async function takeStart(event) {
+        event.preventDefault();
+        const take = state.take;
+        const parts = [];
+
+        for (let index = 0; index < take.rows.length; index++) {
+            const field = $("take-rows").querySelector(`[data-take-days="${index}"]`);
+            const days = Number(field.value);
+
+            if (field.value === "" || !Number.isInteger(days) || days < 0 || days > 3650) {
+                field.focus();
+                return;
+            }
+
+            parts.push({
+                host: take.rows[index].host, item: take.rows[index].item, days,
+                on: $("take-rows").querySelector(`[data-take="${index}"]`).checked,
+            });
+        }
+
+        $("take-ok").disabled = true;
+        const answer = await api("/api/backup/take", { hosts: take.keys, parts, remember: $("take-remember").checked });
+        $("take-ok").disabled = false;
+
+        if (!answer.ok) {
+            $("take-error").textContent = answer.data.error || "the backup was not started";
+            $("take-error").hidden = false;
+            return;
+        }
+
+        $("take").close();
+        const id = answer.data.run;
+        toast("Back up started", false, "Show it", () => openPanel({ type: "run", id }));
+    }
+
     function start(action, keys) {
+        if (action === "backup") {
+            takeAsk(keys);
+            return;
+        }
+
         if (!QUESTIONS[action]) {
             send(action, keys, "");
             return;
@@ -3730,6 +3905,17 @@
         $("btn-keys-panel").addEventListener("click", () => openPanel({ type: "keys" }));
         $("btn-build").addEventListener("click", () => openPanel({ type: "build" }));
         $("btn-settings").addEventListener("click", () => openPanel({ type: "settings" }));
+        $("take-form").addEventListener("submit", takeStart);
+        $("take-cancel").addEventListener("click", () => $("take").close());
+        $("take-rows").addEventListener("input", takePaint);
+        $("take-all").addEventListener("click", () => {
+            $("take-rows").querySelectorAll("[data-take]").forEach((one) => { one.checked = true; });
+            takePaint();
+        });
+        $("take-none").addEventListener("click", () => {
+            $("take-rows").querySelectorAll("[data-take]").forEach((one) => { one.checked = false; });
+            takePaint();
+        });
         $("btn-hosts").addEventListener("click", () => openPanel({ type: "hosts" }));
         $("reboots-cancel").addEventListener("click", () => answerReboots("cancel"));
         $("reboots-now").addEventListener("click", () => answerReboots("now"));
@@ -3867,7 +4053,7 @@
             const keys = button.dataset.host ? [button.dataset.host] : [...state.picked];
             const action = button.dataset.action;
 
-            if (QUESTIONS[action]) {
+            if (QUESTIONS[action] || action === "backup") {
                 start(action, keys);
                 return;
             }
@@ -4162,7 +4348,7 @@
             action = keys.every((key) => (((rowOf(key) || {}).info || {}).wgw || "").startsWith("on")) ? "wg_watch_off" : "wg_watch_on";
         }
 
-        if (QUESTIONS[action]) {
+        if (QUESTIONS[action] || action === "backup") {
             start(action, keys);
             return;
         }

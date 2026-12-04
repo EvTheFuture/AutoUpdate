@@ -123,6 +123,27 @@
     </form>
 </dialog>
 
+<dialog id="take" class="confirm take">
+    <form id="take-form" method="dialog">
+        <h2>Back up</h2>
+        <p id="take-text" class="dim"></p>
+        <div class="confirm-buttons take-tools" hidden>
+            <button id="take-all" class="btn quiet" type="button">All</button>
+            <button id="take-none" class="btn quiet" type="button">None</button>
+        </div>
+        <div id="take-rows" class="take-rows"></div>
+        <label id="take-remember-row" class="take-remember" hidden>
+            <input id="take-remember" type="checkbox">
+            <span>Remember this: ticks and days become the preset of these hosts. A backup that is not asked about, here or on a schedule, goes by it.</span>
+        </label>
+        <p id="take-error" class="form-error" role="alert" hidden></p>
+        <div class="confirm-buttons">
+            <button id="take-cancel" class="btn quiet" type="button">Cancel</button>
+            <button id="take-ok" class="btn primary" type="submit" disabled>Start the backup</button>
+        </div>
+    </form>
+</dialog>
+
 <dialog id="dash-pick" class="confirm dash-pick">
     <form id="dash-pick-form" method="dialog">
         <h2>Hosts on the dashboard</h2>

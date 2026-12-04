@@ -110,6 +110,10 @@ BACKUP_VOLUME_KEEP=2   # images kept of each LVM volume on a boot device
 BACKUP_VOLUME_DAYS=7   # a backup that was not told which volumes takes one
                        # again after this many days (0: every time)
 BACKUP_SNAPSHOT_MB=1024   # room for the LVM snapshot a volume is read from
+BACKUP_AUTO_DAYS=0     # the web control center takes a backup by itself
+                       # every so many days (0: never), what is due by the
+                       # presets
+BACKUP_AUTO_HOUR=3     # in this hour of the day, on its machine's clock
 BACKUP_WARN_DAYS=7   # the overview shows an older backup yellow (0: never)
 BUILDS_KEEP=5    # signed builds kept; the oldest go when a new one is signed or taken (0: all)
 ACCESS=root      # gate: reach the hosts as a restricted user, see gate.md

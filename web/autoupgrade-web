@@ -215,6 +215,70 @@ def backups_of(store):
     return found
 
 
+def preset_of(store):
+    """The preset of a host: for the medium and for each volume the days
+    its backup may get old before it is taken again, or "never"."""
+    days = {}
+
+    try:
+        with open(os.path.join(store, "preset"), encoding="utf-8", errors="replace") as file:
+            for line in file:
+                words = line.split()
+
+                if len(words) == 3 and words[0] == "days" and (words[2] == "never" or re.fullmatch(r"\d{1,4}", words[2])):
+                    days[words[1]] = words[2] if words[2] == "never" else int(words[2])
+    except OSError:
+        pass
+
+    return days
+
+
+def take_rows(store, host, volume_days):
+    """What a backup can take of a diskless host besides its settings, as
+    the last look found it: the boot medium and the volumes of its boot
+    device partclone reads. Each with its tick and days from the preset
+    of the host, its size and when it was last taken."""
+    rows = []
+    preset = preset_of(store)
+
+    def row(item, size, how, at, default):
+        days = preset.get(item, default)
+        rows.append({"host": host, "item": item, "bytes": size, "how": how, "at": at,
+                     "on": days != "never", "days": default if days == "never" else days})
+
+    look = state_lines(os.path.join(store, "medium", "look"))
+
+    if look:
+        changed = state_lines(os.path.join(store, "medium", "state")).get("changed", "")
+        row("medium", (number(look.get("kb")) or 0) * 1024, "tar", number(changed) or 0, 0)
+
+    for entry in backups_of(store)["volumes"]:
+        if entry["taken"]:
+            row(entry["vol"], entry["bytes"], entry["fs"], entry["at"], volume_days)
+
+    return rows
+
+
+def fetch_of(path):
+    """What a run fetches right now, from the progress file deploy.sh
+    writes next to its log: a host, the step, percent and sizes each."""
+    fetch = []
+
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            lines = file.read().split("\n")[1:]
+    except OSError:
+        return fetch
+
+    for line in lines:
+        part = line.split("\t")
+
+        if len(part) == 4 and len(fetch) < 8:
+            fetch.append({"host": part[0][:128], "step": part[1][:120], "percent": number(part[2]), "sizes": part[3][:60]})
+
+    return fetch
+
+
 def tar_names(path):
     """The names of the files in a tar (compressed or not), the first
     BACKUP_NAMES of them, and whether there are more."""
@@ -848,6 +912,9 @@ class Fleet:
         self.asked_all = None
         self.opened = False
         self.meters = Watch(self)
+        # Where what the schedule did is written: the audit log of the
+        # daemon, once it has one
+        self.audit = None
 
     def command(self, *args):
         """deploy.sh with these arguments, as a list for subprocess."""
@@ -951,6 +1018,8 @@ class Fleet:
 
             if not alive:
                 run["reboots"] = reboots_of(base + ".reboots")
+            else:
+                run["fetch"] = fetch_of(base + ".progress")
 
             runs.append(run)
 
@@ -1066,6 +1135,7 @@ class Fleet:
         self.refresh_by_itself(data, now)
         data["asked_all"] = int(self.asked_all or 0)
         self.meters.tend(now, data["meta"])
+        self.auto_backup(data["meta"], now)
         # Which files the page has now: other ones are a change the open
         # pages are told of
         data["page"] = page_id()
@@ -1111,11 +1181,12 @@ class Fleet:
         """The names an action may be asked for."""
         return {row["key"] for row in self.state["rows"] if row["kind"] == "host"}
 
-    def start(self, action, hosts):
-        """Start an action of the list as a background run; its ID."""
+    def start(self, action, hosts, more=()):
+        """Start an action of the list as a background run; its ID. MORE:
+        options the daemon made itself for it."""
         args = ACTIONS[action]["args"]
         done = subprocess.run(
-            self.command("--bg", *args, *hosts), capture_output=True, text=True, timeout=30,
+            self.command("--bg", *args, *more, *hosts), capture_output=True, text=True, timeout=30,
             env=dict(os.environ, DEPLOY_BATCH="1"), stdin=subprocess.DEVNULL, check=False,
         )
         run_id = done.stdout.strip().split("\n")[-1] if done.stdout.strip() else ""
@@ -1126,6 +1197,38 @@ class Fleet:
 
         self.stamp = None
         return run_id
+
+    def auto_backup(self, meta, now):
+        """The backup the web takes by itself: every BACKUP_AUTO_DAYS days
+        in the hour BACKUP_AUTO_HOUR, of every host what is due by its
+        preset. When it last did is kept in a file, so a restart does not
+        take one more."""
+        days = number(meta.get("backup_auto_days", "")) or 0
+        hosts = self.hosts()
+
+        if not days or not hosts or time.localtime(now).tm_hour != (number(meta.get("backup_auto_hour", "")) or 0):
+            return
+
+        mark = os.path.join(state_dir(), "web-backup-auto")
+        last = number(read_line(mark) or "") or 0
+
+        # Half a day of slack: it stays in its hour
+        if now - last < days * 86400 - 43200:
+            return
+
+        try:
+            os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
+
+            with open(mark, "w", encoding="utf-8") as handle:
+                handle.write(f"{int(now)}\n")
+
+            run_id = self.start("backup", sorted(hosts))
+            words = f"action=backup hosts=all by the schedule run={run_id}"
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            words = f"action=backup by the schedule not started: {error}"
+
+        if self.audit:
+            self.audit("schedule", "-", words)
 
     def call(self, args, stdin=None, timeout=60):
         """deploy.sh with these arguments, waited for: its exit code and
@@ -1321,6 +1424,7 @@ class App:
         self.origins = {"http://" + host for host in self.hosts}
         self.audit_lock = threading.Lock()
         self.audit_file = os.path.join(state_dir(), "web-audit.log")
+        fleet.audit = self.audit
 
     def audit(self, who, address, what):
         """One line of who did what."""
@@ -1738,6 +1842,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.backup_names(session, data)
         elif path == "/api/backups/unlock":
             self.backup_unlock(session, data)
+        elif path == "/api/backup/look":
+            self.backup_look(session, data)
+        elif path == "/api/backup/take":
+            self.backup_take(session, data)
         elif path == "/api/settings":
             self.settings(session, data)
         elif path == "/api/hostkeys/trust":
@@ -1955,6 +2063,126 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         self.say(200, {"names": names, "more": more})
+
+    def hosts_named(self, data):
+        """The hosts a request names, all of the overview; else None after
+        the error was sent."""
+        hosts = data.get("hosts")
+        known = self.app.fleet.hosts()
+
+        if (not isinstance(hosts, list) or not hosts or len(hosts) > 500
+                or any(not isinstance(host, str) or not HOST_RE.match(host) or host not in known for host in hosts)):
+            self.refuse(400, "hosts of the overview")
+            return None
+
+        return hosts
+
+    def take_table(self, hosts):
+        """The rows of the dialog for these hosts, or None after the error
+        was sent."""
+        meta = self.app.fleet.state["meta"]
+        rows = []
+
+        for host in hosts:
+            store = self.backup_store(host)
+
+            if store is None:
+                return None
+
+            rows += take_rows(store, host, number(meta.get("volume_days", "")) or 7)
+
+        return rows
+
+    def backup_look(self, session, data):
+        """The hosts are asked what is on their boot devices (nothing is
+        fetched), then: what a backup can take of them, each part with
+        its tick and days from the preset of its host."""
+        hosts = self.hosts_named(data)
+
+        if hosts is None:
+            return
+
+        try:
+            self.app.fleet.call(["--backup-look", *hosts], timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, f"the hosts could not be asked: {error}")
+            return
+
+        rows = self.take_table(hosts)
+
+        if rows is not None:
+            self.say(200, {"rows": rows, "clock": time.time()})
+
+    def backup_take(self, session, data):
+        """A backup of these hosts: their settings, and of the parts the
+        page sends the ones that are ticked and whose backup is older
+        than their days. With remember, ticks and days become the presets
+        of the hosts. A part is only ever one the look found."""
+        hosts = self.hosts_named(data)
+
+        if hosts is None:
+            return
+
+        parts = data.get("parts")
+        rows = self.take_table(hosts)
+
+        if rows is None:
+            return
+
+        if not isinstance(parts, list) or len(parts) != len(rows):
+            self.refuse(409, "what is on the hosts was looked at anew: choose again")
+            return
+
+        known = {(row["host"], row["item"]): row for row in rows}
+        chosen = {}
+
+        for part in parts:
+            key = (part.get("host"), part.get("item")) if isinstance(part, dict) else None
+            days = part.get("days") if isinstance(part, dict) else None
+
+            if (key not in known or key in chosen or not isinstance(part.get("on"), bool)
+                    or not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= 3650):
+                self.refuse(400, "a part of the list, ticked or not, with its days from 0 to 3650")
+                return
+
+            chosen[key] = (part["on"], days)
+
+        now = time.time()
+        only = [f"{host}:{item}" for (host, item), (on, days) in chosen.items()
+                if on and (not known[(host, item)]["at"] or now - known[(host, item)]["at"] >= days * 86400)]
+
+        if data.get("remember") is True:
+            for host in hosts:
+                lines = [f"days {item} {days if on else 'never'}\n" for (name, item), (on, days) in chosen.items() if name == host]
+
+                if not lines:
+                    continue
+
+                path = os.path.join(self.backup_store(host), "preset")
+
+                try:
+                    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+
+                    with os.fdopen(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+                        handle.writelines(lines)
+
+                    os.replace(path + ".new", path)
+                except OSError as error:
+                    self.refuse(500, f"the preset of {host} could not be written: {error}")
+                    return
+
+        address = self.client_address[0]
+
+        try:
+            run_id = self.app.fleet.start("backup", hosts, more=["--only=" + ",".join(only)])
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            self.app.audit(session["user"], address, f"action=backup hosts={','.join(hosts)} not started")
+            self.refuse(500, str(error))
+            return
+
+        self.app.audit(session["user"], address,
+                       f"action=backup hosts={','.join(hosts)} only={','.join(only) or '-'} remember={data.get('remember') is True} run={run_id}")
+        self.say(200, {"run": run_id, "taken": only})
 
     def backup_unlock(self, session, data):
         """The password again, once: this session may download backups

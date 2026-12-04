@@ -85,8 +85,8 @@ assert.strictEqual(rate(125000000), "1.0 Gbit/s");
 const sizeFrom = source.indexOf('    // "412 MB", "1.3 GB", "2.4 TB"');
 const sizeTo = source.indexOf("    // The network interfaces of a host", sizeFrom);
 assert.ok(sizeFrom > 0 && sizeTo > sizeFrom, "diskSize is where it was");
-const [diskSize, diskRoom, disksOf, guestsOf, backendsOf, guestsFolded] = new Function(
-    `${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom, disksOf, guestsOf, backendsOf, guestsFolded];`)();
+const [diskSize, diskRoom, disksOf, guestsOf, backendsOf, guestsFolded, takeDoes] = new Function(
+    `${source.slice(sizeFrom, sizeTo)}; return [diskSize, diskRoom, disksOf, guestsOf, backendsOf, guestsFolded, takeDoes];`)();
 assert.strictEqual(diskSize(512), "512 KB");
 assert.strictEqual(diskSize(2048), "2.0 MB");
 assert.strictEqual(diskSize(52428800), "50.0 GB");
@@ -123,5 +123,15 @@ assert.deepStrictEqual(guestsFolded(guests).map((one) => one.name), ["Domain-0",
 assert.deepStrictEqual(backendsOf("ha:zfshost+~netdriver,mail:zfshost,zfshost:nvmehost"), ["zfshost", "netdriver", "nvmehost"]);
 assert.deepStrictEqual(backendsOf("-"), []);
 assert.deepStrictEqual(backendsOf(undefined), []);
+
+// What a backup does with a part: ticked or not, how old its backup is,
+// how old it may get
+assert.deepStrictEqual(takeDoes(false, 0, 7, 1000000, false), [false, "left out"]);
+assert.deepStrictEqual(takeDoes(true, 0, 7, 1000000, false), [true, "taken: no backup yet"]);
+assert.deepStrictEqual(takeDoes(true, 1000000 - 3 * 86400, 7, 1000000, false), [false, "skipped: backup 3 days old"]);
+assert.deepStrictEqual(takeDoes(true, 1000000 - 9 * 86400, 7, 1000000, false), [true, "taken: backup 9 days old"]);
+assert.deepStrictEqual(takeDoes(true, 1000000 - 3 * 86400, 0, 1000000, false), [true, "taken: backup 3 days old"]);
+assert.deepStrictEqual(takeDoes(true, 1000000 - 7300, 0, 1000000, true), [true, "taken: backup 2 h old, sent if changed"]);
+assert.deepStrictEqual(takeDoes(true, 1000000 - 600, 1, 1000000, true), [false, "skipped: backup 10 min old"]);
 
 console.log("page: all passed");

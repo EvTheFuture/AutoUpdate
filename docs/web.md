@@ -325,8 +325,30 @@ with what `deploy.sh` says in the log of the run.
 
 Backups work through the gate (0.9.50 on the hosts) and are kept on the
 machine the web runs on, in its `BACKUP_DIR`, readable by the user of
-the daemon only. "Back up" takes of every host what is due by its
-preset. The panel of a host has "Backups kept: Browse and download":
+the daemon only.
+
+"Back up" (`p`) first asks the chosen hosts what is on their boot
+devices; nothing is fetched. Hosts that have nothing but settings are
+backed up without a question. For the diskless ones a dialog shows every
+part, the boot medium and each LVM volume of the boot device: a tick,
+its size, the days its backup may get old, and what this backup does
+with it ("taken: no backup yet", "taken: backup 9 days old", "skipped:
+backup 2 days old", "left out"). Ticks and days start from the preset
+of the host and can be changed for this backup; 0 days takes a part
+now. "All" and "None" tick everything or nothing. With "Remember this"
+ticked they become the preset of the hosts shown, an unticked part as
+never taken by itself. "Start the backup" takes the settings and what
+is ticked and old enough.
+
+While a run fetches a boot medium or a volume, its panel has a bar for
+every host: percent, how much came and of how much.
+
+The web takes a backup by itself when `BACKUP_AUTO_DAYS` is not 0 (in
+Settings, "Backups and builds"): every so many days, in the hour
+`BACKUP_AUTO_HOUR` on the clock of its machine, of every host what is
+due by its preset. The audit log has it with the user `schedule`.
+
+The panel of a host has "Backups kept: Browse and download":
 
 - the settings backups, the boot media and the images of the volumes of
   its boot device, each with its time and size, and what is in no
