@@ -589,8 +589,14 @@ your machine. What it fetches:
     tick, size, days and what this backup does with it ("TAKEN: no
     backup yet", "TAKEN: backup 9 days old", "skipped: backup 2 days
     old", "left out"; a volume that cannot be taken with the reason,
-    "cannot: partclone.extfs is not on the host: apk add partclone",
-    and under the list what each host said is in no backup). Space
+    "cannot: no partclone on the host (apk add partclone)", and under
+    the list what each host said is in no backup). When partclone is
+    missing on a host the control center reaches as root, `p` first
+    asks whether to install it (`--backup-tools`: `apk add partclone`,
+    and `sfdisk` when that is missing too, then `lbu commit` on a
+    diskless Alpine, which also saves the other changes not committed
+    yet), and looks again. Through the gate it cannot: the host then
+    needs `apk add partclone` by hand. Space
     ticks, `a` all, `n` none, `d` sets the days
     of the part under the cursor (0 takes it now and at every backup),
     Enter starts, Esc calls the backup off. Ticks and days hold for this

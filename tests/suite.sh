@@ -5987,6 +5987,8 @@ assert_contains "look: the volumes" "$(cat "$work/b-store/b2/volumes/list")" "vg
 assert_contains "look: the medium and its size" "$(cat "$work/b-store/b2/medium/look")" "desc=sdb1 (vfat, FAT32) on sdb"
 assert_contains "look: the size is a number" "$(grep '^kb=[0-9][0-9]*$' "$work/b-store/b2/medium/look")" "kb="
 assert_contains "look: what is in no backup, for the dialog" "$(cat "$work/b-store/b2/medium/look")" "miss=the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap)"
+# A host that is not reached: the look ends all the same
+assert_eq "look: a host not reached does not hold it up" 0 "$(FAKESSH_DOWN=10.0.0.1 deploy_backup --backup-look b1 b2 >/dev/null; echo $?)"
 # A host that is not diskless has nothing there
 cp "$broot/etc/os-release" "$work/osr.keep"
 echo 'ID=debian' >"$broot/etc/os-release"
@@ -5994,6 +5996,41 @@ PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
 assert_eq "look: not diskless, nothing noted" "no no" "$([ -e "$work/b-store/b2/medium/look" ] && echo yes || echo no) $([ -e "$work/b-store/b2/volumes/list" ] && echo yes || echo no)"
 cp "$work/osr.keep" "$broot/etc/os-release"
 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
+# --backup-tools: what backups need, installed as root when it lacks
+mkdir -p "$work/tbin"
+cat >"$work/tbin/apk" <<'STUB'
+#!/bin/sh
+echo "apk $*" >>"$TOOLS_LOG"
+if [ -n "${APK_FAIL:-}" ]; then
+    echo "ERROR: unable to select packages:"
+    echo "  partclone (no such package):"
+    exit 1
+fi
+STUB
+cat >"$work/tbin/lbu" <<'STUB'
+#!/bin/sh
+echo "lbu $*" >>"$TOOLS_LOG"
+STUB
+chmod +x "$work/tbin/apk" "$work/tbin/lbu"
+TOOLS_LOG="$work/tools.log"
+export TOOLS_LOG
+assert_contains "tools: all there" "$(PATH="$work/tbin:$work/mbin:$PATH" deploy_backup --backup-tools b2)" "==> b2: partclone and sfdisk are there"
+assert_eq "tools: nothing installed" no "$([ -e "$work/tools.log" ] && echo yes || echo no)"
+tout=$(PATH="$work/tbin:$PATH" deploy_backup --backup-tools b2)
+assert_contains "tools: partclone installed, lbu commit" "$tout" "==> b2: installed partclone"
+assert_contains "tools: lbu commit done" "$tout" ", lbu commit done"
+assert_contains "tools: what ran" "$(cat "$work/tools.log")" "apk add partclone"
+assert_contains "tools: lbu" "$(cat "$work/tools.log")" "lbu commit"
+rm -f "$work/tools.log"
+assert_not_contains "tools: --no-lbu-commit" "$(PATH="$work/tbin:$PATH" deploy_backup --backup-tools --no-lbu-commit b2)" "lbu commit done"
+assert_eq "tools: no lbu then" "" "$(grep lbu "$work/tools.log")"
+tout=$(APK_FAIL=1 PATH="$work/tbin:$PATH" deploy_backup --backup-tools b2)
+rc=$?
+assert_contains "tools: apk fails" "$tout" "==> b2: not installed: apk add partclone"
+assert_contains "tools: the repository" "$tout" "partclone is in the community repository: is it in /etc/apk/repositories?"
+assert_rc "tools: failed" 1
+rm -f "$work/tools.log"
+
 # --only: besides the settings what is named, and nothing else
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:vg0/lv_images b2)
 assert_contains "only: the volume" "$bout" "==> b2: volume vg0/lv_images saved"
@@ -8103,6 +8140,7 @@ printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/both.conf"
 assert_contains "gate for one call" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --cancel-reboot gw)" "stub autoupgrade --cancel-reboot env=none"
 assert_contains "gate for one call said" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --log gw)" "is not possible through the gate"
 assert_contains "access takes two words" "$(gate_server --access maybe --refresh gw)" "--access takes root or gate"
+assert_contains "no installing through the gate" "$(gate_server --backup-tools gw)" "--backup-tools is not possible through the gate"
 # Backups through the gate: the control center without root asks for the
 # settings of a host, its boot medium, a volume; the gate runs files of
 # the build for it and nothing of the request

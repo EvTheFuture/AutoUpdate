@@ -302,6 +302,12 @@
 #   --only=LIST            with --backup: besides the settings only the
 #                          things of LIST: medium, VG/LV, each also as
 #                          HOST:medium and HOST:VG/LV
+#   --backup-tools         install what backups of the hosts need and
+#                          they lack, as root: partclone (the LVM volumes
+#                          of a boot device) and sfdisk (the partition
+#                          table of a boot medium), and lbu commit on a
+#                          diskless Alpine (not with --no-lbu-commit).
+#                          p in the overview asks for it when it is missing
 #   --backup-look          ask the hosts what is on their boot devices
 #                          and fetch nothing (what p does before it asks)
 #   --backups              list the backups kept of the hosts named (all
@@ -532,6 +538,8 @@ backup_volumes=auto
 # is on their boot devices
 backup_only=""
 backup_look=0
+# --backup-tools: install what backups need on the hosts
+backup_tools=0
 backup_list=0
 restore=0
 restore_which=""
@@ -10558,9 +10566,9 @@ center_take_ask() {
                     age = now - f[6]
 
                     if (f[3] == "medium")
-                        what = sprintf("%-22.22s %7.1fM %-6.6s", "boot medium", f[4] / 1048576, f[5])
+                        what = sprintf("%-26.26s %7.1fM %-6.6s", "boot medium", f[4] / 1048576, f[5])
                     else
-                        what = sprintf("%-22.22s %7.1fG %-6.6s", f[3], f[4] / 1073741824, f[5])
+                        what = sprintf("%-26.26s %7.1fG %-6.6s", f[3], f[4] / 1073741824, f[5])
 
                     if (f[8] != "")
                         does = "cannot: " f[8]
@@ -10578,7 +10586,7 @@ center_take_ask() {
             }' "$stage/c.vsel" >"$stage/c.vlines"
         set -- "The settings of every host are always taken. Of the diskless hosts also what is ticked," \
             "when its backup is older than its days (d: 0 takes it at every backup):" "" \
-            "        HOST           PART                      SIZE HOW     DAYS  THIS BACKUP"
+            "        HOST           PART                          SIZE HOW     DAYS  THIS BACKUP"
 
         while IFS= read -r _cva_l; do
             set -- "$@" "$(ui_cut "$_cva_l" 116)"
@@ -10700,6 +10708,37 @@ center_backup() {
     else
         center_backup_pass "Backup: looking what is there on" --backup-look "$@"
         : >"$stage/c.backup"
+
+        # Hosts on which partclone is missing, so their volumes cannot be
+        # taken: with root it is offered to install it, and then looked
+        # again
+        _cbk_lack=""
+
+        for _cbk_h in "$@"; do
+
+            if grep -q '	!' "$(backup_store "$_cbk_h")/volumes/list" 2>/dev/null; then
+                _cbk_lack="$_cbk_lack $_cbk_h"
+            fi
+        done
+
+        if [ -n "$_cbk_lack" ] && [ "$access" = root ]; then
+            # shellcheck disable=SC2086
+            if ui_modal_confirm "Backup: partclone" "partclone is not on:$_cbk_lack" \
+                "so the LVM volumes of the boot device cannot be taken." "" \
+                "Install it now as root (apk add partclone, and sfdisk when it" \
+                "is missing too)? On a diskless Alpine lbu commit follows, so it" \
+                "is there after a reboot; that also saves the other changes that" \
+                "are not committed yet."; then
+                center_backup_pass "Backup: installing partclone on" --backup-tools $_cbk_lack
+
+                if grep -q 'not installed\|not reached' "$stage/c.backup"; then
+                    ui_pager "Backup: partclone" "$stage/c.backup"
+                fi
+
+                center_backup_pass "Backup: looking again at" --backup-look $_cbk_lack
+                : >"$stage/c.backup"
+            fi
+        fi
 
         if ! center_take_ask "$@"; then
             c_msg="backup called off, nothing fetched"
@@ -15090,7 +15129,7 @@ volume_dir() {
 volume_cannot() {
     case "$2" in
     partclone.*) ;;
-    !*) echo "${2#!} is not on the host: apk add partclone" ;;
+    !*) echo "no partclone on the host (apk add partclone)" ;;
     *)
         case "$1" in
         swap) echo "swap" ;;
@@ -15362,6 +15401,102 @@ volumes_show() {
     done <"$1/volumes/list"
 }
 
+# remote_tools_script - shell code for a host, run as root: what backups
+# of it need and it lacks, installed: partclone (the LVM volumes of a
+# boot device) and sfdisk (the partition table of a boot medium). With
+# $LBU 1 lbu commit after it on a diskless Alpine, so they are there
+# after the next boot. "#had" when nothing was missing, else "#added
+# WORDS", "#committed", "#note", "#error". $ROOT is a test root
+# shellcheck disable=SC2317,SC2329
+remote_tools_script() {
+    cat <<'SCRIPT'
+t_add=""
+if ! command -v partclone.extfs >/dev/null 2>&1 && ! command -v partclone.ext4 >/dev/null 2>&1 && ! command -v partclone.fat >/dev/null 2>&1; then
+    t_add=partclone
+fi
+if ! command -v sfdisk >/dev/null 2>&1; then
+    t_add="$t_add sfdisk"
+fi
+t_add=${t_add# }
+if [ -z "$t_add" ]; then
+    echo "#had"
+    exit 0
+fi
+if command -v apk >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    if ! t_out=$(apk add $t_add 2>&1); then
+        echo "#error apk add $t_add: $(printf '%s\n' "$t_out" | grep -v '^ *$' | tail -n 1)"
+
+        if printf '%s' "$t_out" | grep -q 'unable to select\|no such package'; then
+            echo "#note partclone is in the community repository: is it in /etc/apk/repositories?"
+        fi
+
+        exit 3
+    fi
+    echo "#added $t_add"
+    if [ "$LBU" = 1 ] && command -v lbu >/dev/null 2>&1 && [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
+
+        if t_out=$(lbu commit 2>&1); then
+            echo "#committed"
+        else
+            echo "#note lbu commit failed, so they are gone after the next boot: $(printf '%s\n' "$t_out" | tail -n 1)"
+        fi
+    fi
+elif command -v apt-get >/dev/null 2>&1; then
+    # Debian has sfdisk in fdisk
+    t_deb=$(printf '%s' "$t_add" | sed 's/sfdisk/fdisk/')
+    # shellcheck disable=SC2086
+    if ! t_out=$(DEBIAN_FRONTEND=noninteractive apt-get install -y $t_deb 2>&1 </dev/null); then
+        echo "#error apt-get install $t_deb: $(printf '%s\n' "$t_out" | grep -v '^ *$' | tail -n 1)"
+        exit 3
+    fi
+    echo "#added $t_add"
+else
+    echo "#error neither apk nor apt-get on the host"
+    exit 3
+fi
+exit 0
+SCRIPT
+}
+
+# tools_host NAME DIR - what backups of a host need, installed as root; a
+# job of jobs_run
+# shellcheck disable=SC2317,SC2329
+tools_host() {
+    _th_dir=$2
+    phase_set "$_th_dir" "connecting"
+
+    if ! host_resolve "$1" || ! host_connect "$_th_dir/err" "$_th_dir"; then
+        echo "==> $1: ${o_red}not reached${o_off}"
+        phase_set "$_th_dir" "failed: not reached"
+        tunnel_close
+        return 0
+    fi
+
+    phase_set "$_th_dir" "installing what backups need"
+    _th_cmd=$(remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+LBU='$lbu_commit'
+$(remote_tools_script)")
+    # shellcheck disable=SC2086
+    limited $ssh_cmd $h_opts "$h_target" "$_th_cmd" >"$_th_dir/thead" 2>"$_th_dir/terr" && _th_rc=0 || _th_rc=$?
+    tunnel_close
+    _th_note=$(sed -n 's/^#note //p' "$_th_dir/thead" | head -n 1)
+    _th_err=$(sed -n 's/^#error //p' "$_th_dir/thead" | head -n 1)
+
+    if grep -qx '#had' "$_th_dir/thead"; then
+        echo "==> $h_name: partclone and sfdisk are there"
+    elif grep -q '^#added ' "$_th_dir/thead"; then
+        echo "==> $h_name: ${o_green}installed${o_off} $(sed -n 's/^#added //p' "$_th_dir/thead" | head -n 1)$(grep -qx '#committed' "$_th_dir/thead" && printf ', lbu commit done')${_th_note:+; $_th_note}"
+    else
+        [ -n "$_th_err" ] || _th_err=$(ssh_why "$(tr -d '\r' <"$_th_dir/terr" 2>/dev/null | grep -v '^$' | tail -n 1)")
+        echo "==> $h_name: ${o_red}not installed${o_off}: ${_th_err:-it ended with exit $_th_rc}${_th_note:+; $_th_note}"
+        phase_set "$_th_dir" "failed: not installed"
+        return 0
+    fi
+
+    phase_set "$_th_dir" "done: installed"
+}
+
 # look_host NAME DIR - what is on the boot device of a host, for the
 # dialog that asks what to take: nothing is fetched; a job of jobs_run
 # shellcheck disable=SC2317,SC2329
@@ -15370,10 +15505,12 @@ look_host() {
     _lh_store=$(backup_store "$1")
     phase_set "$_lh_dir" "connecting"
 
+    # A job says how it went by its phase and returns 0: one that ends
+    # otherwise never gets its end mark, and the run waits for it
     if ! host_resolve "$1" || ! host_connect "$_lh_dir/err" "$_lh_dir"; then
         phase_set "$_lh_dir" "failed: not reached"
         tunnel_close
-        return 1
+        return 0
     fi
 
     if mkdir -p "$_lh_store" 2>/dev/null && chmod 700 "$_lh_store"; then
@@ -15555,6 +15692,20 @@ backup_run() {
     fi
 
     rm -rf "$stage/backup"
+
+    if [ "$backup_tools" = 1 ]; then
+        gate_only_root "--backup-tools"
+        jobs_run "$stage/backup" tools_host "$@"
+        jobs_count "$stage/backup"
+        job_limit=0
+        ssh_extra=$ssh_interactive
+
+        if grep -q 'failed\|timed out' "$stage/jobs-ends"; then
+            return 1
+        fi
+
+        return 0
+    fi
 
     if [ "$backup_look" = 1 ]; then
         jobs_run "$stage/backup" look_host "$@" >/dev/null
@@ -16319,6 +16470,10 @@ while [ $# -gt 0 ]; do
     --backup) backup_mode=1 ;;
     --volumes) backup_volumes=all ;;
     --preset) backup_volumes=preset ;;
+    --backup-tools)
+        backup_mode=1
+        backup_tools=1
+        ;;
     --backup-look)
         backup_mode=1
         backup_look=1

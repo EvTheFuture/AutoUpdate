@@ -240,7 +240,7 @@ def volume_cannot(fs, how):
         return ""
 
     if how.startswith("!"):
-        return f"{how[1:]} is not on the host: apk add partclone"
+        return "no partclone on the host (apk add partclone)"
 
     if fs == "swap":
         return "swap"

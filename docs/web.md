@@ -340,8 +340,9 @@ part, the boot medium and each LVM volume of the boot device: a tick,
 its size, the days its backup may get old, and what this backup does
 with it ("taken: no backup yet", "taken: backup 9 days old", "skipped:
 backup 2 days old", "left out"). A volume that cannot be taken is
-shown all the same, without a box, with the reason ("partclone.extfs
-is not on the host: apk add partclone", "swap"), and under the list what
+shown all the same, without a box, with the reason ("no partclone on
+the host (apk add partclone)", "swap"); the web goes through the gate
+and does not install it. Under the list comes what
 each host said is in no backup (volume groups on other disks, say).
 Ticks and days start from the preset
 of the host and can be changed for this backup; 0 days takes a part

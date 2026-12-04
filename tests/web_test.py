@@ -930,7 +930,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual([(row["host"], row["item"], row["on"], row["days"], row["how"], row["why"]) for row in data["rows"]], [
             ("db", "medium", True, 0, "tar", ""), ("db", "vg0/lv_images", True, 7, "ext4", ""), ("db", "vg0/lv_new", True, 7, "ext4", ""),
             ("db", "vg0/lv_swap", False, 7, "swap", "swap"),
-            ("db", "vg0/lv_x", False, 7, "xfs", "partclone.xfs is not on the host: apk add partclone")])
+            ("db", "vg0/lv_x", False, 7, "xfs", "no partclone on the host (apk add partclone)")])
         self.assertEqual(data["miss"], [{"host": "db", "miss": "the volume group(s) on other disks: vgdata"}])
         self.assertEqual((data["rows"][0]["bytes"], data["rows"][1]["at"], data["rows"][2]["at"]), (1024000, now - 3 * 86400, 0))
 
