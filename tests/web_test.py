@@ -131,6 +131,15 @@ case "$1" in
 --ignore | --unignore)
     echo "$*" >>"$AU_T/started"
     ;;
+--wg-peers)
+    if [ "$2" = db ]; then echo "deploy.sh: the gate of db shows no peers yet: deploy 0.9.57 or newer to it" >&2; exit 1; fi
+    k1=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    k2=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+    printf 'at\t1796000100\nif\twg0\t1796000060\t%s\t51820\n' "$k1"
+    printf 'peer\twg0\t%s\t192.0.2.1:51820\t10.0.0.0/24,fd00::/64\t1796000000\t1000\t2000\t25\n' "$k2"
+    printf 'peer\twg0\t%s\t(none)\t(none)\t0\t0\t0\toff\n' "$k1"
+    printf 'peer\twg0\t<script>\t(none)\t(none)\t0\t0\t0\toff\n'
+    ;;
 --backup-look)
     echo "$*" >>"$AU_T/started"
     ;;
@@ -1064,6 +1073,27 @@ class WebTest(unittest.TestCase):
 
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
             self.assertIn("guest guest:web:g1 ignored", handle.read())
+
+    def test_wg_peers(self):
+        """The peers of a host's WireGuard interfaces: hosts of the
+        overview only, and only what is well formed."""
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/wg", {"host": "web"})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/wg", {"host": "nosuch"}, session)[0], 400)
+        self.assertEqual(self.ask("POST", "/api/wg", {"host": "../web"}, session)[0], 400)
+        status, _, data = self.ask("POST", "/api/wg", {"host": "web"}, session)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["at"], 1796000100)
+        one = data["ifs"]["wg0"]
+        self.assertEqual((one["looked"], one["port"], one["key"]), (1796000060, 51820, "A" * 43 + "="))
+        self.assertEqual(one["peers"], [
+            {"key": "B" * 43 + "=", "endpoint": "192.0.2.1:51820", "allowed": ["10.0.0.0/24", "fd00::/64"],
+             "handshake": 1796000000, "rx": 1000, "tx": 2000, "keepalive": 25},
+            {"key": "A" * 43 + "=", "endpoint": "", "allowed": [], "handshake": 0, "rx": 0, "tx": 0, "keepalive": 0},
+        ])
+        status, _, data = self.ask("POST", "/api/wg", {"host": "db"}, session)
+        self.assertEqual(status, 409)
+        self.assertIn("deploy 0.9.57 or newer", data["error"])
 
     def test_settings(self):
         session = self.login()

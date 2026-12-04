@@ -102,8 +102,12 @@ Notifications go through the channels of the reports (`MAIL_TO`,
 - **The details** (`i`, the panel in the web page): WG watchdog, with
   every interface it has looked at and how often it brought it back since
   the boot.
+- **The live view** of the web page: Show peers under each interface,
+  with what `wg show` says of it and its peers.
 - **On the host:** syslog, tagged `wg-watch`, has every step. The state is
-  in `/run/autoupgrade-wg-watch/IF.state`.
+  in `/run/autoupgrade-wg-watch/IF.state`; `IF.show` is what `wg show`
+  said at the last look, without the private and preshared keys, readable
+  without root for the live view.
 
 ## What is installed
 

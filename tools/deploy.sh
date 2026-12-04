@@ -228,6 +228,12 @@
 #                          root on the host (the gate's "watch"). The web
 #                          page shows them live; ends with Ctrl-C, or when
 #                          the host ends it after ten minutes
+#   --wg-peers NAME        the WireGuard interfaces of one host and their
+#                          peers (public key, endpoint, allowed IPs,
+#                          newest handshake, transfer, keepalive) as its
+#                          WireGuard watchdog last saw them, a line each
+#                          with tabs; nothing secret. Without root on the
+#                          host (the gate's "wg")
 #   --reboots-check        ask the hosts that were told to reboot now
 #                          from here whether they are back (another boot
 #                          time): the overview and the web say
@@ -512,6 +518,7 @@ cancel_reboot=0
 reboot_soon=0
 reboots_check=0
 watch_host=0
+wg_peers=0
 gate_setup=0
 gate_guide=0
 gate_test=0
@@ -16549,6 +16556,7 @@ while [ $# -gt 0 ]; do
     --reboot-now) reboot_soon=1 ;;
     --reboots-check) reboots_check=1 ;;
     --watch) watch_host=1 ;;
+    --wg-peers) wg_peers=1 ;;
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
     --export) export_mode=1 ;;
@@ -17367,6 +17375,45 @@ if [ "$watch_host" = 1 ]; then
     trap - INT TERM HUP
     tunnel_close "$h_name"
     exit "$_wh_rc"
+fi
+
+# --wg-peers NAME: the WireGuard interfaces of one host and their peers,
+# as its watchdog last saw them (the host reads a file without root)
+if [ "$wg_peers" = 1 ]; then
+    # shellcheck disable=SC2086
+    set -- $hosts
+
+    if [ $# != 1 ]; then
+        fail "--wg-peers takes one host"
+    fi
+
+    host_resolve "$1"
+    host_connect
+
+    if [ "$access" = gate ]; then
+        _wp_cmd=wg
+    else
+        _wp_bin="${DEPLOY_REMOTE_ROOT:-}/usr/local/libexec/autoupgrade-host-watch"
+        # An older one would take "wg" for its step and not end
+        _wp_cmd="if grep -q '= wg ]' '$_wp_bin' 2>/dev/null; then ROOT='${DEPLOY_REMOTE_ROOT:-}' '$_wp_bin' wg; else echo 'no peers to show before 0.9.57 on the host: a deploy brings it' >&2; exit 3; fi"
+    fi
+
+    job_limit=30
+    # shellcheck disable=SC2086
+    limited $ssh_cmd $h_opts "$h_target" "$_wp_cmd" </dev/null >"$stage/wg.out" 2>"$stage/wg.err" && _wp_rc=0 || _wp_rc=$?
+    tunnel_close "$h_name"
+
+    if [ "$_wp_rc" != 0 ]; then
+        if grep -q 'gate: refused: unknown request' "$stage/wg.err"; then
+            fail "the gate of $h_name shows no peers yet: deploy 0.9.57 or newer to it"
+        fi
+
+        _wp_why=$(tr -d '\r' <"$stage/wg.err" | grep -v '^$\|^tunnel via ' | tail -n 1)
+        fail "--wg-peers: ${_wp_why:-$h_name ended with exit $_wp_rc}"
+    fi
+
+    cat "$stage/wg.out"
+    exit 0
 fi
 
 # --reboots-check: are the hosts that were told to reboot now back

@@ -3,7 +3,10 @@
 # seconds, for the live view of the control center
 #
 # Usage: autoupgrade-host-watch [STEP]
+#        autoupgrade-host-watch wg
 #   STEP   seconds between two lines, a whole number from 1 to 60 (2)
+#   wg     the WireGuard interfaces and their peers once, as the
+#          watchdog last saw them (see below)
 #
 # Runs without root: the gate serves the request "watch STEP" as the
 # restricted user itself, and a control center with root starts it over
@@ -61,6 +64,54 @@
 set -u
 
 ROOT=${ROOT:-}
+
+# "wg": what "wg show" said of each interface at the last look of the
+# WireGuard watchdog (it is root and writes it into IF.show), checked
+# field by field, a line each, tabs between:
+#   at NOW
+#   if IF LOOKED PUBLIC-KEY PORT          LOOKED: when the watchdog looked
+#   peer IF PUBLIC-KEY ENDPOINT ALLOWED-IPS HANDSHAKE RX TX KEEPALIVE
+# HANDSHAKE is the time of the newest one (0: none), RX and TX bytes in
+# all, KEEPALIVE seconds or off; ENDPOINT and ALLOWED-IPS (none) without
+if [ "${1:-}" = wg ]; then
+    printf 'at\t%s\n' "$(date +%s)"
+
+    for wg_file in "$ROOT"/run/autoupgrade-wg-watch/*.show; do
+
+        if [ ! -f "$wg_file" ] || [ -L "$wg_file" ]; then
+            continue
+        fi
+
+        wg_if=${wg_file##*/}
+        wg_if=${wg_if%.show}
+
+        case "$wg_if" in
+        '' | *[!A-Za-z0-9_.-]*) continue ;;
+        esac
+
+        awk -F '\t' -v name="$wg_if" -v looked="$(stat -c %Y "$wg_file" 2>/dev/null || echo 0)" '
+            function key(k) {
+                return length(k) >= 40 && length(k) <= 48 && k ~ /^[A-Za-z0-9+\/=]+$/
+            }
+
+            function num(n) {
+                return n ~ /^[0-9]+$/ && length(n) <= 20
+            }
+
+            $1 == "if" && NF == 3 && key($2) && num($3) {
+                print "if\t" name "\t" (looked ~ /^[0-9]+$/ ? looked : 0) "\t" $2 "\t" $3
+            }
+
+            $1 == "peer" && NF == 8 && key($2) && ($3 == "(none)" || ($3 ~ /^[0-9A-Fa-f.:%\[\]]+$/ && length($3) <= 64)) &&
+                ($4 == "(none)" || ($4 ~ /^[0-9A-Fa-f.:\/,]+$/ && length($4) <= 4096)) &&
+                num($5) && num($6) && num($7) && ($8 == "off" || num($8)) {
+                print "peer\t" name "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $8
+            }' "$wg_file"
+    done
+
+    exit 0
+fi
+
 step=${1:-2}
 
 case "$step" in

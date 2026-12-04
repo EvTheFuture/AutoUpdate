@@ -7,6 +7,10 @@
 # SSH_ORIGINAL_COMMAND. A request is a few words from a fixed list:
 #
 #   caps                   what this gate knows (answered here, no root)
+#   watch STEP             the measurements of this host, a line every
+#                          STEP seconds (served here, no root)
+#   wg                     its WireGuard interfaces and peers, as the
+#                          watchdog last saw them (served here, no root)
 #   info                   what a refresh asks: version, schedule, state
 #   au MODE                one mode of autoupgrade from a list
 #   install WORD...        a signed build on stdin, installed when its
@@ -28,7 +32,7 @@ export LC_ALL PATH
 # root here
 GATE_ROOT=""
 GATE_VERSION=1
-GATE_CAPS="caps,info,au,install,snapshot,watch,backup"
+GATE_CAPS="caps,info,au,install,snapshot,watch,backup,wg"
 root_half="$GATE_ROOT/usr/local/libexec/autoupgrade-gate-root"
 request=${SSH_ORIGINAL_COMMAND:-}
 
@@ -74,6 +78,20 @@ watch)
     fi
 
     exec env "ROOT=$GATE_ROOT" "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" "${2:-2}"
+    ;;
+wg)
+    # The WireGuard interfaces and their peers as the watchdog last saw
+    # them: served here, as this user, from a file without secrets
+    if [ $# -gt 1 ]; then
+        refuse "wg takes nothing else"
+    fi
+
+    if [ ! -x "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" ]; then
+        echo "this host has no measurements yet: a deploy brings them (0.9.34)" >&2
+        exit 3
+    fi
+
+    exec env "ROOT=$GATE_ROOT" "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" wg
     ;;
 info | au | install | backup) ;;
 *) refuse "unknown request" ;;

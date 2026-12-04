@@ -39,9 +39,11 @@
 #               (also every time it did), no; sent by autoupgrade --event
 #
 # What it knows is kept in /run/autoupgrade-wg-watch: IF.peers (the
-# counters at the last look) and IF.state (tries, next, since, acted,
+# counters at the last look), IF.state (tries, next, since, acted,
 # count, last, failed, status, nokeep, hs: the time of the newest
-# handshake), which tools/deploy.sh shows. Everything is logged to
+# handshake), which tools/deploy.sh shows, and IF.show: what "wg show"
+# says of the interface and its peers at the last look, without the
+# private and preshared keys, for the control center (wg needs root). Everything is logged to
 # syslog as wg-watch. ROOT prefixes the paths, WG_WATCH_NOW is the time
 # (both for tests).
 
@@ -121,7 +123,7 @@ took() {
 # without a handshake) and "nokeep N" (peers with an endpoint and without
 # a keepalive), and keeps the counters for the next look
 look() {
-    wg show "$1" dump 2>/dev/null | awk -F '\t' -v now="$now" -v stale="$stale" -v pf="$run/$1.peers" '
+    wg show "$1" dump 2>/dev/null | awk -F '\t' -v now="$now" -v stale="$stale" -v pf="$run/$1.peers" -v sf="$run/$1.show" '
         BEGIN {
             while ((getline line < pf) > 0) {
                 split(line, p, " ")
@@ -134,11 +136,17 @@ look() {
             close(pf)
         }
 
-        # The first line is the interface itself
-        NR == 1 { next }
+        # The first line is the interface itself: its public key and port
+        # for the control center, never its private key
+        NR == 1 {
+            show = "if\t" $2 "\t" $3 "\n"
+            next
+        }
 
         {
             key = $1
+            # What "wg show" says of the peer, without its preshared key
+            show = show "peer\t" $1 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $8 "\n"
             peers++
             first = (key in known) ? seen[key] : now
 
@@ -173,6 +181,8 @@ look() {
         END {
             printf "%s", out > (pf ".tmp")
             close(pf ".tmp")
+            printf "%s", show > (sf ".tmp")
+            close(sf ".tmp")
             print "stuck " stuck + 0
             print "fresh " fresh + 0
             print "oldest " oldest + 0
@@ -181,6 +191,14 @@ look() {
             print "peers " peers + 0
         }'
     mv -f "$run/$1.peers.tmp" "$run/$1.peers" 2>/dev/null || true
+
+    # Read by the control center without root: no secret is in it
+    if [ -s "$run/$1.show.tmp" ]; then
+        chmod 644 "$run/$1.show.tmp" 2>/dev/null || true
+        mv -f "$run/$1.show.tmp" "$run/$1.show"
+    else
+        rm -f "$run/$1.show.tmp"
+    fi
 }
 
 # rebind IF - a new source port: the socket is opened again on a port the

@@ -770,6 +770,7 @@ ul {
     background: var(--ink);
     border: 1px solid var(--seam);
     border-radius: 0.5rem;
+    container: livebox / inline-size;
 }
 
 .livebox-head {
@@ -950,7 +951,8 @@ ul {
 }
 
 .nets-more,
-.guests-more {
+.guests-more,
+.wg-more {
     padding: 0.25rem 0.5rem;
     font-size: 0.8rem;
 }
@@ -1039,6 +1041,84 @@ ul {
 .live-line > :first-child {
     flex: none;
     white-space: nowrap;
+}
+
+/* A WireGuard interface: its line, then what wg shows of it when asked */
+.wg-if {
+    container: wgif / inline-size;
+    justify-self: stretch;
+    display: grid;
+    justify-items: start;
+    gap: 0.2rem;
+}
+
+.wg-if + .wg-if {
+    margin-top: 0.45rem;
+}
+
+.wg-name {
+    font-weight: 600;
+    color: var(--foam);
+}
+
+.wg-note {
+    margin: 0;
+    color: var(--fog);
+    font-size: 0.82rem;
+    line-height: 1.4;
+}
+
+.wg-show {
+    justify-self: stretch;
+    display: grid;
+    gap: 0.15rem;
+    padding: 0.55rem 0.7rem;
+    border-left: 2px solid var(--seam);
+    background: var(--hull);
+    border-radius: 0 0.4rem 0.4rem 0;
+}
+
+.wg-show p {
+    margin: 0;
+}
+
+.wg-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
+    margin-top: 0.35rem;
+}
+
+.wg-head:first-child {
+    margin-top: 0;
+}
+
+.wg-word {
+    font-weight: 600;
+    color: var(--kelp);
+}
+
+.wg-pairs {
+    display: grid;
+    grid-template-columns: minmax(6rem, 9.5rem) 1fr;
+    gap: 0.1rem 0.75rem;
+    padding-left: 1rem;
+}
+
+.wg-row {
+    display: contents;
+}
+
+.wg-key {
+    color: var(--fog);
+}
+
+.wg-show .mono {
+    overflow-wrap: anywhere;
+}
+
+.wg-show > .wg-note {
+    margin-top: 0.4rem;
 }
 
 .meter {
@@ -2066,6 +2146,28 @@ kbd {
 
     .facts {
         grid-template-columns: 7rem 1fr;
+    }
+}
+
+/* A narrow live box (a phone, the side panel): WireGuard takes the whole
+   width, below its name */
+@container livebox (max-width: 40rem) {
+    .facts dt.fact-wide,
+    .facts dd.fact-wide {
+        grid-column: 1 / -1;
+    }
+}
+
+/* Not room for a value beside its name: under it */
+@container wgif (max-width: 30rem) {
+    .wg-pairs {
+        grid-template-columns: 1fr;
+        padding-left: 0.6rem;
+    }
+
+    .wg-key {
+        margin-top: 0.25rem;
+        font-size: 0.8rem;
     }
 }
 

@@ -8144,7 +8144,7 @@ assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf
 # The gate itself: a few words from a list, nothing else
 gate_ask caps
 assert_rc "gate caps exit" 0
-assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch,backup" "$out"
+assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch,backup,wg" "$out"
 gate_ask info
 assert_rc "gate info exit" 0
 assert_contains "gate info installed" "$out" "#installed $AU_VERSION"
@@ -8505,6 +8505,32 @@ gout=$(HOST_WATCH_LINES=1 gate_laptop --watch gw 1)
 assert_contains "watch as root: the same script" "$gout" " up=5000 load1=0.42 mem=63 swap=25 "
 assert_contains "watch: the step is a number" "$(gate_server --watch gw soon)" "the seconds between two lines are a number from 1 to 60"
 assert_contains "watch: one host" "$(gate_server --watch)" "--watch takes one host"
+# The peers of the WireGuard interfaces, as the watchdog last saw them:
+# the gate serves "wg" without root, and passes on only what is well formed
+gk1=$(printf 'A%.0s' $(seq 1 43))=
+gk2=$(printf 'B%.0s' $(seq 1 43))=
+{
+    printf 'if\t%s\t51820\n' "$gk1"
+    printf 'peer\t%s\t192.0.2.1:51820\t10.0.0.0/24,fd00::/64\t1796000000\t1000\t2000\t25\n' "$gk2"
+    printf 'peer\t%s\t(none)\t(none)\t0\t0\t0\toff\n' "$gk1"
+    # shellcheck disable=SC2016
+    printf 'peer\t%s\t$(id)\t10.0.0.0/24\t0\t0\t0\toff\n' "$gk2"
+    printf 'peer\tshort\t(none)\t(none)\t0\t0\t0\toff\n'
+} >"$groot/run/autoupgrade-wg-watch/wg0.show"
+gate_ask "wg"
+assert_contains "gate wg: the time" "$(printf '%s' "$out" | grep -c '^at	[0-9][0-9]*$')" 1
+assert_contains "gate wg: the interface" "$out" "if	wg0	"
+assert_contains "gate wg: its key and port" "$out" "	$gk1	51820"
+assert_contains "gate wg: a peer as wg shows it" "$out" "peer	wg0	$gk2	192.0.2.1:51820	10.0.0.0/24,fd00::/64	1796000000	1000	2000	25"
+assert_contains "gate wg: one without an endpoint" "$out" "peer	wg0	$gk1	(none)	(none)	0	0	0	off"
+assert_eq "gate wg: nothing that is not well formed" 2 "$(printf '%s\n' "$out" | grep -c '^peer')"
+gate_ask "wg wg0"
+assert_contains "gate wg: nothing else" "$out" "wg takes nothing else"
+gout=$(gate_server --wg-peers gw)
+assert_contains "wg peers through the gate" "$gout" "peer	wg0	$gk2	192.0.2.1:51820"
+assert_contains "wg peers through the gate: the request" "$(tail -n 1 "$work/gate-ssh.log")" "wg"
+assert_contains "wg peers as root: the same" "$(gate_laptop --wg-peers gw)" "peer	wg0	$gk2	192.0.2.1:51820"
+assert_contains "wg peers: one host" "$(gate_server --wg-peers)" "--wg-peers takes one host"
 rm -rf "$groot/proc/stat" "$groot/proc/uptime" "$groot/proc/loadavg" "$groot/proc/meminfo" "$groot/proc/net" "$groot/run/autoupgrade-wg-watch"
 
 # Settings the gate does not take, asked for directly
@@ -8856,6 +8882,9 @@ wg_dump 4900 500 600 25
 wg_look 5000
 assert_eq "wg-watch: a fresh handshake, nothing done" "" "$(cat "$ww/log")"
 assert_eq "wg-watch: the peers and how many answer are kept for the live view" "1 1" "$(wg_state peers) $(wg_state fresh)"
+assert_eq "wg-watch: what wg shows, for the control center, without the private key" "if	pub	51820|peer	peerA	192.0.2.1:51820	10.0.0.0/24	4900	500	600	25" \
+    "$(paste -s -d '|' "$ww/run/wg0.show")"
+assert_eq "wg-watch: readable without root" 644 "$(stat -c %a "$ww/run/wg0.show")"
 assert_eq "wg-watch: with a keepalive none is counted" "" "$(wg_state nokeep)"
 wg_dump 4000 500 600 25
 wg_look 5000

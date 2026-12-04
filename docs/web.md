@@ -188,8 +188,14 @@ The machine with the page does not need root on the hosts:
   WireGuard interface with whether it is up (from a host with 0.9.41).
   Where the WireGuard watchdog is on it also says how many of its peers
   answer, what the watchdog makes of it and the age of the newest
-  handshake, with a small line of the last hour; without the watchdog
-  that is not known, because `wg` needs root. Live view in the bar (`L`) puts CPU, memory and
+  handshake, with a small line of the last hour, and Show peers opens
+  what `wg show` says of the interface: its public key and port, and of
+  each peer its public key, endpoint, allowed IPs, latest handshake,
+  transfer and keepalive (from a host with 0.9.57, `--wg-peers NAME` in
+  the terminal). The watchdog writes that down at each look, once a
+  minute, without the private and preshared keys; the page asks for it
+  again every 30 s while it is open. Without the watchdog none of it is
+  known, because `wg` needs root. Live view in the bar (`L`) puts CPU, memory and
   the fullest disk into the rows of the overview, for the first
   `WATCH_MAX` (8) hosts on screen, every `WATCH_STEP_ROWS` seconds (5);
   not on a phone, where the details have it. A host is measured only

@@ -71,7 +71,9 @@ A request is the command of the ssh call, a few words:
 
 | Request | Does |
 |---|---|
-| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install,snapshot,watch,backup`); needs no root |
+| `caps` | says what this gate knows (`gate=1 caps=caps,info,au,install,snapshot,watch,backup,wg`); needs no root |
+| `watch STEP` | the measurements of the host for the live view, a line every STEP seconds (1 to 60); needs no root |
+| `wg` | its WireGuard interfaces and their peers as the WireGuard watchdog last wrote them down (`IF.show`, without the private and preshared keys), each field checked; needs no root |
 | `backup settings SUM` | the settings of the host on stdout, as `--backup` keeps them: `/etc` and the package lists, what `BACKUP_PATHS` names, or the apkovl of a diskless one. SUM is the sum of the backup the control center has (64 hex digits, `-` for none): the same means nothing is sent |
 | `backup medium SUM LOOK` | the boot medium of a diskless Alpine and what is known of its device; LOOK `1` only says what is there (the medium, the volumes), `0` sends it |
 | `backup volume VG/LV MB` | one LVM volume as partclone reads it, from a snapshot of MB MiB (16 to 1048576) that is removed after. Only a volume whose volume group has a physical volume on the boot device: nothing else of the host is read this way |

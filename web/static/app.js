@@ -1439,6 +1439,10 @@
         // Every interface in the panel, not only the four busiest
         allNets: false,
         allGuests: false,
+        // WireGuard interfaces whose peers are shown ("host/wg0"), and
+        // what each host said of its peers: { got, data, error, busy }
+        wgOpen: new Set(),
+        wgPeers: new Map(),
     };
     const SVG = "http://www.w3.org/2000/svg";
     // The first version whose hosts can be measured
@@ -1801,7 +1805,7 @@
             : (peers === 0 ? "no peers" : (fresh === peers ? (peers === 1 ? "its peer answers" : `all ${peers} peers answer`) : `${fresh} of ${peers} peers answer`));
 
         if (status === undefined) {
-            return [up === 1 ? "up; its peers are known with the WireGuard watchdog on" : "", up === 1 ? "dim" : ""];
+            return [up === 1 ? "up" : "", ""];
         }
 
         if (status === 3) {
@@ -1817,6 +1821,135 @@
         }
 
         return [`up${answer ? ", " + answer : ""}`, ""];
+    }
+
+    // What a host said of its WireGuard peers, asked again when it is
+    // older than 30 s (the watchdog looks once a minute)
+    function wgPeersOf(host) {
+        const had = live.wgPeers.get(host);
+
+        if (!had || (!had.busy && Date.now() / 1000 - had.got > 30)) {
+            const asking = Object.assign({}, had || {}, { busy: true, got: (had || {}).got || 0 });
+            live.wgPeers.set(host, asking);
+            api("/api/wg", { host }).then((answer) => {
+                live.wgPeers.set(host, answer.ok
+                    ? { got: Date.now() / 1000, data: answer.data, busy: false }
+                    : { got: Date.now() / 1000, data: (had || {}).data, error: answer.data.error || "no answer", busy: false });
+                paintPanel();
+            });
+            return asking;
+        }
+
+        return had;
+    }
+
+    // A length of time as wg says it: "1 minute, 40 seconds"
+    function wgSpan(seconds) {
+        const parts = [];
+        let left = Math.max(0, Math.floor(seconds));
+
+        for (const [size, word] of [[86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]]) {
+            const n = Math.floor(left / size);
+            left -= n * size;
+
+            if (n || (size === 1 && !parts.length)) {
+                parts.push(`${n} ${word}${n === 1 ? "" : "s"}`);
+            }
+        }
+
+        return parts.join(", ");
+    }
+
+    // Bytes as wg says them: 1.95 KiB, 3.40 MiB
+    function wgBytes(n) {
+        const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        let value = n;
+        let unit = 0;
+
+        while (value >= 1024 && unit < units.length - 1) {
+            value /= 1024;
+            unit++;
+        }
+
+        return unit ? `${value.toFixed(2)} ${units[unit]}` : `${n} B`;
+    }
+
+    // One WireGuard interface and its peers, laid out as "wg show" has
+    // them, with how old that is
+    function wgShow(host, name) {
+        const box = el("div", "wg-show");
+        const had = wgPeersOf(host);
+        const data = had && had.data;
+        const one = data && data.ifs && data.ifs[name];
+        // The time on the host now: as it said, and since it said it
+        const hostNow = data ? data.at + Math.max(0, Date.now() / 1000 - had.got) : 0;
+        const pair = (parent, key, value, tone) => {
+            const row = el("div", "wg-row");
+            row.appendChild(el("span", "wg-key", key));
+            row.appendChild(el("span", "mono " + (tone || ""), value));
+            parent.appendChild(row);
+        };
+        const head = (word, value) => {
+            const row = el("div", "wg-head");
+            row.appendChild(el("span", "wg-word", word));
+            row.appendChild(el("span", "mono", value));
+            box.appendChild(row);
+        };
+
+        if (had && had.error) {
+            box.appendChild(el("p", "t-1", had.error));
+        }
+
+        if (!one) {
+            if (!had || had.busy) {
+                box.appendChild(el("p", "dim", "asking the host..."));
+            } else if (!had.error) {
+                box.appendChild(el("p", "dim", "The watchdog has not written its peers down yet: it does so at its next look, within a minute (from 0.9.57 on the host)."));
+            }
+
+            return box;
+        }
+
+        head("interface:", name);
+        const own = el("div", "wg-pairs");
+        pair(own, "public key", one.key);
+        pair(own, "listening port", String(one.port));
+        box.appendChild(own);
+
+        // The newest handshake first, as wg orders them
+        [...one.peers].sort((a, b) => b.handshake - a.handshake).forEach((peer) => {
+            head("peer:", peer.key);
+            const rows = el("div", "wg-pairs");
+
+            if (peer.endpoint) {
+                pair(rows, "endpoint", peer.endpoint);
+            }
+
+            pair(rows, "allowed ips", peer.allowed.length ? peer.allowed.join(", ") : "(none)");
+
+            if (peer.handshake) {
+                const age = hostNow - peer.handshake;
+                pair(rows, "latest handshake", `${wgSpan(age)} ago`, age > 180 ? "t-1" : "");
+            } else {
+                pair(rows, "latest handshake", "none yet", "t-1");
+            }
+
+            if (peer.rx || peer.tx) {
+                pair(rows, "transfer", `${wgBytes(peer.rx)} received, ${wgBytes(peer.tx)} sent`);
+            }
+
+            if (peer.keepalive) {
+                pair(rows, "persistent keepalive", `every ${wgSpan(peer.keepalive)}`);
+            }
+
+            box.appendChild(rows);
+        });
+
+        if (one.looked) {
+            box.appendChild(el("p", "wg-note", `As the watchdog saw it ${span(Math.max(0, hostNow - one.looked))} ago; it looks once a minute. Transfer is as of then, the handshake ages are now.`));
+        }
+
+        return box;
     }
 
     // By name, numbers in a name by their value (eth2 before eth10)
@@ -1886,13 +2019,13 @@
         return node;
     }
 
-    function liveFact(list, label, nodes) {
+    function liveFact(list, label, nodes, cls) {
         if (!nodes.length) {
             return;
         }
 
-        list.appendChild(el("dt", "", label));
-        const value = el("dd", "live-lines");
+        list.appendChild(el("dt", cls || "", label));
+        const value = el("dd", "live-lines" + (cls ? " " + cls : ""));
         value.append(...nodes);
         list.appendChild(value);
     }
@@ -1914,6 +2047,20 @@
 
                 if (event.target.closest && event.target.closest(".guests-more")) {
                     live.allGuests = !live.allGuests;
+                    paintPanel();
+                }
+
+                const wg = event.target.closest && event.target.closest(".wg-more");
+
+                if (wg) {
+                    const key = live.boxHost + "/" + wg.dataset.wg;
+
+                    if (live.wgOpen.has(key)) {
+                        live.wgOpen.delete(key);
+                    } else {
+                        live.wgOpen.add(key);
+                    }
+
                     paintPanel();
                 }
             });
@@ -2117,11 +2264,13 @@
             return line;
         }));
         liveFact(facts, "WireGuard", wgNames(sample).map((name) => {
+            const block = el("div", "wg-if");
             const line = el("span", "live-line");
             const [words, tone] = wgState(sample, name);
-            line.appendChild(el("span", "mono", name));
+            line.appendChild(el("span", "mono wg-name", name));
             line.appendChild(el("span", tone || "t-good", words));
             const quietFor = (sample.wg || {})[name];
+            const watched = (sample.wgs || {})[name] !== undefined || quietFor !== undefined;
 
             if (quietFor !== undefined) {
                 line.appendChild(el("span", "mono " + (quietFor > 180 ? "t-1" : "dim"), `handshake ${span(quietFor)} ago`));
@@ -2131,8 +2280,28 @@
                 line.appendChild(hour);
             }
 
-            return line;
-        }));
+            block.appendChild(line);
+
+            // Its peers as "wg show" has them: the watchdog writes them
+            // down, wg itself needs root
+            if (watched) {
+                const open = live.wgOpen.has(panel.key + "/" + name);
+                const peers = (sample.wgp || {})[name];
+                const more = el("button", "btn quiet wg-more", open ? "Hide peers" : (peers ? `Show ${peers === 1 ? "the peer" : `all ${peers} peers`}` : "Show peers"));
+                more.type = "button";
+                more.dataset.wg = name;
+                more.setAttribute("aria-expanded", open ? "true" : "false");
+                block.appendChild(more);
+
+                if (open) {
+                    block.appendChild(wgShow(panel.key, name));
+                }
+            } else if ((sample.wgup || {})[name] === 1) {
+                block.appendChild(el("span", "wg-note", "Its peers are shown once the WireGuard watchdog is on (w)."));
+            }
+
+            return block;
+        }), "fact-wide");
         // The network: every interface a graph, by name. Of many, the
         // four with the most traffic unless all are asked for
         const busy = busyInterfaces(list);
