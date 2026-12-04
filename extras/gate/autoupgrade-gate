@@ -17,7 +17,8 @@
 #                          signature verifies
 #   backup WHAT WORD...    a backup of this host on stdout: its settings,
 #                          its boot medium, one LVM volume of its boot
-#                          device (the root half says what each takes)
+#                          device, a path its BACKUP_EXTRA names (the
+#                          root half says what each takes)
 #
 # Everything but caps is handed to autoupgrade-gate-root through doas or
 # sudo (one rule allows exactly that), which checks the request again.

@@ -131,6 +131,7 @@ BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=10   # backups kept per host
 BACKUP_MEDIUM_KEEP=3   # backups kept of the boot medium of a diskless host
 BACKUP_VOLUME_KEEP=2   # images kept of each LVM volume on a boot device
+BACKUP_EXTRA_KEEP=5    # backups kept of each path a host names in BACKUP_EXTRA
 BACKUP_VOLUME_DAYS=7   # a backup that was not told which volumes takes one
                        # again after this many days (0: every time)
 BACKUP_SNAPSHOT_MB=1024   # room for the LVM snapshot a volume is read from
@@ -557,6 +558,18 @@ your machine. What it fetches:
   `/etc/kvmd` on PiKVM are part of it.
 - `BACKUP_PATHS` in the host's `autoupgrade.conf` names other paths
   (`BACKUP_PATHS="/etc /root /usr/local/bin"`).
+- `BACKUP_EXTRA` in the host's `autoupgrade.conf` names paths that are
+  backed up each on its own, besides all of the above, from any host
+  (`BACKUP_EXTRA="/srv/www /root"`): `NAME/extra/srv__www/STAMP.tar.gz`.
+  The look before a backup lists them with their size, the dialog (`p`
+  in the overview, Back up in the web page) shows each with its tick and
+  days, and by default every backup takes each one: it is sent only when
+  something in it changed (content, owner, mode; not times). One that is
+  named and not there on the host fails the backup, so it is not missed.
+  The newest `BACKUP_EXTRA_KEEP` (5) of each are kept. The host reads no
+  path its own setting does not name, through the gate as well, and the
+  setting is changed by a root deploy only
+  (`deploy.sh --set 'BACKUP_EXTRA=/srv/www /root' NAME`).
 - From a diskless Alpine the apkovl of its last `lbu commit`, as it is on
   the boot media (encrypted when lbu encrypts it). Changes not committed
   yet are not in it; the backup says how many there are.

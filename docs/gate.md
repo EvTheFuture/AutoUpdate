@@ -76,6 +76,7 @@ A request is the command of the ssh call, a few words:
 | `wg` | its WireGuard interfaces and their peers as the WireGuard watchdog last wrote them down (`IF.show`, without the private and preshared keys), each field checked; needs no root |
 | `backup settings SUM` | the settings of the host on stdout, as `--backup` keeps them: `/etc` and the package lists, what `BACKUP_PATHS` names, or the apkovl of a diskless one. SUM is the sum of the backup the control center has (64 hex digits, `-` for none): the same means nothing is sent |
 | `backup medium SUM LOOK` | the boot medium of a diskless Alpine and what is known of its device; LOOK `1` only says what is there (the medium, the volumes), `0` sends it |
+| `backup extra look`, `backup extra take PATH SUM` | the paths `BACKUP_EXTRA` names in the host's own settings with their size, or one of them as a `tar.gz` (nothing when its sum is SUM, `-` for none). A path that setting does not name is not read |
 | `backup volume VG/LV MB` | one LVM volume as partclone reads it, from a snapshot of MB MiB (16 to 1048576) that is removed after. Only a volume whose volume group has a physical volume on the boot device: nothing else of the host is read this way |
 | `info` | what a refresh asks: the version, the kind of host, the schedule, the `#info` line |
 | `au MODE` | one mode of autoupgrade: `--check`, `--status`, `--test-notify`, `--install-deps`, `--fallback-entry`, `--reboot`, `--cancel-reboot`, `--reboot-now`, `--xen-start-waiting` |
@@ -121,8 +122,8 @@ through the gate is only possible with a build you signed:
 Settings: only names the build knows, and the host writes them itself as
 `KEY="value"` with everything a shell would act on quoted. This matters
 because `autoupgrade.conf` is read by a shell, as root: a value like
-`$(command)` stays a value. `BACKUP_PATHS` (which files a backup reads)
-is changed by a root deploy only.
+`$(command)` stays a value. `BACKUP_PATHS` and `BACKUP_EXTRA` (which
+files a backup reads) are changed by a root deploy only.
 
 The host needs `ssh-keygen` for the check (`openssh-keygen` on Alpine,
 `openssh-client` on Debian); it is there wherever the OpenSSH server is.

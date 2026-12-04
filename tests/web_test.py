@@ -917,6 +917,47 @@ class WebTest(unittest.TestCase):
         self.assertIn("backup downloads unlocked for this session", audit)
         self.assertIn("backup download web medium/20261203-101500", audit)
 
+    def test_backup_extra(self):
+        """The paths a host names in BACKUP_EXTRA: rows of the dialog with
+        their days (every backup by default), their backups listed and
+        downloaded as the others."""
+        store = os.path.join(self.dir, "backups", "web")
+        folder = os.path.join(store, "extra", "srv__www")
+        os.makedirs(folder)
+        now = int(time.time())
+        inner = os.path.join(self.dir, "inner-extra")
+        os.makedirs(os.path.join(inner, "www"))
+
+        with open(os.path.join(inner, "www", "index.html"), "w", encoding="utf-8") as handle:
+            handle.write("page\n")
+
+        with tarfile.open(os.path.join(folder, "20261204-080000.tar.gz"), "w:gz") as tar:
+            tar.add(os.path.join(inner, "www"), arcname="srv/www")
+
+        for name, text in (("extra/list", "/srv/www\t2048\n/nothere\t-\n/bad path\t1\n../x\t1\n"),
+                           ("extra/srv__www/state", f"checked={now - 100}\nerror=\n")):
+            with open(os.path.join(store, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        try:
+            session = self.login()
+            status, _, data = self.ask("POST", "/api/backups", {"host": "web"}, session)
+            self.assertEqual(status, 200)
+            self.assertEqual([(one["path"], one["there"], one["bytes"], [f["id"] for f in one["files"]]) for one in data["extra"]], [
+                ("/srv/www", True, 2048 * 1024, ["extra/srv__www/20261204-080000.tar.gz"]), ("/nothere", False, 0, [])])
+            status, _, names = self.ask("POST", "/api/backups/names", {"host": "web", "id": "extra/srv__www/20261204-080000.tar.gz"}, session)
+            self.assertEqual((status, names["names"]), (200, ["srv/www/", "srv/www/index.html"]))
+            status, _, data = self.ask("POST", "/api/backup/look", {"hosts": ["web"]}, session)
+            rows = [(row["item"], row["on"], row["days"], row["how"], row["why"], row["at"]) for row in data["rows"]]
+            self.assertEqual(rows, [("/srv/www", True, 0, "tar", "", now - 100), ("/nothere", False, 0, "tar", "not there on the host", 0)])
+            parts = [{"host": "web", "item": "/srv/www", "on": True, "days": 0}, {"host": "web", "item": "/nothere", "on": False, "days": 0}]
+            status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["web"], "parts": parts}, session)
+            self.assertEqual((status, data["taken"]), (200, ["web:/srv/www"]))
+            parts[1]["on"] = True
+            self.assertEqual(self.ask("POST", "/api/backup/take", {"hosts": ["web"], "parts": parts}, session)[0], 400)
+        finally:
+            shutil.rmtree(os.path.join(store, "extra"))
+
     def test_backup_dialog(self):
         """What a backup takes: the look, the rows with ticks and days, the
         parts that are due, the preset when it is to be remembered."""

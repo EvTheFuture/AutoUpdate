@@ -3017,6 +3017,29 @@
             }
         }
 
+        if ((data.extra || []).length) {
+            part.appendChild(el("h3", "settings-group", "Paths of BACKUP_EXTRA"));
+        }
+
+        for (const one of data.extra || []) {
+            const head = el("p", "bk-vol");
+            head.appendChild(el("span", "mono", one.path));
+            head.appendChild(el("span", one.there ? "dim" : "t-2", one.there ? ` ${diskSize(one.bytes / 1024)} on the host` : " not there on the host"));
+            part.appendChild(head);
+
+            if (one.error) {
+                part.appendChild(el("p", "t-2", `The last try failed: ${one.error}`));
+            }
+
+            if (one.there && !one.files.length) {
+                part.appendChild(el("p", "t-1", "Never taken."));
+            }
+
+            for (const file of one.files) {
+                part.appendChild(backupLine(key, file.id, file.size, "tar.gz", true));
+            }
+        }
+
         body.replaceChildren(part);
     }
 
@@ -3863,8 +3886,8 @@
 
         state.take.rows = answer.data.rows;
         state.take.clock = answer.data.clock;
-        $("take-text").textContent = "The settings of every host are always taken. Of the diskless hosts also what is ticked, "
-            + "when its backup is older than its days (0 takes it at every backup).";
+        $("take-text").textContent = "The settings of every host are always taken. Also what is ticked (the boot medium and volumes of diskless hosts, "
+            + "the paths of BACKUP_EXTRA), when its backup is older than its days (0 takes it at every backup).";
         const list = $("take-rows");
 
         answer.data.rows.forEach((row, index) => {
@@ -3930,7 +3953,7 @@
                 return;
             }
 
-            const [taken, words] = takeDoes(on, row.at, days, take.clock, row.item === "medium");
+            const [taken, words] = takeDoes(on, row.at, days, take.clock, row.item === "medium" || row.item.startsWith("/"));
             does.textContent = words;
             does.className = "take-does " + (taken ? "t-good" : "dim");
         });

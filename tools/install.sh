@@ -217,7 +217,7 @@ if [ -f "$top/extras/gate/autoupgrade-gate" ]; then
     # What a backup of this host is made with (written into the build by
     # the control center, as host-info.sh is): the gate's "backup" runs
     # them as root
-    for backup_part in settings medium volume; do
+    for backup_part in settings medium volume extra; do
 
         if [ -f "$top/tools/host-backup-$backup_part.sh" ]; then
             cp "$top/tools/host-backup-$backup_part.sh" "$libexec/autoupgrade-host-backup-$backup_part.new"

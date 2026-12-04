@@ -44,7 +44,7 @@ top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$top"
 
 # Settings that widen what the gate reaches: which files a backup reads
-root_only="BACKUP_PATHS"
+root_only="BACKUP_PATHS BACKUP_EXTRA"
 
 # refuse TEXT - say why and end; nothing was installed
 refuse() {

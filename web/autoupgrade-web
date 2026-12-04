@@ -99,6 +99,8 @@ WG_IF_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42,43}=?$")
 BACKUP_STAMP_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
 BACKUP_DIR_RE = re.compile(r"^[A-Za-z0-9._+-]{1,128}$")
+# A path of BACKUP_EXTRA, as a host may name it
+EXTRA_PATH_RE = re.compile(r"^/[A-Za-z0-9._@+/-]{1,300}$")
 # The names of the files in a backup that a page is shown at most
 BACKUP_NAMES = 20000
 
@@ -130,7 +132,7 @@ def backups_of(store):
     settings, the boot media, the images of its volumes. Every entry has
     an id, the path under STORE put together here from names that were
     checked; a download is only ever one of these ids."""
-    found = {"settings": [], "media": [], "volumes": [], "ids": {}}
+    found = {"settings": [], "media": [], "volumes": [], "extra": [], "ids": {}}
 
     def note(ident, path, kind):
         found["ids"][ident] = (path, kind)
@@ -217,7 +219,45 @@ def backups_of(store):
 
         found["volumes"].append(entry)
 
+    extra = os.path.join(store, "extra")
+
+    try:
+        with open(os.path.join(extra, "list"), encoding="utf-8", errors="replace") as file:
+            listed = [line.rstrip("\n").split("\t") for line in file][:200]
+    except OSError:
+        listed = []
+
+    for fields in listed:
+        if len(fields) != 2 or not EXTRA_PATH_RE.match(fields[0]) or not re.fullmatch(r"-|\d{1,15}", fields[1]):
+            continue
+
+        folder = extra_folder(fields[0])
+        path = os.path.join(extra, folder)
+        there = fields[1] != "-"
+        entry = {"path": fields[0], "bytes": int(fields[1]) * 1024 if there else 0, "there": there, "files": []}
+        extra_state = state_lines(os.path.join(path, "state"))
+        entry["error"] = extra_state.get("error", "")
+        entry["at"] = int(extra_state["checked"]) if extra_state.get("checked", "").isdigit() else 0
+
+        if BACKUP_DIR_RE.match(folder) and os.path.isdir(path) and not os.path.islink(path):
+            for name in sorted(os.listdir(path), reverse=True):
+                full = os.path.join(path, name)
+
+                if BACKUP_FILE_RE.match(name) and plain_file(full):
+                    ident = f"extra/{folder}/{name}"
+                    entry["files"].append({"id": ident, "size": os.path.getsize(full)})
+                    note(ident, full, "file")
+
+        found["extra"].append(entry)
+
     return found
+
+
+def extra_folder(path):
+    """The directory the backups of a path of BACKUP_EXTRA are kept in, as
+    deploy.sh names it."""
+    name = re.sub(r"[^A-Za-z0-9._+-]", "_", path.lstrip("/").replace("/", "__"))
+    return name or "_"
 
 
 def preset_of(store):
@@ -257,9 +297,9 @@ def volume_cannot(fs, how):
 
 
 def take_rows(store, host, volume_days):
-    """What a backup can take of a diskless host besides its settings, as
-    the last look found it: the boot medium and the volumes of its boot
-    device. Each with its tick and days from the preset of the host, its
+    """What a backup can take of a host besides its settings, as the last
+    look found it: of a diskless one the boot medium and the volumes of its
+    boot device, of any the paths its BACKUP_EXTRA names. Each with its tick and days from the preset of the host, its
     size and when it was last taken; a volume that cannot be taken with
     the reason."""
     rows = []
@@ -276,8 +316,13 @@ def take_rows(store, host, volume_days):
         changed = state_lines(os.path.join(store, "medium", "state")).get("changed", "")
         row("medium", (number(look.get("kb")) or 0) * 1024, "tar", number(changed) or 0, 0)
 
-    for entry in backups_of(store)["volumes"]:
+    found = backups_of(store)
+
+    for entry in found["volumes"]:
         row(entry["vol"], entry["bytes"], entry["fs"], entry["at"], volume_days, entry["why"])
+
+    for entry in found["extra"]:
+        row(entry["path"], entry["bytes"], "tar", entry["at"], 0, "" if entry["there"] else "not there on the host")
 
     return rows
 

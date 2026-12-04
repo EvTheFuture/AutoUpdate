@@ -17,7 +17,11 @@
 #   backup volume VG/LV MB
 #                   one LVM volume of the boot device as partclone reads
 #                   it, from a snapshot of MB MiB that is removed after
-#                   The three read; the only thing they change is that
+#   backup extra look | backup extra take PATH SUM
+#                   the paths BACKUP_EXTRA names in this host's settings
+#                   with their size, or one of them as a tar.gz (nothing
+#                   when its sum is SUM); no other path is read
+#                   The four read; the only thing they change is that
 #                   snapshot. They are files of the build
 #                   (autoupgrade-host-backup-*), nothing of the request
 #                   is run
@@ -148,8 +152,8 @@ backup)
     what=${1:-}
 
     case "$what" in
-    settings | medium | volume) ;;
-    *) refuse "backup takes settings, medium or volume" ;;
+    settings | medium | volume | extra) ;;
+    *) refuse "backup takes settings, medium, volume or extra" ;;
     esac
 
     if [ ! -f "$libexec/autoupgrade-host-backup-$what" ]; then
@@ -216,6 +220,36 @@ backup)
         fi
 
         clean ROOT="$GATE_ROOT" VOL="$2" SNAP_MB="$3" sh "$libexec/autoupgrade-host-backup-volume"
+        ;;
+    extra)
+        # The paths BACKUP_EXTRA names in this host's own settings (only
+        # a root deploy sets it): the script reads no other
+        if [ $# = 2 ] && [ "$2" = look ]; then
+            clean ROOT="$GATE_ROOT" MODE=look sh "$libexec/autoupgrade-host-backup-extra"
+        elif [ $# != 4 ] || [ "$2" != take ]; then
+            refuse "backup extra takes look, or take PATH and the sum of the backup there is (or -)"
+        fi
+
+        case "$3" in
+        /*) ;;
+        *) refuse "not a path" ;;
+        esac
+
+        case "$3" in
+        *[!A-Za-z0-9._@+/-]* | */../* | */..) refuse "not a path" ;;
+        esac
+
+        case "$4" in
+        -) sum="" ;;
+        *[!a-f0-9]* | '') refuse "not a sum" ;;
+        *) sum=$4 ;;
+        esac
+
+        if [ ${#sum} != 0 ] && [ ${#sum} != 64 ]; then
+            refuse "not a sum"
+        fi
+
+        clean ROOT="$GATE_ROOT" MODE=take XPATH="$3" LAST="$sum" sh "$libexec/autoupgrade-host-backup-extra"
         ;;
     esac
     ;;

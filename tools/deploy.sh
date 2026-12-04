@@ -3595,7 +3595,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_VOLUME_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_EXTRA_KEEP BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_VOLUME_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -9158,6 +9158,12 @@ ALTS
             set -- "$@" "$(center_line "Volume" "$(ui_cut "$_ci_vl" 70)")"
         done <"$stage/c.vols"
 
+        extras_show "$(backup_store "$_ci_key")" "" >"$stage/c.xtra"
+
+        while IFS= read -r _ci_vl; do
+            set -- "$@" "$(center_line "Path" "$(ui_cut "$_ci_vl" 70)")"
+        done <"$stage/c.xtra"
+
         _ci_mm=$(backup_state "$_ci_ms" miss)
 
         if [ -n "$_ci_mm" ]; then
@@ -10570,7 +10576,8 @@ center_refresh() {
 
 # center_take_ask NAME... - what a backup takes of these hosts besides
 # their settings: the boot medium and the LVM volumes on the boot device
-# of the diskless ones, as the look just before found them. Every part
+# of the diskless ones, and the paths BACKUP_EXTRA names on any host, as
+# the look just before found them. Every part
 # has a tick (it is part of the backups of its host) and its days (how
 # old its backup may get before it is taken again), both from the preset
 # of the host, and the dialog says of each what this backup does with
@@ -10607,6 +10614,30 @@ center_take_ask() {
             if [ -n "$_cva_m" ]; then
                 printf '%s: %s\n' "$_cva_h" "$_cva_m" >>"$stage/c.vmiss"
             fi
+        fi
+
+        # The paths its BACKUP_EXTRA names; one that is not there is
+        # shown with that
+        if [ -f "$_cva_s/extra/list" ]; then
+
+            while IFS='	' read -r _cva_p _cva_kb; do
+                _cva_days=$(preset_days "$_cva_s" "$_cva_p")
+                _cva_on=1
+                _cva_no=""
+
+                if [ "$_cva_kb" = - ]; then
+                    _cva_no="not there on the host"
+                    _cva_kb=0
+                fi
+
+                if [ "$_cva_days" = never ] || [ -n "$_cva_no" ]; then
+                    _cva_on=0
+                    _cva_days=0
+                fi
+
+                _cva_at=$(backup_state "$(extra_dir "$_cva_s" "$_cva_p")" checked)
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_cva_on" "$_cva_h" "$_cva_p" "$((_cva_kb * 1024))" "tar" "${_cva_at:-0}" "$_cva_days" "$_cva_no" >>"$stage/c.vsel"
+            done <"$_cva_s/extra/list"
         fi
 
         [ -f "$_cva_s/volumes/list" ] || continue
@@ -10673,6 +10704,8 @@ center_take_ask() {
 
                     if (f[3] == "medium")
                         what = sprintf("%-26.26s %7.1fM %-6.6s", "boot medium", f[4] / 1048576, f[5])
+                    else if (substr(f[3], 1, 1) == "/")
+                        what = sprintf("%-26.26s %7.1fM %-6.6s", f[3], f[4] / 1048576, f[5])
                     else
                         what = sprintf("%-26.26s %7.1fG %-6.6s", f[3], f[4] / 1073741824, f[5])
 
@@ -10683,15 +10716,15 @@ center_take_ask() {
                     else if (f[6] == 0)
                         does = "TAKEN: no backup yet"
                     else if (age >= f[7] * 86400)
-                        does = "TAKEN: backup " span(age) " old" (f[3] == "medium" ? ", sent if changed" : "")
+                        does = "TAKEN: backup " span(age) " old" (f[3] == "medium" || substr(f[3], 1, 1) == "/" ? ", sent if changed" : "")
                     else
                         does = "skipped: backup " span(age) " old"
 
                     printf "%s %s %-14.14s %s %4s  %s\n", (i == pos ? ">" : " "), (f[8] != "" ? " - " : f[1] == 1 ? "[x]" : "[ ]"), f[2], what, (f[8] != "" ? "" : f[7] " d"), does
                 }
             }' "$stage/c.vsel" >"$stage/c.vlines"
-        set -- "The settings of every host are always taken. Of the diskless hosts also what is ticked," \
-            "when its backup is older than its days (d: 0 takes it at every backup):" "" \
+        set -- "The settings of every host are always taken. Also what is ticked (the boot medium and volumes" \
+            "of diskless hosts, the paths of BACKUP_EXTRA), when its backup is older than its days (d: 0 every backup):" "" \
             "        HOST           PART                          SIZE HOW     DAYS  THIS BACKUP"
 
         while IFS= read -r _cva_l; do
@@ -12893,6 +12926,7 @@ WATCH_MAX	8	1	64	Live	Hosts measured at once for the rows of the live view
 BACKUP_KEEP	10	1	1000	Backups and builds	Backups kept of each host
 BACKUP_MEDIUM_KEEP	3	1	100	Backups and builds	Backups kept of the boot medium of each diskless host (each is a whole stick)
 BACKUP_VOLUME_KEEP	2	1	100	Backups and builds	Images kept of each LVM volume on a boot device
+BACKUP_EXTRA_KEEP	5	1	1000	Backups and builds	Backups kept of each path a host names in BACKUP_EXTRA
 BACKUP_VOLUME_DAYS	7	0	3650	Backups and builds	Days after which a backup that was not told which volumes takes a volume again (0: at every backup)
 BACKUP_SNAPSHOT_MB	1024	16	1048576	Backups and builds	Room in MiB for the LVM snapshot a volume is read from
 BACKUP_AUTO_DAYS	0	0	365	Backups and builds	The web takes a backup of every host by itself every so many days, what is due by the presets (0: never)
@@ -13025,7 +13059,7 @@ build_stage() {
 
     # What a backup of a host is made with: the same scripts a control
     # center with root sends, as files the gate runs
-    for _bs_part in settings medium volume; do
+    for _bs_part in settings medium volume extra; do
         {
             echo '#!/bin/sh'
             echo "# autoupgrade-host-backup-$_bs_part - what the gate's \"backup $_bs_part\" runs as root"
@@ -13035,6 +13069,7 @@ build_stage() {
             settings) remote_backup_script ;;
             medium) remote_medium_script ;;
             volume) remote_volume_script ;;
+            extra) remote_extra_script ;;
             esac
         } >"$stage/tools/host-backup-$_bs_part.sh"
     done
@@ -15301,10 +15336,11 @@ volume_cannot() {
 }
 
 # preset_days STORE ITEM - after how many days a backup that was not told
-# what to take takes ITEM again ("medium" or a volume VG/LV): a number, or
-# "never". It is the line "days ITEM N" of the file STORE/preset, the
-# preset of the host; without one 0 for the medium (every backup looks
-# whether it changed) and BACKUP_VOLUME_DAYS for a volume
+# what to take takes ITEM again ("medium", a volume VG/LV or a path of
+# BACKUP_EXTRA): a number, or "never". It is the line "days ITEM N" of the
+# file STORE/preset, the preset of the host; without one 0 for the medium
+# and a path (every backup looks whether it changed) and
+# BACKUP_VOLUME_DAYS for a volume
 # shellcheck disable=SC2317,SC2329
 preset_days() {
     _pd_n=""
@@ -15316,7 +15352,7 @@ preset_days() {
     case "$_pd_n" in
     never) echo never ;;
     '' | *[!0-9]*)
-        if [ "$2" = medium ]; then
+        if [ "$2" = medium ] || [ "${2#/}" != "$2" ]; then
             echo 0
         else
             backup_volume_days
@@ -15561,6 +15597,317 @@ volumes_show() {
     done <"$1/volumes/list"
 }
 
+# remote_extra_script - shell code for the host, run as root: the paths
+# BACKUP_EXTRA names in its autoupgrade.conf, each backed up on its own.
+# Only a path that is named there is ever read, so the control center
+# cannot widen it. $MODE look: "#extra PATH KB" for each (KB "-" when it
+# is not there). $MODE take: the one $XPATH as a tar.gz after "#data",
+# or "#same" when its sum is $LAST (the one of the backup there is); "#sum",
+# "#size KB", "#error". $ROOT is a test root
+# shellcheck disable=SC2317,SC2329
+remote_extra_script() {
+    cat <<'SCRIPT'
+x_paths=$(sed -n 's/^[ \t]*BACKUP_EXTRA=//p' "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null |
+    tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//")
+x_rel() {
+    case "$1" in
+    *[!A-Za-z0-9._@+/-]* | */../* | */.. | /../* | /.. | */./* | */. | //*) return 1 ;;
+    /?*)
+        x_r=${1#/}
+        x_r=${x_r%/}
+        return 0
+        ;;
+    esac
+
+    return 1
+}
+set -f
+
+if [ "$MODE" = look ]; then
+    for x_p in $x_paths; do
+
+        if ! x_rel "$x_p"; then
+            continue
+        fi
+
+        if [ -e "$ROOT/$x_r" ]; then
+            echo "#extra /$x_r $(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')"
+        else
+            echo "#extra /$x_r -"
+        fi
+    done
+
+    exit 0
+fi
+
+x_named=0
+
+for x_p in $x_paths; do
+
+    if x_rel "$x_p" && [ "/$x_r" = "$XPATH" ]; then
+        x_named=1
+    fi
+done
+
+if [ "$x_named" != 1 ] || ! x_rel "$XPATH"; then
+    echo "#error $XPATH is not named in BACKUP_EXTRA of this host"
+    exit 3
+fi
+
+if [ ! -e "$ROOT/$x_r" ]; then
+    echo "#error $XPATH is not there"
+    exit 3
+fi
+
+# What it holds: every file's content, and owner, mode and link target of
+# everything; times do not count
+x_new=$(
+    cd "$ROOT/" || exit 1
+    {
+        find "$x_r" -type f -exec sha256sum {} +
+        find "$x_r" -exec stat -c '%a %u %g %F %N' {} +
+    } 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{ print $1 }'
+)
+echo "#sum $x_new"
+
+if [ "$x_new" = "$LAST" ]; then
+    echo "#same"
+    exit 0
+fi
+
+echo "#size $(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')"
+echo "#data"
+tar -C "$ROOT/" -czf - "$x_r"
+SCRIPT
+}
+
+# extra_dir STORE PATH - where the backups of PATH of a host are kept
+extra_dir() {
+    _ed_n=$(printf '%s' "$2" | sed 's|^/||; s|/|__|g' | tr -c 'A-Za-z0-9._+-' '_')
+    printf '%s/extra/%s' "$1" "${_ed_n:-_}"
+}
+
+# extra_cmd WORDS... - the command for the host that runs
+# remote_extra_script: "look", or "take PATH SUM" (SUM - for none)
+# shellcheck disable=SC2317,SC2329
+extra_cmd() {
+    if [ "$access" = gate ]; then
+        echo "backup extra $*"
+        return 0
+    fi
+
+    remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+MODE='$1'
+XPATH='${2:-}'
+LAST='$([ "${3:--}" = - ] || echo "$3")'
+$(remote_extra_script)"
+}
+
+# extra_look NAME DIR STORE - the paths BACKUP_EXTRA names on a host, with
+# their size, into STORE/extra/list ("PATH<TAB>KB", KB - when it is not
+# there); none: no list. A host whose gate knows no such backup yet has
+# none
+# shellcheck disable=SC2317,SC2329
+extra_look() {
+    _el_dir=$2
+    : >"$_el_dir/xlook"
+    # shellcheck disable=SC2086
+    limited $ssh_cmd $h_opts "$h_target" "$(extra_cmd look)" >"$_el_dir/xlook" 2>"$_el_dir/xerr" || true
+    sed -n 's/^#extra \(\/[A-Za-z0-9._@+\/-]*\) \(-\|[0-9][0-9]*\)$/\1	\2/p' "$_el_dir/xlook" >"$_el_dir/xlist"
+
+    if [ -s "$_el_dir/xlist" ]; then
+        mkdir -p "$3/extra" && chmod 700 "$3/extra"
+        cp "$_el_dir/xlist" "$3/extra/list"
+    else
+        rm -f "$3/extra/list"
+    fi
+}
+
+# extra_wanted PATH AT STORE - true when this backup takes PATH, whose
+# backup was last checked at AT (empty: never): with --only=LIST when it
+# is named (PATH or HOST:PATH), otherwise when it is due by the preset of
+# the host (by default at every backup, and sent only when it changed)
+# shellcheck disable=SC2317,SC2329
+extra_wanted() {
+    if [ -n "$backup_only" ]; then
+
+        case ",$backup_only," in
+        *",$1,"* | *",$h_name:$1,"*) return 0 ;;
+        esac
+
+        return 1
+    fi
+
+    preset_due "$3" "$1" "$2"
+}
+
+# backup_extras_of NAME DIR STORE - the paths of BACKUP_EXTRA of a host,
+# looked at now, the ones this backup takes fetched one by one. Sets
+# _bx_why when one that was wanted gave no backup
+# shellcheck disable=SC2317,SC2329
+backup_extras_of() {
+    _bx_dir=$2
+    _bx_store=$3
+    _bx_why=""
+    phase_set "$_bx_dir" "looking at the paths of BACKUP_EXTRA"
+    extra_look "$1" "$_bx_dir" "$_bx_store"
+
+    [ -f "$_bx_store/extra/list" ] || return 0
+
+    while IFS='	' read -r _bx_p _bx_kb <&8; do
+        _bx_d=$(extra_dir "$_bx_store" "$_bx_p")
+        _bx_at=$(backup_state "$_bx_d" checked)
+
+        if [ "$_bx_kb" = - ]; then
+            echo "==> $h_name: ${o_red}no backup of $_bx_p${o_off}: BACKUP_EXTRA names it, and it is not there on the host"
+            _bx_why="${_bx_why:+$_bx_why; }$_bx_p: not there"
+            continue
+        fi
+
+        if ! extra_wanted "$_bx_p" "$_bx_at" "$_bx_store"; then
+            _bx_days=$(preset_days "$_bx_store" "$_bx_p")
+
+            if [ -z "$_bx_at" ]; then
+                echo "==> $h_name: ${o_yellow}in no backup${o_off}: $_bx_p was never taken and is left out now"
+            elif [ "$_bx_days" = never ]; then
+                echo "==> $h_name: $_bx_p: never taken by the preset of the host; its backup is $(( ($(date +%s) - _bx_at) / 86400 )) day(s) old"
+            else
+                echo "==> $h_name: $_bx_p: not taken now, its backup is $(( ($(date +%s) - _bx_at) / 86400 )) day(s) old (every $_bx_days by the preset)"
+            fi
+
+            continue
+        fi
+
+        backup_extra "$_bx_p" "$_bx_kb" "$_bx_d"
+    done 8<"$_bx_store/extra/list"
+}
+
+# backup_extra PATH KB DIR - fetch the tar.gz of one path into DIR; one
+# that did not change since its last backup is not sent again, and a
+# backup that failed leaves the older ones
+# shellcheck disable=SC2317,SC2329
+backup_extra() {
+    _bx_p=$1
+    _bx_d=$3
+    _bx_now=$(date +%s)
+    _bx_err=""
+    _bx_last=""
+    mkdir -p "$_bx_d" && chmod 700 "$_bx_d"
+    rm -f "$_bx_d/.incoming"
+    : >"$_bx_dir/xhead"
+    _bx_f=$(backup_state "$_bx_d" file)
+
+    # The sum only counts while its file is still here
+    if [ -n "$_bx_f" ] && [ -f "$_bx_d/$_bx_f" ]; then
+        _bx_last=$(backup_state "$_bx_d" sum | tr -cd 'a-f0-9')
+    fi
+
+    phase_set "$_bx_dir" "fetching $_bx_p"
+    echo "$_bx_d/.incoming" >"$_bx_dir/watch"
+    rm -f "$_bx_dir/total" "$_bx_dir/pcent"
+    # Like a volume: a path can be large
+    job_limit=$((backup_limit * 36))
+    # shellcheck disable=SC2086
+    {
+        limited $ssh_cmd $h_opts "$h_target" "$(extra_cmd take "$_bx_p" "${_bx_last:--}")" 2>"$_bx_dir/xerr" && _bx_rc=0 || _bx_rc=$?
+        echo "$_bx_rc" >"$_bx_dir/xrc"
+    } | {
+        while IFS= read -r _bx_line; do
+
+            case "$_bx_line" in
+            "#data")
+                cat >"$_bx_d/.incoming"
+                break
+                ;;
+            "#"*) printf '%s\n' "$_bx_line" >>"$_bx_dir/xhead" ;;
+            esac
+        done
+    } || true
+    job_limit=$backup_limit
+    rm -f "$_bx_dir/watch"
+    _bx_rc=$(cat "$_bx_dir/xrc" 2>/dev/null || echo 255)
+    _bx_sum=$(sed -n 's/^#sum //p' "$_bx_dir/xhead" | head -n 1 | tr -cd 'a-f0-9')
+    _bx_err=$(sed -n 's/^#error //p' "$_bx_dir/xhead" | head -n 1)
+    _bx_note=""
+
+    if [ -n "$_bx_err" ]; then
+        :
+    elif [ "$_bx_rc" = 124 ]; then
+        _bx_err="no end within $((backup_limit * 36))s"
+    elif [ "$_bx_rc" != 0 ] && [ "$_bx_rc" != 1 ]; then
+        _bx_err=$(gate_backup_why "$_bx_dir/xerr")
+        _bx_err=${_bx_err:-$(ssh_why "$(tr -d '\r' <"$_bx_dir/xerr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")}
+        _bx_err=${_bx_err:-it ended with exit $_bx_rc}
+    elif [ -z "$_bx_sum" ]; then
+        _bx_err="no answer to make sense of"
+    elif grep -qx '#same' "$_bx_dir/xhead"; then
+        rm -f "$_bx_d/.incoming"
+        backup_state_set "$_bx_d" "path=$_bx_p" "checked=$_bx_now" "error="
+        echo "==> $h_name: $_bx_p ${o_green}unchanged${o_off} since $(backup_when "$_bx_f")"
+        return 0
+    elif [ ! -s "$_bx_d/.incoming" ]; then
+        _bx_err="nothing came"
+    elif ! gzip -t "$_bx_d/.incoming" 2>/dev/null; then
+        _bx_err="what came is not whole (gzip -t)"
+    fi
+
+    if [ -n "$_bx_err" ]; then
+        rm -f "$_bx_d/.incoming"
+        backup_state_set "$_bx_d" "path=$_bx_p" "error=$_bx_err" "tried=$_bx_now"
+        echo "==> $h_name: ${o_red}no backup of $_bx_p${o_off}: $_bx_err"
+        _bx_why="${_bx_why:+$_bx_why; }$_bx_p: $_bx_err"
+        return 0
+    fi
+
+    # tar ended with 1: it read a file that changed meanwhile
+    if [ "$_bx_rc" = 1 ]; then
+        _bx_note="tar: $(tr -d '\r' <"$_bx_dir/xerr" 2>/dev/null | grep -v '^$' | tail -n 1)"
+    fi
+
+    _bx_stamp=$(date -u +%Y%m%d-%H%M%S)
+
+    while [ -n "$(find "$_bx_d" -name "$_bx_stamp.*" 2>/dev/null)" ]; do
+        sleep 1
+        _bx_stamp=$(date -u +%Y%m%d-%H%M%S)
+    done
+
+    _bx_file="$_bx_stamp.tar.gz"
+    chmod 600 "$_bx_d/.incoming"
+    mv -f "$_bx_d/.incoming" "$_bx_d/$_bx_file"
+    _bx_size=$(backup_size "$_bx_d/$_bx_file")
+    backup_state_set "$_bx_d" "path=$_bx_p" "sum=$_bx_sum" "file=$_bx_file" "size=$_bx_size" "checked=$_bx_now" "changed=$_bx_now" "note=$_bx_note" "error="
+    backup_files "$_bx_d" | tail -n +"$(($(conf_number BACKUP_EXTRA_KEEP 5 1 1000) + 1))" | while IFS= read -r _bx_old; do
+        rm -f "$_bx_d/$_bx_old"
+    done
+    echo "==> $h_name: $_bx_p ${o_green}saved${o_off} as extra/${_bx_d##*/}/$_bx_file ($_bx_size)${_bx_note:+ ($_bx_note)}"
+}
+
+# extras_show STORE INDENT - the paths of BACKUP_EXTRA known of a host with
+# their last backup, a line each
+# shellcheck disable=SC2317,SC2329
+extras_show() {
+    [ -f "$1/extra/list" ] || return 0
+
+    while IFS='	' read -r _xs_p _xs_kb; do
+        _xs_d=$(extra_dir "$1" "$_xs_p")
+        _xs_f=$(backup_state "$_xs_d" file)
+
+        if [ -n "$_xs_f" ] && [ -f "$_xs_d/$_xs_f" ]; then
+            printf '%s%s  %6s  %s  extra/%s/%s\n' "$2" "$(backup_when "$_xs_f")" "$(backup_state "$_xs_d" size)" "$_xs_p" "${_xs_d##*/}" "$_xs_f"
+        elif [ "$_xs_kb" = - ]; then
+            printf '%s%s: not there on the host\n' "$2" "$_xs_p"
+        else
+            printf '%s%s: never taken\n' "$2" "$_xs_p"
+        fi
+
+        _xs_e=$(backup_state "$_xs_d" error)
+
+        if [ -n "$_xs_e" ]; then
+            printf '%s  the last try failed: %s\n' "$2" "$_xs_e"
+        fi
+    done <"$1/extra/list"
+}
+
 # remote_tools_script - shell code for a host, run as root: what backups
 # of it need and it lacks, installed: partclone (the LVM volumes of a
 # boot device) and sfdisk (the partition table of a boot medium). With
@@ -15688,6 +16035,12 @@ look_host() {
 
     # A host that is not diskless has nothing there
     rmdir "$_lh_store/medium" 2>/dev/null || true
+
+    # The paths its BACKUP_EXTRA names
+    if [ -d "$_lh_store" ]; then
+        extra_look "$1" "$_lh_dir" "$_lh_store"
+    fi
+
     phase_set "$_lh_dir" "done: looked"
     tunnel_close
 }
@@ -15837,6 +16190,20 @@ backup_host() {
         fi
     fi
 
+    # A host that answered: the paths its BACKUP_EXTRA names, each on its
+    # own. One that was wanted and gave none counts as no backup
+    if [ -s "$_bh_dir/head" ] && [ -d "$_bh_store" ]; then
+        _bh_was=$(cat "$_bh_dir/phase" 2>/dev/null)
+        backup_extras_of "$h_name" "$_bh_dir" "$_bh_store"
+
+        if [ -n "$_bx_why" ]; then
+            backup_state_set "$_bh_store" "error=$_bx_why" "tried=$_bh_now" 2>/dev/null || true
+            phase_set "$_bh_dir" "failed: $_bx_why"
+        else
+            phase_set "$_bh_dir" "$_bh_was"
+        fi
+    fi
+
     tunnel_close "$h_name"
 }
 
@@ -15922,6 +16289,7 @@ backup_list_show() {
         done
 
         volumes_show "$_bl_s" "       "
+        extras_show "$_bl_s" "       "
         _bl_m=$(backup_state "$_bl_s/medium" miss)
 
         if [ -n "$_bl_m" ]; then
@@ -16687,7 +17055,7 @@ while [ $# -gt 0 ]; do
         backup_only=${1#--only=}
 
         case "$backup_only" in
-        *[!A-Za-z0-9._+/:,@-]*) fail "--only= takes medium, VG/LV, HOST:medium or HOST:VG/LV, separated by commas" ;;
+        *[!A-Za-z0-9._+/:,@-]*) fail "--only= takes medium, VG/LV, a path of BACKUP_EXTRA, HOST:medium, HOST:VG/LV or HOST:PATH, separated by commas" ;;
         '') backup_only=- ;;
         esac
         ;;

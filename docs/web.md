@@ -351,9 +351,12 @@ machine the web runs on, in its `BACKUP_DIR`, readable by the user of
 the daemon only.
 
 "Back up" (`p`) first asks the chosen hosts what is on their boot
-devices; nothing is fetched. Hosts that have nothing but settings are
-backed up without a question. For the diskless ones a dialog shows every
-part, the boot medium and each LVM volume of the boot device: a tick,
+devices and which paths their `BACKUP_EXTRA` names; nothing is
+fetched. Hosts that have nothing but settings are backed up without a
+question. For the others a dialog shows every part, the boot medium and
+each LVM volume of the boot device of a diskless one, each path of
+`BACKUP_EXTRA` of any host (by default taken at every backup and sent
+only when it changed; one that is not there is shown with that): a tick,
 its size, the days its backup may get old, and what this backup does
 with it ("taken: no backup yet", "taken: backup 9 days old", "skipped:
 backup 2 days old", "left out"). A volume that cannot be taken is
@@ -378,11 +381,12 @@ due by its preset. The audit log has it with the user `schedule`.
 
 The panel of a host has "Backups kept: Browse and download":
 
-- the settings backups, the boot media and the images of the volumes of
-  its boot device, each with its time and size, and what is in no
-  backup;
-- "Files" shows the names of the files in a settings backup or in the
-  `medium.tar` of a boot medium (names, nothing of their contents);
+- the settings backups, the boot media, the images of the volumes of
+  its boot device and the backups of each path of its `BACKUP_EXTRA`,
+  each with its time and size, and what is in no backup;
+- "Files" shows the names of the files in a settings backup, a backup of
+  a path or the `medium.tar` of a boot medium (names, nothing of their
+  contents);
 - "Download" sends a backup to the browser as the file it is; a boot
   medium as one tar of its directory (`medium.tar`, `restore-usb.sh`,
   `README.txt`, `meta/`), or one of those files alone.

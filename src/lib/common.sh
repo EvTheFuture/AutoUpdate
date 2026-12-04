@@ -217,6 +217,7 @@ config_defaults() {
     PIKVM_CONFLICTS="ask"
     PIKVM_UPDATER="auto"
     BACKUP_PATHS=""
+    BACKUP_EXTRA=""
     HOLD_ALLOW=""
     SNAPSHOT="no"
     SNAPSHOT_DATASETS=""
@@ -311,6 +312,18 @@ config_validate() {
         /*/../* | /*/..) die "BACKUP_PATHS takes paths without .., got '$_cv_val'" ;;
         /?*) ;;
         *) die "BACKUP_PATHS takes absolute paths separated by spaces, got '$_cv_val'" ;;
+        esac
+    done
+
+    # Each its own backup, and a word of a request through the gate: no
+    # character a path there could not have
+    for _cv_val in $BACKUP_EXTRA; do
+
+        case "$_cv_val" in
+        *[!A-Za-z0-9._@+/-]*) die "BACKUP_EXTRA takes paths of letters, digits and . _ @ + / - only, got '$_cv_val'" ;;
+        */../* | */.. | */./* | */. | //*) die "BACKUP_EXTRA takes paths without . or .. or //, got '$_cv_val'" ;;
+        /?*) ;;
+        *) die "BACKUP_EXTRA takes absolute paths separated by spaces, got '$_cv_val'" ;;
         esac
     done
 

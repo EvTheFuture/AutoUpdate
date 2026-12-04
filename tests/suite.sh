@@ -4018,6 +4018,20 @@ paths_ok() {
 assert_eq "backup paths empty valid" yes "$(paths_ok "")"
 assert_eq "backup paths valid" yes "$(paths_ok "/etc /usr/local/etc")"
 assert_eq "backup paths relative refused" no "$(paths_ok "/etc local")"
+# BACKUP_EXTRA: absolute paths of plain characters, a word each
+extra_ok() {
+    if (
+        config_defaults
+        BACKUP_EXTRA=$1
+        config_validate
+    ) >/dev/null 2>&1; then
+        echo yes
+    else
+        echo no
+    fi
+}
+assert_eq "backup extra valid" "yes yes" "$(extra_ok "") $(extra_ok "/srv/www /root /var/lib/app-1")"
+assert_eq "backup extra refused" "no no no no" "$(extra_ok "srv") $(extra_ok "/srv/../etc") $(extra_ok "/srv/a'b") $(extra_ok "/srv;id")"
 assert_eq "backup paths dots refused" no "$(paths_ok "/etc/../root")"
 
 # A hosts file in the checkout is not used by the deploy tests
@@ -6150,7 +6164,7 @@ assert_contains "only: the medium" "$bout" "==> b2: boot medium saved in medium/
 assert_not_contains "only: no volume" "$bout" "volume vg0/lv_images saved"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only= b2)
 assert_not_contains "only nothing: the settings alone" "$bout" "boot medium saved"
-assert_contains "only: what it takes" "$(deploy_backup --backup '--only=a b' b2)" "--only= takes medium, VG/LV, HOST:medium or HOST:VG/LV"
+assert_contains "only: what it takes" "$(deploy_backup --backup '--only=a b' b2)" "--only= takes medium, VG/LV, a path of BACKUP_EXTRA, HOST:medium, HOST:VG/LV or HOST:PATH"
 # The preset of a host: after how many days each part is taken again by
 # a backup that was not told what to take (d in the dialog of p sets it)
 printf 'days vg0/lv_images never\n' >"$work/b-store/b2/preset"
@@ -6181,6 +6195,49 @@ assert_contains "preset: named all the same" "$(PATH="$work/mbin:$PATH" deploy_b
 rm -f "$work/b-store/b2/preset"
 echo kernel-nopreset >"$broot/media/usb/boot/vmlinuz-lts"
 assert_contains "no preset: the medium at every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2 | paste -s -d '|' -)" "boot medium saved in medium/"
+# BACKUP_EXTRA: each path a tar.gz of its own, looked at by the look before
+# a backup, fetched only when it changed; one that is not there is said
+mkdir -p "$broot/srv/www/img"
+echo page >"$broot/srv/www/index.html"
+echo logo >"$broot/srv/www/img/logo.png"
+mkdir -p "$broot/etc/autoupgrade"
+echo 'BACKUP_EXTRA="/srv/www /nothere"' >"$broot/etc/autoupgrade/autoupgrade.conf"
+deploy_backup --backup-look b1 >/dev/null
+assert_eq "extra: the look lists the paths, one that is not there with -" "/srv/www|/nothere	-" \
+    "$(cut -f 1 "$work/b-store/b1/extra/list" | head -n 1)|$(tail -n 1 "$work/b-store/b1/extra/list")"
+bout=$(deploy_backup --backup b1)
+rc=$?
+assert_contains "extra: saved on its own" "$bout" "==> b1: /srv/www saved as extra/srv__www/"
+assert_contains "extra: one that is not there is no backup" "$bout" "==> b1: no backup of /nothere: BACKUP_EXTRA names it, and it is not there on the host"
+assert_rc "extra: a path not there fails the backup" 1
+xfile=$(find "$work/b-store/b1/extra/srv__www" -name '*.tar.gz')
+assert_contains "extra: what it holds" "$(tar -tzf "$xfile")" "srv/www/img/logo.png"
+assert_eq "extra: only that path" 0 "$(tar -tzf "$xfile" | grep -vc '^srv/www')"
+assert_eq "extra: private" "600" "$(stat -c %a "$xfile")"
+echo 'BACKUP_EXTRA="/srv/www"' >>"$broot/etc/autoupgrade/autoupgrade.conf"
+assert_contains "extra: unchanged, nothing sent" "$(deploy_backup --backup b1)" "==> b1: /srv/www unchanged since"
+echo page2 >"$broot/srv/www/index.html"
+assert_contains "extra: changed, fetched" "$(deploy_backup --backup b1)" "==> b1: /srv/www saved as extra/srv__www/"
+assert_eq "extra: two kept" 2 "$(find "$work/b-store/b1/extra/srv__www" -name '*.tar.gz' | grep -c .)"
+echo 'BACKUP_EXTRA_KEEP=1' >>"$work/b-deploy.conf"
+echo page3 >"$broot/srv/www/index.html"
+deploy_backup --backup b1 >/dev/null
+assert_eq "extra: BACKUP_EXTRA_KEEP" 1 "$(find "$work/b-store/b1/extra/srv__www" -name '*.tar.gz' | grep -c .)"
+# Named or not with --only, its days in the preset
+echo page4 >"$broot/srv/www/index.html"
+assert_contains "extra: left out by --only" "$(deploy_backup --backup --only=b1:medium b1)" "==> b1: /srv/www: not taken now"
+assert_contains "extra: named by --only" "$(deploy_backup --backup --only=b1:/srv/www b1)" "==> b1: /srv/www saved"
+printf 'days /srv/www never\n' >"$work/b-store/b1/preset"
+echo page5 >"$broot/srv/www/index.html"
+assert_contains "extra: never by the preset" "$(deploy_backup --backup b1)" "==> b1: /srv/www: never taken by the preset of the host"
+rm -f "$work/b-store/b1/preset"
+assert_contains "extra: in the list of backups" "$(deploy_backup --backups b1)" "/srv/www  extra/srv__www/"
+# The host reads no path its own settings do not name, whatever it is asked
+xout=$(eval "$(sed -n '/^remote_extra_script() {/,/^SCRIPT$/p' "$top/tools/deploy.sh"; echo '}')"; remote_extra_script | ROOT="$broot" MODE=take XPATH=/etc LAST="" sh 2>&1)
+assert_contains "extra: a path not named is not read" "$xout" "#error /etc is not named in BACKUP_EXTRA of this host"
+rm -f "$broot/etc/autoupgrade/autoupgrade.conf"
+sed -i '/^BACKUP_EXTRA_KEEP/d' "$work/b-deploy.conf"
+rm -rf "$work/b-store/b1/extra"
 
 # The snapshot of a guest before its release upgrade (SNAPSHOT=release in
 # its settings, no datasets of its own): asked of the host it is a guest
@@ -8287,6 +8344,26 @@ assert_contains "backup through the gate: saved" "$gout" "==> gw: saved "
 assert_eq "backup through the gate: kept here" 1 "$(find "$work/g-store/gw" -name '*.tar.gz' | grep -c .)"
 assert_contains "backup through the gate: what it asked" "$(tail -n 5 "$work/gate-ssh.log")" "backup settings -"
 assert_contains "backup through the gate: unchanged" "$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)" "==> gw: unchanged since"
+# A path BACKUP_EXTRA names in the host's own settings: that one only, as
+# a tar.gz of its own
+mkdir -p "$groot/srv/www"
+echo page >"$groot/srv/www/index.html"
+cp "$groot/etc/autoupgrade/autoupgrade.conf" "$work/gconf.keep"
+echo 'BACKUP_EXTRA="/srv/www"' >>"$groot/etc/autoupgrade/autoupgrade.conf"
+gate_ask "backup extra look"
+assert_contains "gate backup extra: the paths" "$out" "#extra /srv/www "
+gate_ask "backup extra take /etc -"
+assert_contains "gate backup extra: no path the host does not name" "$out" "#error /etc is not named in BACKUP_EXTRA of this host"
+for greq in "backup extra" "backup extra take" "backup extra look more" "backup extra take srv -" "backup extra take /srv/../etc -" \
+    "backup extra take /srv/www abc" "backup extra take /srv/www - more"; do
+    gate_ask "$greq"
+    assert_rc "gate refuses: $greq" 64
+done
+gout=$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)
+assert_contains "backup extra through the gate: saved" "$gout" "==> gw: /srv/www saved as extra/srv__www/"
+assert_contains "backup extra through the gate: what it holds" "$(tar -tzf "$(find "$work/g-store/gw/extra/srv__www" -name '*.tar.gz')")" "srv/www/index.html"
+assert_contains "backup extra through the gate: unchanged" "$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)" "==> gw: /srv/www unchanged since"
+cp "$work/gconf.keep" "$groot/etc/autoupgrade/autoupgrade.conf"
 # A host whose build is older than this: said, with what to do
 mv "$groot/usr/local/libexec/autoupgrade-host-backup-settings" "$work/hbs.keep"
 gout=$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)
@@ -8547,6 +8624,8 @@ gate_install() {
 gate_install "setting BACKUP_PATHS /etc/shadow" ""
 assert_rc "gate install root only setting exit" 64
 assert_contains "gate install root only setting" "$out" "BACKUP_PATHS is set by a root deploy only"
+gate_install "setting BACKUP_EXTRA /" ""
+assert_contains "gate install: BACKUP_EXTRA is root only too" "$out" "BACKUP_EXTRA is set by a root deploy only"
 gate_install "setting NO_SUCH_KEY 1" ""
 assert_contains "gate install unknown setting" "$out" "NO_SUCH_KEY is not a setting of this build"
 gate_install "setting lower 1" ""

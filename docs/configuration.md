@@ -152,6 +152,7 @@ based estimate; `LOG_KEEP` run logs are kept.
 | Key | Default | Notes |
 |---|---|---|
 | `BACKUP_PATHS` | empty | what `deploy.sh --backup` fetches from this host: absolute paths separated by spaces. Empty: `/etc` with the list of installed packages; from a diskless Alpine the apkovl of the last `lbu commit`. The whole boot medium of a diskless Alpine is fetched besides, whatever this names |
+| `BACKUP_EXTRA` | empty | paths `deploy.sh --backup` fetches from this host each on its own, as a `tar.gz` of their own, besides `BACKUP_PATHS` (or `/etc`), the apkovl and the boot medium: absolute paths separated by spaces, of letters, digits and `. _ @ + / -`. Each is taken at every backup and sent only when it changed, unless the preset of the host gives it days; one that is not there fails the backup. Set by a root deploy only, not through the gate |
 
 autoupgrade itself does nothing with it; the backups are fetched by and
 kept on the machine `deploy.sh` runs on, see

@@ -463,6 +463,14 @@ LOG_KEEP=30
 # last lbu commit as it is
 BACKUP_PATHS=""
 
+# Paths backed up each on its own as a tar.gz, besides the above and the
+# boot medium (absolute, separated by spaces, letters, digits and
+# . _ @ + / - only): BACKUP_EXTRA="/srv/www /root". Every backup looks
+# whether one changed and fetches only what did; the dialog of a backup
+# shows each with its days. Set by a root deploy only (not through the
+# gate): it widens what a backup reads as root
+BACKUP_EXTRA=""
+
 # --- WireGuard watchdog ---------------------------------------------------
 
 # Bring a WireGuard tunnel back that is stuck, as behind a router whose
