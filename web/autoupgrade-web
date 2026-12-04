@@ -907,6 +907,8 @@ class Fleet:
         self.asked = 0
         self.asking = None
         self.asked_boots = 0
+        # The next look asks deploy.sh anew, whatever the files say
+        self.again = False
         # When all hosts were last asked, and whether a page was opened
         # since the last look
         self.asked_all = None
@@ -1051,6 +1053,9 @@ class Fleet:
 
             self.asking = None
             self.asked_boots = now
+            # What it changed may have been there before this look took
+            # its stamp of the files (it is quick): the next look asks anew
+            self.again = True
 
         if not rebooting or now - self.asked_boots < REBOOT_ASK:
             return
@@ -1151,7 +1156,8 @@ class Fleet:
                 self.gen += 1
                 self.changed.notify_all()
 
-        self.stamp = self.watch()
+        self.stamp = None if self.again else self.watch()
+        self.again = False
 
     def loop(self):
         """Look once a second, for as long as the daemon runs."""

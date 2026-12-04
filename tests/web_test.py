@@ -1012,6 +1012,19 @@ class WebTest(unittest.TestCase):
         fleet.auto_backup({"backup_auto_days": "3", "backup_auto_hour": hour}, now + 2 * 86400)
         self.assertEqual(len(started), 2)
 
+        # A check of the hosts that reboot ended: the next look asks
+        # deploy.sh anew. The check is quick, and what it changed can be
+        # in the stamp of the files a look takes when it is done, with the
+        # answer of before still shown (found on a fast shell in CI)
+        class Ended:
+            def poll(self):
+                return 0
+
+        fleet.asking = Ended()
+        fleet.again = False
+        fleet.reboots_ask([{"host": "a", "at": 1}], now)
+        self.assertEqual((fleet.asking, fleet.again), (None, True))
+
     def test_settings(self):
         session = self.login()
         self.assertEqual(self.ask("POST", "/api/settings", {})[0], 401)
