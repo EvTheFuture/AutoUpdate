@@ -197,11 +197,88 @@ run_oom_note() {
 
     case "$AU_BACKEND" in
     alpine-*) _ro_fix="apk fix" ;;
-    debian | proxmox) _ro_fix="dpkg --configure -a" ;;
+    debian | ubuntu | proxmox) _ro_fix="dpkg --configure -a" ;;
     *) _ro_fix="" ;;
     esac
 
     check_item fail "out of memory: the kernel killed $_ro_kill during the upgrade (${_ro_mem:-memory unknown}); add memory or swap, then finish it${_ro_fix:+ with $_ro_fix} before a reboot"
+}
+
+# run_release_tool - the release upgrade done by the system's own tool
+# (be release_run), with what autoupgrade does around an upgrade: the
+# hooks, the fallback kernel, the config files to merge, the reboot
+run_release_tool() {
+    report_line ""
+    report_line "Upgrade"
+
+    if [ "$AU_DRY_RUN" = 1 ]; then
+        check_item info "dry run: would upgrade to $AU_RELEASE_TARGET now"
+        run_finish OK "dry run, release upgrade to $AU_RELEASE_TARGET" "$AU_EXIT_OK"
+        return
+    fi
+
+    if ! hooks_run pre-upgrade; then
+        run_finish "ACTION NEEDED" "a pre-upgrade hook stopped the upgrade" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    # A new release brings its kernels: the running one stays to boot
+    AU_PLAN_KERNEL=1
+
+    if ! lkg_snapshot; then
+        run_finish "ACTION NEEDED" "the fallback kernel could not be saved" "$AU_EXIT_ACTION"
+        return
+    fi
+
+    log INFO "release upgrade to $AU_RELEASE_TARGET"
+    AU_UPGRADE_STARTED=1
+    state_clear release_switched
+
+    if ! be release_run "$AU_RELEASE_TARGET"; then
+        cleanup_run
+        check_item fail "the release upgrade to $AU_RELEASE_TARGET failed, see $AU_LOG_FILE"
+
+        if [ -s "$AU_TMP/upgrade-why" ]; then
+            while IFS= read -r _rt_why; do
+                report_line "         $_rt_why"
+            done <"$AU_TMP/upgrade-why"
+        fi
+
+        if [ "$FALLBACK" = yes ]; then
+            lkg_restore_modules
+        fi
+
+        run_finish FAILED "the release upgrade to $AU_RELEASE_TARGET failed" "$AU_EXIT_FAIL"
+        return
+    fi
+
+    cleanup_run
+    state_set last_upgrade "$(date +%s) 0" 2>/dev/null || true
+    check_item ok "upgraded to $AU_RELEASE_TARGET"
+
+    if be_has release_after; then
+        be release_after "$AU_RELEASE_TARGET"
+    fi
+
+    if [ "$FALLBACK" = yes ]; then
+        lkg_restore_modules
+    fi
+
+    _rt_conf=$(run_conffiles)
+
+    if [ -n "$_rt_conf" ]; then
+        check_item warn "new config files to merge:"
+
+        printf '%s\n' "$_rt_conf" | while IFS= read -r _rt_file; do
+            report_line "         $_rt_file"
+        done
+    fi
+
+    if ! hooks_run post-upgrade; then
+        check_item warn "a post-upgrade hook failed"
+    fi
+
+    reboot_phase "release upgrade to $AU_RELEASE_TARGET" "release upgrade to $AU_RELEASE_TARGET"
 }
 
 run_main() {
@@ -276,6 +353,12 @@ run_main() {
 
     report_line ""
     report_line "Packages"
+
+    # A release the system's own tool upgrades (Ubuntu: do-release-upgrade)
+    if [ -n "${AU_RELEASE_TARGET:-}" ] && be_has release_run; then
+        run_release_tool
+        return
+    fi
 
     if ! be refresh; then
         check_item fail "package metadata refresh failed, see $AU_LOG_FILE"

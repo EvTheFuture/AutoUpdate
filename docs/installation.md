@@ -12,11 +12,31 @@ logging.
 |---|---|---|
 | Alpine (installed or diskless) | busybox, apk, OpenRC, curl | dig/drill (else busybox nslookup), sha256sum (busybox), update-kernel and mkinitfs (diskless kernel sets) |
 | Debian | apt, dpkg, systemd, curl | needrestart, dnsutils |
+| Ubuntu | as Debian; do-release-upgrade (ubuntu-release-upgrader-core) for a release upgrade | needrestart, dnsutils |
 | Proxmox VE | as Debian, proxmox-boot-tool | |
 | PiKVM | pacman, systemd, curl, the `rw`/`ro` commands | |
 
 curl is only needed for email and webhooks. The script refuses Raspberry Pi
 OS and other Debian derivatives.
+
+Ubuntu is upgraded as Debian is, with apt (phased updates are left to
+apt: a package held back by its phase comes when apt lets it). What
+differs:
+
+- A release upgrade (`--release-upgrade`, `U` in the overview) is done
+  by `do-release-upgrade -f DistUpgradeViewNonInteractive`, the tool
+  Ubuntu supports for it: it switches the sources, disables third-party
+  ones and keeps changed config files. Where it goes is what
+  `/etc/update-manager/release-upgrades` says (`Prompt=lts` by default:
+  from one LTS to the next, once its first point release is out;
+  `Prompt=never`: none). autoupgrade does the rest as on Debian: the
+  updates of the current release first, the snapshot (`SNAPSHOT=release`),
+  the fallback kernel, the hooks, the reboot. A release upgrade that
+  ended without error but left the system on its old release counts as
+  failed. Its own log is `/var/log/dist-upgrade/main.log`.
+- `--check` says when unattended-upgrades is on (it is by default): it
+  upgrades too, and the two wait for each other on the apt lock.
+- Snaps are not touched: snapd refreshes them by itself.
 
 ## Deploy from your workstation
 

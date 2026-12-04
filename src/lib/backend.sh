@@ -73,10 +73,15 @@ backend_detect() {
         AU_BACKEND="debian"
         AU_BACKEND_PREFIXES="debian"
         ;;
+    ubuntu)
+        # Debian's apt and systemd, Ubuntu's own release upgrade
+        AU_BACKEND="ubuntu"
+        AU_BACKEND_PREFIXES="ubuntu debian"
+        ;;
     *)
 
         case " $AU_OS_ID_LIKE " in
-        *" debian "*) die "Debian derivative '$AU_OS_ID' is not supported, only Debian itself" ;;
+        *" debian "*) die "Debian derivative '$AU_OS_ID' is not supported, only Debian and Ubuntu" ;;
         esac
 
         die "unsupported distribution: '$AU_OS_ID'"

@@ -1,7 +1,7 @@
 # autoupgrade
 
 Unattended system upgrades for Alpine Linux (installed and diskless),
-Debian, Proxmox VE and PiKVM, written in POSIX `sh` and shipped as one
+Debian, Ubuntu, Proxmox VE and PiKVM, written in POSIX `sh` and shipped as one
 self-contained script.
 
 - upgrades within the current release every day; release upgrades only when

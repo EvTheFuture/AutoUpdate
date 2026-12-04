@@ -111,7 +111,7 @@ space_evaluate() {
 # Package cache directory of the backend, following the apk cache link
 space_cache_dir() {
     case "$AU_BACKEND" in
-    debian | proxmox) echo /var/cache/apt/archives ;;
+    debian | ubuntu | proxmox) echo /var/cache/apt/archives ;;
     pikvm) echo /var/cache/pacman/pkg ;;
     alpine-*)
 

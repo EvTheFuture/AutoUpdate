@@ -374,7 +374,7 @@ kimg_reinstall() {
         _kr_pkg=$(apk info -W "$_kr_file" 2>/dev/null | awk '{ print $NF }' | head -n 1 |
             sed 's/-[0-9][^-]*-r[0-9]*$//')
         ;;
-    debian | proxmox)
+    debian | ubuntu | proxmox)
         _kr_pkg=$(dpkg -S "$_kr_file" 2>/dev/null | head -n 1 | cut -d: -f1)
         ;;
     *)

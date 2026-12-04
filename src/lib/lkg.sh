@@ -89,7 +89,7 @@ lkg_snapshot() {
     fi
 
     case "$AU_BACKEND" in
-    debian | proxmox)
+    debian | ubuntu | proxmox)
         lkg_pin_debian
         return
         ;;

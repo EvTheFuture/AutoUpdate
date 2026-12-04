@@ -107,7 +107,7 @@ assert_eq "detect debian" "debian" "$(detect debian)"
 assert_eq "detect pikvm" "pikvm" "$(detect pikvm)"
 assert_eq "detect proxmox" "proxmox" "$(detect proxmox)"
 assert_eq "refuse raspios" "exit 1" "$(detect raspios)"
-assert_eq "refuse ubuntu" "exit 1" "$(detect ubuntu)"
+assert_eq "detect ubuntu" "ubuntu" "$(detect ubuntu)"
 
 assert_eq "diskless media" "usb" "$(
     AU_ROOT="$AU_FIXTURES/roots/alpine-diskless"
@@ -2576,6 +2576,85 @@ assert_rc "check diskless exit" 0
 assert_contains "check diskless media" "$out" "[ok]   boot media /media/usb mounted (vfat)"
 assert_contains "check diskless modloop" "$out" "[ok]   modloop mounted"
 assert_contains "check diskless staging" "$out" "kernel set builds in RAM (DISKLESS_STAGING=auto)"
+
+# Ubuntu: Debian's apt, its own release and release upgrade
+e2e ubuntu debian --check
+assert_rc "check ubuntu exit" 0
+assert_contains "check ubuntu platform" "$out" "ubuntu - Ubuntu 24.04.3 LTS (noble)"
+assert_contains "check ubuntu plan" "$out" "package change(s) pending"
+assert_not_contains "check ubuntu: no unattended-upgrades" "$out" "unattended-upgrades"
+cp -R "$AU_FIXTURES/roots/ubuntu" "$work/uroot"
+mkdir -p "$work/uroot/etc/apt/apt.conf.d" "$work/uroot/.fixture" "$work/uroot/etc/update-manager" "$work/ubin"
+printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' >"$work/uroot/etc/apt/apt.conf.d/20auto-upgrades"
+# ubuntu_e2e ARGS... - the run on that root, with a do-release-upgrade
+# that turns it into 26.04 (UB_FAIL: it fails, UB_STAY: it ends well and
+# changes nothing)
+ubuntu_e2e() {
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$work/uroot" PATH="$work/ubin:$AU_FIXTURES/bin/debian:$PATH" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$AU_STATE_DIR" AU_LOG_DIR="$AU_LOG_DIR" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" UB_ROOT="$work/uroot" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" "$@" 2>&1
+    )
+    rc=$?
+}
+cat >"$work/ubin/do-release-upgrade" <<'STUB'
+#!/bin/sh
+case "$*" in
+*-c*)
+    echo "Checking for a new Ubuntu release"
+    echo "New release '26.04 LTS' available."
+    echo "Run 'do-release-upgrade' to upgrade to it."
+    ;;
+*DistUpgradeViewNonInteractive*)
+    echo "do-release-upgrade $* SUSPEND=$NEEDRESTART_SUSPEND FRONTEND=$DEBIAN_FRONTEND" >>"$UB_ROOT/dru.log"
+
+    if [ -n "${UB_FAIL:-}" ]; then
+        mkdir -p "$UB_ROOT/var/log/dist-upgrade"
+        echo "2026-12-04 10:00:01,123 ERROR Dpkg reported errors with libc6" >"$UB_ROOT/var/log/dist-upgrade/main.log"
+        exit 1
+    fi
+
+    if [ -z "${UB_STAY:-}" ]; then
+        sed -i 's/^VERSION_ID=.*/VERSION_ID="26.04"/; s/^PRETTY_NAME=.*/PRETTY_NAME="Ubuntu 26.04 LTS"/' "$UB_ROOT/etc/os-release"
+    fi
+    ;;
+esac
+STUB
+# Nothing held
+printf '#!/bin/sh\nexit 0\n' >"$work/ubin/apt-mark"
+chmod +x "$work/ubin/do-release-upgrade" "$work/ubin/apt-mark"
+ubuntu_e2e --check
+assert_contains "check ubuntu: unattended-upgrades" "$out" "unattended-upgrades also upgrades this host"
+# A release upgrade: first everything of the current release
+ubuntu_e2e --release-upgrade --dry-run
+assert_contains "ubuntu release: the current release first" "$out" "upgrades within the current release are pending"
+: >"$work/uroot/.fixture/apt-simulate.txt"
+ubuntu_e2e --release-upgrade --dry-run
+assert_contains "ubuntu release: what it says first" "$out" "do-release-upgrade does the upgrade to 26.04 (non-interactive)"
+assert_contains "ubuntu release: dry run" "$out" "dry run: would upgrade to 26.04 now"
+assert_eq "ubuntu release: nothing ran" no "$([ -e "$work/uroot/dru.log" ] && echo yes || echo no)"
+ubuntu_e2e --release-upgrade
+assert_contains "ubuntu release: done" "$out" "upgraded to 26.04"
+assert_contains "ubuntu release: its log" "$out" "/var/log/dist-upgrade/main.log"
+assert_contains "ubuntu release: non-interactive, needrestart left alone" "$(cat "$work/uroot/dru.log")" "-f DistUpgradeViewNonInteractive SUSPEND=1 FRONTEND=noninteractive"
+assert_eq "ubuntu release: the sources were not touched by us" "" "$(find "$work/uroot/etc/apt" -name '*.autoupgrade*')"
+assert_contains "ubuntu release: the reboot it needs" "$out" "release upgrade to 26.04"
+# It fails, or it ends and nothing changed: failed, and why (the reboot
+# it left pending as if done)
+rm -f "$AU_STATE_DIR/state/pending_reboot" "$AU_STATE_DIR/state/pending_reboot_boot_id"
+sed -i 's/^VERSION_ID=.*/VERSION_ID="24.04"/' "$work/uroot/etc/os-release"
+UB_FAIL=1 ubuntu_e2e --release-upgrade
+assert_rc "ubuntu release failed" 1
+assert_contains "ubuntu release failed: said" "$out" "the release upgrade to 26.04 failed"
+assert_contains "ubuntu release failed: why" "$out" "ERROR Dpkg reported errors with libc6"
+UB_STAY=1 ubuntu_e2e --release-upgrade
+assert_contains "ubuntu release: still the old release" "$out" "do-release-upgrade ended without error, but the system is still on 24.04"
+# Prompt=never: none to go to, and it is said why
+printf '[DEFAULT]\nPrompt=never\n' >"$work/uroot/etc/update-manager/release-upgrades"
+ubuntu_e2e --release-upgrade
+assert_contains "ubuntu release: Prompt=never" "$out" "Already on the newest release"
+rm -f "$work/uroot/etc/update-manager/release-upgrades"
 
 e2e debian debian --check
 assert_rc "check debian exit" 0
