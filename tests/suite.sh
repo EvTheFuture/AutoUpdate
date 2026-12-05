@@ -6533,7 +6533,7 @@ eval "$(sed -n '/^center_snap_table() {/,/^}/p; /^snapshots_file() {/,/^}/p' "$t
 mkdir -p "$work/cs"
 {
     printf 'gfw\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=0 snaps=-\t\n'
-    printf 'gzfs\t-\tok\t-\t-\tcache\t-\tnext=- snap=no snapown=0 snaps=root/vm/fw@autoupgrade-20261201-101500,root/vm/fw@autoupgrade-20261202-181312\t\n'
+    printf 'gzfs\t-\tok\t-\t-\tcache\t-\tnext=- snap=no snapown=0 snaps=root/vm/fw@autoupgrade-20261201-101500,root/vm/fw@autoupgrade-20261202-181312 logat=1796300000\t\n'
     printf 'gown\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=2 snaps=rpool/ROOT@autoupgrade-20261101-000000,rpool/ROOT@autoupgrade-20261130-120000,rpool/var@autoupgrade-20261130-120000\t\n'
     printf 'gold\t-\tok\t-\t-\tcache\t-\tnext=- domus=a\t\n'
 } >"$work/cs/c.rows"
@@ -6552,6 +6552,10 @@ status_file() { printf '%s' "$DEPLOY_STATUS"; }
 assert_eq "details: a guest, the latest taken for it and the way back" \
     "Taken: before a release upgrade, on the host that holds its disks|Latest: 2026-12-02 18:13 UTC  root/vm/fw@autoupgrade-20261202-181312 on gzfs|: 2026-12-02 18:13 UTC  root/vm/fw-data@autoupgrade-20261202-181314 on gzfs (no longer there)|Roll back: on gzfs, with gfw stopped: zfs rollback root/vm/fw@autoupgrade-20261202-181312" \
     "$(snap_table gfw)"
+# The holder asked before it was taken cannot say it is gone
+sed -i 's/logat=1796300000/logat=1796227000/' "$work/cs/c.rows"
+assert_not_contains "details: an answer from before it is no gone" "$(snap_table gfw)" "no longer there"
+sed -i 's/logat=1796227000/logat=1796300000/' "$work/cs/c.rows"
 assert_eq "details: the host that holds them" \
     "Taken: not before a release upgrade (SNAPSHOT=no in its settings)|Held here: 2 of autoupgrade, the newest of 2026-12-02 18:13 UTC" "$(snap_table gzfs)"
 assert_eq "details: a host with datasets of its own" \

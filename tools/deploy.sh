@@ -9708,10 +9708,13 @@ center_snap_table() {
                     if (lh[j] != h || le[j] + 300 < last[h])
                         continue
 
+                    # Gone only by what the holder said after it was taken:
+                    # an answer from before cannot know of it
                     gone = ""
                     hl = val(info[lo[j]], "snaps")
+                    hat = val(info[lo[j]], "logat") + 0
 
-                    if (ls[j] ~ /@/ && hl != "" && hl != "-" && split(hl, tmp, ",") < 100 && index("," hl ",", "," ls[j] ",") == 0)
+                    if (ls[j] ~ /@/ && hl != "" && hl != "-" && hat >= le[j] + 0 && split(hl, tmp, ",") < 100 && index("," hl ",", "," ls[j] ",") == 0)
                         gone = " (no longer there)"
 
                     print h, (shown++ ? "" : "Latest"), stamp(ls[j]) "  " ls[j] " on " lo[j] gone
