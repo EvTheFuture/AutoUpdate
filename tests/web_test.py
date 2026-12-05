@@ -1142,10 +1142,18 @@ class WebTest(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("0 3\nmini\tfetching the boot medium\t31\t128.3M of 412.0M\nnvme\tfetching the volume vg0/lv (20.0G)\t\t1.42G here\nother\n")
 
-        self.assertEqual(web.fetch_of(path), [
+        self.assertEqual(web.fetch_of(path), ([
             {"host": "mini", "step": "fetching the boot medium", "percent": 31, "sizes": "128.3M of 412.0M"},
-            {"host": "nvme", "step": "fetching the volume vg0/lv (20.0G)", "percent": None, "sizes": "1.42G here"}])
-        self.assertEqual(web.fetch_of(path + ".none"), [])
+            {"host": "nvme", "step": "fetching the volume vg0/lv (20.0G)", "percent": None, "sizes": "1.42G here"}], {}))
+        self.assertEqual(web.fetch_of(path + ".none"), ([], {}))
+        # From 0.9.70: how far the run is, and of each file the host, speed,
+        # time left and which file
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("0 2 42 190 12371968\nmini\tfetching /usr/local\t31\t128.3M of 412.0M\t57\t12371968\t25\t3/4\n")
+
+        self.assertEqual(web.fetch_of(path), ([
+            {"host": "mini", "step": "fetching /usr/local", "percent": 31, "sizes": "128.3M of 412.0M", "host_percent": 57,
+             "rate": 12371968, "eta": 25, "file": "3/4"}], {"percent": 42, "eta": 190, "rate": 12371968}))
         # The backup by itself: in its hour, every so many days, once
         web.state_dir = lambda: os.path.join(self.dir, "auto")
         fleet = web.Fleet("x")

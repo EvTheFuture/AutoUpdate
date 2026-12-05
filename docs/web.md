@@ -356,7 +356,9 @@ run takes it in the background, so a backup started here while another
 goes on waits for its turn, and a host that waits already gets the new
 request instead of a second one. The run shows as "Back up (the queue)"
 with the host it backs up and how many wait; a host that waits shows
-"backup queued".
+"backup queued". Its bars show each file with its speed, the time it
+still takes and which file of the host it is, and above them all of the
+run: percent, speed and time left.
 
 "Back up" (`p`) first asks the chosen hosts what is on their boot
 devices and which paths their `BACKUP_EXTRA` names; nothing is

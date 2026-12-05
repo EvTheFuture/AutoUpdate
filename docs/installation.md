@@ -731,8 +731,13 @@ hosts with the same options in one backup, until it is empty; the
 overview can be used meanwhile, and `p` on more hosts queues them after
 the one going on. A host that waits already is not queued twice: `p`
 asks whether to update what waits for it. The title of the overview
-says how far the backup is, BACKUP says `now` or `queued`, and `v` shows
-it (Esc goes back, `l` its output, `a` aborts it). `q` while it goes on
+says how far the backup is (hosts done, percent of all of it, speed and
+time left), BACKUP says `now` or `queued`, and `v` shows it (Esc goes
+back, `l` its output, `a` aborts it): a bar per file with its speed and
+time left, and which file of how many of the host it is. The percent
+weighs each part by its bytes as the last backup and look knew them (a
+part never taken yet as what the look said, a volume as a quarter of
+its size), and a host not started yet as the others. `q` while it goes on
 asks: quit and let it go on, abort it (what waits stays), or abort it and
 empty the queue; when the overview starts with backups waiting and
 nothing taking them, it asks whether to start them, remove them or leave

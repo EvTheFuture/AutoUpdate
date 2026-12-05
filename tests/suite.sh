@@ -8299,6 +8299,36 @@ Already there, left out: db"
 assert_eq "D: the deploy with the gate" "$top/tools/deploy.sh --gate web j1" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" db b root "$ghome/conf/laptop4.conf"
 assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# jobs_progress: each file with its speed and time left, each host by the
+# parts it takes weighted by their bytes, the whole run weighted by the
+# hosts' bytes (one whose plan is not known weighs as the mean)
+jprog() {
+    (
+        eval "$(sed -n '/^jobs_progress() {/,/^}/p;/^file_bytes() {/,/^}/p' "$top/tools/deploy.sh")"
+        date() { cat "$work/jp/now"; }
+        jobs_progress "$work/jp/root" 3 1
+    )
+}
+mkdir -p "$work/jp/root/1" "$work/jp/root/2" "$work/jp/root/3"
+echo 1000 >"$work/jp/now"
+for jp_i in 1 2 3; do echo "h$jp_i" >"$work/jp/root/$jp_i/name"; done
+: >"$work/jp/root/1/start"
+: >"$work/jp/root/1/end"
+echo 100 >"$work/jp/root/1/weight"
+: >"$work/jp/root/2/start"
+printf 'system\t100\npath:/a\t300\n' >"$work/jp/root/2/plan"
+echo 400 >"$work/jp/root/2/weight"
+printf 'system\tnew\t\n' >"$work/jp/root/2/parts"
+echo "path:/a" >"$work/jp/root/2/cur"
+echo "fetching /a" >"$work/jp/root/2/phase"
+echo "$work/jp/a.tar" >"$work/jp/root/2/watch"
+echo 300 >"$work/jp/root/2/total"
+head -c 150 /dev/zero >"$work/jp/a.tar"
+assert_eq "progress: the run and the file at first" "1 3 46 - 0|h2	fetching /a	50	150B of 300B	62			2/2" "$(jprog | paste -s -d '|' -)"
+echo 1002 >"$work/jp/now"
+head -c 250 /dev/zero >"$work/jp/a.tar"
+assert_eq "progress: speed and time left" "h2	fetching /a	83	250B of 300B	87	50	1	2/2" "$(jprog | sed 1d)"
+assert_contains "progress: the run's speed" "$(jprog | head -n 1)" "1 3 59 "
 # What reboots or upgrades the release asks first while the backup of a
 # host goes on or waits in the queue
 gguard() {

@@ -6945,45 +6945,195 @@ host_waves() {
         }'
 }
 
-# jobs_progress ROOT TOTAL DONE - for DEPLOY_PROGRESS: "DONE TOTAL", then a
-# line per host still at work
+# jobs_progress ROOT TOTAL DONE - for DEPLOY_PROGRESS: "DONE TOTAL PERCENT
+# ETA RATE" (PERCENT of all of it, the hosts weighted by the bytes they
+# plan to fetch; ETA in seconds or -; RATE the bytes a second of all that
+# come now), then a line per host still at work.
+# One that fetches a file: NAME, STEP, PERCENT of the file, SIZES, PERCENT
+# of the host, BYTES a second, ETA of the file in seconds, N/M (the file
+# among the parts the host takes)
 jobs_progress() {
-    printf '%s %s\n' "$3" "$2"
+    _jp_now=$(date +%s)
+    : >"$1/.hosts"
+    : >"$1/.lines"
     _jp_i=1
 
     while [ -d "$1/$_jp_i" ]; do
+        _jp_d=$1/$_jp_i
+        _jp_i=$((_jp_i + 1))
+        _jp_w=-
 
-        if [ -f "$1/$_jp_i/start" ] && [ ! -f "$1/$_jp_i/end" ]; then
+        if [ -s "$_jp_d/weight" ]; then
+            read -r _jp_w <"$_jp_d/weight" || true
+        fi
 
-            # A job that says which file it fills: its step, how far it is
-            # in percent (of the bytes that are to come, or as partclone
-            # says it on the error output of the host) and the size
-            if [ -f "$1/$_jp_i/watch" ]; then
-                _jp_f=$(cat "$1/$_jp_i/watch")
-                _jp_s=""
-                _jp_p=""
+        if [ -f "$_jp_d/end" ]; then
+            printf '%s\t100\t0\n' "$_jp_w" >>"$1/.hosts"
+            continue
+        fi
 
-                if [ -f "$_jp_f" ]; then
-                    _jp_s="$(backup_size "$_jp_f") here"
+        if [ ! -f "$_jp_d/start" ]; then
+            printf '%s\t0\t0\n' "$_jp_w" >>"$1/.hosts"
+            continue
+        fi
 
-                    if [ -s "$1/$_jp_i/total" ]; then
-                        _jp_p=$(awk -v h="$(file_bytes "$_jp_f")" -v t="$(cat "$1/$_jp_i/total")" 'BEGIN { if (t > 0) { p = int(h * 100 / t); print (p > 99 ? 99 : p) } }')
-                        _jp_s="$(backup_size "$_jp_f") of $(awk -v t="$(cat "$1/$_jp_i/total")" 'BEGIN { if (t >= 1073741824) printf "%.2fG", t / 1073741824; else printf "%.1fM", t / 1048576 }')"
-                    fi
-                fi
+        # A job that says which file it fills: how far it is in percent
+        # (of the bytes that are to come, or as the host says it on its
+        # error output) and how fast
+        _jp_f=""
+        _jp_b=""
+        _jp_t=""
+        _jp_p=""
 
-                if [ -f "$1/$_jp_i/pcent" ]; then
-                    _jp_p=$(tail -c 400 "$(cat "$1/$_jp_i/pcent")" 2>/dev/null | tr '\r' '\n' | sed -n 's/.*Completed: *\([0-9]*\)[0-9.]*%.*/\1/p' | tail -n 1)
-                fi
+        if [ -f "$_jp_d/watch" ]; then
+            _jp_f=$(cat "$_jp_d/watch")
 
-                printf '%s\t%s\t%s\t%s\n' "$(cat "$1/$_jp_i/name")" "$(cat "$1/$_jp_i/phase" 2>/dev/null)" "$_jp_p" "$_jp_s"
-            else
-                cat "$1/$_jp_i/name"
+            if [ -f "$_jp_f" ]; then
+                _jp_b=$(file_bytes "$_jp_f")
+            fi
+
+            if [ -s "$_jp_d/total" ]; then
+                _jp_t=$(cat "$_jp_d/total")
+            fi
+
+            if [ -f "$_jp_d/pcent" ]; then
+                _jp_p=$(tail -c 400 "$(cat "$_jp_d/pcent")" 2>/dev/null | tr '\r' '\n' | sed -n 's/.*Completed: *\([0-9]*\)[0-9.]*%.*/\1/p' | tail -n 1)
             fi
         fi
 
-        _jp_i=$((_jp_i + 1))
+        : >>"$_jp_d/plan"
+        : >>"$_jp_d/parts"
+        : >>"$_jp_d/rate"
+        awk -F '\t' -v now="$_jp_now" -v b="$_jp_b" -v t="$_jp_t" -v pp="$_jp_p" -v w="$_jp_f" -v hw="$_jp_w" \
+            -v cur="$(cat "$_jp_d/cur" 2>/dev/null)" -v name="$(cat "$_jp_d/name")" -v phase="$(cat "$_jp_d/phase" 2>/dev/null)" \
+            -v rf="$_jp_d/rate" -v hf="$1/.hosts" '
+            function size(x) {
+                if (x >= 1073741824)
+                    return sprintf("%.2fG", x / 1073741824)
+                if (x >= 1048576)
+                    return sprintf("%.1fM", x / 1048576)
+                if (x >= 1024)
+                    return sprintf("%dK", x / 1024)
+                return sprintf("%dB", x)
+            }
+            FILENAME == ARGV[1] { plan[++np] = $1; wt[$1] = $2; tot += $2; next }
+            FILENAME == ARGV[2] { done[$1] = 1; next }
+            FILENAME == ARGV[3] { split($0, q, " "); next }
+            END {
+                for (i = 1; i <= 5; i++)
+                    if (q[i] == "-")
+                        q[i] = ""
+                p = pp
+                if (p == "" && t > 0 && b != "") {
+                    p = int(b * 100 / t)
+                    if (p > 99)
+                        p = 99
+                }
+                # Bytes and percent a second, each an average that follows
+                # the newest more (once a second at most); a new file (fewer
+                # bytes than before) starts it again
+                r = q[3]
+                pr = q[4]
+                t0 = q[1]
+                b0 = q[2]
+                p0 = q[5]
+                if (t0 == "" || (b != "" && b0 != "" && b + 0 < b0 + 0)) {
+                    r = ""
+                    pr = ""
+                    t0 = now
+                    b0 = b
+                    p0 = p
+                } else if (now - t0 >= 1) {
+                    dt = now - t0
+                    if (b != "" && b0 != "") {
+                        r1 = (b - b0) / dt
+                        r = (r == "" ? r1 : 0.3 * r1 + 0.7 * r)
+                    }
+                    if (p != "" && p0 != "") {
+                        p1 = (p - p0) / dt
+                        pr = (pr == "" ? p1 : 0.3 * p1 + 0.7 * pr)
+                    }
+                    t0 = now
+                    b0 = b
+                    p0 = p
+                }
+                printf "%s %s %s %s %s\n", t0, (b0 == "" ? "-" : b0), (r == "" ? "-" : r), (pr == "" ? "-" : pr), (p0 == "" ? "-" : p0) > rf
+                eta = ""
+                if (t > 0 && b != "" && r > 0)
+                    eta = int((t - b) / r)
+                else if (p != "" && pr > 0)
+                    eta = int((100 - p) / pr)
+                if (eta != "" && eta < 0)
+                    eta = 0
+                # The host: the parts done and the one going on, weighted by
+                # their bytes
+                hp = 0
+                file = ""
+                if (tot > 0) {
+                    d = 0
+                    n = 0
+                    for (i = 1; i <= np; i++) {
+                        x = plan[i]
+                        if (x in done) {
+                            d += wt[x]
+                            n++
+                        } else if (x == cur && p != "")
+                            d += wt[x] * p / 100
+                    }
+                    hp = d * 100 / tot
+                    if (hp > 99)
+                        hp = 99
+                    file = (n < np ? n + 1 : np) "/" np
+                }
+                printf "%s\t%s\t%d\n", hw, hp, (r == "" || r < 0 ? 0 : r) >> hf
+                if (w == "") {
+                    print name
+                    exit
+                }
+                sz = (b == "" ? "" : (t > 0 ? size(b) " of " size(t) : size(b) " here"))
+                printf "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", name, phase, p, sz, hp, (r == "" ? "" : int(r)), eta, file
+            }' "$_jp_d/plan" "$_jp_d/parts" "$_jp_d/rate" >>"$1/.lines"
     done
+
+    : >>"$1/.rate"
+    awk -F '\t' -v now="$_jp_now" -v done="$3" -v total="$2" -v rf="$1/.rate" '
+        FILENAME == ARGV[1] {
+            n++
+            w[n] = $1
+            f[n] = $2
+            R += $3
+            if ($1 != "-") {
+                kw += $1
+                k++
+            }
+            next
+        }
+        FILENAME == ARGV[2] { split($0, q, " "); next }
+        END {
+            # A host whose plan is not known yet weighs as the others do
+            m = (k > 0 ? kw / k : 1)
+            for (i = 1; i <= n; i++) {
+                x = (w[i] == "-" ? m : w[i])
+                W += x
+                D += x * f[i] / 100
+            }
+            pc = (W > 0 ? D * 100 / W : 0)
+            pr = q[3]
+            if (q[1] == "" || q[1] == "-") {
+                q[1] = now
+                q[2] = pc
+                pr = "-"
+            } else if (now - q[1] >= 1) {
+                p1 = (pc - q[2]) / (now - q[1])
+                pr = (pr == "-" ? p1 : 0.2 * p1 + 0.8 * pr)
+                q[1] = now
+                q[2] = pc
+            }
+            printf "%s %s %s\n", q[1], q[2], pr > rf
+            eta = (pr != "-" && pr > 0 ? int((100 - pc) / pr) : "-")
+            printf "%s %s %d %s %d\n", done, total, pc, eta, R
+        }' "$1/.hosts" "$1/.rate"
+    cat "$1/.lines"
 }
 
 # jobs_run ROOT FUNC NAME... - FUNC NAME DIR for every name, $jobs at a
@@ -11170,7 +11320,7 @@ center_bq_status() {
             c_bq="$c_bq +$((_cq_n - 1))"
         fi
 
-        # How far: "DONE TOTAL" of the hosts, as the run writes it
+        # How far: "DONE TOTAL PERCENT ETA RATE" as the run writes it
         _cq_p=""
 
         if [ -s "$state_dir/runs/$c_bq_run.progress" ]; then
@@ -11182,6 +11332,34 @@ center_bq_status() {
 
         if [ $# -ge 2 ]; then
             c_bq="$c_bq $1/$2"
+        fi
+
+        if [ $# -ge 3 ]; then
+            c_bq="$c_bq $3%"
+        fi
+
+        _cq_r=${5:-0}
+
+        case "$_cq_r" in
+        0 | *[!0-9]*) ;;
+        *)
+            if [ "$_cq_r" -ge 1048576 ]; then
+                c_bq="$c_bq $((_cq_r / 1048576)).$((_cq_r % 1048576 * 10 / 1048576))MB/s"
+            else
+                c_bq="$c_bq $((_cq_r / 1024))KB/s"
+            fi
+            ;;
+        esac
+
+        if [ $# -ge 4 ] && [ "$4" -ge 0 ] 2>/dev/null; then
+
+            if [ "$4" -ge 3600 ]; then
+                c_bq="$c_bq ~$(($4 / 3600))h$(($4 % 3600 / 60))m left"
+            elif [ "$4" -ge 60 ]; then
+                c_bq="$c_bq ~$(($4 / 60))m$(($4 % 60))s left"
+            else
+                c_bq="$c_bq ~$4s left"
+            fi
         fi
 
         if [ "$c_bq_wait" -gt 0 ]; then
@@ -11300,23 +11478,44 @@ center_backup_guard() {
 }
 
 # center_fetch_lines PROGRESS - the hosts of a run that fetch something
-# large, a bar each (four at most), into $stage/c.fetch
+# large (four at most), into $stage/c.fetch: a bar of the file, its
+# percent, sizes, speed and time left; under it which file of how many
+# and the host as a whole
 center_fetch_lines() {
     : >"$stage/c.fetch"
 
     if [ -f "$1" ]; then
-        sed 1d "$1" | awk -F '\t' 'NF >= 4 && n < 4 {
-            n++
-            bar = ""
-            filled = ($3 == "" ? 0 : int($3 * 24 / 100))
+        sed 1d "$1" | awk -F '\t' '
+            function rate(x) {
+                if (x >= 1048576)
+                    return sprintf("%.1fMB/s", x / 1048576)
+                if (x >= 1024)
+                    return sprintf("%dKB/s", x / 1024)
+                return sprintf("%dB/s", x)
+            }
+            function left(x) {
+                if (x == "")
+                    return ""
+                if (x < 60)
+                    return "~" x "s"
+                if (x < 3600)
+                    return sprintf("~%dm%02ds", x / 60, x % 60)
+                return sprintf("~%dh%02dm", x / 3600, (x % 3600) / 60)
+            }
+            NF >= 4 && n < 4 {
+                n++
+                bar = ""
+                filled = ($3 == "" ? 0 : int($3 * 20 / 100))
 
-            for (i = 0; i < 24; i++)
-                bar = bar (i < filled ? "#" : ".")
+                for (i = 0; i < 20; i++)
+                    bar = bar (i < filled ? "#" : ".")
 
-            step = $2
-            sub(/^fetching /, "", step)
-            printf "%-12.12s [%s] %4s  %-20.20s %-.20s\n", $1, bar, ($3 == "" ? "" : $3 "%"), $4, step
-        }' >"$stage/c.fetch"
+                step = $2
+                sub(/^fetching /, "", step)
+                printf "%-12.12s [%s] %4s  %-17.17s %9s %9s\n", $1, bar, ($3 == "" ? "" : $3 "%"), $4, ($6 == "" ? "" : rate($6)), left($7)
+                if ($8 != "")
+                    printf "%-12s file %s of the host (%d%% of it): %-.40s\n", "", $8, $5, step
+            }' >"$stage/c.fetch"
     fi
 }
 
@@ -15943,6 +16142,8 @@ backup_medium() {
     : >"$_bm_dir/mhead"
     phase_set "$_bm_dir" "fetching the boot medium"
     echo "$_bm_store/.incoming/medium.tar" >"$_bm_dir/watch"
+    echo medium >"$_bm_dir/cur"
+    rm -f "$_bm_dir/rate"
     _bm_look=0
 
     # Left out, or only asked what is there: the host still says what is
@@ -16476,7 +16677,8 @@ backup_volume() {
     : >"$_bv_dir/vhead"
     phase_set "$_bv_dir" "fetching the volume $_bo_vol ($3)"
     echo "$_bo_d/.incoming" >"$_bv_dir/watch"
-    rm -f "$_bv_dir/total"
+    echo "volume:$_bo_vol" >"$_bv_dir/cur"
+    rm -f "$_bv_dir/total" "$_bv_dir/rate"
     echo "$_bv_dir/verr" >"$_bv_dir/pcent"
     if [ "$access" = gate ]; then
         _bo_cmd="backup volume $_bo_vol $(conf_number BACKUP_SNAPSHOT_MB 1024 16 1048576)"
@@ -16817,7 +17019,8 @@ backup_extra() {
 
     phase_set "$_bx_dir" "fetching $_bx_p"
     echo "$_bx_d/.incoming" >"$_bx_dir/watch"
-    rm -f "$_bx_dir/total"
+    echo "path:$_bx_p" >"$_bx_dir/cur"
+    rm -f "$_bx_dir/total" "$_bx_dir/rate"
     # The host says how far it is on its error output
     echo "$_bx_dir/xerr" >"$_bx_dir/pcent"
     # Like a volume: a path can be large
@@ -17077,6 +17280,19 @@ backup_host() {
         _bh_skip=skip
     fi
 
+    # What it is to fetch, for how far it is; the system as a file that
+    # grows to about the size of the last copy
+    if [ -z "$_bh_why" ] && [ "$backup_look" != 1 ]; then
+        backup_plan "$_bh_dir" "$_bh_store" "$_bh_skip"
+
+        if [ -z "$_bh_skip" ]; then
+            echo system >"$_bh_dir/cur"
+            rm -f "$_bh_dir/rate"
+            awk -F '\t' '$1 == "system" { print $2 }' "$_bh_dir/plan" >"$_bh_dir/total"
+            echo "$_bh_store/.incoming" >"$_bh_dir/watch"
+        fi
+    fi
+
     if [ -z "$_bh_why" ] && host_connect 2>"$_bh_dir/err"; then
         phase_set "$_bh_dir" fetching
 
@@ -17206,6 +17422,8 @@ backup_host() {
         part_done "$_bh_dir" system failed "$_bh_why"
         phase_set "$_bh_dir" "failed: $_bh_why"
     fi
+
+    rm -f "$_bh_dir/watch" "$_bh_dir/total" "$_bh_dir/cur"
 
     # A diskless host that answered: its whole boot medium too. Without it
     # the host has no backup that brings it back, so that counts as none
@@ -17490,6 +17708,76 @@ backup_queue_stop() {
     fi
 
     backup_queue_unlock
+}
+
+# backup_plan DIR STORE SKIP - what the backup of the host is to fetch,
+# as the store knows it from the last look: DIR/plan, PART and the bytes
+# it is thought to have a line each (the size of its last copy, else
+# what the look said), and DIR/weight, all of them; jobs_progress weighs
+# with them. SKIP: the system is not taken
+backup_plan() {
+    _bpl_hd=${2%/state}
+    : >"$1/plan"
+
+    if [ -z "$3" ]; then
+        _bpl_b=1048576
+
+        for _bpl_f in "$_bpl_hd/latest"/system.*; do
+
+            if [ -f "$_bpl_f" ]; then
+                _bpl_b=$(file_bytes "$_bpl_f")
+            fi
+        done
+
+        printf 'system\t%s\n' "$_bpl_b" >>"$1/plan"
+    fi
+
+    # A diskless one: its boot medium, and the volumes of its boot device
+    if [ -f "$2/medium/look" ] && medium_wanted "$2"; then
+        _bpl_b=$(du -sk "$_bpl_hd/latest/medium" 2>/dev/null | cut -f 1)
+        printf 'medium\t%s\n' "$((${_bpl_b:-262144} * 1024))" >>"$1/plan"
+    fi
+
+    if [ -f "$2/volumes/list" ]; then
+
+        while IFS='	' read -r _bpl_v _bpl_b _bpl_fs _bpl_how; do
+
+            case "$_bpl_how" in
+            partclone.*) ;;
+            *) continue ;;
+            esac
+
+            if volume_wanted "$_bpl_v" "$(backup_state "$(volume_dir "$2" "$_bpl_v")" at)" "$2"; then
+                # Its last image, else a quarter of the volume
+                _bpl_i=$((_bpl_b / 4))
+
+                for _bpl_f in "$_bpl_hd/latest/volumes/${_bpl_v%%/*}__${_bpl_v#*/}".*; do
+
+                    if [ -f "$_bpl_f" ]; then
+                        _bpl_i=$(file_bytes "$_bpl_f")
+                    fi
+                done
+
+                printf 'volume:%s\t%s\n' "$_bpl_v" "$_bpl_i" >>"$1/plan"
+            fi
+        done <"$2/volumes/list"
+    fi
+
+    if [ -f "$2/extra/list" ]; then
+
+        while IFS='	' read -r _bpl_p _bpl_kb; do
+
+            case "$_bpl_kb" in
+            '' | *[!0-9]*) continue ;;
+            esac
+
+            if extra_wanted "$_bpl_p" "$(backup_state "$(extra_dir "$2" "$_bpl_p")" checked)" "$2"; then
+                printf 'path:%s\t%s\n' "$_bpl_p" "$((_bpl_kb * 1024 + 1))" >>"$1/plan"
+            fi
+        done <"$2/extra/list"
+    fi
+
+    awk -F '\t' '{ t += $2 } END { print (t > 0 ? t : "-") }' "$1/plan" >"$1/weight"
 }
 
 # backup_run NAME... - --backup: the hosts in parallel, then how it went;

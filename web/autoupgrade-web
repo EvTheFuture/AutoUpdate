@@ -405,22 +405,37 @@ def take_miss(store):
 
 def fetch_of(path):
     """What a run fetches right now, from the progress file deploy.sh
-    writes next to its log: a host, the step, percent and sizes each."""
+    writes next to its log: a host, the step, percent and sizes each, and
+    from 0.9.70 the percent of the host, bytes a second, the seconds left
+    of the file and which file of how many. With it how far the run is:
+    percent, seconds left and bytes a second of all of it."""
     fetch = []
+    whole = {}
 
     try:
         with open(path, encoding="utf-8", errors="replace") as file:
-            lines = file.read().split("\n")[1:]
+            lines = file.read().split("\n")
     except OSError:
-        return fetch
+        return fetch, whole
 
-    for line in lines:
+    head = lines[0].split(" ")
+
+    if len(head) >= 5:
+        whole = {"percent": number(head[2]), "eta": number(head[3]), "rate": number(head[4])}
+
+    for line in lines[1:]:
         part = line.split("\t")
 
-        if len(part) == 4 and len(fetch) < 8:
-            fetch.append({"host": part[0][:128], "step": part[1][:120], "percent": number(part[2]), "sizes": part[3][:60]})
+        if len(part) >= 4 and len(fetch) < 8:
+            one = {"host": part[0][:128], "step": part[1][:120], "percent": number(part[2]), "sizes": part[3][:60]}
 
-    return fetch
+            if len(part) >= 8:
+                one.update({"host_percent": number(part[4]), "rate": number(part[5]), "eta": number(part[6]),
+                            "file": part[7][:20]})
+
+            fetch.append(one)
+
+    return fetch, whole
 
 
 def tar_names(path):
@@ -1209,7 +1224,7 @@ class Fleet:
             if not alive:
                 run["reboots"] = reboots_of(base + ".reboots")
             else:
-                run["fetch"] = fetch_of(base + ".progress")
+                run["fetch"], run["whole"] = fetch_of(base + ".progress")
 
             runs.append(run)
 

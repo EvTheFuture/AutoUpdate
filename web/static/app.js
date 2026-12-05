@@ -3607,17 +3607,56 @@
         const bars = $("run-fetch");
 
         if (bars) {
-            bars.replaceChildren(...((run && run.fetch) || []).map((one) => {
+            const rows = ((run && run.fetch) || []).map((one) => {
                 const row = el("div", "fetch");
                 const name = rowOf(one.host);
                 row.appendChild(el("span", "mono fetch-host", name ? name.name : one.host));
                 row.appendChild(meter(one.percent === null ? 0 : one.percent, ""));
                 row.appendChild(el("span", "mono fetch-pct", one.percent === null ? "" : `${one.percent}%`));
                 row.appendChild(el("span", "mono dim", one.sizes));
+                // How fast, how long the file still takes, which file of
+                // how many of the host
+                const more = [rateText(one.rate), etaText(one.eta), one.file ? `file ${one.file} (${one.host_percent}% of the host)` : ""];
+                row.appendChild(el("span", "mono dim", more.filter(Boolean).join(", ")));
                 row.appendChild(el("span", "dim", one.step.replace(/^fetching /, "")));
                 return row;
-            }));
+            });
+            const whole = run && run.whole;
+
+            // All of the run: weighted by what each host fetches
+            if (whole && whole.percent !== null && rows.length) {
+                const row = el("div", "fetch");
+                row.appendChild(el("span", "mono fetch-host", "all"));
+                row.appendChild(meter(whole.percent, ""));
+                row.appendChild(el("span", "mono fetch-pct", `${whole.percent}%`));
+                row.appendChild(el("span", "mono dim", [rateText(whole.rate), etaText(whole.eta)].filter(Boolean).join(", ")));
+                rows.unshift(row);
+            }
+
+            bars.replaceChildren(...rows);
         }
+    }
+
+    // Bytes a second in words: "11.8 MB/s"
+    function rateText(rate) {
+        if (!rate) {
+            return "";
+        }
+
+        return rate >= 1048576 ? `${(rate / 1048576).toFixed(1)} MB/s` : `${Math.round(rate / 1024)} KB/s`;
+    }
+
+    // Seconds left in words: "~3m10s left"
+    function etaText(eta) {
+        if (eta === null || eta === undefined) {
+            return "";
+        }
+
+        if (eta >= 3600) {
+            return `~${Math.floor(eta / 3600)}h${String(Math.floor((eta % 3600) / 60)).padStart(2, "0")}m left`;
+        }
+
+        return eta >= 60 ? `~${Math.floor(eta / 60)}m${String(eta % 60).padStart(2, "0")}s left` : `~${eta}s left`;
     }
 
     // What a terminal would show of a log: its lines, with the moves a
