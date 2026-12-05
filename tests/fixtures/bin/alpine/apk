@@ -7,7 +7,15 @@ upgrade)
 
     case " $* " in
     *" --simulate "*) cat "$AU_FIXTURES/output/apk-simulate.txt" ;;
-    *) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
+    *)
+        printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+
+        # The trigger of mkinitfs failing in a full /tmp
+        if [ -n "${APK_TRIGGER_FAIL:-}" ]; then
+            printf 'Executing mkinitfs-3.14.1-r0.trigger\n* creating /boot/initramfs-lts for 6.18.66-0-lts\n* cpio: write error: No space left on device\n*   mkinitfs failed!\nERROR: lib/apk/exec/mkinitfs-3.14.1-r0.trigger: exited with error 1\n%s; 233.0 MiB in 153 packages\n' "$APK_TRIGGER_FAIL"
+            exit 1
+        fi
+        ;;
     esac
     ;;
 cache) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;

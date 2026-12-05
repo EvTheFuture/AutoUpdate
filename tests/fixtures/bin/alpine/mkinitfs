@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test stub for mkinitfs: says what it was asked; MKINITFS_FAIL fails it
+printf 'mkinitfs %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+
+if [ -n "${MKINITFS_FAIL:-}" ]; then
+    exit 1
+fi

@@ -19,7 +19,15 @@
 6. **Hooks**: `pre-upgrade.d`; a failure stops the run.
 7. **Fallback kernel** when the kernel set changes (see below).
 8. **Upgrade**, non-interactive, keeping existing config files.
-   `DISRUPTIVE_PKGS` are held back outside the reboot window.
+   `DISRUPTIVE_PKGS` are held back outside the reboot window. Alpine with
+   its root on disk: apk's trigger of mkinitfs builds the initramfs in
+   `/tmp`, on a VM with little RAM a small tmpfs. When that trigger was
+   apk's only error, the initramfs is built again with `mkinitfs -t` in
+   `/var/tmp` (on the disk) and the run goes on with a warning; the boot
+   target is verified before a reboot as always. Disk space says so
+   beforehand when `/tmp` looks too small, and counts `/var/tmp` for it.
+   Diskless hosts are not touched by this: their kernel set is built in
+   `DISKLESS_STAGING`.
 9. **After**: new config files to merge are listed; diskless hosts get a
    new kernel set on the boot media; services running replaced code are
    restarted; `post-upgrade.d` hooks.

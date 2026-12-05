@@ -6861,6 +6861,23 @@ assert_contains "preflight failure result" "$out" "Result: ACTION NEEDED - pre-f
 run_e2e alpine-sys alpine "$work/run.conf"
 assert_rc "alpine run exit" 20
 assert_contains "alpine run full upgrade" "$cmds" "apk upgrade"
+# The trigger of mkinitfs failed in a full /tmp, apk's only error: the
+# initramfs is built again on the disk (mkinitfs -t in /var/tmp), the run
+# goes on with a warning
+mkdir -p "$AU_FIXTURES/roots/alpine-sys/var/tmp"
+APK_TRIGGER_FAIL="1 error" run_e2e alpine-sys alpine "$work/run.conf"
+assert_rc "mkinitfs repair: the run goes on" 20
+assert_contains "mkinitfs repair: built on the disk" "$cmds" "mkinitfs -t $AU_FIXTURES/roots/alpine-sys/var/tmp/autoupgrade-mkinitfs."
+assert_contains "mkinitfs repair: the same file and kernel" "$cmds" " -o /boot/initramfs-lts 6.18.66-0-lts"
+assert_contains "mkinitfs repair: said" "$out" "[warn] the initramfs of 6.18.66-0-lts was built again on the disk: apk's trigger of mkinitfs failed in /tmp"
+assert_eq "mkinitfs repair: its scratch gone" "" "$(find "$AU_FIXTURES/roots/alpine-sys/var/tmp" -mindepth 1 2>/dev/null)"
+# Another error besides it, or mkinitfs failing on the disk too: failed
+APK_TRIGGER_FAIL="2 errors" run_e2e alpine-sys alpine "$work/run.conf"
+assert_contains "mkinitfs repair: not with other errors" "$out" "Result: FAILED - upgrade failed"
+assert_not_contains "mkinitfs repair: nothing built then" "$cmds" "mkinitfs -t"
+APK_TRIGGER_FAIL="1 error" MKINITFS_FAIL=1 run_e2e alpine-sys alpine "$work/run.conf"
+assert_contains "mkinitfs repair: failed on the disk too" "$out" "Result: FAILED - upgrade failed"
+rm -rf "$AU_FIXTURES/roots/alpine-sys/var/tmp"
 
 cp "$work/run.conf" "$work/run-nokernel.conf"
 printf 'DISKLESS_KERNEL=no\n' >>"$work/run-nokernel.conf"

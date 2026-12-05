@@ -155,6 +155,19 @@ space_plan() {
         space_need /usr "$((SPACE_MARGIN_MB * 1024))" "margin"
     fi
 
+    # The initramfs is built again (apk's trigger of mkinitfs) when
+    # mkinitfs or a kernel package changes, in /tmp, often a small tmpfs:
+    # when it fails there it is built again on the disk
+    if [ "$AU_BACKEND" = alpine-sys ] && awk -F '\t' '$2 == "mkinitfs" || $2 ~ /^linux-/ { f = 1 } END { exit !f }' "$1" 2>/dev/null; then
+        _sp_need=$(alpine_mkinitfs_tmp_kb)
+        _sp_free=$(df -Pk "$AU_ROOT/tmp" 2>/dev/null | awk 'NR == 2 { print $4 + 0 }')
+
+        if [ "${_sp_free:-0}" -lt "$_sp_need" ]; then
+            check_item info "/tmp: $((${_sp_free:-0} / 1024)) MB free, building the initramfs may need about $((_sp_need / 1024)) MB: should it fail there, it is built again on the disk (/var/tmp)"
+            space_need /var/tmp "$_sp_need" "an initramfs built on the disk"
+        fi
+    fi
+
     if [ "$2" != 1 ] || ! be_has kernel_set_kb; then
         return 0
     fi

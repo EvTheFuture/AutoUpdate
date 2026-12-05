@@ -159,9 +159,85 @@ alpine_install_pkgs() {
     fi
 }
 
-# alpine_upgrade HELD PLANFILE - apk upgrade; with HELD packages only the
-# other planned packages are named, so apk leaves the held ones alone
+# alpine_upgrade HELD PLANFILE - apk upgrade (alpine_apk_upgrade). On a
+# host with its root on disk, an upgrade whose only error was the trigger
+# of mkinitfs (its build in a /tmp too small: a tmpfs of a VM with little
+# RAM) builds the initramfs again on the disk and counts as done; the boot
+# target is verified before any reboot as always. Diskless hosts build
+# their kernel set elsewhere (DISKLESS_STAGING) and are left as they are
 alpine_upgrade() {
+    _au_from=$(wc -l <"$AU_LOG_FILE" 2>/dev/null || echo 0)
+
+    if alpine_apk_upgrade "$1" "$2"; then
+        return 0
+    fi
+
+    if [ "$AU_BACKEND" = alpine-sys ] && alpine_mkinitfs_repair "$_au_from"; then
+        return 0
+    fi
+
+    return 1
+}
+
+# alpine_mkinitfs_tmp_kb - KiB mkinitfs needs to build an initramfs, an
+# estimate: five times the largest initramfs in /boot (it is compressed,
+# its files are not) and 20 MiB, 100 MiB at least
+alpine_mkinitfs_tmp_kb() {
+    _amt=$(find "$AU_ROOT/boot" -maxdepth 1 -name 'initramfs-*' -type f -exec du -k {} + 2>/dev/null | awk '$1 > m { m = $1 } END { print m + 0 }')
+    _amt=$((_amt * 5 + 20480))
+
+    if [ "$_amt" -lt 102400 ]; then
+        _amt=102400
+    fi
+
+    echo "$_amt"
+}
+
+# alpine_mkinitfs_repair FROM - after apk failed (its output in the log
+# from line FROM on): when its one error was the trigger of mkinitfs, each
+# initramfs the trigger was at is built again with mkinitfs -t on the disk
+# (/var/tmp), not in /tmp. True when that was so and all of them were built
+alpine_mkinitfs_repair() {
+    tail -n "+$(($1 + 1))" "$AU_LOG_FILE" >"$AU_TMP/apk-out" 2>/dev/null || return 1
+
+    if ! grep -q 'mkinitfs.*trigger: exited with error' "$AU_TMP/apk-out" || ! grep -q '^1 error;' "$AU_TMP/apk-out"; then
+        return 1
+    fi
+
+    sed -n 's,.*creating \(/[^ ]*\) for \([^ ]*\)$,\1 \2,p' "$AU_TMP/apk-out" | awk '!seen[$0]++' >"$AU_TMP/apk-initramfs"
+
+    if [ ! -s "$AU_TMP/apk-initramfs" ]; then
+        return 1
+    fi
+
+    _amr_need=$(alpine_mkinitfs_tmp_kb)
+    _amr_free=$(df -Pk "$AU_ROOT/var/tmp" 2>/dev/null | awk 'NR == 2 { print $4 + 0 }')
+
+    if [ "${_amr_free:-0}" -lt "$_amr_need" ]; then
+        log ERROR "the mkinitfs trigger failed, and /var/tmp has $((${_amr_free:-0} / 1024)) MB free, not the $((_amr_need / 1024)) MB to build the initramfs there"
+        return 1
+    fi
+
+    log WARN "the mkinitfs trigger failed (/tmp too small?): the initramfs is built again on the disk (/var/tmp)"
+
+    while read -r _amr_file _amr_kv; do
+        _amr_tmp=$(mktemp -d "$AU_ROOT/var/tmp/autoupgrade-mkinitfs.XXXXXX") || return 1
+
+        if ! mkinitfs -t "$_amr_tmp" -o "$_amr_file" "$_amr_kv" >>"$AU_LOG_FILE" 2>&1; then
+            rm -rf "$_amr_tmp"
+            log ERROR "mkinitfs -t on the disk failed too for $_amr_kv: $_amr_file may not boot"
+            return 1
+        fi
+
+        rm -rf "$_amr_tmp"
+        log INFO "$_amr_file built again for $_amr_kv"
+        check_item warn "the initramfs of $_amr_kv was built again on the disk: apk's trigger of mkinitfs failed in /tmp"
+    done <"$AU_TMP/apk-initramfs"
+}
+
+# alpine_apk_upgrade HELD PLANFILE - apk upgrade; with HELD packages only
+# the other planned packages are named, so apk leaves the held ones alone
+alpine_apk_upgrade() {
     # A release upgrade updates apk itself first, then everything
     if [ -n "${AU_RELEASE_TARGET:-}" ]; then
         apk add --upgrade apk-tools >>"$AU_LOG_FILE" 2>&1 || return 1
@@ -222,6 +298,16 @@ alpine_feature_for_module() {
 # alpine_initramfs_fix KVER "NAMES" RESOLVED - add the features, rebuild
 alpine_initramfs_fix() {
     alpine_initramfs_features_add "$2" "$3"
+    _aif_free=$(df -Pk "$AU_ROOT/tmp" 2>/dev/null | awk 'NR == 2 { print $4 + 0 }')
+
+    # Too little room in /tmp (a small tmpfs): built on the disk
+    if [ "$AU_BACKEND" = alpine-sys ] && [ "${_aif_free:-0}" -lt "$(alpine_mkinitfs_tmp_kb)" ] &&
+        _aif_tmp=$(mktemp -d "$AU_ROOT/var/tmp/autoupgrade-mkinitfs.XXXXXX"); then
+        mkinitfs -t "$_aif_tmp" -o "$(alpine_initramfs_file "$1")" "$1" >>"$AU_LOG_FILE" 2>&1 && _aif_rc=0 || _aif_rc=1
+        rm -rf "$_aif_tmp"
+        return "$_aif_rc"
+    fi
+
     mkinitfs -o "$(alpine_initramfs_file "$1")" "$1" >>"$AU_LOG_FILE" 2>&1
 }
 
