@@ -12045,36 +12045,57 @@ center_extra_add() {
     _cea_s=$(backup_store "$1")
     _cea_now=$(cut -f 1 "$_cea_s/extra/list" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
 
-    if ! ui_prompt "A path more for BACKUP_EXTRA of $1, a tar of its own (now: ${_cea_now:-none known})" ""; then
+    if ! ui_prompt "Paths more for BACKUP_EXTRA of $1, separated by spaces, a tar each (now: ${_cea_now:-none known})" ""; then
         return 1
     fi
 
-    _cea_p=$answer
+    # Each word a path: the new ones, those it has already, the bad ones
+    _cea_add=""
+    _cea_had=""
+    _cea_bad=""
+    set -f
 
-    case "$_cea_p" in
-    /) ;;
-    */) _cea_p=${_cea_p%/} ;;
-    esac
+    for _cea_p in $answer; do
 
-    case "$_cea_p" in
-    '') return 1 ;;
-    /*[!A-Za-z0-9._@+/-]* | [!/]*)
-        ui_modal "Backup: a path more" "Not added: '$_cea_p'." "A path starts with / and has letters, digits and . _ @ + - / only."
+        case "$_cea_p" in
+        /) ;;
+        */) _cea_p=${_cea_p%/} ;;
+        esac
+
+        case "$_cea_p" in
+        /*[!A-Za-z0-9._@+/-]* | [!/]*) _cea_bad="$_cea_bad $_cea_p" ;;
+        *)
+            case " $_cea_add | $_cea_now " in
+            *" $_cea_p "*"|"*) ;;
+            *"|"*" $_cea_p "*) _cea_had="$_cea_had $_cea_p" ;;
+            *) _cea_add="$_cea_add $_cea_p" ;;
+            esac
+            ;;
+        esac
+    done
+
+    set +f
+    _cea_add=${_cea_add# }
+
+    if [ -n "$_cea_bad" ]; then
+        ui_modal "Backup: paths more" "Nothing added: not a path:$_cea_bad" "A path starts with / and has letters, digits and . _ @ + - / only."
         return 1
-        ;;
-    esac
+    fi
 
-    case " $_cea_now " in
-    *" $_cea_p "*)
-        ui_modal "Backup: a path more" "$_cea_p is in BACKUP_EXTRA of $1 already."
+    if [ -z "$_cea_add" ]; then
+
+        if [ -n "$_cea_had" ]; then
+            ui_modal "Backup: paths more" "In BACKUP_EXTRA of $1 already:$_cea_had"
+        fi
+
         return 1
-        ;;
-    esac
+    fi
 
-    _cea_new=${_cea_now:+$_cea_now }$_cea_p
+    _cea_new=${_cea_now:+$_cea_now }$_cea_add
 
-    if ! ui_modal_confirm "Backup: a path more" "BACKUP_EXTRA of $1 becomes:" "  $_cea_new" "" \
-        "That is a deploy to $1 as root with --set BACKUP_EXTRA=\"...\"" "(the version of this machine with it), then $1 is looked at again."; then
+    if ! ui_modal_confirm "Backup: paths more" "BACKUP_EXTRA of $1 becomes:" "  $_cea_new" \
+        "(added: $_cea_add${_cea_had:+; there already:$_cea_had})" "" \
+        "That is one deploy to $1 as root with --set BACKUP_EXTRA=\"...\"" "(the version of this machine with it), then $1 is looked at again."; then
         return 1
     fi
 
@@ -12085,7 +12106,7 @@ center_extra_add() {
         return 1
     fi
 
-    c_take_path=$_cea_p
+    c_take_path=${_cea_add%% *}
 }
 
 # center_backup_queue OPTION... NAME... - the backup of the hosts into the
