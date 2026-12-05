@@ -2628,7 +2628,16 @@ ubuntu_e2e --check
 assert_contains "check ubuntu: unattended-upgrades" "$out" "unattended-upgrades also upgrades this host"
 # A release upgrade: first everything of the current release
 ubuntu_e2e --release-upgrade --dry-run
-assert_contains "ubuntu release: the current release first" "$out" "upgrades within the current release are pending"
+assert_contains "ubuntu release: the current release first" "$out" "package(s)) would be done first"
+assert_contains "ubuntu release: the release after them" "$out" "dry run: would upgrade to 26.04 now"
+# For real: a run of the current release first, no notification of its
+# own; what is still pending after it (the stand-in keeps it) stops it
+ubuntu_e2e --release-upgrade
+assert_contains "ubuntu release: upgraded within first" "$out" "Upgrades within the current release first ("
+assert_contains "ubuntu release: still pending after" "$out" "still pending after a run"
+assert_eq "ubuntu release: the release not started then" no "$([ -e "$work/uroot/dru.log" ] && echo yes || echo no)"
+# The reboot that run left pending is not one of the tests that follow
+rm -f "$AU_STATE_DIR/state/pending_reboot" "$AU_STATE_DIR/state/pending_reboot_boot_id"
 : >"$work/uroot/.fixture/apt-simulate.txt"
 ubuntu_e2e --release-upgrade --dry-run
 assert_contains "ubuntu release: what it says first" "$out" "do-release-upgrade does the upgrade to 26.04 (non-interactive)"

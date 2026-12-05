@@ -1225,6 +1225,10 @@ class Fleet:
                 run["reboots"] = reboots_of(base + ".reboots")
             else:
                 run["fetch"], run["whole"] = fetch_of(base + ".progress")
+                # The hosts it is done with (results kept as each ends): no
+                # longer busy while the others go on
+                run["done"] = [name for name in (line.split("\t")[1] if line.count("\t") >= 1 else "" for line in
+                               read_lines(os.path.join(base + ".d", "hosts"))) if name][:1000]
 
             runs.append(run)
 
@@ -1581,6 +1585,15 @@ def read_line(path):
             return handle.readline().strip()
     except OSError:
         return None
+
+
+def read_lines(path, most=2000):
+    """The lines of a small file (at most MOST), none when it is not there."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(1 << 20).split("\n")[:most]
+    except OSError:
+        return []
 
 
 class Dashboards:

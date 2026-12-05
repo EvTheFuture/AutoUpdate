@@ -526,12 +526,39 @@ release_main() {
         fi
     fi
 
-    # Everything within the current release must be done first
+    # Everything within the current release is done first: a run of its
+    # own here, that does not reboot (the release upgrade decides that,
+    # with the reboot it leaves pending) and sends no notification of
+    # its own (the report of the release upgrade says it)
     be refresh || die "package metadata refresh failed"
     be plan >"$AU_TMP/pre-plan" || die "upgrade simulation failed"
 
-    if [ -s "$AU_TMP/pre-plan" ]; then
-        die "upgrades within the current release are pending, run autoupgrade first"
+    if [ -s "$AU_TMP/pre-plan" ] && [ "$AU_DRY_RUN" = 1 ]; then
+        printf 'dry run: the upgrades within the current release (%s package(s)) would be done first\n' "$(grep -c . "$AU_TMP/pre-plan")"
+    elif [ -s "$AU_TMP/pre-plan" ]; then
+        log INFO "upgrades within the current release are pending: they are done first"
+        printf 'Upgrades within the current release first (%s package(s)):\n' "$(grep -c . "$AU_TMP/pre-plan")"
+        _rl_override=$AU_REBOOT_OVERRIDE
+        AU_REBOOT_OVERRIDE=no
+        AU_NOTIFY_HOLD=1
+        run_main && _rl_pre=0 || _rl_pre=$?
+        AU_REBOOT_OVERRIDE=$_rl_override
+        AU_NOTIFY_HOLD=0
+
+        case "$_rl_pre" in
+        "$AU_EXIT_OK" | "$AU_EXIT_UPGRADED" | "$AU_EXIT_REBOOT") ;;
+        *) die "release upgrade not started: the upgrades within the current release did not end well (exit $_rl_pre), see $AU_LOG_FILE" ;;
+        esac
+
+        AU_RELEASE_PRE=${AU_LAST_SUMMARY:-upgraded}
+        be plan >"$AU_TMP/pre-plan" || die "upgrade simulation failed"
+
+        # What is still pending (held back, say) is left to be seen to
+        if [ -s "$AU_TMP/pre-plan" ]; then
+            die "upgrades within the current release are still pending after a run (held back?): $(cut -f 1 "$AU_TMP/pre-plan" | words_line)"
+        fi
+
+        printf '\nThe release upgrade:\n'
     fi
 
     # SNAPSHOT=release: the state to go back to, before anything changes

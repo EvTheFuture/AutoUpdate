@@ -523,6 +523,12 @@ class WebTest(unittest.TestCase):
             with open(base + end, "w", encoding="utf-8") as handle:
                 handle.write(text)
 
+        # A host the run is done with: in its results
+        os.makedirs(base + ".d", exist_ok=True)
+
+        with open(os.path.join(base + ".d", "hosts"), "w", encoding="utf-8") as handle:
+            handle.write("1\tmail\t0\tdone, check ok\n")
+
         for name, text in (("running", "db\tauto\t1\tdb:medium\t\n"), ("queue", "web\tpreset\t0\t\t\n")):
             with open(os.path.join(queue, name), "w", encoding="utf-8") as handle:
                 handle.write(text)
@@ -538,13 +544,15 @@ class WebTest(unittest.TestCase):
 
                 time.sleep(0.25)
 
-            self.assertEqual({key: found[0][key] for key in ("what", "hosts", "queued", "queue", "alive")},
-                             {"what": "Back up (the queue)", "hosts": ["db"], "queued": ["web"], "queue": True, "alive": True})
+            self.assertEqual({key: found[0][key] for key in ("what", "hosts", "queued", "queue", "alive", "done")},
+                             {"what": "Back up (the queue)", "hosts": ["db"], "queued": ["web"], "queue": True, "alive": True,
+                              "done": ["mail"]})
         finally:
             for end in (".cmd", ".pid", ".log"):
                 os.remove(base + end)
 
             shutil.rmtree(queue)
+            shutil.rmtree(base + ".d")
 
     def test_reboots_that_wait(self):
         session = self.login()

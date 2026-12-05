@@ -702,6 +702,11 @@
     // "deploying", ...; nothing when no run has it
     function busyOf(key) {
         for (const run of (state.data ? state.data.runs : [])) {
+            // A host the run is done with is not busy any more
+            if (run.alive && (run.done || []).includes(key)) {
+                continue;
+            }
+
             if (run.alive && ((run.hosts.length === 0 && !run.queue) || run.hosts.includes(key))) {
                 return run.doing;
             }

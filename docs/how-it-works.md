@@ -416,8 +416,13 @@ run.
 | Debian | next codename, never beyond stable; the Debian sources in `.list` and `.sources` files (with -updates, -security, -backports), on Debian's hosts or on a mirror whose Release file says `Origin: Debian`; third-party sources turned off or kept (`THIRD_PARTY_REPOS`); held packages stop it unless in `HOLD_ALLOW`; `apt-get upgrade --without-new-pkgs`, then `full-upgrade` |
 | Proxmox VE, PiKVM | refused |
 
-It refuses to start while upgrades within the current release or a reboot are
-pending. `/etc/apk` or `/etc/apt` is saved to `/var/lib/autoupgrade/backup/`
+It refuses to start while a reboot from an earlier run is pending. Upgrades
+within the current release that are pending are done first, as a run of
+their own that does not reboot and sends no notification of its own (the
+report of the release upgrade says "First: within the current release:
+..."); a reboot they need is left to the reboot after the release upgrade.
+When something is still pending after that run (held back), it stops
+there. A dry run says that they would be done first. `/etc/apk` or `/etc/apt` is saved to `/var/lib/autoupgrade/backup/`
 first and restored if the run stops before the upgrade began. Run it again
 for the next step.
 

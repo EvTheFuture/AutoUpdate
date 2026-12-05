@@ -59,9 +59,12 @@ autoremove_phase() {
 run_finish() {
     report_line ""
     report_line "Result: $1 - $2. Log: $AU_LOG_FILE"
+    AU_LAST_SUMMARY=$2
 
     if [ "$AU_DRY_RUN" = 1 ]; then
         log INFO "dry run, no notification sent"
+    elif [ "${AU_NOTIFY_HOLD:-0}" = 1 ]; then
+        log INFO "no notification of its own: the release upgrade that follows reports it"
     elif [ "$1" = OK ] && [ "$3" = "$AU_EXIT_OK" ] && [ "$NOTIFY_NOOP" != yes ]; then
         log INFO "nothing upgraded, no notification (NOTIFY_NOOP=no)"
     else
@@ -303,6 +306,11 @@ run_main() {
 
     report_line "Platform: $AU_BACKEND - $(be release)"
     report_line "Kernel:   $(kernel_running) (running)"
+
+    # A release upgrade that did the upgrades within the release first
+    if [ -n "${AU_RELEASE_TARGET:-}" ] && [ -n "${AU_RELEASE_PRE:-}" ]; then
+        report_line "First:    within the current release: $AU_RELEASE_PRE"
+    fi
     _rm_pending=""
 
     AU_EXTERNAL_KERNEL=0
