@@ -9982,7 +9982,7 @@ center_shell() {
         trap - INT
         "$@" <&4
     ) || true
-    trap 'exit 1' INT
+    trap 'center_int' INT
 
     if [ "$_cs_wait" = wait ] && [ -s "$stage/c.reboots" ] && center_reboot_ask; then
         printf '\nEnter goes back to the overview ' >&2
@@ -10185,7 +10185,7 @@ center_view_run() {
     sleep 0.5 2>/dev/null || sleep 1
     kill "$_cvr_t" 2>/dev/null || true
     wait "$_cvr_t" 2>/dev/null || true
-    trap 'exit 1' INT
+    trap 'center_int' INT
 
     if [ "$_cvr_stop" = 1 ] && center_run_alive "$1"; then
         c_msg="the run goes on in the background; v shows it again"
@@ -11486,6 +11486,9 @@ center_bq_status() {
 # the queue with no run that takes them (stopped, or this machine was
 # started again) are started, removed or left waiting, as asked
 center_bq_resume() {
+    backup_queue_lock
+    backup_queue_recover
+    backup_queue_unlock
     center_bq_status
 
     if [ "$c_bq_alive" = 1 ]; then
@@ -11499,7 +11502,8 @@ center_bq_resume() {
 
     ui_box_draw "Backups waiting" "s start, r remove, Esc leave them waiting" \
         "$c_bq_wait host(s) wait in the queue for their backup, and" \
-        "nothing takes it: it was stopped, or this machine started again." "" \
+        "nothing takes it: it was stopped, or this machine started again" \
+        "(a backup that was going on then is first in it again)." "" \
         "s  start them now, in the background" \
         "r  remove them from the queue" \
         "Esc  leave them waiting (p on a host starts the queue again)"
@@ -11561,6 +11565,31 @@ center_quit_ask() {
             ;;
         esac
     done
+}
+
+# center_int - Ctrl-C in the overview: while a backup goes on, asked as q
+# asks (it goes on in the background, abort, abort and empty the queue,
+# or stay); else the overview ends (a trap calls it)
+# shellcheck disable=SC2317,SC2329
+center_int() {
+    center_bq_status
+
+    if [ "$c_bq_alive" = 1 ]; then
+        # What was going on when the key came is gone: the terminal and
+        # the screen as they should be again
+        ui_term_raw
+        ui_measure
+        ui_bx_live=0
+        scr_dirty=1
+
+        if ! center_quit_ask; then
+            c_dirty=1
+            ui_invalidate
+            return 0
+        fi
+    fi
+
+    exit 1
 }
 
 # center_backup_guard NAME... - before what reboots hosts or upgrades
@@ -17765,11 +17794,30 @@ backup_enqueue() {
     printf '%s\n' "$_bqs_run"
 }
 
+# backup_queue_recover - what was being backed up when its run went
+# without being stopped (this machine stopped, say) waits in the queue
+# again, first, unless the host was queued anew meanwhile; with the lock
+# held
+backup_queue_recover() {
+    _bqr_d=$(backup_queue_dir)
+
+    if [ -s "$_bqr_d/running" ] && [ -z "$(backup_worker_run)" ]; then
+        : >>"$_bqr_d/queue"
+        awk -F '\t' 'FILENAME == ARGV[1] { n[$1] = 1; q[++k] = $0; next }
+            !($1 in n) { print }
+            END { for (i = 1; i <= k; i++) print q[i] }' "$_bqr_d/queue" "$_bqr_d/running" >"$_bqr_d/queue.new"
+        mv -f "$_bqr_d/queue.new" "$_bqr_d/queue"
+        chmod 600 "$_bqr_d/queue" 2>/dev/null || true
+        rm -f "$_bqr_d/running"
+    fi
+}
+
 # backup_queue_start - the run that takes the queue started when none
 # goes on, its ID in _bqs_run; called with the lock held, so that no
 # second one is started
 backup_queue_start() {
     _bqs_d=$(backup_queue_dir)
+    backup_queue_recover
     _bqs_run=$(backup_worker_run)
 
     if [ -z "$_bqs_run" ]; then
@@ -17846,6 +17894,14 @@ backup_worker() {
         # shellcheck disable=SC2046
         set -- "$@" $(cut -f 1 "$_bw_d/running")
         printf '\n==> Backup from the queue: %s\n' "$*"
+        _bw_n=0
+
+        # The control center being upgraded just now: its new version
+        while [ ! -x "$top/tools/deploy.sh" ] && [ "$_bw_n" -lt 120 ]; do
+            sleep 1
+            _bw_n=$((_bw_n + 1))
+        done
+
         "$top/tools/deploy.sh" "$@" || true
         rm -f "$_bw_d/running"
     done
@@ -18208,7 +18264,9 @@ center_main() {
     scr_valid=0
     scr_dirty=0
     trap 'ui_finish; deploy_cleanup' EXIT
-    trap 'exit 1' INT TERM HUP
+    trap 'exit 1' TERM HUP
+    # Ctrl-C while a backup goes on asks as q does
+    trap 'center_int' INT
     mkdir -p "$stage/pending"
     center_runs_dir >/dev/null
     # Until the overview is there: what it does

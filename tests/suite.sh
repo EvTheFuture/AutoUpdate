@@ -8333,6 +8333,28 @@ assert_eq "extra add: a strange character" "not added" "$(gextra root '/srv/a b'
 assert_eq "extra add: through the gate" "not added" "$(gextra gate /opt/app)"
 assert_contains "extra add: the gate says why" "$(cat "$work/gextra/modal")" "only changed as root"
 assert_eq "extra add: nothing deployed" no "$([ -e "$work/gextra/args" ] && echo yes || echo no)"
+# What was being backed up when its run went (the machine stopped): first
+# in the queue again, unless the host was queued anew meanwhile
+grecover() {
+    (
+        eval "$(sed -n '/^backup_queue_recover() {/,/^}/p;/^backup_queue_dir() {/,/^}/p;/^backup_worker_run() {/,/^}/p;/^center_run_alive() {/,/^}/p' "$top/tools/deploy.sh")"
+        state_dir=$work/grec
+        backup_queue_recover
+    )
+}
+mkdir -p "$work/grec/backup-queue/worker" "$work/grec/runs"
+printf 'a\tauto\t1\ta:medium\t\nb\tauto\t1\t\t\n' >"$work/grec/backup-queue/running"
+printf 'b\tpreset\t0\t\t\nc\tauto\t0\t\t\n' >"$work/grec/backup-queue/queue"
+echo 20260101-000000-5 >"$work/grec/backup-queue/worker/run"
+echo "$$" >"$work/grec/runs/20260101-000000-5.pid"
+: >"$work/grec/runs/20260101-000000-5.log"
+grecover
+assert_eq "queue recover: not while its run goes on" yes "$([ -s "$work/grec/backup-queue/running" ] && echo yes || echo no)"
+echo "?" >"$work/grec/runs/20260101-000000-5.rc"
+grecover
+assert_eq "queue recover: first again, the newer request kept" "a b c" "$(cut -f 1 "$work/grec/backup-queue/queue" | paste -s -d ' ' -)"
+assert_eq "queue recover: b as queued anew" "preset" "$(awk -F '\t' '$1 == "b" { print $2 }' "$work/grec/backup-queue/queue")"
+assert_eq "queue recover: running gone" no "$([ -e "$work/grec/backup-queue/running" ] && echo yes || echo no)"
 # ui_box_rows: the lines of a box that changed only, each in its place
 gbox() {
     (

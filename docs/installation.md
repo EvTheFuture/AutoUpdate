@@ -741,11 +741,16 @@ back, `l` its output, `a` aborts it): a bar per file with its speed and
 time left, and which file of how many of the host it is. The percent
 weighs each part by its bytes as the last backup and look knew them (a
 part never taken yet as what the look said, a volume as a quarter of
-its size), and a host not started yet as the others. `q` while it goes on
-asks: quit and let it go on, abort it (what waits stays), or abort it and
-empty the queue; when the overview starts with backups waiting and
-nothing taking them, it asks whether to start them, remove them or leave
-them. Reboots (`O`, `b`, `B`) and release upgrades (`U`) of a host whose
+its size), and a host not started yet as the others. `q` or Ctrl-C while
+it goes on asks: quit and let it go on, abort it (what waits stays), or
+abort it and empty the queue (Esc stays). The backup is a run of its own:
+it goes on when the overview is quit or the terminal goes, and an
+overview started later shows it again (title, `v`), also after the
+control center was upgraded meanwhile (the next batch of the queue runs
+the new version). When this machine stopped, the backup that was going
+on is first in the queue again; when the overview starts with backups
+waiting and nothing taking them, it asks whether to start them, remove
+them or leave them. Reboots (`O`, `b`, `B`) and release upgrades (`U`) of a host whose
 backup goes on or waits ask first. The web queues its backups the same
 way (`--bg --backup` is `--queue`), `--backup-queue-stop[=all]` stops it.
 The BACKUP column and the details (`i`) show what is
