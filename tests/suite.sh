@@ -7765,7 +7765,7 @@ gate_laptop() {
 # restricted key only, every ssh ends in the gate
 gate_server() {
     PATH="$work/gbin:$PATH" HOME="$ghome" XDG_DATA_HOME="$ghome/data" DEPLOY_CONF="${GATE_CONF:-$ghome/conf/server.conf}" \
-        DEPLOY_HOSTS="$ghome/server-hosts.conf" DEPLOY_STATUS="$ghome/server-status" DEPLOY_LOG="$ghome/server.log" \
+        DEPLOY_HOSTS="$ghome/server-hosts.conf" DEPLOY_STATUS="$ghome/server-status" DEPLOY_LOG="$ghome/server.log" DEPLOY_KEYS_REFRESH=no \
         SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_GATE="$groot/usr/local/libexec/autoupgrade-gate" \
         FAKESSH_LOG="$work/gate-ssh.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
     gate_own
@@ -8864,6 +8864,7 @@ printf '%s' "$kh_a" >"$work/kh/shown"
 hk() {
     PATH="$work/kh/bin:$PATH" HOME="${KH_HOME:-$work/kh/home}" KH_SHOWN="$work/kh/shown" DEPLOY_HOSTS="${KH_HOSTS:-$work/kh/hosts.conf}" \
         DEPLOY_STATUS="$work/kh/status" DEPLOY_CONF="$work/kh/deploy.conf" XDG_STATE_HOME="$work/kh/state" EOL_CHECK=no \
+        DEPLOY_KEYS_REFRESH="${KH_REFRESH:-no}" \
         SSH="$AU_FIXTURES/bin/tools/fakessh" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
 }
 hout=$(hk --host-key-scan kh1)
@@ -8881,7 +8882,21 @@ fi
 
 assert_contains "host key trust, another fingerprint" "$(hk --host-key-trust kh1 "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")" "does not show a key with the fingerprint"
 assert_contains "host key trust, no fingerprint" "$(hk --host-key-trust kh1 nothing)" "the fingerprint is SHA256:"
-assert_contains "host key trusted" "$(hk --host-key-trust kh1 "$kh_fp")" "kh1: its key $kh_fp is trusted here now, kept under 10.9.0.1"
+# A host not reached for want of its key is asked again by itself, in the
+# background, so that the overview does not keep the old answer
+printf 'kh1\t2026-12-05 02:08\tunreachable\t-\t-\t-\t-\thost key not known yet: accept it\n' >"$work/kh/status"
+hout=$(KH_REFRESH=yes hk --host-key-trust kh1 "$kh_fp")
+assert_contains "host key trusted" "$hout" "kh1: its key $kh_fp is trusted here now, kept under 10.9.0.1"
+assert_contains "host key trusted: asked again" "$hout" "asked again now, in the background (run "
+assert_contains "host key trusted: the run" "$(cat "$work/kh/state"/autoupgrade/runs/*.cmd 2>/dev/null)" "--refresh kh1"
+# Over before what comes next
+for _ in $(seq 1 60); do
+    if ls "$work/kh/state"/autoupgrade/runs/*.rc >/dev/null 2>&1; then
+        break
+    fi
+
+    sleep 0.5
+done
 assert_eq "host key in known_hosts" "10.9.0.1 ssh-ed25519 $kh_a" "$(cat "$work/kh/home/.ssh/known_hosts")"
 assert_contains "host key known then" "$(hk --host-key-scan kh1)" "state	known"
 assert_contains "host key trusted twice" "$(hk --host-key-trust kh1 "$kh_fp")" "its key is known here already"

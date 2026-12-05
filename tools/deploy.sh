@@ -13912,6 +13912,28 @@ host_keys_lines() {
     done
 }
 
+# keys_refresh [ADDED] - after host keys were taken: the hosts the status
+# cache has as not reached for want of a host key, and the hosts of the
+# file ADDED (added just now), asked again in the background, a run of
+# the overview, so that what it shows of them is not the old answer
+# (DEPLOY_KEYS_REFRESH=no: not by itself)
+keys_refresh() {
+    status_used || return 0
+    [ "${DEPLOY_KEYS_REFRESH:-yes}" != no ] || return 0
+    _kr=$(
+        {
+            cat "${1:-/dev/null}" 2>/dev/null
+            awk -F '\t' '$3 == "unreachable" && $8 ~ /host key/ { print $1 }' "$(status_file)" 2>/dev/null
+        } | sort -u | grep -v '^$' | tr '\n' ' ' | sed 's/ $//'
+    ) || true
+
+    if [ -n "$_kr" ]; then
+        # shellcheck disable=SC2086
+        bg_start "$top/tools/deploy.sh" --refresh $_kr
+        echo "asked again now, in the background (run $_cbg_id): $_kr"
+    fi
+}
+
 # trust_host_keys - --host-key-trust -: pairs of a host and a fingerprint
 # from standard input, a line each, every one taken as trust_host_key
 # takes it; fails when one is not taken
@@ -14100,7 +14122,7 @@ activate() {
         echo "$_ac_name is in $_ac_file already: its line stays, its ssh host key is in $_ac_kh"
     else
         echo "$_ac_name ($_ac_addr, user $_ac_user) added to $_ac_file, its ssh host key to $_ac_kh"
-        echo "$me --refresh $_ac_name asks it now"
+        echo "$_ac_name" >>"$stage/activate.added"
     fi
 }
 
@@ -18008,12 +18030,14 @@ if [ -n "$host_key_scan" ]; then
 fi
 
 if [ "$host_key_trust" = - ]; then
-    trust_host_keys
-    exit
+    trust_host_keys && _tk_rc=0 || _tk_rc=$?
+    keys_refresh
+    exit "$_tk_rc"
 fi
 
 if [ -n "$host_key_trust" ]; then
     trust_host_key "$host_key_trust" "$host_key_fp"
+    keys_refresh
     exit 0
 fi
 
@@ -18042,6 +18066,7 @@ if [ -n "$activate_text" ]; then
         fail "--activate: no text of a host or of a host key there (they start with au-host v=1 or au-key v=1)"
     fi
 
+    keys_refresh "$stage/activate.added"
     [ "$_at_bad" = 0 ] || exit 1
     exit 0
 fi
