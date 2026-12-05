@@ -84,7 +84,7 @@ In the host's `autoupgrade.conf`, applied by the next deploy:
 | Setting | Default | |
 |---|---|---|
 | `WG_WATCH` | `no` | `yes` installs the watchdog, `no` takes it away |
-| `WG_WATCH_INTERFACES` | empty | the interfaces to watch, separated by spaces; empty for every WireGuard interface |
+| `WG_WATCH_INTERFACES` | empty | the interfaces to watch, separated by spaces; empty for every WireGuard interface. One left out is neither helped nor reported (a tunnel that only works at the office, say); what the watchdog kept of it is removed at its next look |
 | `WG_WATCH_STALE` | `180` | seconds without a handshake before a peer can count as stuck; not below 150 |
 | `WG_WATCH_ACTION` | `both` | `both`, `rebind` or `restart`, see above |
 | `WG_WATCH_NOTIFY` | `failed` | `failed`: a notification when it could not bring a tunnel back; `always`: also every time it did; `no`: never |

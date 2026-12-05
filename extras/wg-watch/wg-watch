@@ -420,6 +420,19 @@ mkdir -p "$run" 2>/dev/null || exit 0
 
 if [ -z "$interfaces" ]; then
     interfaces=$(wg show interfaces 2>/dev/null)
+else
+    # Named ones only: what it kept of another one (watched before the
+    # list left it out) goes, so that nothing is said of it any more
+    for state in "$run"/*.state; do
+        [ -f "$state" ] || continue
+        known=${state##*/}
+        known=${known%.state}
+
+        case " $interfaces " in
+        *" $known "*) ;;
+        *) rm -f "$run/$known".* ;;
+        esac
+    done
 fi
 
 for iface in $interfaces; do

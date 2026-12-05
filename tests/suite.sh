@@ -9361,6 +9361,15 @@ wg_dump 1000 500 900 off
 wg_look 5120
 assert_contains "wg-watch: sent without an answer is stuck" "$(cat "$ww/log")" "wg set wg0 listen-port 0"
 assert_contains "wg-watch: says what it did" "$(cat "$ww/log")" "syslog: wg0: no handshake for 1h 08m: a new source port (step 1)"
+# Named interfaces only: what it kept of one left out (the one of the
+# office) goes, so nothing is said of it any more
+wg_reset
+printf 'status=failed\n' >"$ww/run/wg9.state"
+: >"$ww/run/wg9.show"
+sed -i 's/^interfaces=$/interfaces=wg0/' "$ww/root/etc/autoupgrade/wg-watch"
+wg_dump 4900 500 600 25
+wg_look 5000
+assert_eq "wg-watch: one left out is forgotten" "no yes" "$([ -e "$ww/run/wg9.state" ] || [ -e "$ww/run/wg9.show" ] && echo yes || echo no) $([ -e "$ww/run/wg0.state" ] && echo yes || echo no)"
 # With a keepalive an old handshake is enough; a fresh one is fine
 wg_reset
 wg_dump 4900 500 600 25
