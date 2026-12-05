@@ -511,6 +511,41 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
             self.assertIn("activate hosts=web exit=0", handle.read())
 
+    def test_backup_queue_run(self):
+        session = self.login()
+        runs = os.path.join(self.dir, "runs")
+        queue = os.path.join(self.dir, "backup-queue")
+        os.makedirs(runs, exist_ok=True)
+        os.makedirs(queue, exist_ok=True)
+        base = os.path.join(runs, "20260101-000001-77")
+
+        for end, text in ((".cmd", "deploy.sh --backup-queue-run\n"), (".pid", f"{os.getpid()}\n"), (".log", "\n")):
+            with open(base + end, "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        for name, text in (("running", "db\tauto\t1\tdb:medium\t\n"), ("queue", "web\tpreset\t0\t\t\n")):
+            with open(os.path.join(queue, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        # The run that takes the queue: the host it backs up now, those
+        # that wait; it is not all hosts
+        try:
+            for _ in range(40):
+                found = [run for run in self.ask("GET", "/api/state", None, session)[2].get("runs", []) if run["id"] == "20260101-000001-77"]
+
+                if found:
+                    break
+
+                time.sleep(0.25)
+
+            self.assertEqual({key: found[0][key] for key in ("what", "hosts", "queued", "queue", "alive")},
+                             {"what": "Back up (the queue)", "hosts": ["db"], "queued": ["web"], "queue": True, "alive": True})
+        finally:
+            for end in (".cmd", ".pid", ".log"):
+                os.remove(base + end)
+
+            shutil.rmtree(queue)
+
     def test_reboots_that_wait(self):
         session = self.login()
         runs = os.path.join(self.dir, "runs")

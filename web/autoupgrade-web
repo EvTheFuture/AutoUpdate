@@ -1196,6 +1196,13 @@ class Fleet:
             }
             run.update(describe_run(run["cmd"]))
 
+            # The run that takes the queue of backups: the hosts it backs up
+            # now, and those that wait
+            if "--backup-queue-run" in run["cmd"].split():
+                run["hosts"] = queue_names(os.path.join(os.path.dirname(runs_dir), "backup-queue", "running")) if alive else []
+                run["queue"] = True
+                run["queued"] = queue_names(os.path.join(os.path.dirname(runs_dir), "backup-queue", "queue"))
+
             if not alive and run["rc"] != "0":
                 run["why"] = last_line(base + ".log")
 
@@ -1463,6 +1470,7 @@ RUN_WORDS = (
     ("--reboot", "Reboot", "rebooting"),
     ("--cancel-reboot", "Cancel reboot", "cancelling the reboot"),
     ("--start-waiting", "Start waiting guests", "starting guests"),
+    ("--backup-queue-run", "Back up (the queue)", "backing up"),
     ("--backup", "Back up", "backing up"),
 )
 
@@ -1491,6 +1499,16 @@ def describe_run(cmd):
         return {"what": "Deploy", "doing": "deploying", "hosts": hosts}
 
     return {"what": "", "doing": "working", "hosts": hosts}
+
+
+def queue_names(path):
+    """The hosts of a file of the queue of backups (a line each, the name
+    first)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return [line.split("\t")[0][:128] for line in handle.read().split("\n")[:1000] if line.strip()]
+    except OSError:
+        return []
 
 
 def reboots_of(path):

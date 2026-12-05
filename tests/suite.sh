@@ -5891,6 +5891,71 @@ assert_contains "restore unknown" "$(deploy_backup --restore=7 b1)" "no backup '
 assert_contains "restore one host" "$(deploy_backup --restore b1 b2)" "--restore takes one host"
 echo two >"$broot/etc/motd"
 rm -rf "$broot/var/tmp"
+# --queue: the backup waits for its turn, a run of the overview takes the
+# queue (its ID printed) and ends when it is empty
+bq_dir="$XDG_STATE_HOME/autoupgrade/backup-queue"
+# bq_wait ID - until the run ID is over (30 s at most)
+bq_wait() {
+    _bqw=0
+    [ -n "$1" ] || return 0
+
+    while [ ! -f "$XDG_STATE_HOME/autoupgrade/runs/$1.rc" ] && [ "$_bqw" -lt 300 ]; do
+        sleep 0.1
+        _bqw=$((_bqw + 1))
+    done
+}
+bout=$(deploy_backup --backup --queue --only=b1:-system --keep=b1:5,b2:4 b1)
+rc=$?
+assert_rc "queue exit" 0
+bq_id=$(printf '%s\n' "$bout" | tail -n 1)
+assert_contains "queue prints the run" "$bq_id" "-"
+bq_wait "$bq_id"
+assert_eq "queue run ended well" 0 "$(cat "$XDG_STATE_HOME/autoupgrade/runs/$bq_id.rc")"
+assert_contains "queue run took it" "$(cat "$XDG_STATE_HOME/autoupgrade/runs/$bq_id.log")" "Backup from the queue: --backup --only=b1:-system --keep=b1:5 b1"
+assert_eq "queue empty after" "no no no" "$([ -s "$bq_dir/queue" ] && echo yes || echo no) $([ -e "$bq_dir/running" ] && echo yes || echo no) $([ -d "$bq_dir/worker" ] && echo yes || echo no)"
+# What waits: a line per host, its items with its name; queued again, the
+# line of the host is replaced. A run that takes the queue is there (a
+# stopped one here, so that nothing is taken)
+mkdir -p "$bq_dir/worker"
+echo 20000101-000000-1 >"$bq_dir/worker/run"
+echo 99999999 >"$XDG_STATE_HOME/autoupgrade/runs/20000101-000000-1.pid"
+: >"$XDG_STATE_HOME/autoupgrade/runs/20000101-000000-1.log"
+touch -d '2000-01-01' "$XDG_STATE_HOME/autoupgrade/runs/20000101-000000-1.log"
+deploy_backup --backup --queue --only=medium,b2:vg/lv,b1:/srv,-system b1 b2 >/dev/null
+assert_eq "queue lines" "$(printf 'b1\tauto\t1\tb1:medium,b1:/srv,b1:-system\t\nb2\tauto\t1\tb2:medium,b2:vg/lv,b2:-system\t')" "$(cat "$bq_dir/queue")"
+bq_run=$(cat "$bq_dir/worker/run")
+assert_eq "queue started a run when the one there was gone" yes "$([ "$bq_run" != 20000101-000000-1 ] && echo yes || echo no)"
+bq_wait "$bq_run"
+deploy_backup --backup-queue-stop=all >/dev/null
+rm -rf "$bq_dir"
+mkdir -p "$bq_dir/worker"
+echo 20000101-000000-1 >"$bq_dir/worker/run"
+deploy_backup --bg --backup --preset --keep=b1:9 b1 >/dev/null
+bq_id=$(cat "$bq_dir/worker/run")
+deploy_backup --backup --queue b2 >/dev/null
+bq_wait "$bq_id"
+# b2 may have come after that run ended: a run of its own then
+bq_wait "$(cat "$bq_dir/worker/run" 2>/dev/null)"
+bq_log=$(grep -l -e --backup-queue-run "$XDG_STATE_HOME/autoupgrade/runs/"*.cmd | sed 's/cmd$/log/' | xargs cat)
+assert_contains "--bg --backup queued" "$bq_log" "Backup from the queue: --backup --preset --keep=b1:9 b1"
+assert_contains "queue: other options, a backup of their own" "$bq_log" "Backup from the queue: --backup b2"
+assert_contains "queue command" "$(cat "$XDG_STATE_HOME/autoupgrade/runs/$bq_id.cmd")" "--backup-queue-run"
+# Stopped: the run and what it started go, the queue stays unless =all
+mkdir -p "$bq_dir/worker"
+sh -c 'sleep 30 & echo "$!" >"$1"; wait' sh "$work/bq.child" &
+bq_pid=$!
+sleep 0.2
+echo 20990101-000000-9 >"$bq_dir/worker/run"
+echo "$bq_pid" >"$XDG_STATE_HOME/autoupgrade/runs/20990101-000000-9.pid"
+: >"$XDG_STATE_HOME/autoupgrade/runs/20990101-000000-9.log"
+printf 'b2\tauto\t0\t\t\n' >"$bq_dir/queue"
+deploy_backup --backup-queue-stop >/dev/null
+wait "$bq_pid" 2>/dev/null || true
+assert_eq "queue stop: the run gone, the queue kept" "no no yes" "$(kill -0 "$bq_pid" 2>/dev/null && echo yes || echo no) $([ -d "$bq_dir/worker" ] && echo yes || echo no) $([ -s "$bq_dir/queue" ] && echo yes || echo no)"
+kill "$(cat "$work/bq.child")" 2>/dev/null || true
+deploy_backup --backup-queue-stop=all >/dev/null
+assert_eq "queue stop all: empty" no "$([ -e "$bq_dir/queue" ] && echo yes || echo no)"
+rm -f "$XDG_STATE_HOME/autoupgrade/runs/2000"* "$XDG_STATE_HOME/autoupgrade/runs/2099"*
 # A host not reached: said, the others still done, exit 1
 bout=$(FAKESSH_DOWN=10.0.0.2 deploy_backup --backup)
 rc=$?
@@ -8193,6 +8258,7 @@ gact() {
         c_act_note=${GACT_NOTE:-}
         c_act_note2=""
         center_preflight() { :; }
+        center_backup_guard() { :; }
         ui_term_raw() { :; }
         ui_measure() { :; }
         ui_box_draw() { printf '%s\n' "$@" >"$work/gact/box"; }
@@ -8233,6 +8299,32 @@ Already there, left out: db"
 assert_eq "D: the deploy with the gate" "$top/tools/deploy.sh --gate web j1" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" db b root "$ghome/conf/laptop4.conf"
 assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# What reboots or upgrades the release asks first while the backup of a
+# host goes on or waits in the queue
+gguard() {
+    (
+        eval "$(sed -n '/^backup_queue_marks() {/,/^}/p;/^backup_worker_run() {/,/^}/p;/^center_run_alive() {/,/^}/p;/^center_backup_guard() {/,/^}/p' "$top/tools/deploy.sh")"
+        state_dir=$work/gguard
+        ui_modal_confirm() {
+            printf '%s\n' "$@" >"$work/gguard/box"
+            return 1
+        }
+        center_backup_guard "$@" && echo go || echo stop
+    )
+}
+mkdir -p "$work/gguard/backup-queue/worker" "$work/gguard/runs"
+printf 'db\tauto\t0\t\t\n' >"$work/gguard/backup-queue/queue"
+printf 'web\tauto\t0\t\t\n' >"$work/gguard/backup-queue/running"
+echo 20260101-000000-1 >"$work/gguard/backup-queue/worker/run"
+echo "$$" >"$work/gguard/runs/20260101-000000-1.pid"
+: >"$work/gguard/runs/20260101-000000-1.log"
+assert_eq "backup guard: none of these" go "$(gguard old j1)"
+assert_eq "backup guard: one waits, one goes on" stop "$(gguard web db old)"
+assert_contains "backup guard: says which" "$(cat "$work/gguard/box")" "Their backup goes on now: web"
+assert_contains "backup guard: and which wait" "$(cat "$work/gguard/box")" "Their backup waits in the queue: db"
+# The run that took it gone: what it ran goes on no more
+echo "?" >"$work/gguard/runs/20260101-000000-1.rc"
+assert_eq "backup guard: the run is over" go "$(gguard web)"
 gact y old d root "$ghome/conf/laptop4.conf"
 assert_contains "gate box ticked for a host that never said" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
 gact y web d root "$ghome/conf/half2.conf"

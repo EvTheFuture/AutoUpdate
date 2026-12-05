@@ -350,6 +350,14 @@ Backups work through the gate (0.9.50 on the hosts) and are kept on the
 machine the web runs on, in its `BACKUP_DIR`, readable by the user of
 the daemon only.
 
+A backup the web starts (and the one of `BACKUP_AUTO_DAYS`) goes into the
+queue of backups that the overview of the control center uses too: one
+run takes it in the background, so a backup started here while another
+goes on waits for its turn, and a host that waits already gets the new
+request instead of a second one. The run shows as "Back up (the queue)"
+with the host it backs up and how many wait; a host that waits shows
+"backup queued".
+
 "Back up" (`p`) first asks the chosen hosts what is on their boot
 devices and which paths their `BACKUP_EXTRA` names; nothing is
 fetched. Then a dialog shows every part: the system of each host (`/etc`

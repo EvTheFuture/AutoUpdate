@@ -138,7 +138,15 @@
 #                          with their colours, notes and times
 #   --bg ARGS...           first of all: this program with ARGS in the
 #                          background, as a run of the overview (v
-#                          there shows it); prints the run's ID
+#                          there shows it); prints the run's ID. A
+#                          --backup is queued so (--queue)
+#   --queue                with --backup: the hosts wait for their turn
+#                          in the queue of backups instead (a host that
+#                          waits already, with these options instead);
+#                          one run of the overview takes the queue, its
+#                          ID is printed
+#   --backup-queue-stop[=all]  the backup of the queue going on stopped;
+#                          =all: the queue emptied too
 #   --access root|gate     how the hosts are reached in this call (and
 #                          in what --center starts), whatever ACCESS in
 #                          deploy.conf says: gate is the restricted
@@ -524,6 +532,11 @@ reboot_soon=0
 reboots_check=0
 watch_host=0
 wg_peers=0
+# --queue (with --backup): the backups wait for their turn; --backup-queue-run
+# takes them, --backup-queue-stop[=all] stops it (all: the queue emptied too)
+backup_queue=0
+queue_run=0
+queue_stop=""
 gate_setup=0
 gate_guide=0
 gate_test=0
@@ -8243,7 +8256,7 @@ center_view() {
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw - _cv_sw))" -v gw="$_cv_gw" -v sw="$_cv_sw" -v so=" $_cv_so" -v lgw="$(conf_number LOG_GROWTH_WARN_MB 500 0 1000000)" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
-        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
+        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v bq="$(backup_queue_marks)" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
         # rebooting NAME - when a host that reboots now was told to (the
         # hosts of rbt, NAME=TIME each), 0 for a host that does not
         function rebooting(name,    i, k, p, e) {
@@ -8642,6 +8655,15 @@ center_view() {
                         bkp = "failed"
                     note("backup failed: " b[4], 1)
                 }
+            }
+
+            # Its backup goes on now, or waits in the queue
+            if (index(bq, " " $4 "=now ")) {
+                bkp = "now"
+                note("backup going on now (v shows it)", 0)
+            } else if (index(bq, " " $4 "=queued ")) {
+                bkp = "queued"
+                note("backup waits in the queue", 0)
             }
 
             # The same as data (--export): what the cells are made of
@@ -10623,24 +10645,12 @@ center_progress() {
     while kill -0 "$1" 2>/dev/null; do
         _cpg_done=0
         _cpg_wait=""
-        : >"$stage/c.fetch"
+        # The hosts that fetch something large, a bar each
+        center_fetch_lines "$stage/c.progress"
 
         if [ -f "$stage/c.progress" ]; then
             _cpg_done=$(head -n 1 "$stage/c.progress" | cut -d ' ' -f 1)
             _cpg_wait=$(sed 1d "$stage/c.progress" | cut -f 1 | tr '\n' ' ')
-            # The hosts that fetch something large, a bar each (four at most)
-            sed 1d "$stage/c.progress" | awk -F '\t' 'NF >= 4 && n < 4 {
-                n++
-                bar = ""
-                filled = ($3 == "" ? 0 : int($3 * 24 / 100))
-
-                for (i = 0; i < 24; i++)
-                    bar = bar (i < filled ? "#" : ".")
-
-                step = $2
-                sub(/^fetching /, "", step)
-                printf "%-12.12s [%s] %4s  %-20.20s %-.20s\n", $1, bar, ($3 == "" ? "" : $3 "%"), $4, step
-            }' >"$stage/c.fetch"
         fi
 
         _cpg_bar=$(awk -v d="${_cpg_done:-0}" -v t="$2" 'BEGIN { n = int(d * 30 / (t > 0 ? t : 1)); s = ""; for (i = 0; i < 30; i++) s = s (i < n ? "#" : "."); print s }')
@@ -11031,15 +11041,44 @@ center_backup_pass() {
 
 # center_backup HOW NAME... - fetch their backups. HOW ask: the hosts are
 # asked what is on their boot devices, then it is asked what to take, and
-# that is fetched. HOW preset: no question, every host with its preset.
-# Then how it went in a line, or in the pager when a host gave none
+# that is queued. HOW preset: no question, every host with its preset.
+# The queue is taken in the background (center_backup_queue)
 center_backup() {
     _cbk_how=$1
     shift
     : >"$stage/c.backup"
+    # A host that waits in the queue already: what waits is updated with
+    # this one, or the host is left out of it
+    _cbk_marks=$(backup_queue_marks)
+    _cbk_wait=""
+
+    for _cbk_h in "$@"; do
+
+        case "$_cbk_marks" in
+        *" $_cbk_h=queued "*) _cbk_wait="$_cbk_wait $_cbk_h" ;;
+        esac
+    done
+
+    if [ -n "$_cbk_wait" ] && ! ui_modal_confirm "Backup: queued already" "These wait in the queue for a backup already:" "$_cbk_wait" "" \
+        "Update what waits for them with this backup (y), or leave" "them waiting as they are (n)?"; then
+
+        for _cbk_h in "$@"; do
+            shift
+
+            case " $_cbk_wait " in
+            *" $_cbk_h "*) ;;
+            *) set -- "$@" "$_cbk_h" ;;
+            esac
+        done
+
+        if [ $# = 0 ]; then
+            c_msg="nothing changed: the queue of backups stays as it was"
+            return 0
+        fi
+    fi
 
     if [ "$_cbk_how" = preset ]; then
-        center_backup_pass "Backup with the presets: fetching from" --preset "$@"
+        center_backup_queue --preset "$@"
     else
         center_backup_pass "Backup: looking what is there on" --backup-look "$@"
         : >"$stage/c.backup"
@@ -11080,32 +11119,280 @@ center_backup() {
             return 0
         fi
 
-        center_backup_pass "Backup: fetching from" "${c_take_opt:---no-volumes}" ${c_take_keep:+"$c_take_keep"} "$@"
+        center_backup_queue "${c_take_opt:---no-volumes}" ${c_take_keep:+"$c_take_keep"} "$@"
+    fi
+}
+
+# center_bq_status - c_bq: the backup of the queue as the title says it
+# (nothing when none goes on or waits), c_bq_alive 1 while its run goes
+# on, c_bq_run that run, c_bq_wait how many hosts wait. Read without
+# another program: it is asked at every key
+center_bq_status() {
+    c_bq=""
+    c_bq_alive=0
+    c_bq_run=""
+    c_bq_wait=0
+    _cq_d=$state_dir/backup-queue
+
+    if [ -s "$_cq_d/worker/run" ]; then
+        read -r c_bq_run <"$_cq_d/worker/run" || true
+    fi
+
+    if [ -n "$c_bq_run" ] && center_run_alive "$c_bq_run"; then
+        c_bq_alive=1
+    fi
+
+    if [ -s "$_cq_d/queue" ]; then
+
+        while IFS= read -r _cq_l; do
+            c_bq_wait=$((c_bq_wait + 1))
+        done <"$_cq_d/queue"
+    fi
+
+    _cq_now=""
+    _cq_n=0
+
+    if [ "$c_bq_alive" = 1 ] && [ -s "$_cq_d/running" ]; then
+
+        while IFS='	' read -r _cq_h _cq_l; do
+            _cq_n=$((_cq_n + 1))
+
+            if [ -z "$_cq_now" ]; then
+                _cq_now=$_cq_h
+            fi
+        done <"$_cq_d/running"
+    fi
+
+    if [ "$c_bq_alive" = 1 ]; then
+        c_bq="backup ${_cq_now:-starting}"
+
+        if [ "$_cq_n" -gt 1 ]; then
+            c_bq="$c_bq +$((_cq_n - 1))"
+        fi
+
+        # How far: "DONE TOTAL" of the hosts, as the run writes it
+        _cq_p=""
+
+        if [ -s "$state_dir/runs/$c_bq_run.progress" ]; then
+            read -r _cq_p <"$state_dir/runs/$c_bq_run.progress" || true
+        fi
+
+        # shellcheck disable=SC2086
+        set -- $_cq_p
+
+        if [ $# -ge 2 ]; then
+            c_bq="$c_bq $1/$2"
+        fi
+
+        if [ "$c_bq_wait" -gt 0 ]; then
+            c_bq="$c_bq, $c_bq_wait queued"
+        fi
+    elif [ "$c_bq_wait" -gt 0 ]; then
+        c_bq="$c_bq_wait backup(s) wait, not started (p on one starts them)"
+    fi
+
+    c_bq_sig="$c_bq_alive $c_bq_run $_cq_n $c_bq_wait"
+}
+
+# center_bq_resume - at the start of the overview: backups that wait in
+# the queue with no run that takes them (stopped, or this machine was
+# started again) are started, removed or left waiting, as asked
+center_bq_resume() {
+    center_bq_status
+
+    if [ "$c_bq_alive" = 1 ]; then
+        c_msg="a backup goes on in the background; the title says how far, v shows it"
+        return 0
+    fi
+
+    if [ "$c_bq_wait" = 0 ]; then
+        return 0
+    fi
+
+    ui_box_draw "Backups waiting" "s start, r remove, Esc leave them waiting" \
+        "$c_bq_wait host(s) wait in the queue for their backup, and" \
+        "nothing takes it: it was stopped, or this machine started again." "" \
+        "s  start them now, in the background" \
+        "r  remove them from the queue" \
+        "Esc  leave them waiting (p on a host starts the queue again)"
+
+    while :; do
+
+        case "$(tui_key)" in
+        s | S)
+            backup_queue_lock
+            backup_queue_start
+            backup_queue_unlock
+            c_msg="the backups of the queue go on in the background; v shows them"
+            break
+            ;;
+        r | R)
+            backup_queue_stop all
+            c_msg="the queue of backups is empty"
+            break
+            ;;
+        esc | n | N | q | eof) break ;;
+        esac
+    done
+
+    ui_invalidate
+}
+
+# center_quit_ask - q while a backup goes on: quit and let it go on, abort
+# it (what waits stays for later) or abort it and empty the queue; false
+# when the overview stays
+center_quit_ask() {
+    center_bq_status
+
+    if [ "$c_bq_alive" != 1 ]; then
+        return 0
+    fi
+
+    ui_box_draw "Quit" "c, a or r; Esc stays" \
+        "A backup goes on: $c_bq" "" \
+        "c  quit, the backup goes on in the background; the overview" \
+        "   shows it again when it is started (v)" \
+        "a  abort it; what waits in the queue stays for later" \
+        "r  abort it and remove what waits in the queue"
+
+    while :; do
+
+        case "$(tui_key)" in
+        c | C | q | Q) return 0 ;;
+        a | A)
+            backup_queue_stop
+            return 0
+            ;;
+        r | R)
+            backup_queue_stop all
+            return 0
+            ;;
+        esc | n | N | eof)
+            ui_invalidate
+            return 1
+            ;;
+        esac
+    done
+}
+
+# center_backup_guard NAME... - before what reboots hosts or upgrades
+# their release: when the backup of one goes on or waits, asked whether
+# to go on all the same; false when not
+center_backup_guard() {
+    _cg_marks=$(backup_queue_marks)
+    _cg_now=""
+    _cg_wait=""
+
+    for _cg_h in "$@"; do
+
+        case "$_cg_marks" in
+        *" $_cg_h=now "*) _cg_now="$_cg_now $_cg_h" ;;
+        *" $_cg_h=queued "*) _cg_wait="$_cg_wait $_cg_h" ;;
+        esac
+    done
+
+    if [ -z "$_cg_now$_cg_wait" ]; then
+        return 0
+    fi
+
+    ui_modal_confirm "Backup" ${_cg_now:+"Their backup goes on now:$_cg_now"} ${_cg_wait:+"Their backup waits in the queue:$_cg_wait"} "" \
+        "A reboot or a release upgrade now can break it, or what it" "fetches. Go on all the same?"
+}
+
+# center_fetch_lines PROGRESS - the hosts of a run that fetch something
+# large, a bar each (four at most), into $stage/c.fetch
+center_fetch_lines() {
+    : >"$stage/c.fetch"
+
+    if [ -f "$1" ]; then
+        sed 1d "$1" | awk -F '\t' 'NF >= 4 && n < 4 {
+            n++
+            bar = ""
+            filled = ($3 == "" ? 0 : int($3 * 24 / 100))
+
+            for (i = 0; i < 24; i++)
+                bar = bar (i < filled ? "#" : ".")
+
+            step = $2
+            sub(/^fetching /, "", step)
+            printf "%-12.12s [%s] %4s  %-20.20s %-.20s\n", $1, bar, ($3 == "" ? "" : $3 "%"), $4, step
+        }' >"$stage/c.fetch"
+    fi
+}
+
+# center_backup_watch ID - the backup of the queue that goes on as the run
+# ID: how far it is, until it ends or Esc goes back (it goes on); l its
+# output, a aborts it
+center_backup_watch() {
+    _cw_shown=""
+    scr_dirty=1
+
+    while center_run_alive "$1"; do
+        center_bq_status
+        center_fetch_lines "$state_dir/runs/$1.progress"
+        _cw_wait=$(sed 1d "$state_dir/runs/$1.progress" 2>/dev/null | cut -f 1 | tr '\n' ' ')
+        _cw_text="$c_bq|$_cw_wait|$(cat "$stage/c.fetch")"
+
+        if [ "$_cw_text" != "$_cw_shown" ]; then
+            set -- "$1" "$(printf '%-88s' "$c_bq")" "$(printf '%-88s' "At work on: ${_cw_wait:-starting}")" ""
+
+            while IFS= read -r _cw_l; do
+                set -- "$@" "$(printf '%-88s' "$_cw_l")"
+            done <"$stage/c.fetch"
+
+            _cw_id=$1
+            shift
+            ui_box_draw "Backup in the background" "Esc back to the overview (it goes on), l its output, a abort it" "$@"
+            set -- "$_cw_id"
+            _cw_shown=$_cw_text
+        fi
+
+        case "$(tui_wait=10 tui_key)" in
+        esc | q | Q | eof | enter) break ;;
+        l | L)
+            center_view_run "$1"
+            return 0
+            ;;
+        a | A)
+            if ui_modal_confirm "Abort the backup" "Abort the backup going on? What waits in the queue stays" "for later (p on a host starts it again)."; then
+                backup_queue_stop
+                c_msg="the backup was aborted; what waits in the queue stays"
+            fi
+
+            _cw_shown=""
+            scr_dirty=1
+            break
+            ;;
+        esac
+    done
+
+    if ! center_run_alive "$1"; then
+        c_msg="the backup of the queue is over; v shows what it said"
+    fi
+
+    ui_invalidate
+    center_load
+}
+
+# center_backup_queue OPTION... NAME... - the backup of the hosts into the
+# queue; a run takes it in the background, the title of the overview says
+# how far it is, v shows it
+center_backup_queue() {
+    _cbq_n=$(printf '%s\n' "$@" | grep -vc '^--')
+    _cbq_now=$(backup_worker_run)
+
+    if "$top/tools/deploy.sh" --backup --queue "$@" >"$stage/c.bq" 2>&1 </dev/null; then
+
+        if [ -n "$_cbq_now" ]; then
+            c_msg="backup of $_cbq_n host(s) queued, after the one going on; v shows how far that is"
+        else
+            c_msg="backup of $_cbq_n host(s) going on in the background; the title says how far, v shows it"
+        fi
+    else
+        ui_pager "Backup" "$stage/c.bq"
     fi
 
     center_load
-    _cbk_saved=$(grep -c '^==> .*: saved ' "$stage/c.backup" || true)
-    _cbk_same=$(grep -c '^==> .*: unchanged ' "$stage/c.backup" || true)
-    _cbk_bad=$(grep -c '^==> .*: no backup' "$stage/c.backup" || true)
-    _cbk_vols=$(grep -c '^==> .*: volume .* saved' "$stage/c.backup" || true)
-    _cbk_med=$(grep -c '^==> .*: boot medium .*saved' "$stage/c.backup" || true)
-
-    if [ "$_cbk_bad" -gt 0 ] || [ $((_cbk_saved + _cbk_same)) = 0 ]; then
-        ui_pager "Backup" "$stage/c.backup"
-    else
-        c_msg="backup: settings $_cbk_saved saved, $_cbk_same unchanged"
-
-        if [ $((_cbk_med + _cbk_vols)) -gt 0 ]; then
-            c_msg="$c_msg; $_cbk_med boot medium(s) and $_cbk_vols volume(s) saved"
-        fi
-
-        c_msg="$c_msg, in $(backup_dir)"
-        _cbk_miss=$(grep -c '^==> .*: in no backup: ' "$stage/c.backup" || true)
-
-        if [ "$_cbk_miss" -gt 0 ]; then
-            c_msg="$c_msg; $_cbk_miss thing(s) are in no backup (i on the host says which)"
-        fi
-    fi
 }
 
 # center_backups_of NAME - its backups as a menu; Enter on one sends it
@@ -11242,6 +11529,13 @@ center_act() {
     _ca_title=Deploy
     _ca_what="Deploy $(cat "$top/VERSION" 2>/dev/null) to"
     _ca_opt=""
+
+    # What reboots or upgrades the release while a backup goes on or waits
+    case "$c_act" in
+    b | U | B)
+        center_backup_guard "$@" || return 0
+        ;;
+    esac
 
     case "$c_act" in
     r)
@@ -12231,6 +12525,7 @@ center_reboot_down() {
 # center_reboot NAME - reboot it now, once what goes down with it was
 # named and confirmed; the answers as a run of its own (v)
 center_reboot() {
+    center_backup_guard "$1" || return 0
     _crb_host=$1
     _crb=$(center_reboot_down "$1")
     _crb_names=$(printf '%s\n' "$_crb" | cut -f 2 | fold -s -w 56 | sed 's/^/  /; s/ *$//')
@@ -16956,6 +17251,247 @@ backup_host() {
     tunnel_close "$h_name"
 }
 
+# backup_queue_dir - where the backups that wait their turn are kept:
+# queue (a line each: NAME, VOLUMES, ONLY 1 or 0, the --only items of
+# the host, its --keep item), running (the lines of the backup going on)
+# and worker/run (the run of the overview that takes them one by one)
+backup_queue_dir() {
+    _bqd=$state_dir/backup-queue
+
+    if [ ! -d "$_bqd" ]; then
+        mkdir -p "$_bqd"
+        chmod 700 "$_bqd" 2>/dev/null || true
+    fi
+
+    printf '%s' "$_bqd"
+}
+
+# backup_queue_lock - the queue is changed by one at a time; a lock left
+# by one that went is taken over after a while
+backup_queue_lock() {
+    _bql_d=$(backup_queue_dir)/.lock
+    _bql_n=0
+
+    while ! mkdir "$_bql_d" 2>/dev/null; do
+        _bql_n=$((_bql_n + 1))
+
+        if [ "$_bql_n" -gt 50 ]; then
+            rmdir "$_bql_d" 2>/dev/null || true
+            _bql_n=0
+        fi
+
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+}
+
+# backup_queue_unlock - the lock of backup_queue_lock given back
+backup_queue_unlock() {
+    rmdir "$(backup_queue_dir)/.lock" 2>/dev/null || true
+}
+
+# backup_worker_run - the run of the overview that takes the queue, while
+# it goes on (else nothing)
+backup_worker_run() {
+    _bwr=""
+
+    if [ -s "$state_dir/backup-queue/worker/run" ]; then
+        read -r _bwr <"$state_dir/backup-queue/worker/run" || true
+    fi
+
+    if [ -n "$_bwr" ] && center_run_alive "$_bwr"; then
+        printf '%s' "$_bwr"
+    fi
+}
+
+# backup_queue_marks - " NAME=now NAME=queued ...": the hosts whose backup
+# goes on and those that wait for theirs
+backup_queue_marks() {
+    _bqm_d=$state_dir/backup-queue
+    _bqm_r=$_bqm_d/running
+
+    # What ran when the worker went (killed) is not going on
+    if [ -z "$(backup_worker_run)" ]; then
+        _bqm_r=/dev/null
+    fi
+
+    printf ' '
+    awk -F '\t' 'FILENAME == r { printf "%s=now ", $1; next } { printf "%s=queued ", $1 }' r="$_bqm_r" "$_bqm_r" "$_bqm_d/queue" 2>/dev/null || true
+}
+
+# backup_queued NAME - now (its backup goes on), queued (it waits for
+# its turn) or nothing
+backup_queued() {
+    case "$(backup_queue_marks)" in
+    *" $1=now "*) echo now ;;
+    *" $1=queued "*) echo queued ;;
+    esac
+}
+
+# backup_enqueue NAME... - --backup --queue: their backups wait for their
+# turn, with the options given (--only, --keep, --volumes, --preset); a
+# host that waits already waits with these instead. The run that takes
+# them is started when none goes on; its ID is printed
+backup_enqueue() {
+    _bq_d=$(backup_queue_dir)
+    _bq_only=0
+
+    if [ -n "$backup_only" ]; then
+        _bq_only=1
+    fi
+
+    printf '%s\n' "$@" >"$stage/bq.names"
+    backup_queue_lock
+    awk -F '\t' 'NR == FNR { n[$0] = 1; next } !($1 in n)' "$stage/bq.names" "$_bq_d/queue" >"$_bq_d/queue.new" 2>/dev/null || true
+
+    for _bq_h in "$@"; do
+        # The items of this host, its name in front of each
+        _bq_items=""
+
+        for _bq_i in $(printf '%s' "$backup_only" | tr ',' ' '); do
+
+            case "$_bq_i" in
+            -) ;;
+            "$_bq_h":*) _bq_items="$_bq_items,$_bq_i" ;;
+            *:*) ;;
+            *) _bq_items="$_bq_items,$_bq_h:$_bq_i" ;;
+            esac
+        done
+
+        _bq_keep=""
+
+        for _bq_i in $(printf '%s' "$backup_keep_for" | tr ',' ' '); do
+
+            case "$_bq_i" in
+            "$_bq_h":*) _bq_keep=$_bq_i ;;
+            esac
+        done
+
+        printf '%s\t%s\t%s\t%s\t%s\n' "$_bq_h" "$backup_volumes" "$_bq_only" "${_bq_items#,}" "$_bq_keep" >>"$_bq_d/queue.new"
+    done
+
+    mv -f "$_bq_d/queue.new" "$_bq_d/queue"
+    chmod 600 "$_bq_d/queue" 2>/dev/null || true
+    backup_queue_start
+    backup_queue_unlock
+    printf '%s\n' "$_bqs_run"
+}
+
+# backup_queue_start - the run that takes the queue started when none
+# goes on, its ID in _bqs_run; called with the lock held, so that no
+# second one is started
+backup_queue_start() {
+    _bqs_d=$(backup_queue_dir)
+    _bqs_run=$(backup_worker_run)
+
+    if [ -z "$_bqs_run" ]; then
+        rm -rf "$_bqs_d/worker"
+        mkdir "$_bqs_d/worker"
+        bg_start "$top/tools/deploy.sh" --backup-queue-run
+        _bqs_run=$_cbg_id
+        printf '%s\n' "$_bqs_run" >"$_bqs_d/worker/run"
+    fi
+}
+
+# backup_worker - --backup-queue-run: the backups of the queue, those
+# with the same options in one --backup, until none waits. Only the run
+# that backup_enqueue started does it
+backup_worker() {
+    _bw_d=$(backup_queue_dir)
+    _bw_me=${DEPLOY_PROGRESS:-}
+    _bw_me=${_bw_me##*/}
+    _bw_me=${_bw_me%.progress}
+    _bw_run=""
+    read -r _bw_run <"$_bw_d/worker/run" 2>/dev/null || true
+
+    # Started just now: its ID may not be written yet
+    _bw_n=0
+
+    while [ -z "$_bw_run" ] && [ "$_bw_n" -lt 20 ]; do
+        sleep 0.1 2>/dev/null || sleep 1
+        _bw_n=$((_bw_n + 1))
+        read -r _bw_run <"$_bw_d/worker/run" 2>/dev/null || true
+    done
+
+    if [ -z "$_bw_me" ] || [ "$_bw_run" != "$_bw_me" ]; then
+        echo "The queue of backups is taken by another run ($_bw_run)."
+        return 0
+    fi
+
+    while :; do
+        backup_queue_lock
+
+        if ! [ -s "$_bw_d/queue" ]; then
+            rm -f "$_bw_d/running"
+            rm -rf "$_bw_d/worker"
+            backup_queue_unlock
+            break
+        fi
+
+        # The first one, and the others with the same options
+        _bw_class=$(awk -F '\t' 'NR == 1 { print $2 "\t" $3 }' "$_bw_d/queue")
+        awk -F '\t' -v c="$_bw_class" '($2 "\t" $3) == c' "$_bw_d/queue" >"$_bw_d/running"
+        awk -F '\t' -v c="$_bw_class" '($2 "\t" $3) != c' "$_bw_d/queue" >"$_bw_d/queue.new"
+        mv -f "$_bw_d/queue.new" "$_bw_d/queue"
+        backup_queue_unlock
+
+        set -- --backup
+
+        case "${_bw_class%%	*}" in
+        auto) ;;
+        all) set -- "$@" --volumes ;;
+        none) set -- "$@" --no-volumes ;;
+        preset) set -- "$@" --preset ;;
+        *) set -- "$@" "--volumes=${_bw_class%%	*}" ;;
+        esac
+
+        if [ "${_bw_class#*	}" = 1 ]; then
+            set -- "$@" "--only=$(awk -F '\t' '$4 != "" { printf "%s%s", s, $4; s = "," }' "$_bw_d/running")"
+        fi
+
+        _bw_keep=$(awk -F '\t' '$5 != "" { printf "%s%s", s, $5; s = "," }' "$_bw_d/running")
+
+        if [ -n "$_bw_keep" ]; then
+            set -- "$@" "--keep=$_bw_keep"
+        fi
+
+        # shellcheck disable=SC2046
+        set -- "$@" $(cut -f 1 "$_bw_d/running")
+        printf '\n==> Backup from the queue: %s\n' "$*"
+        "$top/tools/deploy.sh" "$@" || true
+        rm -f "$_bw_d/running"
+    done
+}
+
+# backup_queue_stop [all] - the backup going on stopped (its run and all
+# it started); with all the queue is emptied too, else what waits stays
+# for later
+backup_queue_stop() {
+    _bs_d=$(backup_queue_dir)
+    _bs_run=$(backup_worker_run)
+    backup_queue_lock
+
+    if [ -n "$_bs_run" ]; then
+        _bs_pid=""
+        read -r _bs_pid <"$state_dir/runs/$_bs_run.pid" 2>/dev/null || true
+
+        # Its own session (setsid): all of it at once
+        if [ -n "$_bs_pid" ]; then
+            kill -TERM -- "-$_bs_pid" 2>/dev/null || kill -TERM "$_bs_pid" 2>/dev/null || true
+        fi
+
+        echo "stopped" >"$state_dir/runs/$_bs_run.rc"
+    fi
+
+    rm -rf "$_bs_d/worker"
+    rm -f "$_bs_d/running"
+
+    if [ "${1:-}" = all ]; then
+        rm -f "$_bs_d/queue"
+    fi
+
+    backup_queue_unlock
+}
+
 # backup_run NAME... - --backup: the hosts in parallel, then how it went;
 # false when a host gave none
 backup_run() {
@@ -17246,6 +17782,9 @@ center_main() {
     eol_fetch >/dev/null 2>&1 </dev/null &
     _cm_eol=$!
     ui_term_raw
+    # Backups that wait with nothing to take them: asked what to do
+    ui_measure
+    center_bq_resume
 
     while :; do
         # A run that ended in the background since: said under the rows
@@ -17335,6 +17874,19 @@ center_main() {
             _cm_title="$_cm_title, $_cm_runs run(s) going on (v)"
         fi
 
+        # The backup of the queue: how far it is, always in sight; when its
+        # hosts change, their BACKUP column too
+        center_bq_status
+
+        if [ -n "$c_bq" ]; then
+            _cm_title="$_cm_title; $c_bq"
+        fi
+
+        if [ "$c_bq_sig" != "${_cm_bq_sig:-}" ]; then
+            _cm_bq_sig=$c_bq_sig
+            c_dirty=1
+        fi
+
         ui_flush "$_cm_title" "Enter menu, Space mark, x commands, r refresh, d deploy, u/b run, U/B release, S settings, ? help"
         _cm_wait=""
 
@@ -17349,6 +17901,11 @@ center_main() {
 
         if [ -n "$_cm_eol" ]; then
             _cm_wait=10
+        fi
+
+        # A backup goes on: the title every 2 s
+        if [ "$c_bq_alive" = 1 ] && [ "${_cm_wait:-100}" -gt 20 ]; then
+            _cm_wait=20
         fi
 
         _cm_key=$(tui_wait=$_cm_wait tui_key)
@@ -17580,6 +18137,12 @@ center_main() {
         v)
             # The run going on, else the latest one
             _cm_v=$(center_runs_active | tail -n 1)
+            _cm_bw=$(backup_worker_run)
+
+            # The backup of the queue first, while it goes on
+            if [ -n "$_cm_bw" ]; then
+                _cm_v=$_cm_bw
+            fi
 
             if [ -z "$_cm_v" ]; then
                 # shellcheck disable=SC2012
@@ -17588,14 +18151,31 @@ center_main() {
                 _cm_v=${_cm_v%.log}
             fi
 
-            if [ -n "$_cm_v" ]; then
+            if [ -n "$_cm_v" ] && [ "$_cm_v" = "$(backup_worker_run)" ]; then
+                # The backup of the queue: how far it is
+                center_backup_watch "$_cm_v"
+            elif [ -n "$_cm_v" ]; then
                 center_view_run "$_cm_v"
             else
                 c_msg="no run started here yet"
             fi
             ;;
-        tick) c_dirty=1 ;;
-        q | Q | esc | eof) break ;;
+        tick)
+            # The rows every 10 s while a backup goes on; the title at
+            # every tick
+            _cm_ticks=$((${_cm_ticks:-0} + 1))
+
+            if [ "$c_bq_alive" != 1 ] || [ $((_cm_ticks % 5)) = 0 ]; then
+                c_dirty=1
+            fi
+            ;;
+        eof) break ;;
+        q | Q | esc)
+            # A backup that goes on: quit, abort it, or empty the queue too
+            if center_quit_ask; then
+                break
+            fi
+            ;;
         esac
     done
 
@@ -17634,6 +18214,12 @@ exclude_hosts() {
 if [ "${1:-}" = --bg ]; then
     shift
     [ $# -gt 0 ] || fail "--bg needs what to run in the background (--bg --run HOST)"
+
+    # A backup waits for its turn in the queue, one run takes them all
+    case " $* " in
+    *" --backup "*) exec "$top/tools/deploy.sh" --queue "$@" ;;
+    esac
+
     bg_start "$top/tools/deploy.sh" "$@"
     echo "$_cbg_id"
     exit 0
@@ -17701,6 +18287,10 @@ while [ $# -gt 0 ]; do
     --reboots-check) reboots_check=1 ;;
     --watch) watch_host=1 ;;
     --wg-peers) wg_peers=1 ;;
+    --queue) backup_queue=1 ;;
+    --backup-queue-run) queue_run=1 ;;
+    --backup-queue-stop) queue_stop=one ;;
+    --backup-queue-stop=all) queue_stop=all ;;
     --gate) gate_setup=1 ;;
     --gate-setup) gate_guide=1 ;;
     --export) export_mode=1 ;;
@@ -18533,6 +19123,16 @@ fi
 
 # --wg-peers NAME: the WireGuard interfaces of one host and their peers,
 # as its watchdog last saw them (the host reads a file without root)
+if [ "$queue_run" = 1 ]; then
+    backup_worker
+    exit 0
+fi
+
+if [ -n "$queue_stop" ]; then
+    backup_queue_stop "$queue_stop"
+    exit 0
+fi
+
 if [ "$wg_peers" = 1 ]; then
     # shellcheck disable=SC2086
     set -- $hosts
@@ -18880,6 +19480,12 @@ if [ "$backup_mode" = 1 ]; then
 
     if [ $# = 0 ]; then
         fail "no hosts in $(hosts_file) or $(deploy_log_file)"
+    fi
+
+    # Queued (the overview, the web): the run that takes them, its ID
+    if [ "$backup_queue" = 1 ] && [ "$backup_look" != 1 ] && [ "$backup_tools" != 1 ]; then
+        backup_enqueue "$@"
+        exit 0
     fi
 
     backup_run "$@" && _bk_rc=0 || _bk_rc=1

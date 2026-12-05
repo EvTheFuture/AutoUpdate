@@ -373,7 +373,7 @@ refresh; `r` asks again.
 | `W` | start the guests a Xen dom0 could not start again after a driver domain's reboot, on every dom0 that has some (`autoupgrade --xen-start-waiting` over ssh, as `--start-waiting DOM0`): after unlocking storage that waits for a passphrase, for example. The dom0's row says how many wait, its details (`i`) which |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `v` | the output of the deploy or run going on (or of the last one). `d`, `D`, `u`, `b`, `U`, `B` and copying settings run in the background (state directory `runs/`): Ctrl-C while you watch goes back to the overview and the run goes on, and so it does when you quit the overview or the terminal closes. The title says how many go on; when one ends the line under the rows says so, with any reboot it left. ssh never asks anything in such a run, so accept a new host key with `s` first When a deploy or run is over, `v` (and Enter at the end of its output) shows how each host ended as a list, the ones that failed first, then those with warnings: Up and Down move, Right or Enter opens a host to what was found there (its failures and warnings, or all it said when it failed), Left closes it, `*` opens every host that has something, `c` closes them all, `l` shows everything the host said |
-| `p`, `P` | fetch a backup (`--backup`, see [Backups](#backups)); `P` from every host. A box shows how far it is, then a line says how many were saved and how many had nothing new; the pager shows it all when a host gave none |
+| `p`, `P` | fetch a backup (`--backup`, see [Backups](#backups)); `P` from every host. After the dialog the backup goes into the queue and runs in the background: the title says how far it is, BACKUP says now or queued, `v` shows it (Esc goes back, it goes on) |
 | `l` | the host's latest run log; `c` there copies it all to the clipboard (`wl-copy`, `xclip`, `xsel` or `pbcopy`, else the terminal's own OSC 52). While the host shows "running now", the log live instead, as `f` |
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
 | `s` | a shell on the host over its route |
@@ -725,7 +725,21 @@ the file it is), and the command says how to compare it with what is there
 now (`diff -r .../etc /etc`), copy a file back, and remove it again.
 
 In the overview `p` fetches the backup of the marked hosts (or the row's),
-`P` of every host; the BACKUP column and the details (`i`) show what is
+`P` of every host. Either goes into the queue of backups
+(`--backup --queue`), and one run in the background takes the queue, the
+hosts with the same options in one backup, until it is empty; the
+overview can be used meanwhile, and `p` on more hosts queues them after
+the one going on. A host that waits already is not queued twice: `p`
+asks whether to update what waits for it. The title of the overview
+says how far the backup is, BACKUP says `now` or `queued`, and `v` shows
+it (Esc goes back, `l` its output, `a` aborts it). `q` while it goes on
+asks: quit and let it go on, abort it (what waits stays), or abort it and
+empty the queue; when the overview starts with backups waiting and
+nothing taking them, it asks whether to start them, remove them or leave
+them. Reboots (`O`, `b`, `B`) and release upgrades (`U`) of a host whose
+backup goes on or waits ask first. The web queues its backups the same
+way (`--bg --backup` is `--queue`), `--backup-queue-stop[=all]` stops it.
+The BACKUP column and the details (`i`) show what is
 kept, and `S` sets the directory, how many are kept and after how many
 days a backup counts as old. Enter on a host has Backups: the ones kept of
 it as a list, Enter on one sends it back as `--restore` does.

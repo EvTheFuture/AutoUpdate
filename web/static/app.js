@@ -702,8 +702,13 @@
     // "deploying", ...; nothing when no run has it
     function busyOf(key) {
         for (const run of (state.data ? state.data.runs : [])) {
-            if (run.alive && (run.hosts.length === 0 || run.hosts.includes(key))) {
+            if (run.alive && ((run.hosts.length === 0 && !run.queue) || run.hosts.includes(key))) {
                 return run.doing;
+            }
+
+            // Its backup waits in the queue
+            if (run.alive && run.queue && (run.queued || []).includes(key)) {
+                return "backup queued";
             }
         }
 
@@ -716,12 +721,14 @@
             return run.cmd;
         }
 
+        const waiting = run.queue && run.queued && run.queued.length ? `, ${run.queued.length} waiting` : "";
+
         if (run.hosts.length === 0) {
-            return run.what + " all hosts";
+            return run.what + (run.queue ? waiting : " all hosts");
         }
 
         const names = run.hosts.map((key) => (rowOf(key) || {}).name || key);
-        return run.what + " " + (names.length > 3 ? names.length + " hosts" : names.join(", "));
+        return run.what + " " + (names.length > 3 ? names.length + " hosts" : names.join(", ")) + waiting;
     }
 
     // The runs that were going on at the last news, to say how they ended
