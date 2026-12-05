@@ -11519,9 +11519,20 @@ center_bq_resume() {
             break
             ;;
         r | R)
-            backup_queue_stop all
-            c_msg="the queue of backups is empty"
-            break
+            if ui_modal_confirm "Remove the waiting backups" "Are you sure you want to remove the $c_bq_wait host(s)" \
+                "that wait in the queue for their backup?"; then
+                backup_queue_stop all
+                c_msg="the queue of backups is empty"
+                break
+            fi
+
+            ui_box_draw "Backups waiting" "s start, r remove, Esc leave them waiting" \
+                "$c_bq_wait host(s) wait in the queue for their backup, and" \
+                "nothing takes it: it was stopped, or this machine started again" \
+                "(a backup that was going on then is first in it again)." "" \
+                "s  start them now, in the background" \
+                "r  remove them from the queue" \
+                "Esc  leave them waiting (p on a host starts the queue again)"
             ;;
         esc | n | N | q | eof) break ;;
         esac
@@ -11540,24 +11551,32 @@ center_quit_ask() {
         return 0
     fi
 
-    ui_box_draw "Quit" "c, a or r; Esc stays" \
-        "A backup goes on: $c_bq" "" \
-        "c  quit, the backup goes on in the background; the overview" \
-        "   shows it again when it is started (v)" \
-        "a  abort it; what waits in the queue stays for later" \
-        "r  abort it and remove what waits in the queue"
-
     while :; do
+        ui_box_draw "Quit" "c, a or r; Esc stays" \
+            "A backup goes on: $c_bq" "" \
+            "c  quit, the backup goes on in the background; the overview" \
+            "   shows it again when it is started (v)" \
+            "a  abort it; what waits in the queue stays for later" \
+            "r  abort it and remove what waits in the queue"
 
+        # Abort and remove are asked once more: what was fetched of the
+        # backup going on is lost
         case "$(tui_key)" in
         c | C | q | Q) return 0 ;;
         a | A)
-            backup_queue_stop
-            return 0
+            if ui_modal_confirm "Abort the backup" "Are you sure you want to abort the backup going on?" \
+                "  $c_bq" "" "What it fetched so far is thrown away; what waits in the" "queue stays for later (p on a host starts it again)."; then
+                backup_queue_stop
+                return 0
+            fi
             ;;
         r | R)
-            backup_queue_stop all
-            return 0
+            if ui_modal_confirm "Abort and empty the queue" "Are you sure you want to abort the backup going on and" \
+                "remove the $c_bq_wait host(s) that wait in the queue?" "  $c_bq" "" \
+                "What it fetched so far is thrown away, and nothing is left" "to be backed up until p queues it again."; then
+                backup_queue_stop all
+                return 0
+            fi
             ;;
         esc | n | N | eof)
             ui_invalidate
