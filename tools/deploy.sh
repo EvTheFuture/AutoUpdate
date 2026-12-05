@@ -1681,6 +1681,7 @@ ui_term_raw() {
 }
 
 ui_term_restore() {
+    ui_bx_live=0
     # Keys read ahead are not for what comes now
     : >"$stage/tui.ahead"
 
@@ -1712,6 +1713,7 @@ ui_invalidate() {
 
 # Clear the screen; nothing recorded describes it any more
 ui_clear() {
+    ui_bx_live=0
     printf '%s[2J%s[H' "$E" "$E" >&2
     scr_dirty=1
     ui_invalidate
@@ -1765,6 +1767,7 @@ ui_top_border() {
 
 # ui_chrome TITLE HELP - the empty frame: borders, title and the help line
 ui_chrome() {
+    ui_bx_live=0
     printf '%s[2J%s[H%s' "$E" "$E" "$(ui_top_border "$1")"
     _ch_row=2
 
@@ -1862,6 +1865,7 @@ ui_row_set() {
 # nothing on screen can be trusted, otherwise only the rows (and the title
 # or help) that differ from what is there
 ui_flush() {
+    ui_bx_live=0
     _fl_out=""
 
     if [ "$scr_valid" != 1 ] || [ "$scr_w" != "$TERM_COLS" ] || [ "$scr_h" != "$TERM_ROWS" ]; then
@@ -1916,6 +1920,7 @@ ui_flush() {
 
 # Repaint the frame and the recorded rows, the backdrop of a modal box
 ui_screen_repaint() {
+    ui_bx_live=0
     if [ "$ui_drew" != 1 ]; then
         printf '%s[2J%s[H' "$E" "$E" >&2
         return 0
@@ -1972,6 +1977,14 @@ ui_box_draw() {
 
     _bx_top=$(((TERM_ROWS - _bx_h) / 2 + 1))
     _bx_left=$(((TERM_COLS - _bx_w) / 2 + 1))
+    _bx_key="$_bx_title|$_bx_foot|$_bx_w|$_bx_n|$_bx_top|$_bx_left"
+
+    # The same box as the one on the screen, nothing drawn since: only its
+    # lines that changed, no repaint (that is what flickers at every key)
+    if [ "${ui_bx_live:-0}" = 1 ] && [ "$_bx_key" = "${ui_bx_last:-}" ]; then
+        ui_box_rows "$@"
+        return 0
+    fi
 
     # Whatever an earlier box left would show around this one
     if [ "${scr_dirty:-0}" = 1 ]; then
@@ -2000,6 +2013,14 @@ ui_box_draw() {
         _bx_i=$((_bx_i + 1))
     done
 
+    # The lines as they are now, for ui_box_rows
+    _bx_i=0
+
+    for _bx_line in "$@"; do
+        eval "UI_BXL_$_bx_i=\$_bx_line"
+        _bx_i=$((_bx_i + 1))
+    done
+
     _bx_out="$_bx_out${E}[$((_bx_top + 1 + _bx_n));${_bx_left}H$G_LT$(ui_repeat "$G_H" "$_bx_in")$G_RT"
     _bx_out="$_bx_out${E}[$((_bx_top + 2 + _bx_n));${_bx_left}H$G_V$(printf ' %-*s' $((_bx_in - 1)) "$(ui_cut "$_bx_foot" $((_bx_in - 2)))")$G_V"
     _bx_out="$_bx_out${E}[$((_bx_top + 3 + _bx_n));${_bx_left}H$G_BL$(ui_repeat "$G_H" "$_bx_in")$G_BR"
@@ -2008,6 +2029,44 @@ ui_box_draw() {
     # The box covers part of the frame, the next flush repaints it
     scr_dirty=1
     ui_invalidate
+    ui_bx_last=$_bx_key
+    ui_bx_live=1
+}
+
+# ui_box_rows LINE... - the lines of the box ui_box_draw drew last, in its
+# places: only those that changed since the last call are written, the box
+# and what is around it stay as they are (no flicker)
+ui_box_rows() {
+    _br_i=0
+    _br_out=""
+
+    for _br_line in "$@"; do
+
+        if [ "$_br_i" -ge "$_bx_n" ]; then
+            break
+        fi
+
+        _br_old=""
+        eval "_br_old=\${UI_BXL_$_br_i-}"
+
+        if [ "$_br_line" != "$_br_old" ]; then
+            eval "UI_BXL_$_br_i=\$_br_line"
+            _br_len=$(ui_vislen "$_br_line")
+
+            if [ "$_br_len" -gt $((_bx_in - 2)) ]; then
+                _br_line=$(ui_cut "$(printf '%s' "$_br_line" | sed "s/${E}\\[[0-9;]*m//g")" $((_bx_in - 2)))
+                _br_len=${#_br_line}
+            fi
+
+            _br_out="$_br_out${E}[$((_bx_top + 1 + _br_i));${_bx_left}H$G_V $_br_line$(printf '%*s' $((_bx_in - 1 - _br_len)) '')$S_OFF$G_V"
+        fi
+
+        _br_i=$((_br_i + 1))
+    done
+
+    if [ -n "$_br_out" ]; then
+        printf '%s' "$_br_out" >&2
+    fi
 }
 
 # ui_modal TITLE LINE... - a box, any key closes it
@@ -11525,6 +11584,7 @@ center_fetch_lines() {
 center_backup_watch() {
     _cw_shown=""
     scr_dirty=1
+    ui_bx_live=0
 
     while center_run_alive "$1"; do
         center_bq_status
@@ -11533,14 +11593,24 @@ center_backup_watch() {
         _cw_text="$c_bq|$_cw_wait|$(cat "$stage/c.fetch")"
 
         if [ "$_cw_text" != "$_cw_shown" ]; then
+            # Always as many lines of one width: the box keeps its size and
+            # place, so that only the lines that changed are written again
             set -- "$1" "$(printf '%-88s' "$c_bq")" "$(printf '%-88s' "At work on: ${_cw_wait:-starting}")" ""
+            _cw_n=0
 
-            while IFS= read -r _cw_l; do
+            while IFS= read -r _cw_l && [ "$_cw_n" -lt 8 ]; do
                 set -- "$@" "$(printf '%-88s' "$_cw_l")"
+                _cw_n=$((_cw_n + 1))
             done <"$stage/c.fetch"
+
+            while [ "$_cw_n" -lt 8 ]; do
+                set -- "$@" "$(printf '%-88s' '')"
+                _cw_n=$((_cw_n + 1))
+            done
 
             _cw_id=$1
             shift
+
             ui_box_draw "Backup in the background" "Esc back to the overview (it goes on), l its output, a abort it" "$@"
             set -- "$_cw_id"
             _cw_shown=$_cw_text

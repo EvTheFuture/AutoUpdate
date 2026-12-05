@@ -8299,6 +8299,26 @@ Already there, left out: db"
 assert_eq "D: the deploy with the gate" "$top/tools/deploy.sh --gate web j1" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" db b root "$ghome/conf/laptop4.conf"
 assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# ui_box_rows: the lines of a box that changed only, each in its place
+gbox() {
+    (
+        eval "$(sed -n '/^ui_box_rows() {/,/^}/p;/^ui_vislen() {/,/^}/p;/^ui_cut() {/,/^}/p' "$top/tools/deploy.sh")"
+        E=@
+        G_V='|'
+        S_OFF=""
+        _bx_n=3
+        _bx_top=5
+        _bx_left=2
+        _bx_in=12
+        ui_box_rows one two three 2>&1
+        echo
+        ui_box_rows one TWO three 2>&1
+        echo
+        ui_box_rows one TWO three 2>&1
+        echo
+    )
+}
+assert_eq "box rows: all, then what changed, then nothing" "@[6;2H| one        |@[7;2H| two        |@[8;2H| three      ||@[7;2H| TWO        ||" "$(gbox | paste -s -d '|' -)"
 # jobs_progress: each file with its speed and time left, each host by the
 # parts it takes weighted by their bytes, the whole run weighted by the
 # hosts' bytes (one whose plan is not known weighs as the mean)
