@@ -8140,24 +8140,56 @@ center_load() {
 # when last checked and last changed (seconds since the epoch), why the
 # last try failed, how many are kept, the newest one's size and note
 center_backups() {
-    backup_dirs | cut -f 1 >"$stage/c.bkeys"
+    _cb_base=$(backup_dir)
+    backup_dirs >"$stage/c.bdirs"
+    : >"$stage/c.bstates"
 
-    while IFS= read -r _cb_k; do
-        _cb_d=$(backup_store "$_cb_k")
-        _cb_s=$_cb_d/state
+    # The state and the runs of each host, without a program per host:
+    # the overview reads this at every start and reload
+    while IFS='	' read -r _cb_k _cb_d _cb_o; do
+        _cb_hd=$_cb_base/$_cb_d
 
-        if [ ! -f "$_cb_s" ]; then
+        # Kept as before 0.9.65 (under its key, or NAME-ON): made runs
+        if [ ! -d "$_cb_hd/.parts" ]; then
+
+            case "$_cb_k" in
+            *[!A-Za-z0-9._@-]*) _cb_old=_ ;;
+            *) _cb_old=$_cb_k ;;
+            esac
+
+            if backup_old "$_cb_base/$_cb_old" || { [ -n "$_cb_o" ] && backup_old "$_cb_base/$_cb_o"; }; then
+                backup_migrate "$_cb_k" "$_cb_hd"
+            fi
+        fi
+
+        if [ ! -f "$_cb_hd/.parts/state" ]; then
             continue
         fi
 
-        awk -F '\t' -v name="$_cb_k" -v kept="$(backup_runs "${_cb_d%/.parts}" | grep -c . || true)" '
-            {
-                e = index($0, "=")
+        _cb_n=0
+
+        for _cb_r in "$_cb_hd"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*; do
+
+            if [ -f "$_cb_r/MANIFEST" ]; then
+                _cb_n=$((_cb_n + 1))
+            fi
+        done
+
+        printf '%s\t%s\t%s\n' "$_cb_k" "$_cb_n" "$_cb_hd/.parts/state" >>"$stage/c.bstates"
+    done <"$stage/c.bdirs"
+
+    # One awk for all of them
+    awk -F '\t' '
+        {
+            delete v
+            while ((getline line < $3) > 0) {
+                e = index(line, "=")
                 if (e > 0)
-                    v[substr($0, 1, e - 1)] = substr($0, e + 1)
+                    v[substr(line, 1, e - 1)] = substr(line, e + 1)
             }
-            END { printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, v["checked"], v["changed"], v["error"], kept, v["size"], v["note"] }' "$_cb_s"
-    done <"$stage/c.bkeys"
+            close($3)
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, v["checked"], v["changed"], v["error"], $2, v["size"], v["note"]
+        }' "$stage/c.bstates"
 }
 
 # center_view - the visible rows: key, kind, rows under it, the keys
@@ -17111,7 +17143,10 @@ center_main() {
     trap 'exit 1' INT TERM HUP
     mkdir -p "$stage/pending"
     center_runs_dir >/dev/null
+    # Until the overview is there: what it does
+    printf '%s' "autoupgrade: reading the hosts, their status and backups ..." >&2
     center_load
+    printf '\r%*s\r' 64 '' >&2
 
     # The rows open last time; the first time the groups
     if [ -f "$(center_open_file)" ]; then
@@ -17146,10 +17181,12 @@ center_main() {
         # Hosts that reboot now: asked every 10 s until they are back
         center_rebooting_tick
 
-        # The release data came: the OS column with its colours
+        # The release data came: the OS column with its colours (only that
+        # is read again)
         if [ -n "$_cm_eol" ] && ! kill -0 "$_cm_eol" 2>/dev/null; then
             _cm_eol=""
-            center_load
+            eol_table >"$stage/c.eol" 2>/dev/null || : >"$stage/c.eol"
+            c_dirty=1
         fi
 
         ui_measure
