@@ -1,0 +1,5 @@
+#!/bin/sh
+# Test stub for unshare: says what it was asked, then runs apk fix (what
+# autoupgrade runs in it) without the mounts
+printf 'unshare %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+exec apk fix

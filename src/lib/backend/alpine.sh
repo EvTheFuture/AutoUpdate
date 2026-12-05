@@ -108,6 +108,12 @@ alpine_plan_hint() {
         return 0
     fi
 
+    # Nothing wrong but apk's count: a mark of an earlier run
+    if alpine_apk_marked "$AU_TMP/plan-error"; then
+        check_item fail "apk counts $(sed -n 's/^\([0-9]*\) errors\{0,1\};.*/\1/p' "$AU_TMP/plan-error" | tail -n 1) error(s) of an earlier run (a script or trigger that failed, the one of mkinitfs in a full /tmp, say): apk fix clears it; a run of autoupgrade does it with /tmp on the disk"
+        return 0
+    fi
+
     awk '
         /\(no such package\):/ { name = $1; next }
         name != "" && /required by:/ && index($0, "world[" name "]") { print name }
@@ -123,13 +129,52 @@ alpine_plan_hint() {
     done
 }
 
-# Print the pending changes as plan lines
+# alpine_apk_marked FILE - apk's output in FILE has no error of its own,
+# only the count at its end ("1 error; ... in N packages"): packages apk
+# marked when a script or trigger of theirs failed in an earlier run
+alpine_apk_marked() {
+    grep -q '^[0-9][0-9]* errors\{0,1\};' "$1" && ! grep -q 'ERROR:\|^ *[^ ].*(no such package)\|breaks:\|conflicts:' "$1"
+}
+
+# alpine_apk_fix - apk fix: what apk marked (a script or trigger that
+# failed) runs again, with /tmp a directory on the disk in a mount
+# namespace of its own (mkinitfs builds there: a small tmpfs is what
+# failed it); without unshare in the /tmp there is
+alpine_apk_fix() {
+    _aaf_tmp=$(mktemp -d "$AU_ROOT/var/tmp/autoupgrade-apkfix.XXXXXX") || return 1
+
+    # shellcheck disable=SC2016
+    if have unshare; then
+        unshare -m sh -c 'mount --make-rprivate / 2>/dev/null || mount --make-private / 2>/dev/null; mount --bind "$1" /tmp && apk fix' sh "$_aaf_tmp" >>"$AU_LOG_FILE" 2>&1 && _aaf_rc=0 || _aaf_rc=1
+    else
+        apk fix >>"$AU_LOG_FILE" 2>&1 && _aaf_rc=0 || _aaf_rc=1
+    fi
+
+    rm -rf "$_aaf_tmp"
+    return "$_aaf_rc"
+}
+
+# Print the pending changes as plan lines. A run (not --check, not a dry
+# run) whose only trouble is what apk marked in an earlier run has apk fix
+# clear it first (alpine_apk_fix)
 alpine_plan() {
     rm -f "$AU_TMP/plan-error"
 
     if ! _ap_out=$(apk upgrade ${AU_RELEASE_TARGET:+--available} --simulate 2>&1); then
-        log ERROR "apk upgrade --simulate failed: $_ap_out"
         printf '%s\n' "$_ap_out" >"$AU_TMP/plan-error"
+
+        if [ "$AU_MODE" != check ] && [ "$AU_DRY_RUN" != 1 ] && alpine_apk_marked "$AU_TMP/plan-error"; then
+            log WARN "apk counts errors of an earlier run (a script or trigger that failed): apk fix first"
+
+            if alpine_apk_fix && _ap_out=$(apk upgrade ${AU_RELEASE_TARGET:+--available} --simulate 2>&1); then
+                check_item warn "apk had packages marked by a script or trigger that failed earlier: apk fix ran them again"
+                rm -f "$AU_TMP/plan-error"
+                printf '%s\n' "$_ap_out" | alpine_parse_simulate
+                return 0
+            fi
+        fi
+
+        log ERROR "apk upgrade --simulate failed: $_ap_out"
         return 1
     fi
 
@@ -219,6 +264,15 @@ alpine_mkinitfs_repair() {
     fi
 
     log WARN "the mkinitfs trigger failed (/tmp too small?): the initramfs is built again on the disk (/var/tmp)"
+
+    # apk fix runs the trigger again with /tmp on the disk: that builds them
+    # and clears apk's mark of the failure
+    if alpine_apk_fix; then
+        check_item warn "apk's trigger of mkinitfs failed in /tmp: run again with /tmp on the disk (apk fix), the initramfs built"
+        return 0
+    fi
+
+    log WARN "apk fix did not do it: mkinitfs -t on the disk, apk keeps its mark of the failure (apk fix by hand)"
 
     while read -r _amr_file _amr_kv; do
         _amr_tmp=$(mktemp -d "$AU_ROOT/var/tmp/autoupgrade-mkinitfs.XXXXXX") || return 1

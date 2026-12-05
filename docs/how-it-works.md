@@ -28,9 +28,14 @@
    the package manager's own. Alpine with
    its root on disk: apk's trigger of mkinitfs builds the initramfs in
    `/tmp`, on a VM with little RAM a small tmpfs. When that trigger was
-   apk's only error, the initramfs is built again with `mkinitfs -t` in
-   `/var/tmp` (on the disk) and the run goes on with a warning; the boot
-   target is verified before a reboot as always. Disk space says so
+   apk's only error, `apk fix` runs it again with `/tmp` a directory under
+   `/var/tmp` (on the disk) in a mount namespace of its own (`unshare`),
+   which builds the initramfs and clears apk's mark of the failure; if
+   that fails, `mkinitfs -t` builds it there (apk then keeps its mark).
+   The run goes on with a warning; the boot target is verified before a
+   reboot as always. A mark left by an earlier run (apk's "1 error" with
+   nothing else wrong) is cleared the same way at the start of a run;
+   `--check` says what it is. Disk space says so
    beforehand when `/tmp` looks too small, and counts `/var/tmp` for it.
    Diskless hosts are not touched by this: their kernel set is built in
    `DISKLESS_STAGING`.

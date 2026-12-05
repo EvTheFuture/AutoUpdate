@@ -6,7 +6,15 @@ update) echo "OK: 25000 distinct packages available" ;;
 upgrade)
 
     case " $* " in
-    *" --simulate "*) cat "$AU_FIXTURES/output/apk-simulate.txt" ;;
+    *" --simulate "*)
+        # Packages apk marked in an earlier run: only its count of errors
+        if [ -n "${APK_MARK:-}" ] && [ -f "$APK_MARK" ]; then
+            echo "1 error; 232.5 MiB in 152 packages"
+            exit 1
+        fi
+
+        cat "$AU_FIXTURES/output/apk-simulate.txt"
+        ;;
     *)
         printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
 
@@ -19,6 +27,15 @@ upgrade)
     esac
     ;;
 cache) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
+fix)
+    printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+
+    if [ -n "${APK_FIX_FAIL:-}" ]; then
+        exit 1
+    fi
+
+    rm -f "${APK_MARK:-/nonexistent}"
+    ;;
 info)
 
     if [ "$2" = -W ]; then

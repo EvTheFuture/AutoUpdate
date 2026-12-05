@@ -6926,12 +6926,19 @@ gprog() {
 assert_eq "progress: apk" "  [ 50%] ( 76/152) Upgrading cryptsetup-libs (2.8.1-r0 -> 2.8.6-r0)" "$(gprog 152 '( 76/152) Upgrading cryptsetup-libs (2.8.1-r0 -> 2.8.6-r0)')"
 assert_eq "progress: apt" "  [ 50%] Setting up zstd (1.5.7)" "$(gprog 2 "$(printf 'Unpacking zstd (1.5.7) over (1.5.4) ...\nSetting up zstd (1.5.7)')")"
 assert_eq "progress: neither, what it said last" "  [ ...] Reading package lists..." "$(gprog 3 'Reading package lists...')"
-# The trigger of mkinitfs failed in a full /tmp, apk's only error: the
-# initramfs is built again on the disk (mkinitfs -t in /var/tmp), the run
-# goes on with a warning
+# The trigger of mkinitfs failed in a full /tmp, apk's only error: apk fix
+# runs it again with /tmp on the disk (in a mount namespace of its own),
+# which builds the initramfs and clears apk's mark; the run goes on
 mkdir -p "$AU_FIXTURES/roots/alpine-sys/var/tmp"
 APK_TRIGGER_FAIL="1 error" run_e2e alpine-sys alpine "$work/run.conf"
 assert_rc "mkinitfs repair: the run goes on" 20
+assert_contains "mkinitfs repair: apk fix with /tmp on the disk" "$cmds" "unshare -m sh -c"
+assert_contains "mkinitfs repair: apk fix" "$cmds" "apk fix"
+assert_contains "mkinitfs repair: said" "$out" "[warn] apk's trigger of mkinitfs failed in /tmp: run again with /tmp on the disk (apk fix), the initramfs built"
+assert_not_contains "mkinitfs repair: no mkinitfs of its own then" "$cmds" "mkinitfs -t"
+# apk fix failing: mkinitfs -t on the disk
+APK_FIX_FAIL=1 APK_TRIGGER_FAIL="1 error" run_e2e alpine-sys alpine "$work/run.conf"
+assert_rc "mkinitfs repair: then too" 20
 assert_contains "mkinitfs repair: built on the disk" "$cmds" "mkinitfs -t $AU_FIXTURES/roots/alpine-sys/var/tmp/autoupgrade-mkinitfs."
 assert_contains "mkinitfs repair: the same file and kernel" "$cmds" " -o /boot/initramfs-lts 6.18.66-0-lts"
 assert_contains "mkinitfs repair: said" "$out" "[warn] the initramfs of 6.18.66-0-lts was built again on the disk: apk's trigger of mkinitfs failed in /tmp"
@@ -6940,8 +6947,21 @@ assert_eq "mkinitfs repair: its scratch gone" "" "$(find "$AU_FIXTURES/roots/alp
 APK_TRIGGER_FAIL="2 errors" run_e2e alpine-sys alpine "$work/run.conf"
 assert_contains "mkinitfs repair: not with other errors" "$out" "Result: FAILED - upgrade failed"
 assert_not_contains "mkinitfs repair: nothing built then" "$cmds" "mkinitfs -t"
-APK_TRIGGER_FAIL="1 error" MKINITFS_FAIL=1 run_e2e alpine-sys alpine "$work/run.conf"
+APK_FIX_FAIL=1 APK_TRIGGER_FAIL="1 error" MKINITFS_FAIL=1 run_e2e alpine-sys alpine "$work/run.conf"
 assert_contains "mkinitfs repair: failed on the disk too" "$out" "Result: FAILED - upgrade failed"
+# What apk marked in an earlier run (its count of errors and nothing else):
+# --check says what it is, a run has apk fix clear it, then upgrades
+APK_MARK="$work/apk-mark"
+export APK_MARK
+: >"$APK_MARK"
+run_e2e alpine-sys alpine "$work/run.conf" --check
+assert_contains "apk marked: the check says what" "$out" "apk counts 1 error(s) of an earlier run (a script or trigger that failed"
+assert_not_contains "apk marked: the check fixes nothing" "$cmds" "apk fix"
+run_e2e alpine-sys alpine "$work/run.conf"
+assert_rc "apk marked: a run clears it and upgrades" 20
+assert_contains "apk marked: apk fix" "$cmds" "apk fix"
+assert_contains "apk marked: said" "$out" "[warn] apk had packages marked by a script or trigger that failed earlier: apk fix ran them again"
+unset APK_MARK
 rm -rf "$AU_FIXTURES/roots/alpine-sys/var/tmp"
 
 cp "$work/run.conf" "$work/run-nokernel.conf"
