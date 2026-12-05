@@ -680,6 +680,10 @@ The backups are in `~/.local/share/autoupgrade/backups/NAME/` (`BACKUP_DIR`
 in deploy.conf or `DEPLOY_BACKUPS` moves them; a checkout with a `hosts/`
 directory keeps them in `hosts/backups/`), named by when they were fetched
 (`20261129-141500.tar.gz`, UTC), the newest `BACKUP_KEEP` (10) per host.
+A guest (a line with `on=`) has `NAME-ON/` (`backup-minibomb/`), whether
+its name is on one line of the hosts file or on more, so a second host of
+that name added later moves nothing; backups kept under `NAME/` before
+are moved there once.
 They hold the hosts' secrets (`/etc/shadow`, ssh host keys, the
 `secrets` file): the directories are readable by you only, and the place
 to put them is an encrypted filesystem. The remote user must be root or

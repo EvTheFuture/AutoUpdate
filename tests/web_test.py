@@ -659,6 +659,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual((rows["web"]["snap"], rows["web"]["ssev"], rows["db"]["snap"]), ("on", -1, "off"))
         self.assertEqual(rows["web"]["snaps"][1], ["Latest", "2026-12-02 18:13 UTC  root/vm/web@autoupgrade-20261202-181312 on zfshost"])
         self.assertEqual(rows["db"]["snaps"], [])
+        # Where the backups of each host are kept
+        self.assertEqual(web.parse_export("bkdir\tweb\tweb-xen1\nbkdir\tdb\tdb\n")["bkdirs"], {"web": "web-xen1", "db": "db"})
         path = os.path.join(self.dir, "some.log")
 
         with open(path, "w", encoding="utf-8") as handle:

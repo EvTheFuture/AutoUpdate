@@ -4101,6 +4101,16 @@ hosts_scan() {
                 print FNR "\t" k "\t" w[1]
                 next
             }
+            # Where its backups are kept: NAME-ON for a guest, whether or
+            # not its name is on another line too, so that adding one does
+            # not move them; its key when a host of the file has that name
+            if (mode == "dirs") {
+                d = k
+                if (o != "" && o != "-" && !((w[1] "-" o) in seen))
+                    d = w[1] "-" o
+                print k "\t" d
+                next
+            }
             line = k
             for (i = 2; i <= nw; i++)
                 line = line " " w[i]
@@ -8100,23 +8110,24 @@ center_load() {
 # when last checked and last changed (seconds since the epoch), why the
 # last try failed, how many are kept, the newest one's size and note
 center_backups() {
-    _cb_dir=$(backup_dir)
+    backup_dirs | cut -f 1 >"$stage/c.bkeys"
 
-    for _cb_s in "$_cb_dir"/*/state; do
+    while IFS= read -r _cb_k; do
+        _cb_d=$(backup_store "$_cb_k")
+        _cb_s=$_cb_d/state
 
         if [ ! -f "$_cb_s" ]; then
             continue
         fi
 
-        _cb_d=${_cb_s%/state}
-        awk -F '\t' -v name="${_cb_d##*/}" -v kept="$(backup_files "$_cb_d" | grep -c . || true)" '
+        awk -F '\t' -v name="$_cb_k" -v kept="$(backup_files "$_cb_d" | grep -c . || true)" '
             {
                 e = index($0, "=")
                 if (e > 0)
                     v[substr($0, 1, e - 1)] = substr($0, e + 1)
             }
             END { printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, v["checked"], v["changed"], v["error"], kept, v["size"], v["note"] }' "$_cb_s"
-    done
+    done <"$stage/c.bkeys"
 }
 
 # center_view - the visible rows: key, kind, rows under it, the keys
@@ -9835,6 +9846,8 @@ export_overview() {
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
     hosts_scan lines | awk '{ print "hostline\t" $0 }'
+    # Where the backups of each host are kept, under BACKUP_DIR
+    backup_dirs | sed 's/^/bkdir\t/'
     awk -F '\t' '{ print "rebooting\t" $1 "\t" $2 }' "$(rebooting_file)" 2>/dev/null || true
     center_snap_table | sed 's/^/snapline\t/'
 }
@@ -14013,10 +14026,39 @@ backup_warn() {
     printf '%s' "${_bw_n:-7}"
 }
 
-# backup_store NAME - the directory with NAME's backups
+# backup_dirs - the key of each host of the hosts file and the directory
+# of its backups (see hosts_scan), kept in $stage while the hosts file is
+# the same
+# shellcheck disable=SC2317,SC2329
+backup_dirs() {
+    _bd_sum=$(cksum <"$(hosts_file)" 2>/dev/null)
+
+    if [ "$(head -n 1 "$stage/backup.dirs" 2>/dev/null)" != "#$_bd_sum" ]; then
+        { echo "#$_bd_sum"; hosts_scan dirs; } >"$stage/backup.dirs.new" 2>/dev/null
+        mv -f "$stage/backup.dirs.new" "$stage/backup.dirs"
+    fi
+
+    sed 1d "$stage/backup.dirs"
+}
+
+# backup_store NAME - the directory with the backups of the host NAME (a
+# key of the hosts file; anything else is taken as the directory). A guest
+# has NAME-ON: one kept under its key before that (a name that was on one
+# line only) is moved there when nothing else uses it
 # shellcheck disable=SC2317,SC2329
 backup_store() {
-    printf '%s/%s' "$(backup_dir)" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')"
+    _bs_base=$(backup_dir)
+    _bs_old=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')
+    _bs_new=$(backup_dirs | awk -F '\t' -v k="$1" '$1 == k { print $2; exit }')
+    _bs_new=$(printf '%s' "$_bs_new" | tr -c 'A-Za-z0-9._@-' '_')
+    _bs_new=${_bs_new:-$_bs_old}
+
+    if [ "$_bs_new" != "$_bs_old" ] && [ ! -e "$_bs_base/$_bs_new" ] && [ -d "$_bs_base/$_bs_old" ] &&
+        ! backup_dirs | awk -F '\t' -v k="$1" -v d="$_bs_old" '$1 != k && ($1 == d || $2 == d) { f = 1 } END { exit !f }'; then
+        mv "$_bs_base/$_bs_old" "$_bs_base/$_bs_new" 2>/dev/null || true
+    fi
+
+    printf '%s/%s' "$_bs_base" "$_bs_new"
 }
 
 # backup_state DIR KEY - one value of what is known of a host's backups

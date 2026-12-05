@@ -3396,7 +3396,7 @@
         area.id = "build-text";
         area.rows = 4;
         area.spellcheck = false;
-        area.placeholder = "-----BEGIN AUTOUPGRADE BUILD-----";
+        area.placeholder = "-----BEGIN AUTOUPGRADE BUILD-----  (Ctrl+Enter uploads it)";
         area.setAttribute("aria-label", "The text of the build");
         part.appendChild(area);
         const go = el("button", "btn primary", "Upload this build");
@@ -4776,6 +4776,9 @@
         });
     }
 
+    // The button each text to paste goes with, for Ctrl+Enter
+    const PASTE_BUTTONS = { "build-text": "build-go", "add-text": "add-go", "hosts-text": "hosts-save" };
+
     function onKey(event) {
         // Only Esc in a dialog; dialogs close themselves with it
         if ($("app").hidden || $("confirm").open || $("keys").open || $("dash-pick").open) {
@@ -4784,6 +4787,18 @@
 
         const target = event.target;
         const typing = target.closest && target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]");
+
+        // Ctrl+Enter (Cmd+Enter on a Mac) in a text to paste: its button
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && target.tagName === "TEXTAREA") {
+            const button = $(PASTE_BUTTONS[target.id] || "");
+
+            if (button && !button.disabled) {
+                event.preventDefault();
+                button.click();
+            }
+
+            return;
+        }
 
         if (event.key === "Escape") {
             if (typing) {

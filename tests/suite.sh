@@ -5671,7 +5671,9 @@ nout=$(nrun --rename ha-minibomb hass)
 assert_contains "names rename one of them" "$nout" "hosts file: ha-minibomb is hass now"
 assert_contains "names rename the other follows" "$nout" "status, routes and the deployment log of ha-dabomb follow to ha"
 assert_eq "names rename the other status" "minibomb ha" "$(cut -f 1 "$work/n-status.cache" | tr '\n' ' ' | sed 's/ $//')"
-assert_eq "names rename the other backups" yes "$([ -d "$work/n-store/ha" ] && echo yes || echo no)"
+# A guest keeps NAME-ON for its backups whether its name is on two lines
+# or one: nothing to move
+assert_eq "names rename the other backups" yes "$([ -d "$work/n-store/ha-dabomb" ] && [ ! -e "$work/n-store/ha" ] && echo yes || echo no)"
 assert_eq "names rename the line" "hass root@10.0.1.10 on=minibomb" "$(awk '$1 == "hass" { $1 = $1; print }' "$work/n-hosts.conf")"
 printf 'ha root@10.0.4.1\nha root@10.0.4.2\n' >"$work/n2-hosts.conf"
 assert_contains "names twice without on=" "$(DEPLOY_HOSTS="$work/n2-hosts.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check ha 2>&1)" \
@@ -6224,6 +6226,19 @@ assert_contains "preset: named all the same" "$(PATH="$work/mbin:$PATH" deploy_b
 rm -f "$work/b-store/b2/preset"
 echo kernel-nopreset >"$broot/media/usb/boot/vmlinuz-lts"
 assert_contains "no preset: the medium at every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2 | paste -s -d '|' -)" "boot medium saved in medium/"
+# The backups of a guest are kept as NAME-ON, whether its name is on one
+# line or more; one kept under its name before is moved there once
+cp "$work/b-hosts.conf" "$work/b-hosts.keep"
+printf 'g1 root@10.0.0.1 on=b1\nha root@10.0.0.1 on=b1\nha root@10.0.0.2 on=b2\n' >>"$work/b-hosts.conf"
+mkdir -p "$work/b-store/g1"
+echo old >"$work/b-store/g1/marker"
+assert_eq "backup dirs: NAME-ON for a guest" "b1 b1|b2 b2|g1 g1-b1|ha-b1 ha-b1|ha-b2 ha-b2" "$(deploy_backup --export | sed -n 's/^bkdir\t//p' | tr '\t' ' ' | sort | paste -s -d '|' -)"
+assert_eq "backup dirs: an old one moved" "old" "$(cat "$work/b-store/g1-b1/marker" 2>/dev/null)"
+assert_eq "backup dirs: not kept under the name" no "$([ -e "$work/b-store/g1" ] && echo yes || echo no)"
+deploy_backup --backup g1 >/dev/null
+assert_eq "backup dirs: a guest's backup there" 1 "$(find "$work/b-store/g1-b1" -maxdepth 1 -name '[0-9]*' | grep -c .)"
+rm -rf "$work/b-store/g1-b1" "$work/b-store/ha-b1" "$work/b-store/ha-b2"
+cp "$work/b-hosts.keep" "$work/b-hosts.conf"
 # BACKUP_EXTRA: each path a tar.gz of its own, looked at by the look before
 # a backup, fetched only when it changed; one that is not there is said
 mkdir -p "$broot/srv/www/img"
@@ -8767,7 +8782,7 @@ assert_eq "export next run and last run" "$((ex_now + 3600)) $((ex_now - 7200)) 
     "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $13, $17, $18, $19 }')"
 assert_eq "export severity and notes" "2|1:older version || 2:last run failed" \
     "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $2 == "web" { print $25 "|" $26 }' | sed 's/ || 1:runs within.*//')"
-assert_contains "export what the host said" "$(printf '%s\n' "$eout" | awk -F '\t' '$2 == "dom0" { print $27 }')" "gate=autoupgrade pending=1"
+assert_contains "export what the host said" "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $27 }')" "gate=autoupgrade pending=1"
 assert_contains "export a host never asked" "$eout" "1:never asked"
 assert_contains "export the hosts file" "$eout" "hostline	web root@10.0.0.2 on=dom0 port=2222"
 assert_not_contains "export without colours of a terminal" "$eout" "$(printf '\033')"
@@ -8781,9 +8796,9 @@ eout=$(ex --export)
 assert_eq "export the gate of each host" "dom0 ok -1|web no 1|db ? 0" \
     "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $3 == "host" { print $2, $(NF - 3), $(NF - 2) }' | paste -s -d '|')"
 : >"$work/ex/state/autoupgrade/gate-tests"
-assert_contains "export a gate not tried" "$(ex --export | awk -F '\t' '$2 == "dom0" { print $(NF - 3) }')" "yes"
+assert_contains "export a gate not tried" "$(ex --export | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $(NF - 3) }')" "yes"
 printf 'dom0\t%s\tfail\n' "$ex_now" >"$work/ex/state/autoupgrade/gate-tests"
-assert_eq "export a gate that failed its test" "fail 2" "$(ex --export | awk -F '\t' '$2 == "dom0" { print $(NF - 3), $(NF - 2) }')"
+assert_eq "export a gate that failed its test" "fail 2" "$(ex --export | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $(NF - 3), $(NF - 2) }')"
 rm -f "$work/ex/state/autoupgrade/gate-tests"
 # The keys hosts are known by. --host-key-scan: what a host shows now
 # (ssh-keyscan) and whether it is known here; --host-key-trust: a key

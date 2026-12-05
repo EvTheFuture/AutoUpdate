@@ -648,6 +648,7 @@ def parse_export(text):
     lines = {}
     rebooting = []
     snaps = {}
+    bkdirs = {}
 
     for line in text.split("\n"):
         part = line.split("\t")
@@ -658,6 +659,8 @@ def parse_export(text):
             rebooting.append({"host": part[1], "at": number(part[2]) or 0})
         elif part[0] == "snapline" and len(part) >= 4:
             snaps.setdefault(part[1], []).append([part[2], part[3]])
+        elif part[0] == "bkdir" and len(part) >= 3:
+            bkdirs[part[1]] = part[2]
         elif part[0] == "fields":
             fields = part[1:]
         elif part[0] == "row":
@@ -682,7 +685,7 @@ def parse_export(text):
         row["dest"] = words[0]
         row["opts"] = host_opts(words[1:])
 
-    return {"meta": meta, "rows": rows, "rebooting": rebooting}
+    return {"meta": meta, "rows": rows, "rebooting": rebooting, "bkdirs": bkdirs}
 
 
 def host_opts(words):
@@ -1233,7 +1236,7 @@ class Fleet:
             data = self.export()
             self.asked = now
         else:
-            data = {key: self.state[key] for key in ("meta", "rows", "rebooting", "error")}
+            data = {key: self.state[key] for key in ("meta", "rows", "rebooting", "error", "bkdirs") if key in self.state}
 
         # None reboots: one that is told to is asked REBOOT_ASK seconds
         # after that
@@ -2179,7 +2182,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(409, "where the backups are kept is not known yet: the overview has to be read once")
             return None
 
-        return os.path.join(base, host)
+        # As deploy.sh names it: NAME-ON for a guest
+        name = re.sub(r"[^A-Za-z0-9._@-]", "_", self.app.fleet.state.get("bkdirs", {}).get(host, host))
+
+        if name in ("", ".", ".."):
+            name = re.sub(r"[^A-Za-z0-9._@-]", "_", host)
+
+        return os.path.join(base, name)
 
     def backups(self, session, data):
         """What is kept here of a host: settings, boot media, volumes."""
