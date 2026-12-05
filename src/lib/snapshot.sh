@@ -140,7 +140,10 @@ snapshot_zfs_prune() {
         done
 }
 
-# snapshot_zfs DATASET... - one snapshot of them all at the same moment
+# snapshot_zfs DATASET... - one snapshot of them all at the same moment:
+# zfs takes several at once within one pool only, so one zfs snapshot per
+# pool, right after each other. When one fails, those already taken are
+# removed again: all of them or none
 snapshot_zfs() {
     _sz_tag="autoupgrade-$(snapshot_stamp)"
     _sz_names=""
@@ -154,11 +157,37 @@ snapshot_zfs() {
         return 0
     fi
 
-    # shellcheck disable=SC2086
-    if ! _sz_err=$(zfs snapshot $_sz_names 2>&1); then
-        log ERROR "zfs snapshot$_sz_names failed: $(printf '%s\n' "$_sz_err" | words_line)"
-        return 1
-    fi
+    _sz_pools=$(printf '%s\n' "$@" | cut -d / -f 1 | awk '!seen[$0]++')
+    _sz_done=""
+
+    for _sz_pool in $_sz_pools; do
+        _sz_some=""
+
+        for _sz_ds in "$@"; do
+
+            if [ "${_sz_ds%%/*}" = "$_sz_pool" ]; then
+                _sz_some="$_sz_some $_sz_ds@$_sz_tag"
+            fi
+        done
+
+        # shellcheck disable=SC2086
+        if ! _sz_err=$(zfs snapshot $_sz_some 2>&1); then
+            log ERROR "zfs snapshot$_sz_some failed: $(printf '%s\n' "$_sz_err" | words_line)"
+
+            for _sz_old in $_sz_done; do
+
+                case "$_sz_old" in
+                *@autoupgrade-*)
+                    zfs destroy "$_sz_old" 2>/dev/null || log WARN "could not remove $_sz_old again"
+                    ;;
+                esac
+            done
+
+            return 1
+        fi
+
+        _sz_done="$_sz_done$_sz_some"
+    done
 
     for _sz_ds in "$@"; do
         printf 'snapshot %s@%s\n' "$_sz_ds" "$_sz_tag"

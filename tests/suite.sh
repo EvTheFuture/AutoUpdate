@@ -3478,10 +3478,21 @@ eval "last=\${$#}"
 
 case "$1" in
 snapshot)
-    if [ -n "${SNAP_FAIL:-}" ]; then
-        echo "cannot create snapshots: boom" >&2
+    shift
+
+    # Several at once only within one pool, as zfs has it
+    if [ "$(printf '%s\n' "$@" | cut -d / -f 1 | sort -u | grep -c .)" -gt 1 ]; then
+        echo "cannot create snapshots : multiple snapshots of same fs not allowed" >&2
         exit 1
     fi
+
+    case "${SNAP_FAIL:-}" in
+    '') ;;
+    1 | "${1%%/*}")
+        echo "cannot create snapshots: boom" >&2
+        exit 1
+        ;;
+    esac
     ;;
 list)
     case "$*" in
@@ -3558,6 +3569,16 @@ assert_eq "snapshot together" 1 "$(grep -c '^zfs snapshot tank/a@autoupgrade-[0-
 assert_eq "snapshot prune oldest" "zfs destroy tank/a@autoupgrade-20260101-000000" "$(grep '^zfs destroy tank/a' "$work/snap.log")"
 assert_not_contains "snapshot prune only its own" "$(cat "$work/snap.log")" "@manual"
 assert_contains "snapshot failed" "$(SNAP_FAIL=1 snap snapshot_zfs tank/a; echo "rc=$?")" "rc=1"
+# Two pools: a zfs snapshot of each (zfs takes several at once in one pool
+# only); one that fails takes the others back, all or none
+rm -f "$work/snap.log"
+sout=$(snap snapshot_zfs zpool-1/vm/disk zpool-2/vm/data zpool-1/vm/boot; echo "rc=$?")
+assert_contains "snapshot pools: done" "$sout" "rc=0"
+assert_eq "snapshot pools: one zfs snapshot per pool" "zpool-1/vm/disk zpool-1/vm/boot|zpool-2/vm/data" "$(sed -n 's/^zfs snapshot //p' "$work/snap.log" | sed 's/@[a-z0-9-]*//g' | paste -s -d '|' -)"
+rm -f "$work/snap.log"
+sout=$(SNAP_FAIL=zpool-2 snap snapshot_zfs zpool-1/vm/disk zpool-2/vm/data; echo "rc=$?")
+assert_contains "snapshot pools: one failed" "$sout" "rc=1"
+assert_eq "snapshot pools: the other taken back" 1 "$(grep -c '^zfs destroy zpool-1/vm/disk@autoupgrade-[0-9-]*$' "$work/snap.log")"
 assert_eq "snapshot volume of a device" tank/vm/ha "$(snap snapshot_path_dataset /dev/zvol/tank/vm/ha-part2)"
 assert_eq "snapshot dataset of a file" tank/images "$(snap snapshot_path_dataset "$work/sroot/img/disk.img")"
 # --snapshot: datasets, devices, files and guests by their names
