@@ -8299,6 +8299,40 @@ Already there, left out: db"
 assert_eq "D: the deploy with the gate" "$top/tools/deploy.sh --gate web j1" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" db b root "$ghome/conf/laptop4.conf"
 assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# The p dialog, e: a path more for BACKUP_EXTRA, set with a deploy as
+# root; through the gate it is not
+# shellcheck disable=SC2317,SC2329
+gextra() {
+    (
+        eval "$(sed -n '/^center_extra_add() {/,/^}/p' "$top/tools/deploy.sh")"
+        access=$1
+        answer=$2
+        stage=$work/gextra
+        top=$work/gextra/top
+        backup_store() { echo "$work/gextra/store"; }
+        ui_prompt() { :; }
+        ui_modal() { printf '%s\n' "$@" >"$work/gextra/modal"; }
+        ui_modal_confirm() { printf '%s\n' "$@" >"$work/gextra/modal"; }
+        ui_box_draw() { :; }
+        ui_pager() { :; }
+        c_take_path=""
+        center_extra_add mini && echo "added $c_take_path" || echo "not added"
+    )
+}
+mkdir -p "$work/gextra/store/extra" "$work/gextra/top/tools"
+printf '#!/bin/sh\nprintf "%%s|" "$@" >"%s/gextra/args"\n' "$work" >"$work/gextra/top/tools/deploy.sh"
+chmod +x "$work/gextra/top/tools/deploy.sh"
+printf '/usr/local\t120\n/srv/www\t-\n' >"$work/gextra/store/extra/list"
+assert_eq "extra add: as root" "added /opt/app" "$(gextra root /opt/app/)"
+assert_eq "extra add: the deploy" "--set|BACKUP_EXTRA=/usr/local /srv/www /opt/app|mini|" "$(cat "$work/gextra/args")"
+assert_contains "extra add: says what it becomes" "$(cat "$work/gextra/modal")" "  /usr/local /srv/www /opt/app"
+rm -f "$work/gextra/args"
+assert_eq "extra add: there already" "not added" "$(gextra root /srv/www)"
+assert_eq "extra add: not a path" "not added" "$(gextra root 'srv x')"
+assert_eq "extra add: a strange character" "not added" "$(gextra root '/srv/a b')"
+assert_eq "extra add: through the gate" "not added" "$(gextra gate /opt/app)"
+assert_contains "extra add: the gate says why" "$(cat "$work/gextra/modal")" "only changed as root"
+assert_eq "extra add: nothing deployed" no "$([ -e "$work/gextra/args" ] && echo yes || echo no)"
 # ui_box_rows: the lines of a box that changed only, each in its place
 gbox() {
     (

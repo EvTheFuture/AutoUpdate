@@ -11019,7 +11019,26 @@ center_take_ask() {
 
     _cva_n=$(grep -c . "$stage/c.vsel")
     _cva_pos=1
-    _cva_rem=0
+
+    # Back after a path was added: the ticks, days and runs kept as they
+    # were, the cursor on the new path
+    if [ -f "$stage/c.vsel.keep" ]; then
+        awk -F '\t' -v OFS='\t' 'NR == FNR { k[$2 "\t" $3] = $0; next }
+            ($2 "\t" $3) in k {
+                split(k[$2 "\t" $3], o, "\t")
+                $1 = o[1]
+                $7 = o[7]
+                if ($3 == "system")
+                    $9 = o[9]
+            }
+            { print }' "$stage/c.vsel.keep" "$stage/c.vsel" >"$stage/c.vsel.new"
+        mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+        rm -f "$stage/c.vsel.keep"
+        _cva_pos=$(awk -F '\t' -v h="$c_take_relook" -v p="$c_take_path" '$2 == h && $3 == p { print NR; exit }' "$stage/c.vsel")
+        _cva_pos=${_cva_pos:-1}
+    fi
+    _cva_rem=${c_take_rem:-0}
+    c_take_rem=0
 
     while :; do
         ui_term_raw
@@ -11126,7 +11145,7 @@ center_take_ask() {
         fi
 
         set -- "$@" "" "$_cva_l Remember this: ticks and days become the preset of these hosts (P and --backup go by it)"
-        ui_box_draw "Backup: what to take" "Space ticks, a all, n none, d days, K runs kept, Enter starts, Esc calls it off" "$@"
+        ui_box_draw "Backup: what to take" "Space ticks, a all, n none, d days, K runs kept, e a path more, Enter starts, Esc calls it off" "$@"
 
         case "$(tui_key)" in
         up | k)
@@ -11189,6 +11208,22 @@ center_take_ask() {
                         mv -f "$stage/c.vsel.new" "$stage/c.vsel"
                         ;;
                     esac
+                fi
+
+                scr_dirty=1
+            fi
+            ;;
+        e | E)
+            # A path more for BACKUP_EXTRA of the host of the row: then the
+            # host is looked at again (return 2), the dialog kept
+            if [ "$_cva_pos" -le "$_cva_n" ]; then
+                _cva_item=$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 2)
+
+                if center_extra_add "$_cva_item"; then
+                    cp "$stage/c.vsel" "$stage/c.vsel.keep"
+                    c_take_rem=$_cva_rem
+                    c_take_relook=$_cva_item
+                    return 2
                 fi
 
                 scr_dirty=1
@@ -11323,7 +11358,23 @@ center_backup() {
             fi
         fi
 
-        if ! center_take_ask "$@"; then
+        # A path added to BACKUP_EXTRA in the dialog: that host looked at
+        # again, then the dialog as it was, with the path in it
+        rm -f "$stage/c.vsel.keep"
+
+        while :; do
+            center_take_ask "$@" && _cbk_rc=0 || _cbk_rc=$?
+
+            if [ "$_cbk_rc" != 2 ]; then
+                break
+            fi
+
+            center_backup_pass "Backup: looking again at" --backup-look "$c_take_relook"
+            : >"$stage/c.backup"
+        done
+
+        if [ "$_cbk_rc" != 0 ]; then
+            rm -f "$stage/c.vsel.keep"
             c_msg="backup called off, nothing fetched"
             return 0
         fi
@@ -11641,6 +11692,65 @@ center_backup_watch() {
 
     ui_invalidate
     center_load
+}
+
+# center_extra_add NAME - the p dialog, e: a path more for BACKUP_EXTRA of
+# the host (a tar of its own at each backup), set with a deploy as root
+# (--set); the gate never changes it. c_take_path is the path; false
+# when nothing was changed
+center_extra_add() {
+    c_take_path=""
+
+    if [ "$access" != root ]; then
+        ui_modal "Backup: a path more" "BACKUP_EXTRA of a host is only changed as root; the gate never" \
+            "changes it. From a control center that reaches $1 as root: e in" "this dialog, or --set BACKUP_EXTRA=\"...\" $1."
+        return 1
+    fi
+
+    _cea_s=$(backup_store "$1")
+    _cea_now=$(cut -f 1 "$_cea_s/extra/list" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+
+    if ! ui_prompt "A path more for BACKUP_EXTRA of $1, a tar of its own (now: ${_cea_now:-none known})" ""; then
+        return 1
+    fi
+
+    _cea_p=$answer
+
+    case "$_cea_p" in
+    /) ;;
+    */) _cea_p=${_cea_p%/} ;;
+    esac
+
+    case "$_cea_p" in
+    '') return 1 ;;
+    /*[!A-Za-z0-9._@+/-]* | [!/]*)
+        ui_modal "Backup: a path more" "Not added: '$_cea_p'." "A path starts with / and has letters, digits and . _ @ + - / only."
+        return 1
+        ;;
+    esac
+
+    case " $_cea_now " in
+    *" $_cea_p "*)
+        ui_modal "Backup: a path more" "$_cea_p is in BACKUP_EXTRA of $1 already."
+        return 1
+        ;;
+    esac
+
+    _cea_new=${_cea_now:+$_cea_now }$_cea_p
+
+    if ! ui_modal_confirm "Backup: a path more" "BACKUP_EXTRA of $1 becomes:" "  $_cea_new" "" \
+        "That is a deploy to $1 as root with --set BACKUP_EXTRA=\"...\"" "(the version of this machine with it), then $1 is looked at again."; then
+        return 1
+    fi
+
+    ui_box_draw "Backup: a path more" "Please wait" "Deploying BACKUP_EXTRA to $1 ..."
+
+    if ! DEPLOY_BATCH=1 "$top/tools/deploy.sh" --set "BACKUP_EXTRA=$_cea_new" "$1" >"$stage/c.extra" 2>&1 </dev/null; then
+        ui_pager "Backup: a path more (not set)" "$stage/c.extra"
+        return 1
+    fi
+
+    c_take_path=$_cea_p
 }
 
 # center_backup_queue OPTION... NAME... - the backup of the hosts into the

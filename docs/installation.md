@@ -637,7 +637,11 @@ your machine. What it fetches:
     needs `apk add partclone` by hand. Space
     ticks, `a` all, `n` none, `d` sets the days
     of the part under the cursor (0 takes it now and at every backup),
-    Enter starts, Esc calls the backup off. Ticks and days hold for this
+    `K` the runs kept of its host, `e` adds a path to `BACKUP_EXTRA` of
+    its host (as root only: a deploy with `--set BACKUP_EXTRA="..."`,
+    the new value shown first; then that host is looked at again and the
+    dialog comes back as it was, with the path in it; through the gate
+    it says that it cannot), Enter starts, Esc calls the backup off. Ticks and days hold for this
     backup; with "Remember this" ticked (`r`, or Space on it) they
     become the preset of the hosts shown.
   - `P` in the overview and `--backup` on the command line (a timer)
