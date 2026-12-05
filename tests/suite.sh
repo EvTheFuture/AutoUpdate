@@ -3618,6 +3618,15 @@ assert_contains "snapshot said" "$sout" "snapshot tank/a@autoupgrade-20"
 assert_eq "snapshot together" 1 "$(grep -c '^zfs snapshot tank/a@autoupgrade-[0-9-]* tank/b@autoupgrade-[0-9-]*$' "$work/snap.log")"
 assert_eq "snapshot prune oldest" "zfs destroy tank/a@autoupgrade-20260101-000000" "$(grep '^zfs destroy tank/a' "$work/snap.log")"
 assert_not_contains "snapshot prune only its own" "$(cat "$work/snap.log")" "@manual"
+# SNAPSHOT_KEEP_DAYS: younger ones stay whatever their number
+rm -f "$work/snap.log"
+SNAPSHOT_KEEP=1 SNAPSHOT_KEEP_DAYS=36500 snap snapshot_zfs tank/a >/dev/null
+assert_eq "snapshot prune: young ones stay" 0 "$(grep -c '^zfs destroy' "$work/snap.log")"
+rm -f "$work/snap.log"
+SNAPSHOT_KEEP=1 SNAPSHOT_KEEP_DAYS=0 snap snapshot_zfs tank/a >/dev/null
+assert_eq "snapshot prune: by number alone" 3 "$(grep -c '^zfs destroy tank/a@autoupgrade-2026' "$work/snap.log")"
+assert_eq "snapshot old ones: by stamp and number" "x@autoupgrade-20000101-000000" "$(printf 'x@autoupgrade-20000101-000000\nx@autoupgrade-%s\nx@autoupgrade-%s\n' "$(date -u +%Y%m%d-%H%M%S)" "$(date -u +%Y%m%d-%H%M%S)" | SNAPSHOT_KEEP=1 SNAPSHOT_KEEP_DAYS=2 snapshot_old_ones -)"
+assert_eq "snapshot old ones: proxmox names" "autoupgrade_20000101_000000" "$(printf 'autoupgrade_20000101_000000\nautoupgrade_%s\n' "$(date -u +%Y%m%d_%H%M%S)" | SNAPSHOT_KEEP=0 SNAPSHOT_KEEP_DAYS=1 snapshot_old_ones _)"
 assert_contains "snapshot failed" "$(SNAP_FAIL=1 snap snapshot_zfs tank/a; echo "rc=$?")" "rc=1"
 # Two pools: a zfs snapshot of each (zfs takes several at once in one pool
 # only); one that fails takes the others back, all or none

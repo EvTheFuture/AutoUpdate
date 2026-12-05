@@ -421,6 +421,11 @@ SNAPSHOT_DATASETS=""
 # (autoupgrade-YYYYMMDD-HHMMSS) are removed, nothing else ever is
 SNAPSHOT_KEEP=3
 
+# Days a snapshot made by autoupgrade is kept whatever SNAPSHOT_KEEP says:
+# several release upgrades in a day each make one, and a fault found after
+# the last may have come with the first. 0: only SNAPSHOT_KEEP counts
+SNAPSHOT_KEEP_DAYS=7
+
 # Volumes left out when the disks of a guest are snapshotted here (this
 # host is the Xen dom0 or driver domain that holds them): patterns for
 # their dataset names, separated by spaces, upper and lower case the

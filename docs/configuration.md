@@ -126,6 +126,7 @@ services:
 | `SNAPSHOT` | `no` | `release`: a ZFS snapshot before a release upgrade |
 | `SNAPSHOT_DATASETS` | empty | this host's own datasets to snapshot, separated by spaces; empty on a guest, whose disks another host holds |
 | `SNAPSHOT_KEEP` | `3` | autoupgrade's snapshots kept of each dataset or guest |
+| `SNAPSHOT_KEEP_DAYS` | `7` | days each of them is kept whatever `SNAPSHOT_KEEP` says (several release upgrades in a day, a fault found later); `0` for none |
 | `SNAPSHOT_EXCLUDE` | `*swap*` | on the host that holds a guest's disks: volumes left out of the guest's snapshot, as patterns for their dataset names separated by spaces (upper and lower case the same); empty leaves none out. A dataset named as such is always taken |
 | `SNAPSHOT_REQUIRED` | `yes` | no snapshot stops the release upgrade; `no` goes on with a warning |
 

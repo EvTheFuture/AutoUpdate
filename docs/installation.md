@@ -784,7 +784,10 @@ web   root@10.0.0.20   snap=zfshost:tank/vm/web,tank/vm/web-data
 
 Which host a guest is on is what the overview shows (`--refresh` asks the
 hosts). The snapshots are named `autoupgrade-YYYYMMDD-HHMMSS` (UTC), the
-newest `SNAPSHOT_KEEP` (3) of each dataset or guest stay, nothing else is
+newest `SNAPSHOT_KEEP` (3) of each dataset or guest stay, and every one
+younger than `SNAPSHOT_KEEP_DAYS` (7) however many there are (several
+release upgrades in a day each make one, and a fault found after the
+last may have come with the first; 0 for none), nothing else is
 ever removed. When no snapshot could be taken the output says why, and
 `SNAPSHOT_REQUIRED` on the guest decides: `yes` (the default) stops the
 release upgrade, `no` goes on with a warning. `autoupgrade

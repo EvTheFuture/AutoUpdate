@@ -222,6 +222,7 @@ config_defaults() {
     SNAPSHOT="no"
     SNAPSHOT_DATASETS=""
     SNAPSHOT_KEEP=3
+    SNAPSHOT_KEEP_DAYS=7
     SNAPSHOT_EXCLUDE="*swap*"
     WG_WATCH="no"
     WG_WATCH_INTERFACES=""
@@ -359,6 +360,10 @@ config_validate() {
 
     case "$SNAPSHOT_KEEP" in
     '' | *[!0-9]* | 0) die "SNAPSHOT_KEEP must be a whole number above 0, got '$SNAPSHOT_KEEP'" ;;
+    esac
+
+    case "$SNAPSHOT_KEEP_DAYS" in
+    '' | *[!0-9]*) die "SNAPSHOT_KEEP_DAYS must be a whole number (0: none kept for their age), got '$SNAPSHOT_KEEP_DAYS'" ;;
     esac
 
     config_check_enum WG_WATCH "$WG_WATCH" yes no

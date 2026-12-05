@@ -31,6 +31,38 @@ snapshot_stamp() {
     date -u +%Y%m%d-%H%M%S
 }
 
+# snapshot_young_since - the stamp (YYYYMMDD-HHMMSS, UTC) from which on a
+# snapshot is younger than SNAPSHOT_KEEP_DAYS: those stay whatever their
+# number. Nothing when it is 0
+snapshot_young_since() {
+    if [ "${SNAPSHOT_KEEP_DAYS:-0}" -gt 0 ]; then
+        date -u -d "@$(($(date +%s) - SNAPSHOT_KEEP_DAYS * 86400))" +%Y%m%d-%H%M%S 2>/dev/null
+    fi
+}
+
+# snapshot_old_ones STAMPSEP - of the names on stdin (oldest first, each
+# with a stamp: autoupgrade-YYYYMMDD-HHMMSS, or with STAMPSEP "_" the
+# autoupgrade_YYYYMMDD_HHMMSS of Proxmox VE) the ones to remove: all but
+# the newest SNAPSHOT_KEEP, and of those none younger than
+# SNAPSHOT_KEEP_DAYS
+snapshot_old_ones() {
+    awk -v keep="$SNAPSHOT_KEEP" -v since="$(snapshot_young_since)" -v sep="$1" '
+        { l[++n] = $0 }
+        END {
+            for (i = 1; i <= n - keep; i++) {
+                stamp = l[i]
+                sub(/.*autoupgrade[-_]/, "", stamp)
+                gsub(sep, "-", stamp)
+
+                # Young enough: kept, however many there are
+                if (since != "" && stamp >= since)
+                    continue
+
+                print l[i]
+            }
+        }'
+}
+
 # snapshot_path_dataset PATH - the ZFS dataset behind a device or a file,
 # nothing when it is not on ZFS here
 snapshot_path_dataset() {
@@ -122,9 +154,7 @@ snapshot_record() {
 # SNAPSHOT_KEEP stay
 snapshot_zfs_prune() {
     zfs list -H -t snapshot -o name -s creation -d 1 "$1" 2>/dev/null |
-        awk -v p="$1@autoupgrade-" -v keep="$SNAPSHOT_KEEP" '
-            index($0, p) == 1 { l[++n] = $0 }
-            END { for (i = 1; i <= n - keep; i++) print l[i] }' |
+        awk -v p="$1@autoupgrade-" 'index($0, p) == 1' | snapshot_old_ones - |
         while IFS= read -r _sz_old; do
 
             # Never anything but one of our own snapshots
@@ -230,8 +260,7 @@ snapshot_pve() {
     fi
 
     printf 'snapshot %s %s (%s) %s\n' "$_sv_tool" "$_sv_id" "$1" "$_sv_name"
-    "$_sv_tool" listsnapshot "$_sv_id" 2>/dev/null | grep -o 'autoupgrade_[0-9_]*' | sort |
-        awk -v keep="$SNAPSHOT_KEEP" '{ l[++n] = $0 } END { for (i = 1; i <= n - keep; i++) print l[i] }' |
+    "$_sv_tool" listsnapshot "$_sv_id" 2>/dev/null | grep -o 'autoupgrade_[0-9_]*' | sort | snapshot_old_ones _ |
         while IFS= read -r _sv_old; do
 
             if "$_sv_tool" delsnapshot "$_sv_id" "$_sv_old" >/dev/null 2>&1; then
