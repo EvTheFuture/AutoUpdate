@@ -798,6 +798,14 @@
         return node;
     }
 
+    const OS_TONE = { "-1": "t-good", 1: "t-1", 2: "t-2", 3: "t-info" };
+    const OS_WHY = {
+        "-1": "supported: the newest release",
+        1: "out of support soon",
+        2: "out of support",
+        3: "supported; a newer release is out",
+    };
+
     function tone(sev) {
         return sev === 2 ? "t-2" : (sev === 1 ? "t-1" : "");
     }
@@ -807,7 +815,15 @@
         // The release as the overview has it, or the system without
         // what is in brackets
         const system = row.system && row.system !== "-" ? row.system.replace(/ *[(,].*$/, "") : "-";
-        os.appendChild(el("span", tone(row.ossev), row.os && row.os !== "-" ? row.os : system));
+        // The release: green the newest, blue supported with a newer one
+        // out, yellow out of support soon, red out of support
+        const release = el("span", OS_TONE[row.ossev] || "", row.os && row.os !== "-" ? row.os : system);
+
+        if (OS_WHY[row.ossev]) {
+            release.title = OS_WHY[row.ossev];
+        }
+
+        os.appendChild(release);
         cells.ver.appendChild(el("span", tone(row.vsev), row.ver || "-"));
         const next = nextRun(row);
 

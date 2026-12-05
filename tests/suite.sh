@@ -20,6 +20,9 @@ XDG_CONFIG_HOME="$work/xdg-config"
 XDG_STATE_HOME="$work/xdg-state"
 export XDG_CONFIG_HOME XDG_STATE_HOME
 unset DEPLOY_DEFAULTS
+# No release data from the network: a fetch fails at once
+DEPLOY_EOL_URL="file://$work/no-eol"
+export DEPLOY_EOL_URL
 
 if [ -n "${AU_TEST_KEEP:-}" ]; then
     trap - EXIT
@@ -5260,6 +5263,22 @@ cat >"$work/eolstate/eol/alpine-linux.json" <<'JSON'
 }
 JSON
 eval "$(sed -n '/^eol_dir() {/,/^}/p;/^eol_table() {/,/^}/p' "$top/tools/deploy.sh")"
+# The web has no overview that fetches it: --export does, in the
+# background, when a file of it is older than a day, one at a time
+eval "$(sed -n '/^eol_fetch() {/,/^}/p;/^eol_fetch_bg() {/,/^}/p;/^deploy_conf_str() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/eolbg/eol" "$work/eolbin"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do\n    case "$1" in -o) o=$2; shift ;; esac\n    shift\ndone\nprintf "{\\"releases\\": []}\\n" >"$o"\n' >"$work/eolbin/curl"
+chmod +x "$work/eolbin/curl"
+PATH="$work/eolbin:$PATH" state_dir="$work/eolbg" eol_fetch_bg
+sleep 1
+assert_eq "eol fetched in the background" 4 "$(find "$work/eolbg/eol" -name '*.json' | grep -c .)"
+assert_eq "eol fetch: its lock gone" no "$([ -d "$work/eolbg/eol/.fetching" ] && echo yes || echo no)"
+mkdir "$work/eolbg/eol/.fetching"
+rm -f "$work/eolbg/eol/debian.json"
+PATH="$work/eolbin:$PATH" state_dir="$work/eolbg" eol_fetch_bg
+sleep 1
+assert_eq "eol fetch: one at a time" no "$([ -f "$work/eolbg/eol/debian.json" ] && echo yes || echo no)"
 etab=$(state_dir="$work/eolstate" eol_table)
 assert_contains "eol newest" "$etab" "alpine-linux	3.24	2028-06-01	0	1"
 assert_contains "eol supported" "$etab" "alpine-linux	3.23	2027-11-01	0	2"

@@ -8297,6 +8297,49 @@ eol_fetch() {
     done
 }
 
+# eol_fetch_bg - eol_fetch in the background when a file of it is older
+# than a day, one at a time (the web asks for the overview often); the
+# next overview has what it got
+eol_fetch_bg() {
+    if [ "$(deploy_conf_str EOL_CHECK)" = no ]; then
+        return 0
+    fi
+
+    _efb_old=0
+
+    for _efb_p in alpine-linux debian ubuntu proxmox-ve; do
+        _efb_f=$(eol_dir)/$_efb_p.json
+
+        if [ ! -s "$_efb_f" ] || [ $(($(date +%s) - $(date -r "$_efb_f" +%s 2>/dev/null || echo 0))) -ge 86400 ]; then
+            _efb_old=1
+        fi
+    done
+
+    if [ "$_efb_old" = 0 ]; then
+        return 0
+    fi
+
+    mkdir -p "$(eol_dir)" 2>/dev/null || return 0
+    _efb_l=$(eol_dir)/.fetching
+
+    # One fetching already; a lock older than 5 minutes is of one that went
+    if ! mkdir "$_efb_l" 2>/dev/null; then
+
+        if [ -z "$(find "$_efb_l" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then
+            return 0
+        fi
+
+        rmdir "$_efb_l" 2>/dev/null || true
+        mkdir "$_efb_l" 2>/dev/null || return 0
+    fi
+
+    (
+        trap - EXIT HUP INT TERM
+        eol_fetch
+        rmdir "$_efb_l" 2>/dev/null || true
+    ) >/dev/null 2>&1 </dev/null &
+}
+
 # eol_table - the releases known, a line each: product, release, the day
 # its support ends (or -), 1 when it ended, its place (1 the newest)
 eol_table() {
@@ -20159,6 +20202,9 @@ fi
 # The export has the ignored guests too, marked: the web page hides them
 if [ "$export_mode" = 1 ]; then
     tree_ignored=1
+    # The release data for the OS column, fetched in the background when
+    # old (the web has no overview of its own that does it)
+    eol_fetch_bg
     export_overview
     exit 0
 fi

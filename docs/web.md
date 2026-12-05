@@ -114,6 +114,12 @@ The machine with the page does not need root on the hosts:
   shape of a host's mark says its state, not only its colour: a disc is
   fine, a ring wants a look, a diamond needs you, a dashed ring was never
   asked. It pulses while autoupgrade runs there.
+- The OS column has the colours of the overview: green the newest
+  release, blue supported with a newer one out, yellow its support ends
+  within 90 days, red it ended (the mouse over it says which). The release
+  data is fetched in the background by the export when it is older than a
+  day (`EOL_CHECK=no` in deploy.conf leaves it; the web needs to reach
+  endoflife.date for it).
 - The chips above filter (need attention, problems, reboot waiting, older
   version), the field finds a host by name, system or note.
 - A click on a host opens its details at the side, with the actions for it.

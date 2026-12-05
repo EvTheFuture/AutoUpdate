@@ -591,6 +591,10 @@ ul {
     color: var(--flare);
 }
 
+.t-info {
+    color: var(--ice);
+}
+
 .confirm-plan {
     margin-left: 0.6rem;
     font-family: var(--ui);
