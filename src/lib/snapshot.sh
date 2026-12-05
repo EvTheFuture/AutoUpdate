@@ -63,6 +63,19 @@ snapshot_old_ones() {
         }'
 }
 
+# snapshot_passthrough DEV - DEV is a disk of the machine (or a partition
+# of one), not a volume: what the kernel has a device of the hardware for
+snapshot_passthrough() {
+    _spt_real=$(readlink -f "$AU_ROOT$1" 2>/dev/null)
+
+    if [ -z "$_spt_real" ] || [ ! -e "$_spt_real" ]; then
+        return 1
+    fi
+
+    _spt_name=${_spt_real##*/}
+    [ -e "$AU_ROOT/sys/class/block/$_spt_name/device" ] || [ -e "$AU_ROOT/sys/class/block/$_spt_name/partition" ]
+}
+
 # snapshot_path_dataset PATH - the ZFS dataset behind a device or a file,
 # nothing when it is not on ZFS here
 snapshot_path_dataset() {
@@ -324,6 +337,12 @@ snapshot_xen() {
             *" $_sx_ds "*) ;;
             *) _sx_list="$_sx_list $_sx_ds" ;;
             esac
+        elif snapshot_passthrough "$_sx_dev"; then
+            # A disk of its own given to the guest whole: its data is the
+            # guest's to look after (a pool of its own, say); its system
+            # disks are what a snapshot is for
+            printf 'passthrough %s\n' "$_sx_dev"
+            log INFO "the disk $_sx_dev of $1 is a disk of its own passed through, left out: no snapshot of it here"
         else
             log ERROR "the disk $_sx_dev of $1 is not on ZFS here, no snapshot of it"
             _sx_rc=1
@@ -369,6 +388,10 @@ snapshot_main() {
                 log INFO "$_sm_ds left out (SNAPSHOT_EXCLUDE)"
             elif [ -n "$_sm_ds" ]; then
                 _sm_list="$_sm_list $_sm_ds"
+            elif snapshot_passthrough "$_sm_w"; then
+                # A disk of its own passed through whole: the guest's
+                printf 'passthrough %s\n' "$_sm_w"
+                log INFO "$_sm_w is a disk of its own passed through, left out: no snapshot of it here"
             else
                 log ERROR "$_sm_w is not on ZFS here, no snapshot of it"
                 _sm_rc=1

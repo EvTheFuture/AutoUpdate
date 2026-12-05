@@ -6047,6 +6047,7 @@ snapshot_elsewhere() {
             _se_made=1
             ;;
         "skipped "*) echo "${_se_line#skipped } left out (SNAPSHOT_EXCLUDE on $_se_host)" ;;
+        "passthrough "*) echo "${_se_line#passthrough } left out: a disk of its own on $_se_host, passed through whole (no snapshot of it there)" ;;
         "elsewhere "*)
             # A driver domain serves that disk: the host it is here
             _se_dom=${_se_line#elsewhere }
@@ -6057,8 +6058,8 @@ snapshot_elsewhere() {
             if [ -z "$_se_dh" ]; then
                 echo "the disk $_se_dev is served by $_se_dom on $_se_host, which is no host of the hosts file: snap=NAME:DATASET on the line of $1 says where it is"
                 _se_bad=1
-            elif _se_o2=$(snapshot_ask "$_se_dh" "$_se_dev") && printf '%s\n' "$_se_o2" | grep -q '^snapshot \|^skipped '; then
-                printf '%s\n' "$_se_o2" | sed -n "s/^snapshot \(.*\)/\1 (on $_se_dh)/p; s/^skipped \(.*\)/\1 left out (SNAPSHOT_EXCLUDE on $_se_dh)/p"
+            elif _se_o2=$(snapshot_ask "$_se_dh" "$_se_dev") && printf '%s\n' "$_se_o2" | grep -q '^snapshot \|^skipped \|^passthrough '; then
+                printf '%s\n' "$_se_o2" | sed -n "s/^snapshot \(.*\)/\1 (on $_se_dh)/p; s/^skipped \(.*\)/\1 left out (SNAPSHOT_EXCLUDE on $_se_dh)/p; s/^passthrough \(.*\)/\1 left out: a disk of its own on $_se_dh, passed through whole (no snapshot of it there)/p"
 
                 # Swap and the like are left out there: no snapshot, no failure
                 if printf '%s\n' "$_se_o2" | grep -q '^snapshot '; then

@@ -3659,6 +3659,17 @@ sout=$(snap snapshot_main web)
 assert_contains "snapshot xen own disk" "$sout" "snapshot tank/vm/web@autoupgrade-20"
 assert_contains "snapshot xen disk elsewhere" "$sout" "elsewhere zfshost /dev/zvol/pool2/web-data"
 assert_contains "snapshot unknown" "$(snap snapshot_main nosuch; echo "rc=$?")" "rc=1"
+# A disk of the machine passed through whole (its device in /sys): left
+# out, no failure; anything else not on ZFS still is one
+mkdir -p "$work/sroot/dev/disk/by-id" "$work/sroot/sys/class/block/sdz/device"
+: >"$work/sroot/dev/sdz"
+ln -sf ../../sdz "$work/sroot/dev/disk/by-id/wwn-0x5000c500ed45685b"
+: >"$work/sroot/dev/notzfs"
+sout=$(snap snapshot_main /dev/disk/by-id/wwn-0x5000c500ed45685b; echo "rc=$?")
+assert_contains "snapshot passthrough: left out" "$sout" "passthrough /dev/disk/by-id/wwn-0x5000c500ed45685b"
+assert_contains "snapshot passthrough: no failure" "$sout" "rc=0"
+assert_contains "snapshot not on zfs: a failure" "$(snap snapshot_main /dev/notzfs; echo "rc=$?")" "rc=1"
+rm -rf "$work/sroot/dev/disk" "$work/sroot/sys" "$work/sroot/dev/sdz" "$work/sroot/dev/notzfs"
 # SNAPSHOT_EXCLUDE: a volume found for a guest or behind a device whose
 # name matches is left out (swap by default); a dataset named as such never
 assert_eq "exclude: swap by default" yes "$(config_defaults; snapshot_excluded root/ROOT/vm-swaps/fw && echo yes || echo no)"
@@ -6547,6 +6558,23 @@ assert_contains "snapshot: the disk is taken" "$dout" "  tank/vm/sweb@autoupgrad
 assert_not_contains "snapshot: a volume left out is no failure" "$dout" "no snapshot was taken"
 assert_eq "snapshot noted: not the one left out" "tank/vm/sweb@autoupgrade-1|tank/vm/sweb@autoupgrade-2" \
     "$(awk -F '\t' '{ print $4 }' "$work/s-status.cache.snapshots" | paste -s -d '|' -)"
+# Disks of the machine passed through whole, on the dom0 and on the driver
+# domain: left out, said, no failure
+cat >"$work/s-snap3" <<STUB
+#!/bin/sh
+case "\$*" in
+sweb) printf 'passthrough /dev/disk/by-id/wwn-1\nelsewhere szfs /dev/zvol/tank/vm/sweb\nelsewhere szfs /dev/disk/by-id/wwn-2\n' ;;
+/dev/zvol/tank/vm/sweb) echo "snapshot tank/vm/sweb@autoupgrade-3" ;;
+/dev/disk/by-id/wwn-2) echo "passthrough /dev/disk/by-id/wwn-2" ;;
+*) exit 1 ;;
+esac
+STUB
+chmod +x "$work/s-snap3"
+dout=$(SNAP_CMD="$work/s-snap3" deploy_snap --run=release-upgrade sweb)
+assert_contains "snapshot passthrough: on the dom0" "$dout" "/dev/disk/by-id/wwn-1 left out: a disk of its own on "
+assert_contains "snapshot passthrough: on the driver domain" "$dout" "/dev/disk/by-id/wwn-2 left out: a disk of its own on szfs, passed through whole (no snapshot of it there)"
+assert_contains "snapshot passthrough: the rest taken" "$dout" "  tank/vm/sweb@autoupgrade-3 (on szfs)"
+assert_not_contains "snapshot passthrough: no failure" "$dout" "no snapshot was taken"
 # The details: whether a release upgrade takes one, the latest, the way back
 eval "$(sed -n '/^center_snap_table() {/,/^}/p; /^snapshots_file() {/,/^}/p' "$top/tools/deploy.sh")"
 mkdir -p "$work/cs"

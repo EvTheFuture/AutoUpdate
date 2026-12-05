@@ -807,6 +807,13 @@ the disks changes the patterns (`*swap*` by default, empty for none). A
 dataset named as such, in `SNAPSHOT_DATASETS` or with `snap=`, is always
 taken.
 
+A disk of the machine given to the guest whole (`phy:/dev/disk/by-id/...`,
+a pool of the guest's own on it, say) is left out too: it is no volume
+the host could snapshot, and the output says "left out: a disk of its own
+on HOST, passed through whole". The other disks are taken; the guest
+looks after what is on such a disk. A disk that is neither on ZFS nor a
+disk of the machine (an LVM volume, a file elsewhere) is still a failure.
+
 In the overview:
 
 - The SNAP column says `on`, `off` or `-` (the host has not said yet). On
