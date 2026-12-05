@@ -240,6 +240,36 @@ kernel_required_modules() {
     printf '%s\n' $INITRAMFS_EXTRA_MODULES
 }
 
+# kernel_init_rootfs - the type the initramfs will mount / with, when it is
+# not the one it is mounted with now: its init mounts with the type blkid
+# says of the device (an ext4 without a journal says ext2), unless
+# rootfstype= on the command line names one. "TYPE DEVICE MOUNTED", or
+# nothing
+kernel_init_rootfs() {
+    if [ "$AU_BACKEND" = alpine-diskless ] || ! have blkid; then
+        return 0
+    fi
+
+    case " $(cat "$AU_ROOT/proc/cmdline" 2>/dev/null) " in
+    *" rootfstype="*) return 0 ;;
+    esac
+
+    _ki_line=$(awk '$2 == "/" { l = $0 } END { print l }' "$AU_ROOT/proc/mounts" 2>/dev/null)
+    _ki_dev=$(printf '%s\n' "$_ki_line" | awk '{ print $1 }')
+    _ki_mt=$(printf '%s\n' "$_ki_line" | awk '{ print $3 }')
+
+    case "$_ki_dev" in
+    /dev/*) ;;
+    *) return 0 ;;
+    esac
+
+    _ki_it=$(blkid "$AU_ROOT$_ki_dev" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p' | head -n 1)
+
+    if [ -n "$_ki_it" ] && [ "$_ki_it" != "$_ki_mt" ]; then
+        printf '%s %s %s\n' "$_ki_it" "$_ki_dev" "$_ki_mt"
+    fi
+}
+
 # Modules currently loaded
 kernel_loaded_modules() {
     awk '{ print $1 }' "$AU_ROOT/proc/modules" 2>/dev/null
@@ -355,6 +385,7 @@ kernel_verify() {
     _kv_fix=$2
     _kv_rc=0
     _kv_absent=""
+    _kv_list_rc=0
     _kv_lost_crit=""
     AU_VERIFY_ABSENT=""
     AU_VERIFY_LOST_CRIT=""
@@ -439,6 +470,42 @@ kernel_verify() {
             _kv_rc=1
         else
             check_item ok "$_kv_ver: initramfs contains all root filesystem modules"
+        fi
+    fi
+
+    # The initramfs mounts / with the type blkid says of its device: when
+    # that is not the type it is mounted with now (an ext4 without a journal
+    # is "ext2"), this kernel must serve that type from the initramfs or
+    # itself, else / is not mounted at boot ("No such device")
+    _kv_ir=""
+
+    # (an initramfs that cannot be read failed above already)
+    if [ -n "$_kv_initrd" ] && [ "$_kv_list_rc" != 2 ]; then
+        _kv_ir=$(kernel_init_rootfs)
+    fi
+
+    if [ -n "$_kv_ir" ]; then
+        _kv_it=${_kv_ir%% *}
+        _kv_idev=${_kv_ir#* }
+        _kv_imt=${_kv_idev#* }
+        _kv_idev=${_kv_idev%% *}
+        _kv_why="$_kv_ver: the initramfs mounts / as $_kv_it (what blkid says of $_kv_idev, mounted as $_kv_imt now)"
+        _kv_tmod=$(awk -v a="fs-$_kv_it" '$1 == "alias" && $2 == a { print $3; exit }' "$_kv_dir/modules.alias" 2>/dev/null)
+        _kv_tby=""
+
+        if [ -n "$_kv_tmod" ] && kmod_resolve "$_kv_ver" "$_kv_tmod" | grep -q '^BUILTIN '; then
+            _kv_tby="$_kv_tmod (built in)"
+        elif [ -n "$_kv_tmod" ] && _kv_tabs=$(initramfs_absent "$_kv_initrd" "$_kv_tmod") && [ -z "$_kv_tabs" ]; then
+            _kv_tby="$_kv_tmod in the initramfs"
+        elif [ -z "$_kv_tmod" ] && tr '\000' '\n' <"$_kv_dir/modules.builtin.modinfo" 2>/dev/null | grep -q "[.]alias=fs-$_kv_it\$"; then
+            _kv_tby="the kernel itself"
+        fi
+
+        if [ -n "$_kv_tby" ]; then
+            check_item ok "$_kv_why: served by $_kv_tby"
+        else
+            check_item fail "$_kv_why, and this kernel has ${_kv_tmod:+no $_kv_tmod for it in its initramfs}${_kv_tmod:-nothing that serves it}: add rootfstype=$_kv_imt to its command line, or give the filesystem a journal (tune2fs -j $_kv_idev)"
+            _kv_rc=1
         fi
     fi
 

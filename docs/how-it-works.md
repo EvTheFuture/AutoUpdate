@@ -127,6 +127,13 @@ Before any reboot the kernel that boots next is checked:
   vdevs, and the driver of every disk (ahci, nvme, virtio, usb-storage,
   ...). Dependencies come from `modules.dep`, built-in modules from
   `modules.builtin`.
+- the type the initramfs mounts `/` with is served: its init takes what
+  blkid says of the device unless `rootfstype=` is on the command line,
+  and an ext4 without a journal says `ext2`. When that is not the type it
+  is mounted with now, the module that `fs-TYPE` is an alias of
+  (`modules.alias`) must be built in or in the initramfs; else the reboot
+  is blocked with the way out (`rootfstype=` on the command line, or
+  `tune2fs -j` for a journal).
 - every module loaded now exists for the new kernel. Missing ZFS, device
   mapper, md or Xen backend modules (and `CRITICAL_MODULES`) block the
   reboot, others give a warning.

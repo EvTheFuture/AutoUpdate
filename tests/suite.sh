@@ -541,6 +541,36 @@ kverify() {
     )
 }
 
+# The type the initramfs mounts / with (what blkid says of the device):
+# an ext4 without a journal is "ext2"; the kernel must serve that from the
+# initramfs, or rootfstype= says what to take
+mkdir -p "$work/kibin"
+cat >"$work/kibin/blkid" <<'STUB'
+#!/bin/sh
+echo "$1: UUID=\"9c12\" TYPE=\"${KI_TYPE:-ext4}\""
+STUB
+chmod +x "$work/kibin/blkid"
+printf '/dev/xvda2 / ext4 rw,relatime 0 0\n' >"$kroot/proc/mounts"
+# kinit TYPE ALIAS [CMDLINE] - kverify with blkid saying TYPE, fs-TYPE an
+# alias of ALIAS, the command line CMDLINE
+kinit() {
+    printf 'alias fs-%s %s\n' "$1" "$2" >"$kmd/modules.alias"
+    printf '%s\n' "${3:-root=/dev/xvda2 modules=ext4}" >"$kroot/proc/cmdline"
+    KI_TYPE=$1 PATH="$work/kibin:$PATH" kverify
+}
+assert_not_contains "init root type: the same, nothing said" "$(kinit ext4 ext4)" "initramfs mounts / as"
+
+# Reading the initramfs needs cpio
+if have cpio; then
+    assert_contains "init root type: ext2 served by ext4 in the initramfs" "$(kinit ext2 ext4)" "the initramfs mounts / as ext2 (what blkid says of /dev/xvda2, mounted as ext4 now): served by ext4 in the initramfs"
+    kout=$(kinit ext2 ext2)
+    assert_contains "init root type: ext2 nowhere" "$kout" "has no ext2 for it in its initramfs: add rootfstype=ext4 to its command line, or give the filesystem a journal (tune2fs -j /dev/xvda2)"
+    assert_contains "init root type: no boot" "$kout" "rc=1"
+fi
+
+assert_not_contains "init root type: rootfstype= decides" "$(kinit ext2 ext2 'root=/dev/xvda2 rootfstype=ext4')" "initramfs mounts / as"
+rm -f "$kmd/modules.alias" "$kroot/proc/cmdline" "$kroot/proc/mounts"
+
 # Why an initramfs could not be listed
 printf 'not an image' >"$work/initrd-bad"
 printf '\050\265\057\375rest' >"$work/initrd-zst"
