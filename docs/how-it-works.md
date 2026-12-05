@@ -131,9 +131,16 @@ Before any reboot the kernel that boots next is checked:
   blkid says of the device unless `rootfstype=` is on the command line,
   and an ext4 without a journal says `ext2`. When that is not the type it
   is mounted with now, the module that `fs-TYPE` is an alias of
-  (`modules.alias`) must be built in or in the initramfs; else the reboot
-  is blocked with the way out (`rootfstype=` on the command line, or
-  `tune2fs -j` for a journal).
+  (`modules.alias`) must be built in or in the initramfs. Else, before a
+  reboot, `rootfstype=` with the type it is mounted with now is added to
+  where the command line of the next boot is kept (the `linux` lines of a
+  grub.cfg written by hand, `default_kernel_opts` of
+  `/etc/update-extlinux.conf` then `update-extlinux`, `GRUB_CMDLINE_LINUX`
+  of `/etc/default/grub` then `update-grub` or `grub-mkconfig`), each file
+  saved to `/var/lib/autoupgrade/backup/` first, with a warning that a
+  journal (`tune2fs -j DEV`; Alpine: `apk add e2fsprogs-extra`) makes it
+  that type again for blkid too. Where there is no such place the reboot
+  is blocked with that way out; `--check` says what a run would do.
 - every module loaded now exists for the new kernel. Missing ZFS, device
   mapper, md or Xen backend modules (and `CRITICAL_MODULES`) block the
   reboot, others give a warning.

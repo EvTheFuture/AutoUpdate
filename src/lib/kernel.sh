@@ -254,6 +254,11 @@ kernel_init_rootfs() {
     *" rootfstype="*) return 0 ;;
     esac
 
+    # The next boot has it, set where its command line is kept
+    if kernel_next_rootfstype; then
+        return 0
+    fi
+
     _ki_line=$(awk '$2 == "/" { l = $0 } END { print l }' "$AU_ROOT/proc/mounts" 2>/dev/null)
     _ki_dev=$(printf '%s\n' "$_ki_line" | awk '{ print $1 }')
     _ki_mt=$(printf '%s\n' "$_ki_line" | awk '{ print $3 }')
@@ -268,6 +273,107 @@ kernel_init_rootfs() {
     if [ -n "$_ki_it" ] && [ "$_ki_it" != "$_ki_mt" ]; then
         printf '%s %s %s\n' "$_ki_it" "$_ki_dev" "$_ki_mt"
     fi
+}
+
+# kernel_cmdline_files - where the command line of the next boot is kept,
+# that autoupgrade can change, a line each: "grub FILE" (a grub.cfg
+# written by hand: its linux lines), "extlinux FILE"
+# (/etc/update-extlinux.conf: default_kernel_opts), "default FILE"
+# (/etc/default/grub for grub-mkconfig: GRUB_CMDLINE_LINUX)
+kernel_cmdline_files() {
+    _kc_grub=$AU_ROOT/boot/grub/grub.cfg
+
+    if [ -f "$_kc_grub" ] && grep -q '^[[:space:]]*linux' "$_kc_grub"; then
+
+        if grep -q '^### BEGIN /etc/grub.d/' "$_kc_grub"; then
+
+            if [ -f "$AU_ROOT/etc/default/grub" ]; then
+                echo "default $AU_ROOT/etc/default/grub"
+            fi
+        else
+            echo "grub $_kc_grub"
+        fi
+    fi
+
+    if [ -f "$AU_ROOT/etc/update-extlinux.conf" ] && [ -f "$AU_ROOT/boot/extlinux.conf" ]; then
+        echo "extlinux $AU_ROOT/etc/update-extlinux.conf"
+    fi
+}
+
+# kernel_next_rootfstype - true when every place the command line of the
+# next boot is kept (at least one) names a rootfstype=
+kernel_next_rootfstype() {
+    kernel_cmdline_files >"$AU_TMP/cmdline-files"
+
+    if [ ! -s "$AU_TMP/cmdline-files" ]; then
+        return 1
+    fi
+
+    while read -r _kn_kind _kn_file; do
+
+        case "$_kn_kind" in
+        grub)
+            if grep '^[[:space:]]*linux' "$_kn_file" | grep -qv 'rootfstype='; then
+                return 1
+            fi
+            ;;
+        extlinux)
+            grep -q '^default_kernel_opts=.*rootfstype=' "$_kn_file" || return 1
+            ;;
+        default)
+            grep -q '^GRUB_CMDLINE_LINUX=.*rootfstype=' "$_kn_file" || return 1
+            ;;
+        esac
+    done <"$AU_TMP/cmdline-files"
+}
+
+# kernel_rootfstype_set TYPE - rootfstype=TYPE on the command line of the
+# next boot, in every place it is kept (kernel_cmdline_files), each file
+# saved to the state directory first; the files changed in
+# AU_ROOTFSTYPE_FILES. False when there is no such place, or one failed
+kernel_rootfstype_set() {
+    AU_ROOTFSTYPE_FILES=""
+    kernel_cmdline_files >"$AU_TMP/cmdline-files"
+
+    if [ ! -s "$AU_TMP/cmdline-files" ]; then
+        return 1
+    fi
+
+    mkdir -p "$AU_STATE_DIR/backup"
+
+    while read -r _kt_kind _kt_file; do
+        cp -p "$_kt_file" "$AU_STATE_DIR/backup/${_kt_file##*/}.$AU_RUN_ID" || return 1
+
+        case "$_kt_kind" in
+        grub)
+            awk -v t="$1" '/^[ \t]*linux/ && !/rootfstype=/ { $0 = $0 " rootfstype=" t } { print }' "$_kt_file" >"$_kt_file.autoupgrade.tmp" &&
+                file_replace "$_kt_file.autoupgrade.tmp" "$_kt_file" || return 1
+            ;;
+        extlinux)
+            sed '/rootfstype=/!s/^\(default_kernel_opts="[^"]*\)"/\1 rootfstype='"$1"'"/' "$_kt_file" >"$_kt_file.autoupgrade.tmp" &&
+                file_replace "$_kt_file.autoupgrade.tmp" "$_kt_file" || return 1
+
+            if have update-extlinux; then
+                update-extlinux >/dev/null 2>&1 || return 1
+            fi
+            ;;
+        default)
+            sed '/rootfstype=/!s/^\(GRUB_CMDLINE_LINUX="[^"]*\)"/\1 rootfstype='"$1"'"/' "$_kt_file" >"$_kt_file.autoupgrade.tmp" &&
+                file_replace "$_kt_file.autoupgrade.tmp" "$_kt_file" || return 1
+
+            if have update-grub; then
+                update-grub >/dev/null 2>&1 || return 1
+            elif have grub-mkconfig; then
+                grub-mkconfig -o "$AU_ROOT/boot/grub/grub.cfg" >/dev/null 2>&1 || return 1
+            fi
+            ;;
+        esac
+
+        AU_ROOTFSTYPE_FILES="${AU_ROOTFSTYPE_FILES:+$AU_ROOTFSTYPE_FILES }${_kt_file#"$AU_ROOT"}"
+        log INFO "rootfstype=$1 added to ${_kt_file#"$AU_ROOT"} (saved as $AU_STATE_DIR/backup/${_kt_file##*/}.$AU_RUN_ID)"
+    done <"$AU_TMP/cmdline-files"
+
+    kernel_next_rootfstype
 }
 
 # Modules currently loaded
@@ -501,10 +607,30 @@ kernel_verify() {
             _kv_tby="the kernel itself"
         fi
 
+        # A journal again: tune2fs, on Alpine in e2fsprogs-extra
+        _kv_tune="tune2fs -j $_kv_idev"
+
+        case "$AU_BACKEND" in
+        alpine*) _kv_tune="$_kv_tune (apk add e2fsprogs-extra)" ;;
+        esac
+
         if [ -n "$_kv_tby" ]; then
             check_item ok "$_kv_why: served by $_kv_tby"
+        elif [ "$_kv_fix" = 1 ] && [ "$AU_DRY_RUN" != 1 ] && kernel_rootfstype_set "$_kv_imt"; then
+            # The command line of the next boot names the type: the init
+            # mounts / as it is mounted now
+            check_item warn "$_kv_ver: / would not have been mounted at boot as $_kv_it (blkid of $_kv_idev): rootfstype=$_kv_imt added to $AU_ROOTFSTYPE_FILES; a journal makes it $_kv_imt again: $_kv_tune"
         else
-            check_item fail "$_kv_why, and this kernel has ${_kv_tmod:+no $_kv_tmod for it in its initramfs}${_kv_tmod:-nothing that serves it}: add rootfstype=$_kv_imt to its command line, or give the filesystem a journal (tune2fs -j $_kv_idev)"
+            _kv_files=$(kernel_cmdline_files | awk '{ sub(/^[^ ]+ /, ""); print }' | sed "s,^$AU_ROOT,," | words_line)
+            _kv_how="add rootfstype=$_kv_imt to its command line"
+
+            if [ -n "$_kv_files" ]; then
+                _kv_how="a run that reboots adds rootfstype=$_kv_imt to $_kv_files"
+            fi
+
+            # The way out in the same line: lists of results show only it
+            check_item fail "$_kv_ver: / would not mount at boot (the initramfs takes it as $_kv_it: blkid of $_kv_idev); fix: $_kv_how, or tune2fs -j $_kv_idev"
+            check_item info "$_kv_ver: a journal makes $_kv_idev $_kv_imt again for blkid too: $_kv_tune"
             _kv_rc=1
         fi
     fi

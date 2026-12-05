@@ -536,7 +536,7 @@ kverify() {
         AU_CHECK_WARNS=0
         INITRAMFS_FIX=no
         CRITICAL_MODULES=${KCRIT:-}
-        kernel_verify 6.12.57 0
+        kernel_verify 6.12.57 "${KFIX:-0}"
         echo "rc=$?"
     )
 }
@@ -564,8 +564,19 @@ assert_not_contains "init root type: the same, nothing said" "$(kinit ext4 ext4)
 if have cpio; then
     assert_contains "init root type: ext2 served by ext4 in the initramfs" "$(kinit ext2 ext4)" "the initramfs mounts / as ext2 (what blkid says of /dev/xvda2, mounted as ext4 now): served by ext4 in the initramfs"
     kout=$(kinit ext2 ext2)
-    assert_contains "init root type: ext2 nowhere" "$kout" "has no ext2 for it in its initramfs: add rootfstype=ext4 to its command line, or give the filesystem a journal (tune2fs -j /dev/xvda2)"
+    assert_contains "init root type: ext2 nowhere" "$kout" "[FAIL] 6.12.57: / would not mount at boot (the initramfs takes it as ext2: blkid of /dev/xvda2); fix: add rootfstype=ext4 to its command line, or tune2fs -j /dev/xvda2"
     assert_contains "init root type: no boot" "$kout" "rc=1"
+    # A grub.cfg written by hand: a run that reboots adds it to its linux
+    # lines (the file saved first); then the next boot has it
+    mkdir -p "$kroot/boot/grub"
+    printf 'menuentry "alpine" {\n    linux /boot/vmlinuz-virt modules=ext4 console=hvc0 root=/dev/xvda2\n    initrd /boot/initramfs-virt\n}\n' >"$kroot/boot/grub/grub.cfg"
+    assert_contains "init root type: a run adds it" "$(kinit ext2 ext2)" "fix: a run that reboots adds rootfstype=ext4 to /boot/grub/grub.cfg, or tune2fs -j /dev/xvda2"
+    kout=$(KFIX=1 kinit ext2 ext2)
+    assert_contains "init root type: added" "$kout" "[warn] 6.12.57: / would not have been mounted at boot as ext2 (blkid of /dev/xvda2): rootfstype=ext4 added to /boot/grub/grub.cfg"
+    assert_not_contains "init root type: no failure of it then" "$kout" "would not mount at boot"
+    assert_eq "init root type: the linux line" "    linux /boot/vmlinuz-virt modules=ext4 console=hvc0 root=/dev/xvda2 rootfstype=ext4" "$(grep linux "$kroot/boot/grub/grub.cfg")"
+    assert_not_contains "init root type: the next boot has it" "$(kinit ext2 ext2)" "initramfs takes it as"
+    rm -rf "$kroot/boot/grub"
 fi
 
 assert_not_contains "init root type: rootfstype= decides" "$(kinit ext2 ext2 'root=/dev/xvda2 rootfstype=ext4')" "initramfs mounts / as"
