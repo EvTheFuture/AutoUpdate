@@ -369,8 +369,9 @@ Ticks and days start from the preset
 of the host and can be changed for this backup; 0 days takes a part
 now. "All" and "None" tick everything or nothing. With "Remember this"
 ticked they become the preset of the hosts shown, an unticked part as
-never taken by itself. "Start the backup" takes the settings and what
-is ticked and old enough.
+never taken by itself. The row of the system of a host also has the runs
+it keeps (3 by default, `BACKUP_KEEP`): the oldest go past them.
+"Start the backup" takes what is ticked and old enough.
 
 While a run fetches a boot medium or a volume, its panel has a bar for
 every host: percent, how much came and of how much.
@@ -382,15 +383,16 @@ due by its preset. The audit log has it with the user `schedule`.
 
 The panel of a host has "Backups kept: Browse and download":
 
-- the settings backups, the boot media, the images of the volumes of
-  its boot device and the backups of each path of its `BACKUP_EXTRA`,
-  each with its time and size, and what is in no backup;
-- "Files" shows the names of the files in a settings backup, a backup of
-  a path or the `medium.tar` of a boot medium (names, nothing of their
-  contents);
-- "Download" sends a backup to the browser as the file it is; a boot
-  medium as one tar of its directory (`medium.tar`, `restore-usb.sh`,
-  `README.txt`, `meta/`), or one of those files alone.
+- its runs, the newest first, each a whole backup of the host, with how
+  many it keeps; under each its parts as its `MANIFEST` has them: what
+  was done with each (new, unchanged, not due, left out, failed), the
+  run its copy is from, its size; and what is in no backup;
+- "Files" shows the names of the files in a part that is a tar (the
+  system, a path, the `medium.tar` of a boot medium; names, nothing of
+  their contents);
+- "Download all (tar)" sends a run as one tar, "Download" a part as the
+  file it is, a boot medium as one tar of its directory (`medium.tar`,
+  `restore-usb.sh`, `README.txt`, `meta/`).
 
 Before the first download of a session the password is asked for again;
 after that the session downloads without asking. Every download is in

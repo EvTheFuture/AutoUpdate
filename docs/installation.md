@@ -128,10 +128,7 @@ TIMEOUT=1200     # seconds a host may take (--timeout; unset: 900 for a
                  # deploy, 3600 with --run, 30 for --refresh)
 REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
-BACKUP_KEEP=10   # backups kept per host
-BACKUP_MEDIUM_KEEP=3   # backups kept of the boot medium of a diskless host
-BACKUP_VOLUME_KEEP=2   # images kept of each LVM volume on a boot device
-BACKUP_EXTRA_KEEP=5    # backups kept of each path a host names in BACKUP_EXTRA
+BACKUP_KEEP=3    # runs (whole backups) kept per host, when its preset does not say
 BACKUP_VOLUME_DAYS=7   # a backup that was not told which volumes takes one
                        # again after this many days (0: every time)
 BACKUP_SNAPSHOT_MB=1024   # room for the LVM snapshot a volume is read from
@@ -561,14 +558,14 @@ your machine. What it fetches:
 - `BACKUP_EXTRA` in the host's `autoupgrade.conf` names paths that are
   backed up each on its own, besides all of the above, from any host
   (`BACKUP_EXTRA="/usr/local /srv/www /root"`):
-  `NAME/extra/srv__www/STAMP.tar.gz`. Without the line it is `/usr/local`
+  `extra/srv__www.tar.gz` in a run. Without the line it is `/usr/local`
   (when it is there); `BACKUP_EXTRA=""` takes none.
   The look before a backup lists them with their size, the dialog (`p`
   in the overview, Back up in the web page) shows each with its tick and
   days, and by default every backup takes each one: it is sent only when
   something in it changed (content, owner, mode; not times). One that is
   named and not there on the host fails the backup, so it is not missed.
-  The newest `BACKUP_EXTRA_KEEP` (5) of each are kept. The host reads no
+  The host reads no
   path its own setting does not name, through the gate as well, and the
   setting is changed by a root deploy only
   (`deploy.sh --set 'BACKUP_EXTRA=/srv/www /root' NAME`).
@@ -576,8 +573,8 @@ your machine. What it fetches:
   the boot media (encrypted when lbu encrypts it). Changes not committed
   yet are not in it; the backup says how many there are.
 - From a diskless Alpine also its whole boot medium (`LBU_MEDIA` of
-  `/etc/lbu/lbu.conf`), into a directory of its own,
-  `NAME/medium/20261203-101500/`: what a new stick that boots is written
+  `/etc/lbu/lbu.conf`), into a directory of its own, `medium/` in a run:
+  what a new stick that boots is written
   from. In it:
   - `medium.tar`: every file of the medium, so the apkovl, the kernels,
     modloop, the apk cache and the boot loader files;
@@ -600,19 +597,17 @@ your machine. What it fetches:
   before it writes, and `README.txt` has the same steps by hand.
   It is fetched only when the medium changed: the names, sizes and times
   of its files, the partitions and the first sectors, not every byte of
-  the stick. The newest `BACKUP_MEDIUM_KEEP` (3) are kept; each is as
-  large as what is on the stick.
+  the stick. Each copy is as large as what is on the stick.
   `meta/partboot.bin` is the boot sector of the boot partition as it
   was; it is not written back, a new file system has its own.
 - From a diskless Alpine the LVM volumes on its boot device (the volume
   groups with a physical volume on a partition of the stick), each as
-  `NAME/volumes/VG__LV/20261203-101500.ext4.ptcl.gz`: `partclone` reads
+  `volumes/VG__LV.ext4.ptcl.gz` in a run: `partclone` reads
   only the blocks in use, from an LVM snapshot
   (`lvcreate -s -L 1024m`, `BACKUP_SNAPSHOT_MB`) that is removed after;
   from the volume itself, and said, when there is no room for a
   snapshot. The image is compressed here (`pigz -1` or `gzip -1`) and
-  checked (`gzip -t`). The newest `BACKUP_VOLUME_KEEP` (2) of each are
-  kept. It needs `partclone` on the host (`apk add partclone`).
+  checked (`gzip -t`). It needs `partclone` on the host (`apk add partclone`).
   A volume with swap, without a file system `blkid` knows, or with one
   partclone does not read is not taken, and that is said.
   What a backup takes of a diskless host besides its settings goes by
@@ -621,8 +616,9 @@ your machine. What it fetches:
   never taken by itself. Without a preset the medium is looked at at
   every backup (0 days; it is sent only when it changed) and a volume is
   taken every `BACKUP_VOLUME_DAYS` (7). The preset is the file
-  `NAME/preset` next to the backups (`days medium 0`,
-  `days vg0/lv_images 30`, `days vg0/lv_scratch never`).
+  `preset` in `.parts` of the host (`days medium 0`,
+  `days vg0/lv_images 30`, `days vg0/lv_scratch never`, and `keep 5`:
+  the runs kept of it).
   - `p` in the overview first asks the hosts what is on their boot
     devices (nothing is fetched), then shows it: every part, the system
     of each host first (`/etc` and the package lists, or the apkovl;
@@ -676,14 +672,35 @@ night keeps a new file only when something changed:
 15 4 * * * autoupgrade-deploy --backup >/dev/null
 ```
 
-The backups are in `~/.local/share/autoupgrade/backups/NAME/` (`BACKUP_DIR`
+The backups are in `~/.local/share/autoupgrade/backups/` (`BACKUP_DIR`
 in deploy.conf or `DEPLOY_BACKUPS` moves them; a checkout with a `hosts/`
-directory keeps them in `hosts/backups/`), named by when they were fetched
-(`20261129-141500.tar.gz`, UTC), the newest `BACKUP_KEEP` (10) per host.
-A guest (a line with `on=`) has `NAME-ON/` (`backup-minibomb/`), whether
-its name is on one line of the hosts file or on more, so a second host of
-that name added later moves nothing; backups kept under `NAME/` before
-are moved there once.
+directory keeps them in `hosts/backups/`), as a tree of the hosts:
+
+```
+minibomb/self/20261205-001801/     a run of minibomb: a whole backup
+minibomb/self/latest               the newest run
+minibomb/vm/backup/20261205-001801/  a run of its guest backup (on=minibomb)
+minibomb/vm/ha/...                 a guest of the same name elsewhere is apart
+```
+
+Each backup of a host is a run, a directory named by when it began (UTC,
+one name for every host of the backup) with every part of the host:
+`system.tar.gz` (or `system.apkovl.tar.gz`), `extra/usr__local.tar.gz`,
+`medium/`, `volumes/vg0__lv_images.ext4.ptcl.gz`. A part that was not
+taken in it (it had not changed, its days had not come, it was left out,
+it failed) is the very file of the run it was taken in, a hard link, so it
+takes no room again; `MANIFEST` says of each part what was done with it
+(new, unchanged, not due, left out, not taken, cannot, failed) and the run
+its copy is from, and `sha256sum -c SHA256SUMS` checks them all. Any run
+is a whole backup to restore from. A backup that brings nothing new makes
+no run: the newest one gets a line in its `MANIFEST`. The newest
+`BACKUP_KEEP` (3) runs of a host are kept, or what its preset says
+(`keep N`, set in the dialog of a backup, K in the terminal); a copy goes
+with the last run that has it. `.parts` of the host keeps the newest copy
+of each part and what is known of it. Backups kept by 0.9.64 and before
+(`NAME/`, `NAME-ON/`) are moved into the tree once and made runs. A guest
+whose `on=` changes (in the hosts file of the web page) or a host that is
+renamed takes its backups along.
 They hold the hosts' secrets (`/etc/shadow`, ssh host keys, the
 `secrets` file): the directories are readable by you only, and the place
 to put them is an encrypted filesystem. The remote user must be root or

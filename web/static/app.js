@@ -2902,7 +2902,7 @@
     function backupLine(host, id, size, what, names, label) {
         const line = el("div", "bk-line");
         line.appendChild(el("span", "bk-when", backupWhen(id)));
-        line.appendChild(el("span", "mono bk-size", diskSize(size / 1024)));
+        line.appendChild(el("span", "mono bk-size", size === null ? "" : diskSize(size / 1024)));
         line.appendChild(el("span", "dim bk-what", what));
         const acts = el("span", "bk-acts");
 
@@ -2960,84 +2960,52 @@
             part.appendChild(el("p", "t-1", `In no backup: ${data.miss}`));
         }
 
-        part.appendChild(el("h3", "settings-group", "Settings"));
+        part.appendChild(el("h3", "settings-group", `Runs, the newest first (${data.keep} kept)`));
+        part.appendChild(el("p", "dim", "Each run is a whole backup. A part that was not taken in it is the very file "
+            + "of the run it was taken in (a hard link: no room twice); its MANIFEST says which."));
 
-        if (!data.settings.length) {
-            part.appendChild(el("p", "dim", "None kept."));
+        if (!data.runs.length) {
+            part.appendChild(el("p", "dim", "None kept yet."));
         }
 
-        for (const one of data.settings) {
-            part.appendChild(backupLine(key, one.id, one.size, /apkovl/.test(one.id) ? "the apkovl" : "/etc and the package lists", /\.tar(\.gz)?$/.test(one.id)));
-        }
+        for (const run of data.runs) {
+            part.appendChild(backupLine(key, run.id, null,
+                `${run.parts.filter((one) => one.done === "new").length} new, ${run.parts.length} part(s)`, false, "Download all (tar)"));
+            const list = el("div", "bk-parts");
 
-        if (data.media.length) {
-            part.appendChild(el("h3", "settings-group", "Boot medium"));
-        }
+            for (const one of run.parts) {
+                const line = el("div", "bk-part");
+                line.appendChild(el("span", "mono bk-pname", one.part));
+                const tone = one.done === "new" ? "t-good" : one.done === "failed" ? "t-2" : one.done === "unchanged" || one.done === "migrated" ? "" : "t-1";
+                line.appendChild(el("span", tone + " bk-done", one.done));
+                const from = one.taken && one.done !== "new" ? `of ${backupWhen(one.taken)}` : "";
+                line.appendChild(el("span", "dim bk-what", [one.size !== "-" ? one.size : "", from, one.note].filter(Boolean).join(", ")));
+                const acts = el("span", "bk-acts");
 
-        for (const one of data.media) {
-            part.appendChild(backupLine(key, one.id, one.size, one.what, true, "Download all (tar)"));
-            const files = el("div", "bk-files");
-
-            for (const file of one.files) {
-                if (file.name === "medium.tar") {
-                    continue;
+                if (one.id && /\.tar(\.gz)?$|\/medium$/.test(one.id)) {
+                    const show = el("button", "btn quiet", "Files");
+                    show.type = "button";
+                    show.dataset.bkNames = one.id;
+                    show.dataset.host = key;
+                    acts.appendChild(show);
                 }
 
-                const link = el("a", "mono", file.name);
-                link.href = `/api/backups/get?host=${encodeURIComponent(key)}&id=${encodeURIComponent(one.id + "/" + file.name)}`;
-                link.dataset.bkGet = "1";
-                link.title = diskSize(file.size / 1024);
-                files.appendChild(link);
+                if (one.id) {
+                    const get = el("a", "btn quiet", one.part.endsWith("/") ? "Download (tar)" : "Download");
+                    get.href = `/api/backups/get?host=${encodeURIComponent(key)}&id=${encodeURIComponent(one.id)}`;
+                    get.dataset.bkGet = "1";
+                    acts.appendChild(get);
+                }
+
+                line.appendChild(acts);
+                list.appendChild(line);
             }
 
-            part.appendChild(files);
-        }
-
-        if (data.volumes.length) {
-            part.appendChild(el("h3", "settings-group", "Volumes of the boot device"));
-        }
-
-        for (const one of data.volumes) {
-            const head = el("p", "bk-vol");
-            head.appendChild(el("span", "mono", one.vol));
-            head.appendChild(el("span", "dim", ` ${one.fs}, ${diskSize(one.bytes / 1024)}`
-                + (one.taken ? "" : ", not taken: no file system partclone reads, or partclone is not on the host")));
-            part.appendChild(head);
-
-            if (one.error) {
-                part.appendChild(el("p", "t-2", `The last try failed: ${one.error}`));
+            for (const note of run.notes) {
+                list.appendChild(el("p", "dim", note));
             }
 
-            if (one.taken && !one.images.length) {
-                part.appendChild(el("p", "t-1", "Never taken."));
-            }
-
-            for (const image of one.images) {
-                part.appendChild(backupLine(key, image.id, image.size, "partclone image, gzip", false));
-            }
-        }
-
-        if ((data.extra || []).length) {
-            part.appendChild(el("h3", "settings-group", "Paths of BACKUP_EXTRA"));
-        }
-
-        for (const one of data.extra || []) {
-            const head = el("p", "bk-vol");
-            head.appendChild(el("span", "mono", one.path));
-            head.appendChild(el("span", one.there ? "dim" : "t-2", one.there ? ` ${diskSize(one.bytes / 1024)} on the host` : " not there on the host"));
-            part.appendChild(head);
-
-            if (one.error) {
-                part.appendChild(el("p", "t-2", `The last try failed: ${one.error}`));
-            }
-
-            if (one.there && !one.files.length) {
-                part.appendChild(el("p", "t-1", "Never taken."));
-            }
-
-            for (const file of one.files) {
-                part.appendChild(backupLine(key, file.id, file.size, "tar.gz", true));
-            }
+            part.appendChild(list);
         }
 
         body.replaceChildren(part);
@@ -3045,7 +3013,7 @@
 
     // The names of the files in a backup, under its line; again hides them
     async function backupNames(button) {
-        const line = button.closest(".bk-line");
+        const line = button.closest(".bk-line, .bk-part");
         const next = line.nextElementSibling;
 
         if (next && next.classList.contains("bk-names")) {
@@ -3887,7 +3855,8 @@
         state.take.rows = answer.data.rows;
         state.take.clock = answer.data.clock;
         $("take-text").textContent = "What is ticked is taken when its backup is older than its days (0 takes it at every backup): "
-            + "the system of each host, the boot medium and volumes of diskless ones, the paths of BACKUP_EXTRA.";
+            + "the system of each host, the boot medium and volumes of diskless ones, the paths of BACKUP_EXTRA. "
+            + "Each backup is a run, a whole backup of the host; the oldest go past the runs it keeps.";
         const list = $("take-rows");
 
         answer.data.rows.forEach((row, index) => {
@@ -3915,6 +3884,21 @@
             const does = el("span", "take-does", "");
             does.dataset.takeDoes = index;
             line.append(tick, what, every, does);
+
+            // The runs of the host kept, on the row of its system
+            if (row.item === "system") {
+                const keep = el("input", "take-days");
+                keep.type = "number";
+                keep.min = 1;
+                keep.max = 1000;
+                keep.inputMode = "numeric";
+                keep.value = row.keep || 3;
+                keep.dataset.takeKeep = index;
+                keep.title = "runs (whole backups) of this host kept; the oldest go";
+                const kept = el("span", "take-every take-keep");
+                kept.append(el("span", "dim", "keeps"), keep, el("span", "dim", "runs"));
+                line.append(kept);
+            }
             line.classList.toggle("cannot", Boolean(row.why));
             list.appendChild(line);
         });
@@ -3982,10 +3966,22 @@
                 return;
             }
 
-            parts.push({
+            const part = {
                 host: take.rows[index].host, item: take.rows[index].item, days,
                 on: $("take-rows").querySelector(`[data-take="${index}"]`).checked,
-            });
+            };
+            const keep = $("take-rows").querySelector(`[data-take-keep="${index}"]`);
+
+            if (keep) {
+                part.keep = Number(keep.value);
+
+                if (!Number.isInteger(part.keep) || part.keep < 1 || part.keep > 1000) {
+                    keep.focus();
+                    return;
+                }
+            }
+
+            parts.push(part);
         }
 
         $("take-ok").disabled = true;

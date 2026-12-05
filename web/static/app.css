@@ -1851,6 +1851,37 @@ input[type="file"]::file-selector-button {
     margin: 0.4rem 0 0;
 }
 
+/* The parts of a run, under its line */
+.bk-parts {
+    display: grid;
+    gap: 0.1rem;
+    padding: 0 0 0.5rem 1rem;
+}
+
+.bk-parts > p {
+    margin: 0;
+    font-size: 0.8rem;
+}
+
+.bk-part {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.1rem 0.8rem;
+    font-size: 0.85rem;
+}
+
+.bk-pname {
+    flex: 1 1 14rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.bk-done {
+    flex: none;
+    width: 6rem;
+}
+
 /* --- the settings of the control center ------------------------------------ */
 
 .settings {

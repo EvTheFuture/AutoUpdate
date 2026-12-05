@@ -815,7 +815,7 @@ class WebTest(unittest.TestCase):
     def test_backups(self):
         """What is kept of a host: listed, looked into, downloaded after
         the password was given once in the session."""
-        store = os.path.join(self.dir, "backups", "web")
+        store = os.path.join(self.dir, "backups", "web", "self", ".parts")
         medium = os.path.join(store, "medium", "20261203-101500")
         volume = os.path.join(store, "volumes", "vg0__lv_images")
         os.makedirs(os.path.join(medium, "meta"))
@@ -908,6 +908,54 @@ class WebTest(unittest.TestCase):
                     "medium/20261203-101500/../../state", "medium/20261203-101500/meta"):
             self.assertEqual(self.ask("GET", get + urllib.parse.quote(bad, safe=""), headers=session)[0], 404, bad)
 
+        # The runs, each a whole backup: what its MANIFEST says of each
+        # part, the run as a tar, a part of it
+        run = os.path.join(os.path.dirname(store), "20261204-030000")
+        os.makedirs(os.path.join(run, "medium"))
+        os.makedirs(os.path.join(run, "extra"))
+        os.link(os.path.join(store, "20261202-080000.tar.gz"), os.path.join(run, "system.tar.gz"))
+
+        with open(os.path.join(run, "medium", "README.txt"), "w", encoding="utf-8") as handle:
+            handle.write("read me")
+
+        os.symlink("/etc/passwd", os.path.join(run, "extra", "x.tar.gz"))
+
+        with open(os.path.join(run, "MANIFEST"), "w", encoding="utf-8") as handle:
+            handle.write("# web, run 20261204-030000\nPART\tDONE\tTAKEN\tSIZE\tSHA256\tNOTE\n"
+                         "system.tar.gz\tunchanged\t20261202-080000\t1K\t" + "a" * 64 + "\t\n"
+                         "medium/\tnew\t20261204-030000\t3.2G\t-\tsdb1\n"
+                         "extra/x.tar.gz\tnew\t20261204-030000\t1K\t-\t\n"
+                         "volumes/vg0__lv_x\tcannot\t-\t-\t-\tswap\n"
+                         "../../etc/passwd\tnew\t-\t-\t-\t\n"
+                         "# 2026-12-05 03:00 UTC: looked again, nothing new\n")
+
+        os.symlink(os.path.join(os.path.dirname(store), "20261204-030000"), os.path.join(os.path.dirname(store), "20261205-000000"))
+        data = self.ask("POST", "/api/backups", {"host": "web"}, session)[2]
+        self.assertEqual([one["run"] for one in data["runs"]], ["20261204-030000"])
+        parts = data["runs"][0]["parts"]
+        self.assertEqual([(one["part"], one["done"], one["taken"], one.get("id")) for one in parts], [
+            ("system.tar.gz", "unchanged", "20261202-080000", "run/20261204-030000/system.tar.gz"),
+            ("medium/", "new", "20261204-030000", "run/20261204-030000/medium"),
+            ("extra/x.tar.gz", "new", "20261204-030000", None), ("volumes/vg0__lv_x", "cannot", "", None), ("../../etc/passwd", "new", "", None)])
+        self.assertEqual(data["runs"][0]["notes"], ["2026-12-05 03:00 UTC: looked again, nothing new"])
+        self.assertEqual(data["keep"], "3")
+        status, _, body = self.ask("GET", get + "run/20261204-030000/system.tar.gz", headers=session)
+
+        with open(os.path.join(store, "20261202-080000.tar.gz"), "rb") as handle:
+            self.assertEqual((status, body), (200, handle.read()))
+
+        status, _, names = self.ask("POST", "/api/backups/names", {"host": "web", "id": "run/20261204-030000/system.tar.gz"}, session)
+        self.assertEqual(names["names"], ["etc/", "etc/hostname"])
+        status, heads, body = self.ask("GET", get + "run/20261204-030000", headers=session)
+        self.assertEqual((status, heads["Content-Disposition"]), (200, 'attachment; filename="web-run-20261204-030000.tar"'))
+
+        with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+            self.assertIn("web-run-20261204-030000/system.tar.gz", tar.getnames())
+            self.assertNotIn("web-run-20261204-030000/extra/x.tar.gz", tar.getnames())
+
+        for bad in ("run/20261204-030000/extra/x.tar.gz", "run/20261205-000000", "run/20261204-030000/MANIFEST/../../../x"):
+            self.assertEqual(self.ask("GET", get + urllib.parse.quote(bad, safe=""), headers=session)[0], 404, bad)
+
         self.assertEqual(self.ask("GET", "/api/backups/get?host=nohost&id=x", headers=session)[0], 400)
         # Another session has to give the password itself
         other = self.login()
@@ -923,7 +971,7 @@ class WebTest(unittest.TestCase):
         """The paths a host names in BACKUP_EXTRA: rows of the dialog with
         their days (every backup by default), their backups listed and
         downloaded as the others."""
-        store = os.path.join(self.dir, "backups", "web")
+        store = os.path.join(self.dir, "backups", "web", "self", ".parts")
         folder = os.path.join(store, "extra", "srv__www")
         os.makedirs(folder)
         now = int(time.time())
@@ -965,7 +1013,7 @@ class WebTest(unittest.TestCase):
     def test_backup_dialog(self):
         """What a backup takes: the look, the rows with ticks and days, the
         parts that are due, the preset when it is to be remembered."""
-        store = os.path.join(self.dir, "backups", "db")
+        store = os.path.join(self.dir, "backups", "db", "self", ".parts")
         os.makedirs(os.path.join(store, "medium"))
         os.makedirs(os.path.join(store, "volumes", "vg0__lv_images"))
         now = int(time.time())
@@ -1005,20 +1053,22 @@ class WebTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(store, "preset")))
 
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
-            self.assertIn("--backup --only=db:medium,db:vg0/lv_new db", handle.read())
+            self.assertIn("--backup --only=db:medium,db:vg0/lv_new --keep=db:3 db", handle.read())
 
         # Its days set to one for this backup: taken now. Remembered: the
         # preset of the host, an unticked part as never
         parts[1]["days"] = 1
         parts[2]["on"] = False
+        parts[5]["keep"] = 5
         status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts, "remember": True}, session)
         self.assertEqual((status, data["taken"]), (200, ["db:medium", "db:vg0/lv_images"]))
 
         with open(os.path.join(store, "preset"), encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "days medium 0\ndays vg0/lv_images 1\ndays vg0/lv_new never\ndays system 0\n")
+            self.assertEqual(handle.read(), "days medium 0\ndays vg0/lv_images 1\ndays vg0/lv_new never\ndays system 0\nkeep 5\n")
 
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(store, "preset")).st_mode), 0o600)
         rows = self.ask("POST", "/api/backup/look", {"hosts": ["db"]}, session)[2]["rows"]
+        self.assertEqual(rows[0]["keep"], 5)
         self.assertEqual([(row["item"], row["on"], row["days"]) for row in rows],
                          [("system", True, 0), ("medium", True, 0), ("vg0/lv_images", True, 1), ("vg0/lv_new", False, 7), ("vg0/lv_swap", False, 7),
                           ("vg0/lv_x", False, 7)])
@@ -1027,7 +1077,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": none}, session)[2]["taken"], ["db:-system"])
 
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
-            self.assertIn("--backup --only=db:-system db\n", handle.read())
+            self.assertIn("--backup --only=db:-system --keep=db:5 db\n", handle.read())
 
         # Only parts the look found, each once, with days that are days
         bad = lambda body: self.ask("POST", "/api/backup/take", body, session)[0]
@@ -1037,6 +1087,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], days=5000)] + parts[3:]}), 400)
         self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], days="7")] + parts[3:]}), 400)
         self.assertEqual(bad({"hosts": ["db"], "parts": parts[:2] + [dict(parts[2], host="web")] + parts[3:]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:5] + [dict(parts[5], keep=0)]}), 400)
+        self.assertEqual(bad({"hosts": ["db"], "parts": parts[:5] + [dict(parts[5], keep="3")]}), 400)
         # A volume that cannot be taken cannot be ticked
         status, _, data = self.ask("POST", "/api/backup/take", {"hosts": ["db"], "parts": parts[:3] + [dict(parts[3], on=True)] + parts[4:]}, session)
         self.assertEqual((status, data["error"]), (400, "vg0/lv_swap of db cannot be taken: swap"))

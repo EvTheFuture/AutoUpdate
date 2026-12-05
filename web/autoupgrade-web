@@ -99,6 +99,9 @@ WG_IF_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42,43}=?$")
 BACKUP_STAMP_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
 BACKUP_DIR_RE = re.compile(r"^[A-Za-z0-9._+-]{1,128}$")
+# A run of a host (a whole backup), and a part in it
+BACKUP_RUN_RE = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?$")
+RUN_PART_RE = re.compile(r"^(system\.[a-z.]{1,20}|medium/|volumes/[A-Za-z0-9._+-]{1,200}|extra/[A-Za-z0-9._+-]{1,200})$")
 # A path of BACKUP_EXTRA, as a host may name it
 EXTRA_PATH_RE = re.compile(r"^/[A-Za-z0-9._@+/-]{1,300}$")
 # The names of the files in a backup that a page is shown at most
@@ -253,6 +256,58 @@ def backups_of(store):
     return found
 
 
+def runs_of(folder, most=50):
+    """The runs kept of a host in its directory FOLDER (each a whole
+    backup), the newest first, with what their MANIFEST says of each part,
+    and the ids of what can be downloaded: a run as a tar, each file of it,
+    a boot medium in it as a tar. Names are checked; links are left out."""
+    found = {"runs": [], "ids": {}}
+
+    try:
+        names = sorted((name for name in os.listdir(folder) if BACKUP_RUN_RE.match(name)), reverse=True)[:most]
+    except OSError:
+        return found
+
+    for name in names:
+        path = os.path.join(folder, name)
+
+        if os.path.islink(path) or not os.path.isdir(path) or not plain_file(os.path.join(path, "MANIFEST")):
+            continue
+
+        run = {"run": name, "id": f"run/{name}", "parts": [], "notes": []}
+        found["ids"][run["id"]] = (path, "dir")
+
+        with open(os.path.join(path, "MANIFEST"), encoding="utf-8", errors="replace") as file:
+            for line in file.read(1 << 20).split("\n")[:500]:
+                if line.startswith("# ") and re.match(r"^# \d{4}-\d\d-\d\d ", line):
+                    run["notes"].append(line[2:][:300])
+                    continue
+
+                field = line.split("\t")
+
+                if line.startswith("#") or len(field) < 6 or field[0] == "PART":
+                    continue
+
+                part = {"part": field[0][:200], "done": field[1][:20], "taken": field[2] if BACKUP_STAMP_RE.match(field[2]) else "",
+                        "size": field[3][:12], "sha": field[4] if re.fullmatch(r"[0-9a-f]{64}", field[4]) else "", "note": field[5][:300]}
+                where = os.path.join(path, part["part"].rstrip("/"))
+
+                if RUN_PART_RE.match(part["part"]) and not os.path.islink(where):
+                    if part["part"].endswith("/") and os.path.isdir(where):
+                        part["id"] = f"run/{name}/{part['part'].rstrip('/')}"
+                        found["ids"][part["id"]] = (where, "dir")
+                    elif plain_file(where):
+                        part["id"] = f"run/{name}/{part['part']}"
+                        part["bytes"] = os.path.getsize(where)
+                        found["ids"][part["id"]] = (where, "file")
+
+                run["parts"].append(part)
+
+        found["runs"].append(run)
+
+    return found
+
+
 def extra_folder(path):
     """The directory the backups of a path of BACKUP_EXTRA are kept in, as
     deploy.sh names it."""
@@ -261,8 +316,8 @@ def extra_folder(path):
 
 
 def preset_of(store):
-    """The preset of a host: for the medium and for each volume the days
-    its backup may get old before it is taken again, or "never"."""
+    """The preset of a host: for each part the days its backup may get old
+    before it is taken again, or "never"; "keep": the runs kept."""
     days = {}
 
     try:
@@ -272,6 +327,9 @@ def preset_of(store):
 
                 if len(words) == 3 and words[0] == "days" and (words[2] == "never" or re.fullmatch(r"\d{1,4}", words[2])):
                     days[words[1]] = words[2] if words[2] == "never" else int(words[2])
+                elif len(words) == 2 and words[0] == "keep" and re.fullmatch(r"[1-9]\d{0,3}", words[1]):
+                    # The runs of the host kept (no part is named keep)
+                    days["keep"] = words[1]
     except OSError:
         pass
 
@@ -296,7 +354,7 @@ def volume_cannot(fs, how):
     return f"{fs}, which partclone does not read"
 
 
-def take_rows(store, host, volume_days):
+def take_rows(store, host, volume_days, keep=3):
     """What a backup can take of a host, as the last look found it: its
     system (/etc and the package lists, or the apkovl), of a diskless one
     the boot medium and the volumes of its boot device, of any the paths
@@ -316,6 +374,8 @@ def take_rows(store, host, volume_days):
     last = os.path.join(store, system.get("file", "x/"))
     size = os.path.getsize(last) if BACKUP_FILE_RE.match(system.get("file", "")) and plain_file(last) else 0
     row("system", size, "apkovl" if system.get("kind") == "apkovl" else "tar", number(system.get("checked", "")) or 0, 0)
+    # The runs of the host kept, on the row of its system
+    rows[-1]["keep"] = number(preset.get("keep", "")) or keep
 
     look = state_lines(os.path.join(store, "medium", "look"))
 
@@ -2182,13 +2242,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(409, "where the backups are kept is not known yet: the overview has to be read once")
             return None
 
-        # As deploy.sh names it: NAME-ON for a guest
-        name = re.sub(r"[^A-Za-z0-9._@-]", "_", self.app.fleet.state.get("bkdirs", {}).get(host, host))
+        return os.path.join(self.backup_home(base, host), ".parts")
 
-        if name in ("", ".", ".."):
-            name = re.sub(r"[^A-Za-z0-9._@-]", "_", host)
+    def backup_home(self, base, host):
+        """The directory of a host in the tree of backups, as deploy.sh
+        says it: HOST/self, HOST/vm/NAME."""
+        where = self.app.fleet.state.get("bkdirs", {}).get(host, "")
+        parts = where.split("/")
 
-        return os.path.join(base, name)
+        if not where or any(part in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9._@-]{1,128}", part) for part in parts):
+            parts = [re.sub(r"[^A-Za-z0-9._@-]", "_", host) or "_", "self"]
+
+        return os.path.join(base, *parts)
 
     def backups(self, session, data):
         """What is kept here of a host: settings, boot media, volumes."""
@@ -2204,7 +2269,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         found = backups_of(store)
         del found["ids"]
-        self.say(200, dict(found, host=host, unlocked=bool(session.get("downloads")), clock=time.time()))
+        runs = runs_of(os.path.dirname(store))["runs"]
+        keep = preset_of(store).get("keep") or self.app.fleet.state["meta"].get("backup_keep", "3")
+        self.say(200, dict(found, host=host, runs=runs, keep=keep, unlocked=bool(session.get("downloads")), clock=time.time()))
+
+    def backup_ids(self, store):
+        """What of a host can be named to download or look into: the runs
+        and their parts, and what is kept in .parts."""
+        ids = backups_of(store)["ids"]
+        ids.update(runs_of(os.path.dirname(store))["ids"])
+        return ids
 
     def backup_names(self, session, data):
         """The names of the files in one backup: of the settings, or of
@@ -2221,10 +2295,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         ident = data.get("id")
-        path, kind = backups_of(store)["ids"].get(ident if isinstance(ident, str) else "", (None, None))
+        path, kind = self.backup_ids(store).get(ident if isinstance(ident, str) else "", (None, None))
 
         if path is None:
             self.refuse(404, "no such backup of that host")
+            return
+
+        if kind == "dir" and not plain_file(os.path.join(path, "medium.tar")):
+            self.refuse(409, "the names in it cannot be shown: download it")
             return
 
         if kind == "dir":
@@ -2266,7 +2344,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if store is None:
                 return None
 
-            rows += take_rows(store, host, number(meta.get("volume_days", "")) or 7)
+            rows += take_rows(store, host, number(meta.get("volume_days", "")) or 7, number(meta.get("backup_keep", "")) or 3)
 
         return rows
 
@@ -2313,6 +2391,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         known = {(row["host"], row["item"]): row for row in rows}
         chosen = {}
+        kept = {}
 
         for part in parts:
             key = (part.get("host"), part.get("item")) if isinstance(part, dict) else None
@@ -2327,6 +2406,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.refuse(400, f"{key[1]} of {key[0]} cannot be taken: {known[key]['why']}")
                 return
 
+            # The runs of the host kept: on the row of its system
+            if key[1] == "system":
+                keep = part.get("keep", known[key].get("keep", 3))
+
+                if not isinstance(keep, int) or isinstance(keep, bool) or not 1 <= keep <= 1000:
+                    self.refuse(400, "the runs kept of a host, from 1 to 1000")
+                    return
+
+                kept[key[0]] = keep
+
             chosen[key] = (part["on"], days)
 
         now = time.time()
@@ -2339,6 +2428,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for host in hosts:
                 lines = [f"days {item} {days if on else 'never'}\n" for (name, item), (on, days) in chosen.items()
                          if name == host and not known[(name, item)]["why"]]
+                lines += [f"keep {kept[host]}\n"] if host in kept else []
 
                 if not lines:
                     continue
@@ -2359,7 +2449,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         address = self.client_address[0]
 
         try:
-            run_id = self.app.fleet.start("backup", hosts, more=["--only=" + ",".join(only)])
+            more = ["--only=" + ",".join(only)]
+            more += ["--keep=" + ",".join(f"{host}:{keep}" for host, keep in kept.items())] if kept else []
+            run_id = self.app.fleet.start("backup", hosts, more=more)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             self.app.audit(session["user"], address, f"action=backup hosts={','.join(hosts)} not started")
             self.refuse(500, str(error))
@@ -2405,7 +2497,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if store is None:
             return
 
-        path, kind = backups_of(store)["ids"].get(ident, (None, None))
+        path, kind = self.backup_ids(store).get(ident, (None, None))
 
         if path is None:
             self.refuse(404, "no such backup of that host")

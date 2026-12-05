@@ -307,6 +307,9 @@
 #                          only when ticked there. Without one: the
 #                          medium at every backup, a volume every
 #                          BACKUP_VOLUME_DAYS (7)
+#   --keep=HOST:N,...      with --backup: the runs (whole backups) kept of
+#                          these hosts, the oldest go; else what their
+#                          preset says (keep N), else BACKUP_KEEP (3)
 #   --only=LIST            with --backup: besides the system (/etc and the
 #                          package lists, or the apkovl) only the things
 #                          of LIST: medium, VG/LV, a path of BACKUP_EXTRA,
@@ -555,6 +558,7 @@ backup_volumes=auto
 # --backup-look: only ask the hosts what
 # is on their boot devices
 backup_only=""
+backup_keep_for=""
 backup_look=0
 # --backup-tools: install what backups need on the hosts
 backup_tools=0
@@ -3598,7 +3602,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_EXTRA_KEEP BACKUP_KEEP BACKUP_MEDIUM_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_VOLUME_KEEP BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -4101,20 +4105,43 @@ hosts_scan() {
                 print FNR "\t" k "\t" w[1]
                 next
             }
-            # Where its backups are kept: NAME-ON for a guest, whether or
-            # not its name is on another line too, so that adding one does
-            # not move them; its key when a host of the file has that name
+            # Where its backups are kept, worked out at the end
             if (mode == "dirs") {
-                d = k
-                if (o != "" && o != "-" && !((w[1] "-" o) in seen))
-                    d = w[1] "-" o
-                print k "\t" d
+                n++
+                dk[n] = k
+                dn[n] = w[1]
+                don[n] = (o == "-" ? "" : o)
+                if (!(w[1] in first))
+                    first[w[1]] = n
                 next
             }
             line = k
             for (i = 2; i <= nw; i++)
                 line = line " " w[i]
             print line (made ? " as=" w[1] : "")
+        }
+        # A name as one directory
+        function part(x) {
+            gsub(/[^A-Za-z0-9._@-]/, "_", x)
+            return (x == "" || x == "." || x == "..") ? "_" : x
+        }
+        # Where the guests of line i go: the host itself for a host, its
+        # own directory for a guest
+        function base(i, depth,    j) {
+            if (don[i] == "")
+                return part(dn[i])
+            if (!(don[i] in first) || depth > 8)
+                return part(don[i]) "/vm/" part(dn[i])
+            j = first[don[i]]
+            return base(j, depth + 1) "/vm/" part(dn[i])
+        }
+        # The tree of backups: HOST/self for a host, HOST/vm/NAME for a
+        # guest; the key, the directory, and where 0.9.64 had it (NAME-ON)
+        END {
+            if (mode != "dirs")
+                exit
+            for (i = 1; i <= n; i++)
+                print dk[i] "\t" (don[i] == "" ? part(dn[i]) "/self" : base(i, 0)) "\t" (don[i] == "" ? "" : part(dn[i] "-" don[i]))
         }' "$(hosts_file)" "$(hosts_file)"
 }
 
@@ -4588,7 +4615,10 @@ hosts_store() {
         cp "$_hs_file" "$_hs_file.bak"
     fi
 
+    backup_dirs | cut -f 1,2 >"$stage/hs.where"
     cat "$stage/hosts.tidied" >"$_hs_file"
+    # A host now on another one: its backups along
+    backup_where_move "$stage/hs.where" key
 }
 
 # hosts_put SUM|- - --hosts-put: the hosts file from standard input
@@ -8120,7 +8150,7 @@ center_backups() {
             continue
         fi
 
-        awk -F '\t' -v name="$_cb_k" -v kept="$(backup_files "$_cb_d" | grep -c . || true)" '
+        awk -F '\t' -v name="$_cb_k" -v kept="$(backup_runs "${_cb_d%/.parts}" | grep -c . || true)" '
             {
                 e = index($0, "=")
                 if (e > 0)
@@ -9157,26 +9187,30 @@ ALTS
             set -- "$@" "$(center_line Note "$(ui_cut "$_ci_bn" 70)")"
         fi
 
-        set -- "$@" "$(center_line In "${_ci_dim}$(backup_store "$_ci_key")$S_OFF")"
-        _ci_ms=$(backup_store "$_ci_key")/medium
-        _ci_mf=$(backup_state "$_ci_ms" file)
+        _ci_ms=$(backup_store "$_ci_key")
+        _ci_hd=${_ci_ms%/.parts}
+        _ci_ms=$_ci_ms/medium
+        _ci_run=$(backup_runs "$_ci_hd" | head -n 1)
+        set -- "$@" "$(center_line In "${_ci_dim}$_ci_hd, keeps $(host_keep "${_ci_ms%/medium}") run(s)$S_OFF")"
 
-        if [ -n "$_ci_mf" ]; then
-            set -- "$@" "$(center_line "Boot medium" "$(backup_when "$_ci_mf")  $(backup_state "$_ci_ms" size)  ${_ci_dim}checked $(ep_rel "$(backup_state "$_ci_ms" checked)"), restore-usb.sh in medium/$_ci_mf$S_OFF")"
-            set -- "$@" "$(center_line "" "${_ci_dim}$(ui_cut "$(backup_state "$_ci_ms" desc)" 70)$S_OFF")"
+        # The newest run: each part, new or where its copy is from
+        if [ -n "$_ci_run" ]; then
+            set -- "$@" "$(center_line "Newest run" "$_ci_run/  ${_ci_dim}a whole backup$S_OFF")"
+            awk -F '\t' '
+                /^#/ || $1 == "PART" { next }
+                {
+                    from = ($3 != "-" && $2 != "new") ? ", of " substr($3, 1, 4) "-" substr($3, 5, 2) "-" substr($3, 7, 2) " " substr($3, 10, 2) ":" substr($3, 12, 2) : ""
+                    print $1 "\t" $2 " " $4 from ($6 != "" ? "; " $6 : "")
+                }' "$_ci_hd/$_ci_run/MANIFEST" >"$stage/c.parts"
+
+            while IFS='	' read -r _ci_pl _ci_pv; do
+                set -- "$@" "$(center_line "" "$(ui_cut "$_ci_pl  $_ci_pv" 76)")"
+            done <"$stage/c.parts"
         fi
 
-        volumes_show "$(backup_store "$_ci_key")" "" >"$stage/c.vols"
-
-        while IFS= read -r _ci_vl; do
-            set -- "$@" "$(center_line "Volume" "$(ui_cut "$_ci_vl" 70)")"
-        done <"$stage/c.vols"
-
-        extras_show "$(backup_store "$_ci_key")" "" >"$stage/c.xtra"
-
-        while IFS= read -r _ci_vl; do
-            set -- "$@" "$(center_line "Path" "$(ui_cut "$_ci_vl" 70)")"
-        done <"$stage/c.xtra"
+        if [ -n "$(backup_state "$_ci_ms" desc)" ]; then
+            set -- "$@" "$(center_line "Boot medium" "${_ci_dim}$(ui_cut "$(backup_state "$_ci_ms" desc)" 70)$S_OFF")"
+        fi
 
         _ci_mm=$(backup_state "$_ci_ms" miss)
 
@@ -9841,7 +9875,7 @@ export_overview() {
     printf 'meta\t%s\t%s\n' version "$c_build" program "$(cat "$top/VERSION" 2>/dev/null) ($(top_rev))" now "$(date +%s)" access "$access" gate_user "$(gate_user_default)" \
         hosts_file "$(hosts_file)" status_file "$(status_file)" rebooting_file "$(rebooting_file)" conf "$deploy_conf" runs_dir "$(center_runs_dir)" \
         ignored_file "$(ignored_file)" \
-        backup_dir "$(backup_dir)" volume_days "$(backup_volume_days)" \
+        backup_dir "$(backup_dir)" volume_days "$(backup_volume_days)" backup_keep "$(backup_keep)" \
         backup_auto_days "$(conf_number BACKUP_AUTO_DAYS 0 0 365)" backup_auto_hour "$(conf_number BACKUP_AUTO_HOUR 3 0 23)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
@@ -10347,6 +10381,7 @@ host_rename() {
     fi
 
     hosts_scan keys >"$stage/hn.keys"
+    backup_where >"$stage/hn.where"
     cp "$_hn_file" "$stage/hn.before"
 
     # The name at the start of its line
@@ -10385,11 +10420,48 @@ host_rename() {
     echo "hosts file: $1 is $_hn_new now"
     hosts_rekey "$stage/hn.keys"
     hosts_tidy_file >/dev/null 2>&1 || true
+    backup_where_move "$stage/hn.where"
+}
+
+# backup_where - the line of each host in the hosts file and the directory
+# of its backups, a tab between
+# shellcheck disable=SC2317,SC2329
+backup_where() {
+    hosts_scan keys >"$stage/bw.keys"
+    hosts_scan dirs | awk -F '\t' 'NR == FNR { l[NR] = $1; next } { print l[FNR] "\t" $2 }' "$stage/bw.keys" -
+}
+
+# backup_where_move BEFORE [key] - the backups of each host that are
+# somewhere else now than in BEFORE (backup_where before the hosts file
+# changed: a host renamed, or the host it is on; with "key" by the keys of
+# backup_dirs) moved there, the outer ones first, when nothing is there
+# yet. Says what it moved
+# shellcheck disable=SC2317,SC2329
+backup_where_move() {
+    _bwm_base=$(backup_dir)
+
+    if [ "${2:-}" = key ]; then
+        backup_dirs | cut -f 1,2
+    else
+        backup_where
+    fi | awk -F '\t' 'NR == FNR { o[$1] = $2; next } ($1 in o) && o[$1] != $2 { print gsub("/", "/", o[$1]) "\t" o[$1] "\t" $2 }' "$1" - |
+        sort -n | cut -f 2,3 >"$stage/bw.moves"
+
+    while IFS='	' read -r _bwm_o _bwm_n; do
+
+        if [ -d "$_bwm_base/$_bwm_o" ] && [ ! -e "$_bwm_base/$_bwm_n" ]; then
+            mkdir -p "$(dirname "$_bwm_base/$_bwm_n")"
+            mv "$_bwm_base/$_bwm_o" "$_bwm_base/$_bwm_n"
+            echo "backups: $_bwm_o is $_bwm_n now"
+            rmdir "$(dirname "$_bwm_base/$_bwm_o")" "$(dirname "$(dirname "$_bwm_base/$_bwm_o")")" 2>/dev/null || true
+        fi
+    done <"$stage/bw.moves"
 }
 
 # host_state_move OLD NEW - what is kept of the host OLD (the caches, the
-# deployment log, the rows open in the overview, its backups and its host
-# key where ssh keeps it under the name) under NEW. Says what it did
+# deployment log, the rows open in the overview and its host key where ssh
+# keeps it under the name) under NEW; its backups go by its line
+# (backup_where_move). Says what it did
 host_state_move() {
     # The caches and the log: the first field, the second in the log
     for _hn_f in "$(status_file)" "$(routes_file)" "$(deploy_log_file)"; do
@@ -10416,14 +10488,6 @@ host_state_move() {
     fi
 
     echo "status, routes and the deployment log of $1 follow to $2"
-
-    # The backups, when there are none under the new name yet
-    _hn_b=$(backup_store "$1")
-
-    if [ -d "$_hn_b" ] && ! [ -e "$(backup_store "$2")" ]; then
-        mv "$_hn_b" "$(backup_store "$2")"
-        echo "backups: $_hn_b is $(backup_store "$2") now"
-    fi
 
     # A host key kept under the name (HostKeyAlias): the same key under the
     # new name too. Hashed entries cannot be read; ssh asks once then
@@ -10604,6 +10668,7 @@ center_refresh() {
 # backup is called off
 center_take_ask() {
     c_take_opt=""
+    c_take_keep=""
     : >"$stage/c.vsel"
     : >"$stage/c.vmiss"
 
@@ -10628,7 +10693,8 @@ center_take_ask() {
 
         _cva_kind=$(backup_state "$_cva_s" kind)
         _cva_at=$(backup_state "$_cva_s" checked)
-        printf '%s\t%s\tsystem\t%s\t%s\t%s\t%s\t\n' "$_cva_on" "$_cva_h" "${_cva_b:-0}" "${_cva_kind:-tar}" "${_cva_at:-0}" "$_cva_days" >>"$stage/c.vsel"
+        # The runs of the host kept, on the row of its system
+        printf '%s\t%s\tsystem\t%s\t%s\t%s\t%s\t\t%s\n' "$_cva_on" "$_cva_h" "${_cva_b:-0}" "${_cva_kind:-tar}" "${_cva_at:-0}" "$_cva_days" "$(host_keep "$_cva_s")" >>"$stage/c.vsel"
 
         if [ -f "$_cva_s/medium/look" ]; then
             _cva_days=$(preset_days "$_cva_s" medium)
@@ -10758,6 +10824,9 @@ center_take_ask() {
                     else
                         does = "skipped: backup " span(age) " old"
 
+                    if (f[3] == "system")
+                        does = does "; keeps " f[9] " run(s)"
+
                     printf "%s %s %-14.14s %s %4s  %s\n", (i == pos ? ">" : " "), (f[8] != "" ? " - " : f[1] == 1 ? "[x]" : "[ ]"), f[2], what, (f[8] != "" ? "" : f[7] " d"), does
                 }
             }' "$stage/c.vsel" >"$stage/c.vlines"
@@ -10804,7 +10873,7 @@ center_take_ask() {
         fi
 
         set -- "$@" "" "$_cva_l Remember this: ticks and days become the preset of these hosts (P and --backup go by it)"
-        ui_box_draw "Backup: what to take" "Space ticks, a all, n none, d days, Enter starts, Esc calls it off" "$@"
+        ui_box_draw "Backup: what to take" "Space ticks, a all, n none, d days, K runs kept, Enter starts, Esc calls it off" "$@"
 
         case "$(tui_key)" in
         up | k)
@@ -10853,10 +10922,32 @@ center_take_ask() {
                 scr_dirty=1
             fi
             ;;
+        K)
+            # How many runs of the host of the row are kept
+            if [ "$_cva_pos" -le "$_cva_n" ]; then
+                _cva_item=$(sed -n "${_cva_pos}p" "$stage/c.vsel" | cut -f 2)
+
+                if ui_prompt "Runs (whole backups) of $_cva_item kept; the oldest go" "$(awk -F '\t' -v h="$_cva_item" '$2 == h && $3 == "system" { print $9 }' "$stage/c.vsel")"; then
+
+                    case "$answer" in
+                    '' | *[!0-9]* | 0 | ?????*) ;;
+                    *)
+                        awk -F '\t' -v OFS='\t' -v h="$_cva_item" -v k="$answer" '$2 == h && $3 == "system" { $9 = k + 0 } { print }' "$stage/c.vsel" >"$stage/c.vsel.new"
+                        mv -f "$stage/c.vsel.new" "$stage/c.vsel"
+                        ;;
+                    esac
+                fi
+
+                scr_dirty=1
+            fi
+            ;;
         enter | y | Y) break ;;
         esc | q | eof) return 1 ;;
         esac
     done
+
+    # The runs each host keeps, for this backup (and the preset)
+    c_take_keep="--keep=$(awk -F '\t' '$3 == "system" { printf "%s%s:%s", s, $2, $9; s = "," }' "$stage/c.vsel")"
 
     # Remembered: the preset of every host that was shown
     if [ "$_cva_rem" = 1 ]; then
@@ -10865,7 +10956,9 @@ center_take_ask() {
 
         while IFS= read -r _cva_h; do
             _cva_s=$(backup_store "$_cva_h")
-            awk -F '\t' -v h="$_cva_h" '$2 == h && $8 == "" { print "days " $3 " " ($1 == 1 ? $7 : "never") }' "$stage/c.vsel" >"$_cva_s/preset"
+            awk -F '\t' -v h="$_cva_h" '
+                $2 == h && $8 == "" { print "days " $3 " " ($1 == 1 ? $7 : "never") }
+                $2 == h && $3 == "system" { print "keep " $9 }' "$stage/c.vsel" >"$_cva_s/preset"
             chmod 600 "$_cva_s/preset"
         done <"$stage/c.vhosts"
     fi
@@ -10897,7 +10990,8 @@ center_backup_pass() {
     shift 2
     rm -f "$stage/c.progress"
     DEPLOY_PROGRESS="$stage/c.progress" "$top/tools/deploy.sh" --backup "$_cbp_opt" "$@" >"$stage/c.backup.pass" 2>&1 </dev/null &
-    center_progress "$!" "$#" "$_cbp_title" "done"
+    # The hosts, not the options among them
+    center_progress "$!" "$(printf '%s\n' "$@" | grep -vc '^--')" "$_cbp_title" "done"
     cat "$stage/c.backup.pass" >>"$stage/c.backup"
 }
 
@@ -10952,7 +11046,7 @@ center_backup() {
             return 0
         fi
 
-        center_backup_pass "Backup: fetching from" "${c_take_opt:---no-volumes}" "$@"
+        center_backup_pass "Backup: fetching from" "${c_take_opt:---no-volumes}" ${c_take_keep:+"$c_take_keep"} "$@"
     fi
 
     center_load
@@ -10983,18 +11077,19 @@ center_backup() {
 # center_backups_of NAME - its backups as a menu; Enter on one sends it
 # back to the host, into a directory of its own there
 center_backups_of() {
-    _cbo_s=$(backup_store "$1")
+    backup_store "$1" >/dev/null
+    _cbo_s=$(backup_host_dir "$1")
 
-    if [ -z "$(backup_files "$_cbo_s")" ]; then
+    if [ -z "$(backup_systems "$_cbo_s")" ]; then
         c_msg="no backup of $1 yet: p fetches one"
         return 0
     fi
 
-    printf '%s\n' "Backups of $1, kept in $_cbo_s" "Enter sends one back to $1, into a directory of its own there" >"$stage/header"
+    printf '%s\n' "Runs of $1, kept in $_cbo_s" "Enter sends the system of one back to $1, into a directory of its own there" >"$stage/header"
     : >"$stage/items"
 
-    for _cbo_f in $(backup_files "$_cbo_s"); do
-        printf '%s\t%s\t%s  %s\n' "$_cbo_f" "$(backup_when "$_cbo_f")" "$(backup_size "$_cbo_s/$_cbo_f")" "$_cbo_f" >>"$stage/items"
+    for _cbo_f in $(backup_systems "$_cbo_s"); do
+        printf '%s\t%s\t%s  %s\n' "${_cbo_f%%/*}" "$(backup_when "$_cbo_f")" "$(backup_size "$_cbo_s/$_cbo_f")" "$_cbo_f" >>"$stage/items"
     done
 
     printf '%s\n' "-		" "q	Back	" >>"$stage/items"
@@ -12503,8 +12598,7 @@ center_settings() {
             "timeout	Time limit of a host	${job_timeout:-900 s deploy, 3600 s run, 30 s refresh} (TIMEOUT)" \
             "rwait	Wait after a reboot	$reboot_wait min (REBOOT_WAIT)" \
             "bdir	Backups are kept in	$(backup_dir) (BACKUP_DIR)" \
-            "bkeep	Backups kept of a host	$(backup_keep) (BACKUP_KEEP)" \
-            "bmkeep	Boot media kept of a diskless host	$(backup_medium_keep) (BACKUP_MEDIUM_KEEP)" \
+            "bkeep	Runs kept of a host	$(backup_keep) (BACKUP_KEEP; its preset may say)" \
             "bwarn	A backup is old after	$(backup_warn) days (BACKUP_WARN_DAYS, 0 never)" \
             "builds	Signed builds kept	$(conf_number BUILDS_KEEP 5 0 1000) (BUILDS_KEEP, 0 all)" \
             "near	A guest's run is near its dom0's	within $(run_near) min (RUN_NEAR_MIN, 0 never)" \
@@ -12615,10 +12709,9 @@ center_settings() {
 
             center_load
             ;;
-        bkeep | bmkeep | bwarn | near | builds)
+        bkeep | bwarn | near | builds)
             case "$choice" in
-            bkeep) set -- BACKUP_KEEP "Backups kept of each host" "$(backup_keep)" 1 ;;
-            bmkeep) set -- BACKUP_MEDIUM_KEEP "Backups kept of the boot medium of each diskless host" "$(backup_medium_keep)" 1 ;;
+            bkeep) set -- BACKUP_KEEP "Runs (whole backups) kept of each host whose preset does not say" "$(backup_keep)" 1 ;;
             builds) set -- BUILDS_KEEP "Signed builds kept, the oldest go when a new one comes (0: all)" "$(conf_number BUILDS_KEEP 5 0 1000)" 0 ;;
             bwarn) set -- BACKUP_WARN_DAYS "Days after which a backup shows as old (0: never)" "$(backup_warn)" 0 ;;
             near) set -- RUN_NEAR_MIN "Minutes within which a guest's run is near its dom0's (0: never)" "$(run_near)" 0 ;;
@@ -12918,16 +13011,11 @@ backup_dir() {
     printf '%s' "${_bd_dir:-$data_dir/backups}"
 }
 
-# backup_keep - how many backups of a host are kept (BACKUP_KEEP, 10)
+# backup_keep - how many runs (whole backups) of a host are kept when its
+# preset does not say (BACKUP_KEEP, 3)
 # shellcheck disable=SC2317,SC2329
 backup_keep() {
-    _bk_n=$(deploy_conf_get BACKUP_KEEP)
-
-    if [ -z "$_bk_n" ] || [ "$_bk_n" -lt 1 ]; then
-        _bk_n=10
-    fi
-
-    printf '%s' "$_bk_n"
+    conf_number BACKUP_KEEP 3 1 1000
 }
 
 # run_near - minutes within which a guest's daily run shows yellow next to
@@ -12991,10 +13079,7 @@ EOL_CHECK	yes	yes|no	-	Overview	Look up when a release reaches its end of life
 WATCH_STEP	2	1	60	Live	Seconds between two measurements of the host whose details are open
 WATCH_STEP_ROWS	5	1	60	Live	Seconds between two measurements for the live view and the dashboard
 WATCH_MAX	8	1	64	Live	Hosts measured at once for the rows of the live view
-BACKUP_KEEP	10	1	1000	Backups and builds	Backups kept of each host
-BACKUP_MEDIUM_KEEP	3	1	100	Backups and builds	Backups kept of the boot medium of each diskless host (each is a whole stick)
-BACKUP_VOLUME_KEEP	2	1	100	Backups and builds	Images kept of each LVM volume on a boot device
-BACKUP_EXTRA_KEEP	5	1	1000	Backups and builds	Backups kept of each path a host names in BACKUP_EXTRA
+BACKUP_KEEP	3	1	1000	Backups and builds	Runs (whole backups) kept of each host whose preset does not say
 BACKUP_VOLUME_DAYS	7	0	3650	Backups and builds	Days after which a backup that was not told which volumes takes a volume again (0: at every backup)
 BACKUP_SNAPSHOT_MB	1024	16	1048576	Backups and builds	Room in MiB for the LVM snapshot a volume is read from
 BACKUP_AUTO_DAYS	0	0	365	Backups and builds	The web takes a backup of every host by itself every so many days, what is due by the presets (0: never)
@@ -14026,39 +14111,332 @@ backup_warn() {
     printf '%s' "${_bw_n:-7}"
 }
 
-# backup_dirs - the key of each host of the hosts file and the directory
-# of its backups (see hosts_scan), kept in $stage while the hosts file is
-# the same
+# backup_dirs - the key of each host of the hosts file, the directory of
+# its backups under BACKUP_DIR (HOST/self, HOST/vm/NAME), and where 0.9.64
+# kept a guest's (NAME-ON); kept in $stage while the hosts file is the
+# same
 # shellcheck disable=SC2317,SC2329
 backup_dirs() {
     _bd_sum=$(cksum <"$(hosts_file)" 2>/dev/null)
 
     if [ "$(head -n 1 "$stage/backup.dirs" 2>/dev/null)" != "#$_bd_sum" ]; then
-        { echo "#$_bd_sum"; hosts_scan dirs; } >"$stage/backup.dirs.new" 2>/dev/null
-        mv -f "$stage/backup.dirs.new" "$stage/backup.dirs"
+        # Jobs that run side by side each write their own, then put it in
+        _bd_new=$(mktemp "$stage/backup.dirs.XXXXXX")
+        { echo "#$_bd_sum"; hosts_scan dirs; } >"$_bd_new" 2>/dev/null
+        mv -f "$_bd_new" "$stage/backup.dirs"
     fi
 
     sed 1d "$stage/backup.dirs"
 }
 
-# backup_store NAME - the directory with the backups of the host NAME (a
-# key of the hosts file; anything else is taken as the directory). A guest
-# has NAME-ON: one kept under its key before that (a name that was on one
-# line only) is moved there when nothing else uses it
+# backup_host_dir NAME - the directory of the host NAME in the tree of
+# backups: its runs (STAMP/, each a whole backup), latest, and .parts.
+# A name that is not a key of the hosts file is a host of its own
 # shellcheck disable=SC2317,SC2329
-backup_store() {
-    _bs_base=$(backup_dir)
-    _bs_old=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')
-    _bs_new=$(backup_dirs | awk -F '\t' -v k="$1" '$1 == k { print $2; exit }')
-    _bs_new=$(printf '%s' "$_bs_new" | tr -c 'A-Za-z0-9._@-' '_')
-    _bs_new=${_bs_new:-$_bs_old}
+backup_host_dir() {
+    _bhd_d=$(backup_dirs | awk -F '\t' -v k="$1" '$1 == k { print $2; exit }')
 
-    if [ "$_bs_new" != "$_bs_old" ] && [ ! -e "$_bs_base/$_bs_new" ] && [ -d "$_bs_base/$_bs_old" ] &&
-        ! backup_dirs | awk -F '\t' -v k="$1" -v d="$_bs_old" '$1 != k && ($1 == d || $2 == d) { f = 1 } END { exit !f }'; then
-        mv "$_bs_base/$_bs_old" "$_bs_base/$_bs_new" 2>/dev/null || true
+    if [ -z "$_bhd_d" ]; then
+        _bhd_d="$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')/self"
     fi
 
-    printf '%s/%s' "$_bs_base" "$_bs_new"
+    printf '%s/%s' "$(backup_dir)" "$_bhd_d"
+}
+
+# backup_store NAME - where the parts of the backups of the host NAME are
+# fetched to and known (.parts of its directory): the newest of each, its
+# state, the preset, what the last look found. Backups kept by 0.9.64 and
+# before (NAME/, NAME-ON/) are moved there once, and made runs
+# shellcheck disable=SC2317,SC2329
+backup_store() {
+    _bs_hd=$(backup_host_dir "$1")
+
+    if [ ! -d "$_bs_hd/.parts" ]; then
+        backup_migrate "$1" "$_bs_hd"
+    fi
+
+    printf '%s/.parts' "$_bs_hd"
+}
+
+# backup_old DIR - true when DIR holds backups as 0.9.64 and before kept
+# them: its state, files and parts at the top, no runs
+# shellcheck disable=SC2317,SC2329
+backup_old() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ ! -d "$1/self" ] && [ ! -d "$1/.parts" ] &&
+        { [ -f "$1/state" ] || [ -d "$1/medium" ] || [ -d "$1/volumes" ] || [ -d "$1/extra" ]; }
+}
+
+# backup_migrate NAME HOSTDIR - the backups of NAME as 0.9.64 and before
+# kept them (under its key, or NAME-ON for a guest), into HOSTDIR/.parts,
+# and as runs: one for each of its newest system backups (as many as it
+# keeps), with the newest copy of each other part that is not newer
+# shellcheck disable=SC2317,SC2329
+backup_migrate() {
+    _bmg_base=$(backup_dir)
+    _bmg_k=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')
+    _bmg_o=$(backup_dirs | awk -F '\t' -v k="$1" '$1 == k { print $3; exit }')
+    _bmg_from=""
+
+    for _bmg_c in "$_bmg_k" $_bmg_o; do
+
+        if backup_old "$_bmg_base/$_bmg_c"; then
+            _bmg_from=$_bmg_base/$_bmg_c
+            break
+        fi
+    done
+
+    [ -n "$_bmg_from" ] || return 0
+
+    # Into a place of its own first: the host may be its own parent
+    # (NAME/ becomes NAME/self/.parts)
+    _bmg_tmp="$_bmg_base/.moving.$$"
+    mv "$_bmg_from" "$_bmg_tmp" 2>/dev/null || return 0
+    mkdir -p "$2"
+    _bmg_top=${2#"$_bmg_base"/}
+    chmod 700 "$2" "$_bmg_base/${_bmg_top%%/*}" 2>/dev/null || true
+    mv "$_bmg_tmp" "$2/.parts" || return 0
+    chmod 700 "$2/.parts"
+
+    # Its parts, all taken before
+    {
+        if [ -f "$2/.parts/state" ]; then
+            printf 'system\tmigrated\t\n'
+        fi
+
+        if [ -f "$2/.parts/medium/state" ]; then
+            printf 'medium\tmigrated\t\n'
+        fi
+
+        for _bmg_s in "$2/.parts/volumes"/*/state "$2/.parts/extra"/*/state; do
+
+            if [ -f "$_bmg_s" ]; then
+                _bmg_v=$(backup_state "${_bmg_s%/state}" vol)
+                _bmg_p=$(backup_state "${_bmg_s%/state}" path)
+
+                if [ -n "$_bmg_v" ]; then
+                    printf 'volume:%s\tmigrated\t\n' "$_bmg_v"
+                elif [ -n "$_bmg_p" ]; then
+                    printf 'path:%s\tmigrated\t\n' "$_bmg_p"
+                fi
+            fi
+        done
+    } >"$2/.parts/.migrated"
+
+    # A run for each system backup kept, with the copies of the other parts
+    # taken before the next one (in the same backup then); none: one of
+    # what there is
+    _bmg_n=0
+    _bmg_next=""
+
+    for _bmg_f in $(backup_files "$2/.parts"); do
+        _bmg_n=$((_bmg_n + 1))
+
+        if [ "$_bmg_n" -gt "$(host_keep "$2/.parts")" ]; then
+            break
+        fi
+
+        run_make "$1" "$2" "${_bmg_f%%.*}" "$2/.parts/.migrated" "$_bmg_next" >/dev/null
+        _bmg_next=${_bmg_f%%.*}
+    done
+
+    if [ "$_bmg_n" = 0 ] && [ -n "$(find "$2/.parts" -type f -name '[0-9]*' 2>/dev/null | head -n 1)" ]; then
+        run_make "$1" "$2" "$(date -u +%Y%m%d-%H%M%S)" "$2/.parts/.migrated" "" >/dev/null
+    fi
+
+    rm -f "$2/.parts/.migrated"
+}
+
+# backup_runs HOSTDIR - the runs of a host, the newest first
+# shellcheck disable=SC2317,SC2329
+backup_runs() {
+    for _br_d in "$1"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*; do
+
+        if [ -d "$_br_d" ] && [ -f "$_br_d/MANIFEST" ]; then
+            printf '%s\n' "${_br_d##*/}"
+        fi
+    done | sort -r
+}
+
+# host_keep STORE - how many runs of a host are kept: --keep=HOST:N, its
+# preset ("keep N"), else BACKUP_KEEP (3)
+# shellcheck disable=SC2317,SC2329
+host_keep() {
+    _hk_n=""
+
+    if [ -n "${backup_keep_for:-}" ] && [ -n "${h_name:-}" ]; then
+        _hk_n=$(printf '%s\n' "$backup_keep_for" | tr ',' '\n' | awk -F : -v h="$h_name" '$1 == h { n = $2 } END { print n }')
+    fi
+
+    if [ -z "$_hk_n" ] && [ -f "$1/preset" ]; then
+        _hk_n=$(awk '$1 == "keep" { n = $2 } END { print n }' "$1/preset")
+    fi
+
+    case "$_hk_n" in
+    '' | *[!0-9]* | 0 | ?????*) backup_keep ;;
+    *) printf '%s' "$_hk_n" ;;
+    esac
+}
+
+# part_done DIR PART DONE [NOTE] - what this backup did with one part of
+# the host (system, medium, volume:VG/LV, path:/PATH), for the MANIFEST of
+# its run: new, unchanged, not due, left out, not taken, cannot, failed
+# shellcheck disable=SC2317,SC2329
+part_done() {
+    printf '%s\t%s\t%s\n' "$2" "$3" "$(printf '%s' "${4:-}" | tr '\t\n' '  ')" >>"$1/parts"
+}
+
+# part_src STORE PART BEFORE - the newest copy of a part in STORE (older
+# than BEFORE, a stamp, when given) and its name in a run, a tab between;
+# the copy is empty when there is none
+# shellcheck disable=SC2317,SC2329
+part_src() {
+    _ps_f=""
+
+    case "$2" in
+    system)
+        _ps_f=$(backup_files "$1" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        printf '%s\t%s\n' "${_ps_f:+$1/$_ps_f}" "system${_ps_f:+.${_ps_f#*.}}"
+        ;;
+    medium)
+        _ps_f=$(medium_dirs "$1/medium" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        printf '%s\t%s\n' "${_ps_f:+$1/medium/$_ps_f}" "medium"
+        ;;
+    volume:*)
+        _ps_d=$(volume_dir "$1" "${2#volume:}")
+        _ps_f=$(backup_files "$_ps_d" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        printf '%s\t%s\n' "${_ps_f:+$_ps_d/$_ps_f}" "volumes/${_ps_d##*/}${_ps_f:+.${_ps_f#*.}}"
+        ;;
+    path:*)
+        _ps_d=$(extra_dir "$1" "${2#path:}")
+        _ps_f=$(backup_files "$_ps_d" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        printf '%s\t%s\n' "${_ps_f:+$_ps_d/$_ps_f}" "extra/${_ps_d##*/}.tar.gz"
+        ;;
+    esac
+}
+
+# part_sha STORE FILE - the sha256 of a copy in STORE, worked out once and
+# kept in STORE/.sums
+# shellcheck disable=SC2317,SC2329
+part_sha() {
+    _psh_r=${2#"$1"/}
+    _psh_s=$(awk -F '\t' -v r="$_psh_r" '$2 == r { s = $1 } END { print s }' "$1/.sums" 2>/dev/null || true)
+
+    if [ -z "$_psh_s" ]; then
+        _psh_s=$(backup_sha "$2")
+
+        if [ -n "$_psh_s" ]; then
+            printf '%s\t%s\n' "$_psh_s" "$_psh_r" >>"$1/.sums"
+        fi
+    fi
+
+    printf '%s' "${_psh_s:--}"
+}
+
+# run_make NAME HOSTDIR STAMP PARTS BEFORE - the run STAMP of a host: every
+# part of PARTS (lines PART, DONE, NOTE) that has a copy, the newest (older
+# than BEFORE), hard linked from .parts so that it takes no room
+# again, with a MANIFEST of what was done with each and where its copy
+# comes from, and SHA256SUMS. latest names it; the oldest runs beyond what
+# the host keeps go. Prints the name of the run
+# shellcheck disable=SC2317,SC2329
+run_make() {
+    _rm_hd=$2
+    _rm_st=$_rm_hd/.parts
+    _rm_run=$3
+    _rm_n=1
+
+    # A run of that name already (two in a second): the next free one
+    while [ -e "$_rm_hd/$_rm_run" ]; do
+        _rm_run="$3-$_rm_n"
+        _rm_n=$((_rm_n + 1))
+    done
+
+    _rm_tmp="$_rm_hd/.making.$_rm_run"
+    rm -rf "$_rm_tmp"
+    mkdir -p "$_rm_tmp" && chmod 700 "$_rm_tmp"
+    : >"$_rm_tmp/SHA256SUMS"
+    {
+        echo "# $1, run $_rm_run (UTC), from $(hostname 2>/dev/null || echo -) with autoupgrade $(cat "$top/VERSION" 2>/dev/null)"
+        echo "# Each part as a whole: one not taken now is the very file of the run it was"
+        echo "# taken in (a hard link, no room taken twice). DONE: new, unchanged (the host had"
+        echo "# nothing new), not due (its days), left out, not taken (as asked), cannot,"
+        echo "# failed (the copy before it is here). sha256sum -c SHA256SUMS checks them"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' PART DONE TAKEN SIZE SHA256 NOTE
+    } >"$_rm_tmp/MANIFEST"
+
+    while IFS='	' read -r _rm_p _rm_done _rm_note; do
+        [ -n "$_rm_p" ] || continue
+        _rm_src=$(part_src "$_rm_st" "$_rm_p" "$5" | cut -f 1)
+        _rm_name=$(part_src "$_rm_st" "$_rm_p" "$5" | cut -f 2)
+        _rm_taken=-
+        _rm_size=-
+        _rm_sha=-
+
+        if [ -n "$_rm_src" ] && [ -d "$_rm_src" ]; then
+            # A boot medium: every file of it, its own SHA256SUMS too
+            (
+                cd "$_rm_src" || exit 1
+                find . -type d | while IFS= read -r _rm_x; do mkdir -p "$_rm_tmp/$_rm_name/$_rm_x"; done
+                find . ! -type d | while IFS= read -r _rm_x; do ln "$_rm_x" "$_rm_tmp/$_rm_name/$_rm_x" 2>/dev/null || cp -p "$_rm_x" "$_rm_tmp/$_rm_name/$_rm_x"; done
+            )
+            chmod 700 "$_rm_tmp/$_rm_name"
+            _rm_taken=${_rm_src##*/}
+            _rm_size=$(backup_size "$_rm_src/medium.tar")
+            sed -n 's|^\([0-9a-f]*\)  \./|\1  '"$_rm_name"'/|p' "$_rm_src/SHA256SUMS" >>"$_rm_tmp/SHA256SUMS" 2>/dev/null || true
+            _rm_name="$_rm_name/"
+        elif [ -n "$_rm_src" ] && [ -f "$_rm_src" ]; then
+            mkdir -p "$(dirname "$_rm_tmp/$_rm_name")"
+            ln "$_rm_src" "$_rm_tmp/$_rm_name" 2>/dev/null || cp -p "$_rm_src" "$_rm_tmp/$_rm_name"
+            _rm_taken=$(printf '%s' "${_rm_src##*/}" | cut -c 1-15)
+            _rm_size=$(backup_size "$_rm_src")
+            _rm_sha=$(part_sha "$_rm_st" "$_rm_src")
+
+            if [ "$_rm_sha" != - ]; then
+                printf '%s  %s\n' "$_rm_sha" "$_rm_name" >>"$_rm_tmp/SHA256SUMS"
+            fi
+        else
+            _rm_note="${_rm_note:+$_rm_note; }no copy"
+        fi
+
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_rm_name" "$_rm_done" "$_rm_taken" "$_rm_size" "$_rm_sha" "$_rm_note" >>"$_rm_tmp/MANIFEST"
+    done <"$4"
+
+    find "$_rm_tmp" -maxdepth 1 -type d -exec chmod 700 {} +
+    chmod 600 "$_rm_tmp/MANIFEST" "$_rm_tmp/SHA256SUMS"
+    mv "$_rm_tmp" "$_rm_hd/$_rm_run"
+    rm -f "$_rm_hd/latest"
+    ln -s "$(backup_runs "$_rm_hd" | head -n 1)" "$_rm_hd/latest" 2>/dev/null || true
+
+    # The runs the host keeps; a copy that no run has any more is gone
+    # with the last one that had it
+    backup_runs "$_rm_hd" | tail -n +"$(($(host_keep "$_rm_st") + 1))" | while IFS= read -r _rm_old; do
+        rm -rf "${_rm_hd:?}/$_rm_old"
+    done
+
+    printf '%s' "$_rm_run"
+}
+
+# backup_assemble NAME DIR STORE - after the backup of a host: a run of
+# it when something new came (or it has none yet), else what this backup
+# found is added to the MANIFEST of its newest run
+# shellcheck disable=SC2317,SC2329
+backup_assemble() {
+    _ba_hd=${3%/.parts}
+    [ -s "$2/parts" ] || return 0
+    _ba_latest=$(backup_runs "$_ba_hd" | head -n 1)
+
+    if grep -q '	new	' "$2/parts" || { [ -z "$_ba_latest" ] && grep -q '^system	' "$2/parts"; }; then
+        _ba_run=$(run_make "$1" "$_ba_hd" "${backup_run_stamp:-$(date -u +%Y%m%d-%H%M%S)}" "$2/parts" "")
+        echo "==> $1: run $_ba_run, a whole backup ($(awk -F '\t' 'NR > 1 && $2 == "new" { n++ } END { print n + 0 }' "$_ba_hd/$_ba_run/MANIFEST") part(s) new, the others linked): ${_ba_hd#"$(backup_dir)"/}/$_ba_run"
+    elif [ -n "$_ba_latest" ]; then
+        {
+            printf '# %s UTC: looked again, nothing new\n' "$(date -u '+%Y-%m-%d %H:%M')"
+            awk -F '\t' '$2 == "failed" { print "#   " $1 " failed: " $3 }' "$2/parts"
+        } >>"$_ba_hd/$_ba_latest/MANIFEST"
+        echo "==> $1: nothing new, run $_ba_latest is still the newest"
+    fi
+
+    return 0
 }
 
 # backup_state DIR KEY - one value of what is known of a host's backups
@@ -14361,10 +14739,11 @@ gate_backup_why() {
     fi
 }
 
-# backup_prune DIR - the backups beyond the newest BACKUP_KEEP go
+# backup_prune DIR - in .parts only the newest copy stays: the runs that
+# have the older ones keep them (hard links)
 # shellcheck disable=SC2317,SC2329
 backup_prune() {
-    backup_files "$1" | tail -n +"$(($(backup_keep) + 1))" | while IFS= read -r _bp_f; do
+    backup_files "$1" | tail -n +2 | while IFS= read -r _bp_f; do
         rm -f "$1/$_bp_f"
     done
 }
@@ -15025,13 +15404,6 @@ echo "Done with the volumes."
 SCRIPT
 }
 
-# backup_medium_keep - how many backups of a boot medium are kept
-# (BACKUP_MEDIUM_KEEP, 3): each is a whole stick
-# shellcheck disable=SC2317,SC2329
-backup_medium_keep() {
-    conf_number BACKUP_MEDIUM_KEEP 3 1 100
-}
-
 # medium_dirs DIR - the backups of a boot medium kept in DIR, the newest
 # first
 # shellcheck disable=SC2317,SC2329
@@ -15236,16 +15608,25 @@ $(remote_medium_script)")
             else
                 echo "==> $h_name: ${o_yellow}in no backup${o_off}: the boot medium is left out and was never taken ($_bm_desc)"
             fi
+
+            if [ -n "$backup_only" ]; then
+                part_done "$_bm_dir" medium "not taken" "it changed since"
+            elif [ "$(preset_days "$3" medium)" = never ]; then
+                part_done "$_bm_dir" medium "left out" "never, by the preset; it changed since"
+            else
+                part_done "$_bm_dir" medium "not due" "every $(preset_days "$3" medium) day(s); it changed since"
+            fi
         fi
     elif grep -qx '#same' "$_bm_dir/mhead"; then
         backup_state_set "$_bm_store" "checked=$_bm_now" "note=$_bm_note" "miss=$_bm_miss" "error="
         echo "==> $h_name: boot medium ${o_green}unchanged${o_off} since $(backup_when "$(backup_state "$_bm_store" file)") ($_bm_desc)"
+        part_done "$_bm_dir" medium unchanged "$_bm_desc"
     elif [ ! -s "$_bm_store/.incoming/medium.tar" ] || [ ! -s "$_bm_store/.incoming/meta.tar.gz" ]; then
         _bm_why="nothing came"
     elif ! gzip -t "$_bm_store/.incoming/meta.tar.gz" 2>/dev/null || ! tar -tf "$_bm_store/.incoming/medium.tar" >"$_bm_store/.incoming/files" 2>/dev/null; then
         _bm_why="what came is not whole (tar -t)"
     else
-        _bm_stamp=$(date -u +%Y%m%d-%H%M%S)
+        _bm_stamp=${backup_run_stamp:-$(date -u +%Y%m%d-%H%M%S)}
 
         while [ -e "$_bm_store/$_bm_stamp" ]; do
             sleep 1
@@ -15281,10 +15662,11 @@ $(remote_medium_script)")
 
             backup_state_set "$_bm_store" "sum=$_bm_sum" "file=$_bm_stamp" "kind=medium" "size=$_bm_size" "desc=$_bm_desc" \
                 "checked=$_bm_now" "changed=$_bm_now" "note=$_bm_note" "miss=$_bm_miss" "error="
-            medium_dirs "$_bm_store" | tail -n +"$(($(backup_medium_keep) + 1))" | while IFS= read -r _bm_old; do
+            medium_dirs "$_bm_store" | tail -n +2 | while IFS= read -r _bm_old; do
                 rm -rf "${_bm_store:?}/$_bm_old"
             done
             echo "==> $h_name: boot medium ${o_green}saved${o_off} in medium/$_bm_stamp ($_bm_size): $_bm_desc; restore-usb.sh writes a new stick from it"
+            part_done "$_bm_dir" medium new "$_bm_desc"
         else
             _bm_why="what came cannot be unpacked here: $(tail -n 1 "$_bm_dir/merr" 2>/dev/null)"
         fi
@@ -15304,6 +15686,10 @@ $(remote_medium_script)")
     if [ -n "$_bm_why" ]; then
         backup_state_set "$_bm_store" "error=$_bm_why" "tried=$_bm_now" 2>/dev/null || true
         echo "==> $h_name: ${o_red}no backup of the boot medium${o_off}: $_bm_why"
+
+        if [ "$backup_look" != 1 ]; then
+            part_done "$_bm_dir" medium failed "$_bm_why"
+        fi
     fi
 }
 
@@ -15617,7 +16003,10 @@ backup_volumes_of() {
 
         case "$_bv_how" in
         partclone.*) ;;
-        *) continue ;;
+        *)
+            part_done "$_bv_dir" "volume:$_bv_vol" cannot "$(volume_cannot "$_bv_fs" "$_bv_how")"
+            continue
+            ;;
         esac
 
         _bv_d=$(volume_dir "$_bv_store" "$_bv_vol")
@@ -15636,6 +16025,14 @@ backup_volumes_of() {
                 echo "==> $h_name: volume $_bv_vol ($_bv_fs, $_bv_gb): not taken now, its backup is $(( ($(date +%s) - _bv_at) / 86400 )) day(s) old (every $_bv_days by the preset)"
             else
                 echo "==> $h_name: ${o_yellow}in no backup${o_off}: the volume $_bv_vol ($_bv_fs, $_bv_gb) was never taken and is left out now"
+            fi
+
+            if [ -n "$backup_only" ] || [ "$backup_volumes" = none ]; then
+                part_done "$_bv_dir" "volume:$_bv_vol" "not taken"
+            elif [ "$_bv_days" = never ]; then
+                part_done "$_bv_dir" "volume:$_bv_vol" "left out" "never, by the preset"
+            else
+                part_done "$_bv_dir" "volume:$_bv_vol" "not due" "every $_bv_days day(s)"
             fi
 
             continue
@@ -15717,11 +16114,12 @@ $(remote_volume_script)")
         rm -f "$_bo_d/.incoming"
         backup_state_set "$_bo_d" "error=$_bo_err" "tried=$_bo_now"
         echo "==> $h_name: ${o_red}no backup of the volume $_bo_vol${o_off}: $_bo_err"
+        part_done "$_bv_dir" "volume:$_bo_vol" failed "$_bo_err"
         _bv_why="${_bv_why:+$_bv_why; }volume $_bo_vol: $_bo_err"
         return 0
     fi
 
-    _bo_stamp=$(date -u +%Y%m%d-%H%M%S)
+    _bo_stamp=${backup_run_stamp:-$(date -u +%Y%m%d-%H%M%S)}
 
     while [ -n "$(find "$_bo_d" -name "$_bo_stamp.*" 2>/dev/null)" ]; do
         sleep 1
@@ -15733,39 +16131,11 @@ $(remote_volume_script)")
     mv -f "$_bo_d/.incoming" "$_bo_d/$_bo_file"
     _bo_size=$(backup_size "$_bo_d/$_bo_file")
     backup_state_set "$_bo_d" "vol=$_bo_vol" "file=$_bo_file" "at=$_bo_now" "size=$_bo_size" "fs=$_bo_fs" "tool=$_bo_tool" "of=$3" "note=$_bo_note" "error="
-    backup_files "$_bo_d" | tail -n +"$(($(conf_number BACKUP_VOLUME_KEEP 2 1 100) + 1))" | while IFS= read -r _bo_old; do
+    backup_files "$_bo_d" | tail -n +2 | while IFS= read -r _bo_old; do
         rm -f "$_bo_d/$_bo_old"
     done
     echo "==> $h_name: volume $_bo_vol ${o_green}saved${o_off} as volumes/${_bo_d##*/}/$_bo_file ($_bo_size of $3, $_bo_fs, $_bo_tool)${_bo_note:+ ($_bo_note)}"
-}
-
-# volumes_show STORE INDENT - the volumes known of a host with their last
-# backup, a line each
-# shellcheck disable=SC2317,SC2329
-volumes_show() {
-    [ -f "$1/volumes/list" ] || return 0
-
-    while IFS='	' read -r _vs_vol _vs_bytes _vs_fs _vs_how; do
-        _vs_d=$(volume_dir "$1" "$_vs_vol")
-        _vs_f=$(backup_state "$_vs_d" file)
-        _vs_gb=$(awk -v b="$_vs_bytes" 'BEGIN { printf "%.1fG", b / 1073741824 }')
-
-        case "$_vs_how" in
-        partclone.*)
-            if [ -n "$_vs_f" ] && [ -f "$_vs_d/$_vs_f" ]; then
-                printf '%s%s  %6s  volume %s (%s, %s)  volumes/%s/%s\n' "$2" "$(backup_when "$_vs_f")" "$(backup_state "$_vs_d" size)" "$_vs_vol" "$_vs_fs" "$_vs_gb" "${_vs_d##*/}" "$_vs_f"
-            else
-                printf '%svolume %s (%s, %s): never taken\n' "$2" "$_vs_vol" "$_vs_fs" "$_vs_gb"
-            fi
-
-            _vs_e=$(backup_state "$_vs_d" error)
-
-            if [ -n "$_vs_e" ]; then
-                printf '%s  the last try failed: %s\n' "$2" "$_vs_e"
-            fi
-            ;;
-        esac
-    done <"$1/volumes/list"
+    part_done "$_bv_dir" "volume:$_bo_vol" new "$_bo_size of $3, $_bo_tool${_bo_note:+; $_bo_note}"
 }
 
 # remote_extra_script - shell code for the host, run as root: the paths
@@ -15973,6 +16343,7 @@ backup_extras_of() {
 
         if [ "$_bx_kb" = - ]; then
             echo "==> $h_name: ${o_red}no backup of $_bx_p${o_off}: BACKUP_EXTRA names it, and it is not there on the host"
+            part_done "$_bx_dir" "path:$_bx_p" failed "not there on the host"
             _bx_why="${_bx_why:+$_bx_why; }$_bx_p: not there"
             continue
         fi
@@ -15986,6 +16357,14 @@ backup_extras_of() {
                 echo "==> $h_name: $_bx_p: never taken by the preset of the host; its backup is $(( ($(date +%s) - _bx_at) / 86400 )) day(s) old"
             else
                 echo "==> $h_name: $_bx_p: not taken now, its backup is $(( ($(date +%s) - _bx_at) / 86400 )) day(s) old (every $_bx_days by the preset)"
+            fi
+
+            if [ -n "$backup_only" ]; then
+                part_done "$_bx_dir" "path:$_bx_p" "not taken"
+            elif [ "$_bx_days" = never ]; then
+                part_done "$_bx_dir" "path:$_bx_p" "left out" "never, by the preset"
+            else
+                part_done "$_bx_dir" "path:$_bx_p" "not due" "every $_bx_days day(s)"
             fi
 
             continue
@@ -16062,6 +16441,7 @@ backup_extra() {
         rm -f "$_bx_d/.incoming"
         backup_state_set "$_bx_d" "path=$_bx_p" "checked=$_bx_now" "error="
         echo "==> $h_name: $_bx_p ${o_green}unchanged${o_off} since $(backup_when "$_bx_f")"
+        part_done "$_bx_dir" "path:$_bx_p" unchanged
         return 0
     elif [ ! -s "$_bx_d/.incoming" ]; then
         _bx_err="nothing came"
@@ -16073,6 +16453,7 @@ backup_extra() {
         rm -f "$_bx_d/.incoming"
         backup_state_set "$_bx_d" "path=$_bx_p" "error=$_bx_err" "tried=$_bx_now"
         echo "==> $h_name: ${o_red}no backup of $_bx_p${o_off}: $_bx_err"
+        part_done "$_bx_dir" "path:$_bx_p" failed "$_bx_err"
         _bx_why="${_bx_why:+$_bx_why; }$_bx_p: $_bx_err"
         return 0
     fi
@@ -16082,7 +16463,7 @@ backup_extra() {
         _bx_note="tar: $(tr -d '\r' <"$_bx_dir/xerr" 2>/dev/null | grep -v '^$' | tail -n 1)"
     fi
 
-    _bx_stamp=$(date -u +%Y%m%d-%H%M%S)
+    _bx_stamp=${backup_run_stamp:-$(date -u +%Y%m%d-%H%M%S)}
 
     while [ -n "$(find "$_bx_d" -name "$_bx_stamp.*" 2>/dev/null)" ]; do
         sleep 1
@@ -16094,36 +16475,11 @@ backup_extra() {
     mv -f "$_bx_d/.incoming" "$_bx_d/$_bx_file"
     _bx_size=$(backup_size "$_bx_d/$_bx_file")
     backup_state_set "$_bx_d" "path=$_bx_p" "sum=$_bx_sum" "file=$_bx_file" "size=$_bx_size" "checked=$_bx_now" "changed=$_bx_now" "note=$_bx_note" "error="
-    backup_files "$_bx_d" | tail -n +"$(($(conf_number BACKUP_EXTRA_KEEP 5 1 1000) + 1))" | while IFS= read -r _bx_old; do
+    backup_files "$_bx_d" | tail -n +2 | while IFS= read -r _bx_old; do
         rm -f "$_bx_d/$_bx_old"
     done
     echo "==> $h_name: $_bx_p ${o_green}saved${o_off} as extra/${_bx_d##*/}/$_bx_file ($_bx_size)${_bx_note:+ ($_bx_note)}"
-}
-
-# extras_show STORE INDENT - the paths of BACKUP_EXTRA known of a host with
-# their last backup, a line each
-# shellcheck disable=SC2317,SC2329
-extras_show() {
-    [ -f "$1/extra/list" ] || return 0
-
-    while IFS='	' read -r _xs_p _xs_kb; do
-        _xs_d=$(extra_dir "$1" "$_xs_p")
-        _xs_f=$(backup_state "$_xs_d" file)
-
-        if [ -n "$_xs_f" ] && [ -f "$_xs_d/$_xs_f" ]; then
-            printf '%s%s  %6s  %s  extra/%s/%s\n' "$2" "$(backup_when "$_xs_f")" "$(backup_state "$_xs_d" size)" "$_xs_p" "${_xs_d##*/}" "$_xs_f"
-        elif [ "$_xs_kb" = - ]; then
-            printf '%s%s: not there on the host\n' "$2" "$_xs_p"
-        else
-            printf '%s%s: never taken\n' "$2" "$_xs_p"
-        fi
-
-        _xs_e=$(backup_state "$_xs_d" error)
-
-        if [ -n "$_xs_e" ]; then
-            printf '%s  the last try failed: %s\n' "$2" "$_xs_e"
-        fi
-    done <"$1/extra/list"
+    part_done "$_bx_dir" "path:$_bx_p" new "$_bx_note"
 }
 
 # remote_tools_script - shell code for a host, run as root: what backups
@@ -16287,7 +16643,7 @@ backup_host() {
         _bh_why="cannot keep it here: $(tail -n 1 "$_bh_dir/err")"
     fi
 
-    rm -f "$_bh_store/.incoming" "$_bh_dir/head" "$_bh_dir/rc"
+    rm -f "$_bh_store/.incoming" "$_bh_dir/head" "$_bh_dir/rc" "$_bh_dir/parts"
     : >"$_bh_dir/head"
 
     # shellcheck disable=SC2086
@@ -16359,10 +16715,16 @@ backup_host() {
 
             if [ -z "$_bh_at" ]; then
                 echo "==> $h_name: ${o_yellow}in no backup${o_off}: its system was never taken and is left out now"
+                part_done "$_bh_dir" system "left out" "never taken"
             elif [ "$(preset_days "$_bh_store" system)" = never ] && [ -z "$backup_only" ]; then
                 echo "==> $h_name: system: never taken by the preset of the host; its backup is $(( (_bh_now - _bh_at) / 86400 )) day(s) old"
+                part_done "$_bh_dir" system "left out" "never, by the preset"
+            elif [ -n "$backup_only" ]; then
+                echo "==> $h_name: system: not taken now, its backup is $(( (_bh_now - _bh_at) / 86400 )) day(s) old"
+                part_done "$_bh_dir" system "not taken"
             else
                 echo "==> $h_name: system: not taken now, its backup is $(( (_bh_now - _bh_at) / 86400 )) day(s) old"
+                part_done "$_bh_dir" system "not due" "every $(preset_days "$_bh_store" system) day(s)"
             fi
 
             phase_set "$_bh_dir" "done: system not taken"
@@ -16370,6 +16732,7 @@ backup_host() {
             backup_state_set "$_bh_store" "checked=$_bh_now" "note=$_bh_note" "error="
             _bh_since=$(backup_state "$_bh_store" file)
             echo "==> $h_name: ${o_green}unchanged${o_off} since $(backup_when "$_bh_since")${_bh_note:+ ($_bh_note)}"
+            part_done "$_bh_dir" system unchanged "$_bh_note"
             phase_set "$_bh_dir" "done: unchanged"
         elif [ ! -s "$_bh_store/.incoming" ]; then
             _bh_why="nothing came"
@@ -16379,7 +16742,7 @@ backup_host() {
             [ "$(backup_sha "$_bh_store/.incoming")" != "$_bh_sum" ]; then
             _bh_why="what came is not what the host has (sha256)"
         else
-            _bh_stamp=$(date -u +%Y%m%d-%H%M%S)
+            _bh_stamp=${backup_run_stamp:-$(date -u +%Y%m%d-%H%M%S)}
 
             # Two in one second: the later one gets the next
             while backup_files "$_bh_store" | grep -q "^$_bh_stamp\."; do
@@ -16402,6 +16765,7 @@ backup_host() {
                 "checked=$_bh_now" "changed=$_bh_now" "note=$_bh_note" "error="
             backup_prune "$_bh_store"
             echo "==> $h_name: ${o_green}saved${o_off} $_bh_file ($_bh_size)${_bh_note:+ ($_bh_note)}"
+            part_done "$_bh_dir" system new "$_bh_note"
             phase_set "$_bh_dir" "done: saved $_bh_size"
         fi
     elif [ -z "$_bh_why" ]; then
@@ -16418,6 +16782,7 @@ backup_host() {
         fi
 
         echo "==> $h_name: ${o_red}no backup${o_off}: $_bh_why"
+        part_done "$_bh_dir" system failed "$_bh_why"
         phase_set "$_bh_dir" "failed: $_bh_why"
     fi
 
@@ -16455,6 +16820,11 @@ backup_host() {
         else
             phase_set "$_bh_dir" "$_bh_was"
         fi
+    fi
+
+    # The run: a whole backup of the host, the parts not taken now linked
+    if [ "$backup_look" != 1 ] && [ -d "$_bh_store" ]; then
+        backup_assemble "$h_name" "$_bh_dir" "$_bh_store"
     fi
 
     tunnel_close "$h_name"
@@ -16495,6 +16865,9 @@ backup_run() {
     fi
 
     echo "Backup of $# host(s) into $(backup_dir), $jobs at a time ..."
+    # One stamp for every part and every host of this run
+    backup_run_stamp=$(date -u +%Y%m%d-%H%M%S)
+    backup_dirs >/dev/null
     jobs_run "$stage/backup" backup_host "$@"
     jobs_count "$stage/backup"
     job_limit=0
@@ -16502,47 +16875,50 @@ backup_run() {
     ! grep -q 'failed\|timed out' "$stage/jobs-ends"
 }
 
-# backup_list_show NAME... - --backups: the backups kept of them (of every
-# host with one, without names), the newest first with its number
+# backup_list_show NAME... - --backups: the runs kept of them (of every
+# host with one, without names), the newest first with its number, and
+# what each did with the parts of the host
 backup_list_show() {
-    _bl_dir=$(backup_dir)
-
     if [ $# = 0 ]; then
+        backup_dirs | cut -f 1 >"$stage/bl.keys"
 
-        for _bl_d in "$_bl_dir"/*/; do
+        while IFS= read -r _bl_k; do
+            # Kept as before 0.9.65: made runs first
+            backup_store "$_bl_k" >/dev/null
 
-            if [ -d "$_bl_d" ]; then
-                _bl_d=${_bl_d%/}
-                set -- "$@" "${_bl_d##*/}"
+            if [ -n "$(backup_runs "$(backup_host_dir "$_bl_k")")" ]; then
+                set -- "$@" "$_bl_k"
             fi
-        done
+        done <"$stage/bl.keys"
     fi
 
     if [ $# = 0 ]; then
-        echo "No backups in $_bl_dir yet: $me --backup fetches them."
+        echo "No backups in $(backup_dir) yet: $me --backup fetches them."
         return 0
     fi
 
     for _bl_n in "$@"; do
         _bl_s=$(backup_store "$_bl_n")
+        _bl_hd=${_bl_s%/.parts}
         _bl_i=0
-        printf '%s  (in %s)\n' "$_bl_n" "$_bl_s"
+        printf '%s  (in %s, %s run(s) kept)\n' "$_bl_n" "$_bl_hd" "$(host_keep "$_bl_s")"
 
-        for _bl_f in $(backup_files "$_bl_s"); do
+        for _bl_r in $(backup_runs "$_bl_hd"); do
             _bl_i=$((_bl_i + 1))
-            printf '  %3d  %s  %6s  %s\n' "$_bl_i" "$(backup_when "$_bl_f")" "$(backup_size "$_bl_s/$_bl_f")" "$_bl_f"
+            printf '  %3d  %s  %s\n' "$_bl_i" "$(backup_when "$_bl_r")" "$_bl_r/"
+            # What it did with each part: new ones, and where the others are from
+            awk -F '\t' '
+                /^#/ || $1 == "PART" { next }
+                {
+                    from = ($3 != "-" && $2 != "new") ? " (of " substr($3, 1, 4) "-" substr($3, 5, 2) "-" substr($3, 7, 2) " " substr($3, 10, 2) ":" substr($3, 12, 2) ")" : ""
+                    printf "         %-44s %-10s %7s%s%s\n", $1, $2, $4, from, ($6 != "" ? "  " $6 : "")
+                }' "$_bl_hd/$_bl_r/MANIFEST"
         done
 
         if [ "$_bl_i" = 0 ]; then
             echo "       none kept"
         fi
 
-        for _bl_f in $(medium_dirs "$_bl_s/medium"); do
-            printf '       %s  %6s  medium/%s  the boot medium, restore-usb.sh in it\n' "$(backup_when "$_bl_f")" "$(backup_size "$_bl_s/medium/$_bl_f/medium.tar")" "$_bl_f"
-        done
-
-        volumes_show "$_bl_s" "       "
-        extras_show "$_bl_s" "       "
         _bl_m=$(backup_state "$_bl_s/medium" miss)
 
         if [ -n "$_bl_m" ]; then
@@ -16557,22 +16933,38 @@ backup_list_show() {
     done
 }
 
-# backup_pick NAME WHICH - the file name of NAME's backup WHICH: the
-# newest (empty), the Nth newest, or one by its name; fails when there
-# is none
+# backup_systems HOSTDIR - the system backups in the runs of a host, the
+# newest run first: RUN/FILE a line each
+# shellcheck disable=SC2317,SC2329
+backup_systems() {
+    for _bsy_r in $(backup_runs "$1"); do
+
+        for _bsy_f in "$1/$_bsy_r"/system.*; do
+
+            if [ -f "$_bsy_f" ]; then
+                printf '%s/%s\n' "$_bsy_r" "${_bsy_f##*/}"
+            fi
+        done
+    done
+}
+
+# backup_pick NAME WHICH - the system backup WHICH of NAME (RUN/FILE in
+# its directory): of the newest run (empty), of the Nth newest, or of the
+# run by its name; fails when there is none
 backup_pick() {
-    _bp_s=$(backup_store "$1")
+    _bp_hd=$(backup_host_dir "$1")
+    backup_store "$1" >/dev/null
 
     case "$2" in
-    "") _bp_f=$(backup_files "$_bp_s" | head -n 1) ;;
-    *[!0-9]*) _bp_f=$(backup_files "$_bp_s" | grep -F -x -e "$2" | head -n 1) ;;
-    *) _bp_f=$(backup_files "$_bp_s" | awk -v n="$2" 'NR == n + 0') ;;
+    "") _bp_f=$(backup_systems "$_bp_hd" | head -n 1) ;;
+    *[!0-9]*) _bp_f=$(backup_systems "$_bp_hd" | awk -F / -v w="${2%/}" '$1 == w || $0 == w { print; exit }') ;;
+    *) _bp_f=$(backup_systems "$_bp_hd" | awk -v n="$2" 'NR == n + 0') ;;
     esac
 
     if [ -z "$_bp_f" ]; then
 
-        if [ -z "$(backup_files "$_bp_s")" ]; then
-            fail "no backup of $1 in $_bp_s: $me --backup $1 fetches one"
+        if [ -z "$(backup_systems "$_bp_hd")" ]; then
+            fail "no backup of $1 in $_bp_hd: $me --backup $1 fetches one"
         fi
 
         fail "no backup '$2' of $1: $me --backups $1 lists them"
@@ -16622,7 +17014,7 @@ SCRIPT
 # a directory of its own; what to do with it there is said
 backup_restore() {
     _br_file=$(backup_pick "$1" "$2")
-    _br_store=$(backup_store "$1")
+    _br_store=$(backup_host_dir "$1")
     _br_kind=tar
 
     case "$_br_file" in
@@ -16630,7 +17022,7 @@ backup_restore() {
     esac
 
     host_resolve "$1"
-    printf '==> %s: %s (%s, %s)\n' "$h_name" "$_br_file" "$(backup_when "$_br_file")" "$(backup_size "$_br_store/$_br_file")"
+    printf '==> %s: %s (run of %s, %s)\n' "$h_name" "$_br_file" "$(backup_when "$_br_file")" "$(backup_size "$_br_store/$_br_file")"
 
     if ! host_connect 2>"$stage/restore.err"; then
         tunnel_report 2>>"$stage/restore.err" || true
@@ -16640,8 +17032,8 @@ backup_restore() {
 
     _br_script="ROOT='${DEPLOY_REMOTE_ROOT:-}'
 KIND='$_br_kind'
-NAME='$_br_file'
-STAMP='${_br_file%%.*}'
+NAME='${_br_file#*/}'
+STAMP='${_br_file%%/*}'
 $(remote_restore_script)"
     _br_cmd=$(remote_root_cmd "$_br_script")
 
@@ -16666,9 +17058,9 @@ $(remote_restore_script)"
 TEXT
     else
         cat <<TEXT
---> on $h_name as $_br_dir/$_br_file, nothing else there was touched.
-    What it holds:           tar -tzf $_br_dir/$_br_file
-    One file out of it:      tar -C / -xzf $_br_dir/$_br_file etc/FILE
+--> on $h_name as $_br_dir/${_br_file#*/}, nothing else there was touched.
+    What it holds:           tar -tzf $_br_dir/${_br_file#*/}
+    One file out of it:      tar -C / -xzf $_br_dir/${_br_file#*/} etc/FILE
     Boot with all of it:     copy it over the apkovl on the boot media
                              (lbu's LBU_MEDIA, mounted rw), then reboot
     Done with it:            rm -rf $_br_dir
@@ -17310,6 +17702,13 @@ while [ $# -gt 0 ]; do
         case "$backup_only" in
         *[!A-Za-z0-9._+/:,@-]*) fail "--only= takes medium, VG/LV, a path of BACKUP_EXTRA, -system (the system left out), each also as HOST:..., separated by commas" ;;
         '') backup_only=- ;;
+        esac
+        ;;
+    --keep=*)
+        backup_keep_for=${1#--keep=}
+
+        case "$backup_keep_for" in
+        '' | *[!A-Za-z0-9._@:,-]*) fail "--keep= takes HOST:N, separated by commas: the runs kept of each" ;;
         esac
         ;;
     --no-volumes) backup_volumes=none ;;
