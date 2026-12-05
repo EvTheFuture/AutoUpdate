@@ -8305,6 +8305,7 @@ assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed
 jprog() {
     (
         eval "$(sed -n '/^jobs_progress() {/,/^}/p;/^file_bytes() {/,/^}/p' "$top/tools/deploy.sh")"
+        # shellcheck disable=SC2317,SC2329
         date() { cat "$work/jp/now"; }
         jobs_progress "$work/jp/root" 3 1
     )
@@ -8335,6 +8336,7 @@ gguard() {
     (
         eval "$(sed -n '/^backup_queue_marks() {/,/^}/p;/^backup_worker_run() {/,/^}/p;/^center_run_alive() {/,/^}/p;/^center_backup_guard() {/,/^}/p' "$top/tools/deploy.sh")"
         state_dir=$work/gguard
+        # shellcheck disable=SC2317,SC2329
         ui_modal_confirm() {
             printf '%s\n' "$@" >"$work/gguard/box"
             return 1

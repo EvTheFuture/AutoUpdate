@@ -17536,15 +17536,6 @@ backup_queue_marks() {
     awk -F '\t' 'FILENAME == r { printf "%s=now ", $1; next } { printf "%s=queued ", $1 }' r="$_bqm_r" "$_bqm_r" "$_bqm_d/queue" 2>/dev/null || true
 }
 
-# backup_queued NAME - now (its backup goes on), queued (it waits for
-# its turn) or nothing
-backup_queued() {
-    case "$(backup_queue_marks)" in
-    *" $1=now "*) echo now ;;
-    *" $1=queued "*) echo queued ;;
-    esac
-}
-
 # backup_enqueue NAME... - --backup --queue: their backups wait for their
 # turn, with the options given (--only, --keep, --volumes, --preset); a
 # host that waits already waits with these instead. The run that takes
@@ -17715,6 +17706,7 @@ backup_queue_stop() {
 # it is thought to have a line each (the size of its last copy, else
 # what the look said), and DIR/weight, all of them; jobs_progress weighs
 # with them. SKIP: the system is not taken
+# shellcheck disable=SC2317,SC2329
 backup_plan() {
     _bpl_hd=${2%/state}
     : >"$1/plan"
