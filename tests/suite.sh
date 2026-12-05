@@ -8354,6 +8354,31 @@ assert_eq "extra add: a strange character" "not added" "$(gextra root '/srv/a b'
 assert_eq "extra add: through the gate" "not added" "$(gextra gate /opt/app)"
 assert_contains "extra add: the gate says why" "$(cat "$work/gextra/modal")" "only changed as root"
 assert_eq "extra add: nothing deployed" no "$([ -e "$work/gextra/args" ] && echo yes || echo no)"
+# A run going on: what the title says of it; stopping it stops all it
+# started (its own session)
+gruns() {
+    (
+        eval "$(sed -n '/^center_runs_status() {/,/^}/p;/^center_run_what() {/,/^}/p;/^center_run_stop() {/,/^}/p;/^center_run_alive() {/,/^}/p;/^backup_worker_run() {/,/^}/p' "$top/tools/deploy.sh")"
+        state_dir=$work/gruns
+        c_bq_run=20260101-000000-9
+        eval "$1"
+    )
+}
+mkdir -p "$work/gruns/runs"
+echo "autoupgrade-deploy --gate --run=release-upgrade,reboot-if-needed eaglesoft" >"$work/gruns/runs/20260101-000000-1.cmd"
+: >"$work/gruns/runs/20260101-000000-1.log"
+printf '0 1\neaglesoft\trunning autoupgrade\n' >"$work/gruns/runs/20260101-000000-1.progress"
+setsid sh -c 'sleep 57 & sleep 58' &
+gr_pid=$!
+sleep 0.3
+echo "$gr_pid" >"$work/gruns/runs/20260101-000000-1.pid"
+# shellcheck disable=SC2016
+assert_eq "runs: what the title says" "1 run=release-upgrade,reboot-if-needed 0/1, eaglesoft running autoupgrade (v)" "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
+gruns 'center_run_stop 20260101-000000-1'
+sleep 0.3
+assert_eq "runs: stopped, all it started" "stopped gone" "$(cat "$work/gruns/runs/20260101-000000-1.rc") $(pgrep -f 'sleep 5[78]' >/dev/null && echo there || echo gone)"
+# shellcheck disable=SC2016
+assert_eq "runs: none going on" "0 " "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
 # What was being backed up when its run went (the machine stopped): first
 # in the queue again, unless the host was queued anew meanwhile
 grecover() {

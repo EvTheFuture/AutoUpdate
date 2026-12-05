@@ -10072,6 +10072,158 @@ center_runs_count() {
     done
 }
 
+# center_runs_status - the runs going on but the backup of the queue (call
+# center_bq_status first): c_rs_n how many, c_rs_id the newest, c_rs what
+# the title says of them: what the run does, hosts done of all, the first
+# host at work and its step. No other program: asked at every key
+center_runs_status() {
+    c_rs=""
+    c_rs_n=0
+    c_rs_id=""
+
+    for _crs_l in "$state_dir/runs"/*.log; do
+
+        if [ -f "$_crs_l" ]; then
+            _crs_id=${_crs_l##*/}
+            _crs_id=${_crs_id%.log}
+
+            if [ "$_crs_id" != "${c_bq_run:-}" ] && center_run_alive "$_crs_id"; then
+                c_rs_n=$((c_rs_n + 1))
+                c_rs_id=$_crs_id
+            fi
+        fi
+    done
+
+    if [ "$c_rs_n" = 0 ]; then
+        return 0
+    fi
+
+    if [ "$c_rs_n" -gt 1 ]; then
+        c_rs="$c_rs_n runs going on (v)"
+        return 0
+    fi
+
+    center_run_what "$c_rs_id"
+    c_rs=$c_rw
+    _crs_p=""
+    _crs_h=""
+    _crs_ph=""
+
+    if [ -s "$state_dir/runs/$c_rs_id.progress" ]; then
+
+        {
+            read -r _crs_p || true
+            IFS='	' read -r _crs_h _crs_ph _crs_l || true
+        } <"$state_dir/runs/$c_rs_id.progress"
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $_crs_p
+
+    if [ $# -ge 2 ]; then
+        c_rs="$c_rs $1/$2"
+    fi
+
+    if [ -n "$_crs_h" ]; then
+        c_rs="$c_rs, $_crs_h${_crs_ph:+ $_crs_ph}"
+    fi
+
+    c_rs="$c_rs (v)"
+}
+
+# center_run_what ID - c_rw: what the run ID does in a few words (its
+# options, as given), without another program
+center_run_what() {
+    c_rw=""
+    _crw_c=""
+
+    if [ -s "$state_dir/runs/$1.cmd" ]; then
+        read -r _crw_c <"$state_dir/runs/$1.cmd" || true
+    fi
+
+    set -f
+
+    for _crw_w in $_crw_c; do
+
+        case "$_crw_w" in
+        --gate | --bg | --quiet | --batch) ;;
+        --*) c_rw="$c_rw ${_crw_w#--}" ;;
+        esac
+    done
+
+    set +f
+    c_rw=${c_rw# }
+    c_rw=${c_rw:-run}
+
+    if [ "${#c_rw}" -gt 44 ]; then
+        c_rw="$(printf '%.42s' "$c_rw").."
+    fi
+}
+
+# center_run_stop ID - the run ID stopped: it and all it started (its own
+# session); the backup of the queue as backup_queue_stop stops it
+center_run_stop() {
+
+    if [ "$1" = "$(backup_worker_run)" ]; then
+        backup_queue_stop
+        return 0
+    fi
+
+    _crt_pid=""
+    read -r _crt_pid <"$state_dir/runs/$1.pid" 2>/dev/null || true
+
+    if [ -n "$_crt_pid" ]; then
+        kill -TERM "-$_crt_pid" 2>/dev/null || kill -TERM "$_crt_pid" 2>/dev/null || true
+    fi
+
+    echo stopped >"$state_dir/runs/$1.rc"
+}
+
+# center_run_pick - v with more than one run going on: which one, by its
+# number; its ID printed, nothing on Esc
+center_run_pick() {
+    center_runs_active >"$stage/c.active"
+    _crp_n=$(grep -c . "$stage/c.active" || true)
+
+    if [ "$_crp_n" -le 1 ]; then
+        cat "$stage/c.active"
+        return 0
+    fi
+
+    set --
+    _crp_i=0
+
+    while IFS= read -r _crp_id && [ "$_crp_i" -lt 9 ]; do
+        _crp_i=$((_crp_i + 1))
+        center_run_what "$_crp_id"
+        _crp_t=$(printf '%s' "$_crp_id" | cut -c 10-11):$(printf '%s' "$_crp_id" | cut -c 12-13)
+
+        if [ "$_crp_id" = "$(backup_worker_run)" ]; then
+            c_rw="backup (the queue)"
+        fi
+
+        set -- "$@" "$_crp_i  $c_rw (since $_crp_t)"
+    done <"$stage/c.active"
+
+    ui_box_draw "Runs going on" "1 to $_crp_i shows one, Esc goes back" "$@"
+
+    while :; do
+        _crp_k=$(tui_key)
+
+        case "$_crp_k" in
+        [1-9])
+            if [ "$_crp_k" -le "$_crp_i" ]; then
+                sed -n "${_crp_k}p" "$stage/c.active"
+                break
+            fi
+            ;;
+        esc | q | eof) break ;;
+        esac
+    done
+
+    ui_invalidate
+}
+
 # center_bg COMMAND... - COMMAND (deploy.sh) as a run of its own that goes
 # on when the view of it is left (Ctrl-C), the overview is quit or the
 # terminal goes; then the view of it
@@ -10150,10 +10302,12 @@ export_overview() {
 }
 
 # center_view_run ID - the output of the run ID as it comes, from its
-# start; Ctrl-C goes back to the overview and the run goes on. A run that
+# start; Ctrl-C asks: back to the overview (the run goes on), abort it, or
+# go on watching. A run that
 # ends here offers to cancel the reboots it left, as center_shell does
 center_view_run() {
     _cvr_f=$(center_runs_dir)/$1
+    _cvr_k=""
 
     # A run that is over: how each host ended, to open one by one
     if ! center_run_alive "$1" && [ -s "$_cvr_f.d/hosts" ]; then
@@ -10164,31 +10318,78 @@ center_view_run() {
         return 0
     fi
 
-    ui_term_restore
-    printf '%s[2J%s[H' "$E" "$E" >&2
-    printf '%s%s%s\n\n' "${S_WARN:-}" "$(cat "$_cvr_f.cmd" 2>/dev/null)  (Ctrl-C goes back to the overview, the run goes on)" "${S_OFF:-}" >&2
-    tail -n +1 -f "$_cvr_f.log" >&2 &
-    _cvr_t=$!
-    _cvr_stop=0
-    # Ctrl-C ends the watching in a shell of its own and is ignored here
-    # (no trap runs in this shell: see center_shell)
-    trap '' INT
-    (
-        trap 'exit 3' INT
+    _cvr_from=+1
 
-        while center_run_alive "$1"; do
-            sleep 0.3 2>/dev/null || sleep 1
+    # Ctrl-C asks: back to the overview (the run goes on), abort it, or
+    # Esc goes on watching (from its last lines)
+    while :; do
+        ui_term_restore
+        printf '%s[2J%s[H' "$E" "$E" >&2
+        printf '%s%s%s\n\n' "${S_WARN:-}" "$(cat "$_cvr_f.cmd" 2>/dev/null)  (Ctrl-C: back to the overview, or abort it)" "${S_OFF:-}" >&2
+        tail -n "$_cvr_from" -f "$_cvr_f.log" >&2 &
+        _cvr_t=$!
+        _cvr_stop=0
+        # Ctrl-C ends the watching in a shell of its own and is ignored here
+        # (no trap runs in this shell: see center_shell)
+        trap '' INT
+        (
+            trap 'exit 3' INT
+
+            while center_run_alive "$1"; do
+                sleep 0.3 2>/dev/null || sleep 1
+            done
+        ) || _cvr_stop=1
+
+        # What it wrote last, before the view goes
+        sleep 0.5 2>/dev/null || sleep 1
+        kill "$_cvr_t" 2>/dev/null || true
+        wait "$_cvr_t" 2>/dev/null || true
+        trap 'center_int' INT
+
+        if [ "$_cvr_stop" != 1 ] || ! center_run_alive "$1"; then
+            break
+        fi
+
+        ui_term_raw
+        ui_measure
+        ui_bx_live=0
+        scr_dirty=1
+        center_run_what "$1"
+        ui_box_draw "Run going on" "c or a; Esc goes on watching" "$c_rw" "" \
+            "c  back to the overview, the run goes on in the background" \
+            "   (the title says how far it is, v shows it again)" \
+            "a  abort the run (asks once more)"
+        _cvr_k=""
+
+        while [ -z "$_cvr_k" ]; do
+
+            case "$(tui_key)" in
+            c | C | q | Q) _cvr_k=back ;;
+            a | A)
+                if ui_modal_confirm "Abort the run" "Are you sure you want to abort this run?" "  $c_rw" "" \
+                    "A host it is at work on is cut off where it is: an upgrade" "or a release upgrade can be left half done there."; then
+                    _cvr_k=abort
+                else
+                    _cvr_k=watch
+                fi
+                ;;
+            esc | n | N) _cvr_k=watch ;;
+            eof) _cvr_k=back ;;
+            esac
         done
-    ) || _cvr_stop=1
 
-    # What it wrote last, before the view goes
-    sleep 0.5 2>/dev/null || sleep 1
-    kill "$_cvr_t" 2>/dev/null || true
-    wait "$_cvr_t" 2>/dev/null || true
-    trap 'center_int' INT
+        if [ "$_cvr_k" != watch ]; then
+            break
+        fi
 
-    if [ "$_cvr_stop" = 1 ] && center_run_alive "$1"; then
-        c_msg="the run goes on in the background; v shows it again"
+        _cvr_from=40
+    done
+
+    if [ "$_cvr_stop" = 1 ] && [ "${_cvr_k:-}" = abort ]; then
+        center_run_stop "$1"
+        c_msg="the run was aborted; v shows what it said"
+    elif [ "$_cvr_stop" = 1 ] && center_run_alive "$1"; then
+        c_msg="the run goes on in the background; the title says how far, v shows it again"
     else
         : >"$_cvr_f.seen"
         cp "$_cvr_f.reboots" "$stage/c.reboots" 2>/dev/null || : >"$stage/c.reboots"
@@ -10849,7 +11050,7 @@ center_log() {
 # how many of TOTAL hosts are DONE ("answered"), a bar, who it waits for
 center_progress() {
     _cpg_shown=""
-    _cpg_first=1
+    _cpg_big=0
 
     while kill -0 "$1" 2>/dev/null; do
         _cpg_done=0
@@ -10866,27 +11067,39 @@ center_progress() {
         _cpg_text="$_cpg_bar $_cpg_done/$2|${_cpg_wait:-starting}|$(cat "$stage/c.fetch")"
 
         if [ "$_cpg_text" != "$_cpg_shown" ]; then
-            # Lines of one width, so the box stays where it is, and nothing
-            # under it is painted again: that is what made it flicker
-            set -- "$1" "$2" "$3" "$4" "$(printf '%-88s' "[$_cpg_bar] $_cpg_done of $2 $4")"
-
-            while IFS= read -r _cpg_l; do
-                set -- "$@" "$_cpg_l"
-            done <"$stage/c.fetch"
-
-            if [ "$_cpg_first" = 0 ] && [ "$#" = "$_cpg_lines" ]; then
-                scr_dirty=0
-            fi
-
-            _cpg_lines=$#
+            # Always as many lines of one width, the footer the same: the box
+            # keeps its size and place, and only the lines that changed are
+            # written again (ui_box_draw), nothing under it
             _cpg_pid=$1
             _cpg_n=$2
             _cpg_title=$3
             _cpg_word=$4
-            shift 4
-            ui_box_draw "$_cpg_title $_cpg_n host(s)" "Waiting for: $(ui_cut "${_cpg_wait:-the first answers}" 80)" "$@"
+            set -- "$(printf '%-88s' "[$_cpg_bar] $_cpg_done of $_cpg_n $_cpg_word")" \
+                "$(printf '%-88.88s' "Waiting for: ${_cpg_wait:-the first answers}")"
+
+            # The lines of the large files once there are any, then always
+            # room for all of them
+            if [ -s "$stage/c.fetch" ]; then
+                _cpg_big=1
+            fi
+
+            if [ "$_cpg_big" = 1 ]; then
+                set -- "$@" ""
+                _cpg_i=0
+
+                while IFS= read -r _cpg_l && [ "$_cpg_i" -lt 8 ]; do
+                    set -- "$@" "$(printf '%-88s' "$_cpg_l")"
+                    _cpg_i=$((_cpg_i + 1))
+                done <"$stage/c.fetch"
+
+                while [ "$_cpg_i" -lt 8 ]; do
+                    set -- "$@" "$(printf '%-88s' '')"
+                    _cpg_i=$((_cpg_i + 1))
+                done
+            fi
+
+            ui_box_draw "$_cpg_title $_cpg_n host(s)" "Please wait" "$@"
             set -- "$_cpg_pid" "$_cpg_n" "$_cpg_title" "$_cpg_word"
-            _cpg_first=0
             _cpg_shown=$_cpg_text
         fi
 
@@ -11541,39 +11754,48 @@ center_bq_resume() {
     ui_invalidate
 }
 
-# center_quit_ask - q while a backup goes on: quit and let it go on, abort
-# it (what waits stays for later) or abort it and empty the queue; false
-# when the overview stays
+# center_quit_ask - q or Ctrl-C while a backup or a run goes on: quit and
+# let them go on, abort them (what waits in the queue stays), or, while a
+# backup goes on, abort and empty the queue too; abort asks once more.
+# False when the overview stays
 center_quit_ask() {
     center_bq_status
+    center_runs_status
 
-    if [ "$c_bq_alive" != 1 ]; then
+    if [ "$c_bq_alive" != 1 ] && [ "$c_rs_n" = 0 ]; then
         return 0
     fi
 
-    while :; do
-        ui_box_draw "Quit" "c, a or r; Esc stays" \
-            "A backup goes on: $c_bq" "" \
-            "c  quit, the backup goes on in the background; the overview" \
-            "   shows it again when it is started (v)" \
-            "a  abort it; what waits in the queue stays for later" \
-            "r  abort it and remove what waits in the queue"
+    _cqa_keys="c or a"
+    _cqa_r=""
 
-        # Abort and remove are asked once more: what was fetched of the
-        # backup going on is lost
+    if [ "$c_bq_alive" = 1 ]; then
+        _cqa_keys="c, a or r"
+        _cqa_r="r  abort it all and remove what waits in the queue"
+    fi
+
+    while :; do
+        ui_box_draw "Quit" "$_cqa_keys; Esc stays" \
+            ${c_rs:+"Going on: $c_rs"} ${c_bq:+"A backup goes on: $c_bq"} "" \
+            "c  quit, it goes on in the background; the overview shows it" \
+            "   again when it is started (the title, v)" \
+            "a  abort it${c_bq:+; what waits in the queue stays for later}" \
+            ${_cqa_r:+"$_cqa_r"}
+
+        # Abort is asked once more: what is going on is cut off where it is
         case "$(tui_key)" in
         c | C | q | Q) return 0 ;;
         a | A)
-            if ui_modal_confirm "Abort the backup" "Are you sure you want to abort the backup going on?" \
-                "  $c_bq" "" "What it fetched so far is thrown away; what waits in the" "queue stays for later (p on a host starts it again)."; then
-                backup_queue_stop
+            if center_abort_ask; then
+                center_abort_all
                 return 0
             fi
             ;;
         r | R)
-            if ui_modal_confirm "Abort and empty the queue" "Are you sure you want to abort the backup going on and" \
-                "remove the $c_bq_wait host(s) that wait in the queue?" "  $c_bq" "" \
-                "What it fetched so far is thrown away, and nothing is left" "to be backed up until p queues it again."; then
+            if [ -n "$_cqa_r" ] && ui_modal_confirm "Abort and empty the queue" "Are you sure you want to abort what goes on and remove" \
+                "the $c_bq_wait host(s) that wait in the queue for their backup?" ${c_rs:+"  $c_rs"} "  $c_bq" "" \
+                "What the backup fetched so far is thrown away, and nothing is" "left to be backed up until p queues it again."; then
+                center_abort_all
                 backup_queue_stop all
                 return 0
             fi
@@ -11586,14 +11808,32 @@ center_quit_ask() {
     done
 }
 
-# center_int - Ctrl-C in the overview: while a backup goes on, asked as q
-# asks (it goes on in the background, abort, abort and empty the queue,
-# or stay); else the overview ends (a trap calls it)
+# center_abort_ask - "are you sure" before what goes on is aborted
+center_abort_ask() {
+    ui_modal_confirm "Abort" "Are you sure you want to abort what goes on?" \
+        ${c_rs:+"  $c_rs"} ${c_bq:+"  backup: $c_bq"} "" \
+        "A host it is at work on is cut off where it is: an upgrade" "or a release upgrade can be left half done there, a backup" \
+        "loses what it fetched so far${c_bq:+ (what waits in the queue stays)}."
+}
+
+# center_abort_all - every run going on stopped, the backup of the queue
+# too (what waits in it stays)
+center_abort_all() {
+
+    for _caa_id in $(center_runs_active); do
+        center_run_stop "$_caa_id"
+    done
+}
+
+# center_int - Ctrl-C in the overview: while a backup or a run goes on,
+# asked as q asks (it goes on in the background, abort, abort and empty
+# the queue, or stay); else the overview ends (a trap calls it)
 # shellcheck disable=SC2317,SC2329
 center_int() {
     center_bq_status
+    center_runs_status
 
-    if [ "$c_bq_alive" = 1 ]; then
+    if [ "$c_bq_alive" = 1 ] || [ "$c_rs_n" -gt 0 ]; then
         # What was going on when the key came is gone: the terminal and
         # the screen as they should be again
         ui_term_raw
@@ -17940,7 +18180,7 @@ backup_queue_stop() {
 
         # Its own session (setsid): all of it at once
         if [ -n "$_bs_pid" ]; then
-            kill -TERM -- "-$_bs_pid" 2>/dev/null || kill -TERM "$_bs_pid" 2>/dev/null || true
+            kill -TERM "-$_bs_pid" 2>/dev/null || kill -TERM "$_bs_pid" 2>/dev/null || true
         fi
 
         echo "stopped" >"$state_dir/runs/$_bs_run.rc"
@@ -18406,14 +18646,15 @@ center_main() {
 
         center_runs_count
         _cm_runs=$c_running
-
-        if [ "$_cm_runs" -gt 0 ]; then
-            _cm_title="$_cm_title, $_cm_runs run(s) going on (v)"
-        fi
-
-        # The backup of the queue: how far it is, always in sight; when its
-        # hosts change, their BACKUP column too
+        # The backup of the queue and the other runs: how far they are,
+        # always in sight; when the hosts of the backup change, their
+        # BACKUP column too
         center_bq_status
+        center_runs_status
+
+        if [ -n "$c_rs" ]; then
+            _cm_title="$_cm_title; $c_rs"
+        fi
 
         if [ -n "$c_bq" ]; then
             _cm_title="$_cm_title; $c_bq"
@@ -18440,8 +18681,8 @@ center_main() {
             _cm_wait=10
         fi
 
-        # A backup goes on: the title every 2 s
-        if [ "$c_bq_alive" = 1 ] && [ "${_cm_wait:-100}" -gt 20 ]; then
+        # A backup or a run goes on: the title every 2 s
+        if { [ "$c_bq_alive" = 1 ] || [ "$c_rs_n" -gt 0 ]; } && [ "${_cm_wait:-100}" -gt 20 ]; then
             _cm_wait=20
         fi
 
@@ -18672,13 +18913,12 @@ center_main() {
             fi
             ;;
         v)
-            # The run going on, else the latest one
-            _cm_v=$(center_runs_active | tail -n 1)
-            _cm_bw=$(backup_worker_run)
+            # The run going on (which one, when there are more), else the
+            # latest one
+            _cm_v=$(center_run_pick)
 
-            # The backup of the queue first, while it goes on
-            if [ -n "$_cm_bw" ]; then
-                _cm_v=$_cm_bw
+            if [ -z "$_cm_v" ] && [ -n "$(center_runs_active)" ]; then
+                continue
             fi
 
             if [ -z "$_cm_v" ]; then
@@ -18702,7 +18942,7 @@ center_main() {
             # every tick
             _cm_ticks=$((${_cm_ticks:-0} + 1))
 
-            if [ "$c_bq_alive" != 1 ] || [ $((_cm_ticks % 5)) = 0 ]; then
+            if { [ "$c_bq_alive" != 1 ] && [ "$c_rs_n" = 0 ]; } || [ $((_cm_ticks % 5)) = 0 ]; then
                 c_dirty=1
             fi
             ;;
