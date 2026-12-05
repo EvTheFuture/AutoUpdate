@@ -5733,15 +5733,25 @@ tunnel_open() {
 
         _to_try=0
         _to_ok=0
+        # Opening it may take this long at most: a jump host that takes the
+        # connection and then says nothing (ConnectTimeout is for the
+        # connection alone) is given up, the next route tried
+        _to_lim=""
+
+        if command -v timeout >/dev/null 2>&1; then
+            _to_lim="timeout $((${h_wait:-5} + 15))"
+        fi
 
         while [ "$_to_try" -lt 10 ]; do
             _to_try=$((_to_try + 1))
             tunnel_port=$(tunnel_free_port)
 
             # In the background once the forward listens; a busy port is
-            # tried again with another one
+            # tried again with another one. Kept alive: a jump host that
+            # goes away ends it within a minute
             # shellcheck disable=SC2086
-            if limited $ssh_cmd -f -N -M -S "$_to_hsock" ${h_wait:+-o ConnectTimeout=$h_wait} $ssh_extra -o ExitOnForwardFailure=yes "$@" \
+            if $_to_lim $ssh_cmd -f -N -M -S "$_to_hsock" ${h_wait:+-o ConnectTimeout=$h_wait} -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+                $ssh_extra -o ExitOnForwardFailure=yes "$@" \
                 -L "127.0.0.1:$tunnel_port:$_to_addr:$_to_aport" "$_to_target" 2>"$_to_sock.err"; then
                 echo "$tunnel_port" >"$_to_hsock.port"
                 printf '%s\t%s\n' "$_to_hsock" "$_to_target" >>"$stage/tunnels"
