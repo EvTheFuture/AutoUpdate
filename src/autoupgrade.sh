@@ -230,6 +230,7 @@ parse_args() {
 
 # Undo temporary changes (read-write remounts) and remove temporary files
 cleanup() {
+    upgrade_progress_stop
     cleanup_run
 
     if [ -n "$AU_TMP" ] && [ -d "$AU_TMP" ]; then

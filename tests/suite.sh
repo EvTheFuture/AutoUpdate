@@ -6861,6 +6861,24 @@ assert_contains "preflight failure result" "$out" "Result: ACTION NEEDED - pre-f
 run_e2e alpine-sys alpine "$work/run.conf"
 assert_rc "alpine run exit" 20
 assert_contains "alpine run full upgrade" "$cmds" "apk upgrade"
+# How far the upgrade is, now and then on the output while it runs: apk's
+# "(N/M)", apt's Unpacking/Setting up of the planned packages
+gprog() {
+    (
+        eval "$(sed -n '/^upgrade_progress_start() {/,/^}/p;/^upgrade_progress_stop() {/,/^}/p' "$top/src/lib/run.sh")"
+        AU_LOG_FILE=$work/gprog.log
+        AU_PROGRESS_EVERY=0.2
+        printf 'before\n' >"$AU_LOG_FILE"
+        upgrade_progress_start "$1"
+        sleep 0.5
+        printf '%s\n' "$2" >>"$AU_LOG_FILE"
+        sleep 0.7
+        upgrade_progress_stop
+    )
+}
+assert_eq "progress: apk" "  [ 50%] ( 76/152) Upgrading cryptsetup-libs (2.8.1-r0 -> 2.8.6-r0)" "$(gprog 152 '( 76/152) Upgrading cryptsetup-libs (2.8.1-r0 -> 2.8.6-r0)')"
+assert_eq "progress: apt" "  [ 50%] Setting up zstd (1.5.7)" "$(gprog 2 "$(printf 'Unpacking zstd (1.5.7) over (1.5.4) ...\nSetting up zstd (1.5.7)')")"
+assert_eq "progress: neither, what it said last" "  [ ...] Reading package lists..." "$(gprog 3 'Reading package lists...')"
 # The trigger of mkinitfs failed in a full /tmp, apk's only error: the
 # initramfs is built again on the disk (mkinitfs -t in /var/tmp), the run
 # goes on with a warning

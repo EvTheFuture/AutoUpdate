@@ -19,7 +19,13 @@
 6. **Hooks**: `pre-upgrade.d`; a failure stops the run.
 7. **Fallback kernel** when the kernel set changes (see below).
 8. **Upgrade**, non-interactive, keeping existing config files.
-   `DISRUPTIVE_PKGS` are held back outside the reboot window. Alpine with
+   `DISRUPTIVE_PKGS` are held back outside the reboot window. While it
+   runs, a line now and then says how far it is (`[ 45%] ( 68/152)
+   Upgrading ...` with apk or pacman, apt by its `Unpacking` and `Setting
+   up` lines of the planned packages), and every minute without a change
+   how long it has been at the same step, so a hang shows. These lines go
+   to the output only (the control center's run shows them), the log has
+   the package manager's own. Alpine with
    its root on disk: apk's trigger of mkinitfs builds the initramfs in
    `/tmp`, on a VM with little RAM a small tmpfs. When that trigger was
    apk's only error, the initramfs is built again with `mkinitfs -t` in

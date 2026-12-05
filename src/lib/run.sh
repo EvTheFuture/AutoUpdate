@@ -55,6 +55,84 @@ autoremove_phase() {
 }
 
 # Finish a run: report line, notification, exit code
+# upgrade_progress_start TOTAL - while the upgrade runs, a line now and
+# then on the output (not the log: that has all of it) of how far it is,
+# from what the package manager wrote to the log since now: apk and
+# pacman count "(N/M) ...", apt is counted by its "Unpacking" and
+# "Setting up" lines of TOTAL packages. A line when that changes (every
+# 5 s at most), and every minute when it does not, with how long it has
+# been at it: a run that hangs shows so. upgrade_progress_stop ends it
+upgrade_progress_start() {
+    AU_PROGRESS_PID=""
+
+    if [ "${AU_PROGRESS:-1}" != 1 ] || [ -z "$AU_LOG_FILE" ]; then
+        return 0
+    fi
+
+    _up_from=$(wc -l <"$AU_LOG_FILE" 2>/dev/null || echo 0)
+    (
+        # None of the run's traps here (its cleanup above all); output that
+        # is gone ends this alone
+        trap - EXIT HUP INT TERM PIPE
+        _up_last=""
+        _up_at=$(date +%s)
+        _up_said=$_up_at
+
+        while sleep "${AU_PROGRESS_EVERY:-5}"; do
+            _up_now=$(tail -n "+$((_up_from + 1))" "$AU_LOG_FILE" 2>/dev/null | awk -v total="$1" '
+                /^\( *[0-9]+\/[0-9]+\) / {
+                    s = $0
+                    n = $0
+                    sub(/^\( */, "", n)
+                    split(n, a, /[\/)]/)
+                    done = a[1]
+                    all = a[2]
+                    next
+                }
+                /^(Unpacking|Setting up) / {
+                    k++
+                    s = $0
+                    next
+                }
+                NF { last = $0 }
+                END {
+                    if (all > 0)
+                        printf "%d%% %s", done * 100 / all, s
+                    else if (k > 0 && total > 0) {
+                        p = int(k * 100 / (2 * total))
+                        printf "%d%% %s", (p > 99 ? 99 : p), s
+                    } else if (last != "")
+                        printf "... %s", last
+                }')
+            _up_t=$(date +%s)
+
+            if [ -z "$_up_now" ]; then
+                continue
+            fi
+
+            if [ "$_up_now" != "$_up_last" ]; then
+                printf '  [%4s] %.110s\n' "${_up_now%% *}" "${_up_now#* }"
+                _up_last=$_up_now
+                _up_at=$_up_t
+                _up_said=$_up_t
+            elif [ $((_up_t - _up_said)) -ge 60 ]; then
+                printf '  [%4s] still at it for %dm: %.90s\n' "${_up_now%% *}" $(((_up_t - _up_at) / 60)) "${_up_now#* }"
+                _up_said=$_up_t
+            fi
+        done
+    ) &
+    AU_PROGRESS_PID=$!
+}
+
+# upgrade_progress_stop - the lines of upgrade_progress_start end
+upgrade_progress_stop() {
+    if [ -n "${AU_PROGRESS_PID:-}" ]; then
+        kill "$AU_PROGRESS_PID" 2>/dev/null || true
+        wait "$AU_PROGRESS_PID" 2>/dev/null || true
+        AU_PROGRESS_PID=""
+    fi
+}
+
 # run_finish STATUS SUMMARY EXIT_CODE
 run_finish() {
     report_line ""
@@ -468,7 +546,12 @@ run_main() {
     state_clear release_switched
     _rm_since=$(cut -d ' ' -f 1 "$AU_ROOT/proc/uptime" 2>/dev/null)
 
-    if ! be upgrade "$_rm_held" "$AU_TMP/plan"; then
+    # How far it is, now and then, while it runs
+    upgrade_progress_start "$AU_PLAN_COUNT"
+    be upgrade "$_rm_held" "$AU_TMP/plan" && _rm_up=0 || _rm_up=1
+    upgrade_progress_stop
+
+    if [ "$_rm_up" != 0 ]; then
         cleanup_run
         check_item fail "the upgrade command failed, see $AU_LOG_FILE"
 
