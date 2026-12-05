@@ -815,7 +815,7 @@ class WebTest(unittest.TestCase):
     def test_backups(self):
         """What is kept of a host: listed, looked into, downloaded after
         the password was given once in the session."""
-        store = os.path.join(self.dir, "backups", "web", "self", ".parts")
+        store = os.path.join(self.dir, "backups", "web", "self", "state")
         medium = os.path.join(store, "medium", "20261203-101500")
         volume = os.path.join(store, "volumes", "vg0__lv_images")
         os.makedirs(os.path.join(medium, "meta"))
@@ -971,7 +971,7 @@ class WebTest(unittest.TestCase):
         """The paths a host names in BACKUP_EXTRA: rows of the dialog with
         their days (every backup by default), their backups listed and
         downloaded as the others."""
-        store = os.path.join(self.dir, "backups", "web", "self", ".parts")
+        store = os.path.join(self.dir, "backups", "web", "self", "state")
         folder = os.path.join(store, "extra", "srv__www")
         os.makedirs(folder)
         now = int(time.time())
@@ -1013,7 +1013,7 @@ class WebTest(unittest.TestCase):
     def test_backup_dialog(self):
         """What a backup takes: the look, the rows with ticks and days, the
         parts that are due, the preset when it is to be remembered."""
-        store = os.path.join(self.dir, "backups", "db", "self", ".parts")
+        store = os.path.join(self.dir, "backups", "db", "self", "state")
         os.makedirs(os.path.join(store, "medium"))
         os.makedirs(os.path.join(store, "volumes", "vg0__lv_images"))
         now = int(time.time())

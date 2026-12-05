@@ -8149,20 +8149,20 @@ center_backups() {
     while IFS='	' read -r _cb_k _cb_d _cb_o; do
         _cb_hd=$_cb_base/$_cb_d
 
-        # Kept as before 0.9.65 (under its key, or NAME-ON): made runs
-        if [ ! -d "$_cb_hd/.parts" ]; then
+        # Kept as before 0.9.68 (.parts, under its key, NAME-ON): moved
+        if [ ! -d "$_cb_hd/state" ]; then
 
             case "$_cb_k" in
             *[!A-Za-z0-9._@-]*) _cb_old=_ ;;
             *) _cb_old=$_cb_k ;;
             esac
 
-            if backup_old "$_cb_base/$_cb_old" || { [ -n "$_cb_o" ] && backup_old "$_cb_base/$_cb_o"; }; then
+            if [ -d "$_cb_hd/.parts" ] || backup_old "$_cb_base/$_cb_old" || { [ -n "$_cb_o" ] && backup_old "$_cb_base/$_cb_o"; }; then
                 backup_migrate "$_cb_k" "$_cb_hd"
             fi
         fi
 
-        if [ ! -f "$_cb_hd/.parts/state" ]; then
+        if [ ! -f "$_cb_hd/state/state" ]; then
             continue
         fi
 
@@ -8175,7 +8175,7 @@ center_backups() {
             fi
         done
 
-        printf '%s\t%s\t%s\n' "$_cb_k" "$_cb_n" "$_cb_hd/.parts/state" >>"$stage/c.bstates"
+        printf '%s\t%s\t%s\n' "$_cb_k" "$_cb_n" "$_cb_hd/state/state" >>"$stage/c.bstates"
     done <"$stage/c.bdirs"
 
     # One awk for all of them
@@ -9220,7 +9220,7 @@ ALTS
         fi
 
         _ci_ms=$(backup_store "$_ci_key")
-        _ci_hd=${_ci_ms%/.parts}
+        _ci_hd=${_ci_ms%/state}
         _ci_ms=$_ci_ms/medium
         _ci_run=$(backup_runs "$_ci_hd" | head -n 1)
         set -- "$@" "$(center_line In "${_ci_dim}$_ci_hd, keeps $(host_keep "${_ci_ms%/medium}") run(s)$S_OFF")"
@@ -10716,12 +10716,14 @@ center_take_ask() {
             _cva_days=0
         fi
 
-        _cva_f=$(backup_state "$_cva_s" file)
         _cva_b=0
 
-        if [ -n "$_cva_f" ] && [ -f "$_cva_s/$_cva_f" ]; then
-            _cva_b=$(file_bytes "$_cva_s/$_cva_f")
-        fi
+        for _cva_f in "${_cva_s%/state}"/latest/system.*; do
+
+            if [ -f "$_cva_f" ]; then
+                _cva_b=$(file_bytes "$_cva_f")
+            fi
+        done
 
         _cva_kind=$(backup_state "$_cva_s" kind)
         _cva_at=$(backup_state "$_cva_s" checked)
@@ -14197,35 +14199,52 @@ backup_host_dir() {
     printf '%s/%s' "$(backup_dir)" "$_bhd_d"
 }
 
-# backup_store NAME - where the parts of the backups of the host NAME are
-# fetched to and known (.parts of its directory): the newest of each, its
-# state, the preset, what the last look found. Backups kept by 0.9.64 and
-# before (NAME/, NAME-ON/) are moved there once, and made runs
+# backup_store NAME - state/ in the directory of the host NAME: what is
+# known of its backups (the state of each part, its preset, what the last
+# look found); a part fetched now waits there until its run is made. The
+# backups themselves are only in the runs. Kept by 0.9.64 and before
+# (NAME/, NAME-ON/) or in .parts (0.9.65 to 0.9.67): moved there once
 # shellcheck disable=SC2317,SC2329
 backup_store() {
     _bs_hd=$(backup_host_dir "$1")
 
-    if [ ! -d "$_bs_hd/.parts" ]; then
+    if [ ! -d "$_bs_hd/state" ]; then
         backup_migrate "$1" "$_bs_hd"
     fi
 
-    printf '%s/.parts' "$_bs_hd"
+    printf '%s/state' "$_bs_hd"
 }
 
 # backup_old DIR - true when DIR holds backups as 0.9.64 and before kept
 # them: its state, files and parts at the top, no runs
 # shellcheck disable=SC2317,SC2329
 backup_old() {
-    [ -d "$1" ] && [ ! -L "$1" ] && [ ! -d "$1/self" ] && [ ! -d "$1/.parts" ] &&
+    [ -d "$1" ] && [ ! -L "$1" ] && [ ! -d "$1/self" ] && [ ! -d "$1/.parts" ] && [ ! -d "$1/state" ] &&
         { [ -f "$1/state" ] || [ -d "$1/medium" ] || [ -d "$1/volumes" ] || [ -d "$1/extra" ]; }
 }
 
-# backup_migrate NAME HOSTDIR - the backups of NAME as 0.9.64 and before
-# kept them (under its key, or NAME-ON for a guest), into HOSTDIR/.parts,
-# and as runs: one for each of its newest system backups (as many as it
-# keeps), with the newest copy of each other part that is not newer
+# state_purge STATE - the copies that waited in STATE for their run go:
+# they are in the run now
+# shellcheck disable=SC2317,SC2329
+state_purge() {
+    rm -f "$1"/[0-9]*[0-9].*.gz "$1"/.incoming "$1"/.sums "$1"/.migrated
+    rm -rf "$1"/medium/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9]* "$1"/medium/.incoming*
+    rm -f "$1"/volumes/*/[0-9]*[0-9].*.gz "$1"/volumes/*/.incoming "$1"/extra/*/[0-9]*[0-9].*.gz "$1"/extra/*/.incoming
+}
+
+# backup_migrate NAME HOSTDIR - what is kept of NAME as before, into
+# HOSTDIR/state: .parts of 0.9.65 to 0.9.67 (its copies are in the runs
+# already), or the directory of 0.9.64 and before (under its key, NAME-ON
+# for a guest), made runs: one for each of its newest system backups (as
+# many as it keeps), with the newest copy of each other part taken before
+# the next one
 # shellcheck disable=SC2317,SC2329
 backup_migrate() {
+    if [ -d "$2/.parts" ] && [ ! -L "$2/.parts" ]; then
+        mv "$2/.parts" "$2/state" && state_purge "$2/state"
+        return 0
+    fi
+
     _bmg_base=$(backup_dir)
     _bmg_k=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_')
     _bmg_o=$(backup_dirs | awk -F '\t' -v k="$1" '$1 == k { print $3; exit }')
@@ -14242,26 +14261,26 @@ backup_migrate() {
     [ -n "$_bmg_from" ] || return 0
 
     # Into a place of its own first: the host may be its own parent
-    # (NAME/ becomes NAME/self/.parts)
+    # (NAME/ becomes NAME/self/state)
     _bmg_tmp="$_bmg_base/.moving.$$"
     mv "$_bmg_from" "$_bmg_tmp" 2>/dev/null || return 0
     mkdir -p "$2"
     _bmg_top=${2#"$_bmg_base"/}
     chmod 700 "$2" "$_bmg_base/${_bmg_top%%/*}" 2>/dev/null || true
-    mv "$_bmg_tmp" "$2/.parts" || return 0
-    chmod 700 "$2/.parts"
+    mv "$_bmg_tmp" "$2/state" || return 0
+    chmod 700 "$2/state"
 
     # Its parts, all taken before
     {
-        if [ -f "$2/.parts/state" ]; then
+        if [ -f "$2/state/state" ]; then
             printf 'system\tmigrated\t\n'
         fi
 
-        if [ -f "$2/.parts/medium/state" ]; then
+        if [ -f "$2/state/medium/state" ]; then
             printf 'medium\tmigrated\t\n'
         fi
 
-        for _bmg_s in "$2/.parts/volumes"/*/state "$2/.parts/extra"/*/state; do
+        for _bmg_s in "$2/state/volumes"/*/state "$2/state/extra"/*/state; do
 
             if [ -f "$_bmg_s" ]; then
                 _bmg_v=$(backup_state "${_bmg_s%/state}" vol)
@@ -14274,7 +14293,7 @@ backup_migrate() {
                 fi
             fi
         done
-    } >"$2/.parts/.migrated"
+    } >"$2/state/.migrated"
 
     # A run for each system backup kept, with the copies of the other parts
     # taken before the next one (in the same backup then); none: one of
@@ -14282,22 +14301,22 @@ backup_migrate() {
     _bmg_n=0
     _bmg_next=""
 
-    for _bmg_f in $(backup_files "$2/.parts"); do
+    for _bmg_f in $(backup_files "$2/state"); do
         _bmg_n=$((_bmg_n + 1))
 
-        if [ "$_bmg_n" -gt "$(host_keep "$2/.parts")" ]; then
+        if [ "$_bmg_n" -gt "$(host_keep "$2/state")" ]; then
             break
         fi
 
-        run_make "$1" "$2" "${_bmg_f%%.*}" "$2/.parts/.migrated" "$_bmg_next" >/dev/null
+        run_make "$1" "$2" "${_bmg_f%%.*}" "$2/state/.migrated" "$_bmg_next" >/dev/null
         _bmg_next=${_bmg_f%%.*}
     done
 
-    if [ "$_bmg_n" = 0 ] && [ -n "$(find "$2/.parts" -type f -name '[0-9]*' 2>/dev/null | head -n 1)" ]; then
-        run_make "$1" "$2" "$(date -u +%Y%m%d-%H%M%S)" "$2/.parts/.migrated" "" >/dev/null
+    if [ "$_bmg_n" = 0 ] && [ -n "$(find "$2/state" -type f -name '[0-9]*' 2>/dev/null | head -n 1)" ]; then
+        run_make "$1" "$2" "$(date -u +%Y%m%d-%H%M%S)" "$2/state/.migrated" "" >/dev/null
     fi
 
-    rm -f "$2/.parts/.migrated"
+    state_purge "$2/state"
 }
 
 # backup_runs HOSTDIR - the runs of a host, the newest first
@@ -14339,65 +14358,93 @@ part_done() {
     printf '%s\t%s\t%s\n' "$2" "$3" "$(printf '%s' "${4:-}" | tr '\t\n' '  ')" >>"$1/parts"
 }
 
-# part_src STORE PART BEFORE - the newest copy of a part in STORE (older
-# than BEFORE, a stamp, when given) and its name in a run, a tab between;
-# the copy is empty when there is none
+# part_name STATE PART - the name of a part in a run, and the start of it
+# for the parts whose name ends in what the copy is (system.tar.gz or
+# system.apkovl.tar.gz, volumes/VG__LV.FS.ptcl.gz): NAME<TAB>START
 # shellcheck disable=SC2317,SC2329
-part_src() {
-    _ps_f=""
-
+part_name() {
     case "$2" in
-    system)
-        _ps_f=$(backup_files "$1" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
-        printf '%s\t%s\n' "${_ps_f:+$1/$_ps_f}" "system${_ps_f:+.${_ps_f#*.}}"
-        ;;
-    medium)
-        _ps_f=$(medium_dirs "$1/medium" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
-        printf '%s\t%s\n' "${_ps_f:+$1/medium/$_ps_f}" "medium"
-        ;;
+    system) printf '%s\t%s\n' system system. ;;
+    medium) printf '%s\t%s\n' medium/ medium/ ;;
     volume:*)
-        _ps_d=$(volume_dir "$1" "${2#volume:}")
-        _ps_f=$(backup_files "$_ps_d" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
-        printf '%s\t%s\n' "${_ps_f:+$_ps_d/$_ps_f}" "volumes/${_ps_d##*/}${_ps_f:+.${_ps_f#*.}}"
+        _pn_d=$(volume_dir "$1" "${2#volume:}")
+        printf '%s\t%s\n' "volumes/${_pn_d##*/}" "volumes/${_pn_d##*/}."
         ;;
     path:*)
-        _ps_d=$(extra_dir "$1" "${2#path:}")
-        _ps_f=$(backup_files "$_ps_d" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
-        printf '%s\t%s\n' "${_ps_f:+$_ps_d/$_ps_f}" "extra/${_ps_d##*/}.tar.gz"
+        _pn_d=$(extra_dir "$1" "${2#path:}")
+        printf '%s\t%s\n' "extra/${_pn_d##*/}.tar.gz" "extra/${_pn_d##*/}.tar.gz"
         ;;
     esac
 }
 
-# part_sha STORE FILE - the sha256 of a copy in STORE, worked out once and
-# kept in STORE/.sums
+# part_new STATE PART BEFORE - the copy of a part fetched into STATE (the
+# newest older than BEFORE, a stamp, when given) and its name in a run, a
+# tab between; nothing when there is none
 # shellcheck disable=SC2317,SC2329
-part_sha() {
-    _psh_r=${2#"$1"/}
-    _psh_s=$(awk -F '\t' -v r="$_psh_r" '$2 == r { s = $1 } END { print s }' "$1/.sums" 2>/dev/null || true)
+part_new() {
+    _pw_f=""
 
-    if [ -z "$_psh_s" ]; then
-        _psh_s=$(backup_sha "$2")
-
-        if [ -n "$_psh_s" ]; then
-            printf '%s\t%s\n' "$_psh_s" "$_psh_r" >>"$1/.sums"
-        fi
-    fi
-
-    printf '%s' "${_psh_s:--}"
+    case "$2" in
+    system)
+        _pw_f=$(backup_files "$1" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        [ -z "$_pw_f" ] || printf '%s\t%s\n' "$1/$_pw_f" "system.${_pw_f#*.}"
+        ;;
+    medium)
+        _pw_f=$(medium_dirs "$1/medium" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        [ -z "$_pw_f" ] || printf '%s\t%s\n' "$1/medium/$_pw_f" "medium"
+        ;;
+    volume:*)
+        _pw_d=$(volume_dir "$1" "${2#volume:}")
+        _pw_f=$(backup_files "$_pw_d" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        [ -z "$_pw_f" ] || printf '%s\t%s\n' "$_pw_d/$_pw_f" "volumes/${_pw_d##*/}.${_pw_f#*.}"
+        ;;
+    path:*)
+        _pw_d=$(extra_dir "$1" "${2#path:}")
+        _pw_f=$(backup_files "$_pw_d" | awk -v l="$3" 'l == "" || substr($0, 1, 15) < l { print; exit }')
+        [ -z "$_pw_f" ] || printf '%s\t%s\n' "$_pw_d/$_pw_f" "extra/${_pw_d##*/}.tar.gz"
+        ;;
+    esac
 }
 
-# run_make NAME HOSTDIR STAMP PARTS BEFORE - the run STAMP of a host: every
-# part of PARTS (lines PART, DONE, NOTE) that has a copy, the newest (older
-# than BEFORE), hard linked from .parts so that it takes no room
-# again, with a MANIFEST of what was done with each and where its copy
-# comes from, and SHA256SUMS. latest names it; the oldest runs beyond what
-# the host keeps go. Prints the name of the run
+# part_kept HOSTDIR RUN PART - the copy of a part in the run RUN, as its
+# MANIFEST has it: NAME<TAB>TAKEN<TAB>SHA256; nothing when it has none
+# shellcheck disable=SC2317,SC2329
+part_kept() {
+    [ -n "$2" ] && [ -f "$1/$2/MANIFEST" ] || return 0
+    _pk_start=$(part_name "$1/state" "$3" | cut -f 2)
+    awk -F '\t' -v s="$_pk_start" -v run="$1/$2" '
+        /^#/ || $1 == "PART" || $3 == "-" { next }
+        substr($1, 1, length(s)) == s {
+            f = run "/" $1
+            sub(/\/$/, "", f)
+            if (system("test -e \"" f "\"") == 0) {
+                print $1 "\t" $3 "\t" $5
+                exit
+            }
+        }' "$1/$2/MANIFEST"
+}
+
+# part_in_latest HOSTDIR PART - true when the newest run of a host has a
+# copy of the part (so that what it holds counts: unchanged)
+# shellcheck disable=SC2317,SC2329
+part_in_latest() {
+    [ -n "$(part_kept "$1" "$(backup_runs "$1" | head -n 1)" "$2")" ]
+}
+
+# run_make NAME HOSTDIR STAMP PARTS BEFORE - the run STAMP of a host: for
+# every part of PARTS (lines PART, DONE, NOTE), what was fetched now (new,
+# or migrated: the newest older than BEFORE) moved in, the others hard
+# linked from the newest run that has them, so that they take no room
+# again; a MANIFEST of what was done with each and the run its copy is
+# from, and SHA256SUMS. latest names it; the oldest runs beyond what the
+# host keeps go, a copy with the last run that has it. Prints the name
 # shellcheck disable=SC2317,SC2329
 run_make() {
     _rm_hd=$2
-    _rm_st=$_rm_hd/.parts
+    _rm_st=$_rm_hd/state
     _rm_run=$3
     _rm_n=1
+    _rm_prev=$(backup_runs "$_rm_hd" | head -n 1)
 
     # A run of that name already (two in a second): the next free one
     while [ -e "$_rm_hd/$_rm_run" ]; do
@@ -14414,17 +14461,37 @@ run_make() {
         echo "# Each part as a whole: one not taken now is the very file of the run it was"
         echo "# taken in (a hard link, no room taken twice). DONE: new, unchanged (the host had"
         echo "# nothing new), not due (its days), left out, not taken (as asked), cannot,"
-        echo "# failed (the copy before it is here). sha256sum -c SHA256SUMS checks them"
+        echo "# failed (the copy before it is here), migrated. sha256sum -c SHA256SUMS checks them"
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' PART DONE TAKEN SIZE SHA256 NOTE
     } >"$_rm_tmp/MANIFEST"
 
     while IFS='	' read -r _rm_p _rm_done _rm_note; do
         [ -n "$_rm_p" ] || continue
-        _rm_src=$(part_src "$_rm_st" "$_rm_p" "$5" | cut -f 1)
-        _rm_name=$(part_src "$_rm_st" "$_rm_p" "$5" | cut -f 2)
+        _rm_src=""
+        _rm_name=$(part_name "$_rm_st" "$_rm_p" | cut -f 1)
         _rm_taken=-
         _rm_size=-
         _rm_sha=-
+
+        case "$_rm_done" in
+        new | migrated)
+            _rm_src=$(part_new "$_rm_st" "$_rm_p" "$5" | cut -f 1)
+            _rm_name=$(part_new "$_rm_st" "$_rm_p" "$5" | cut -f 2)
+            _rm_taken=$(printf '%s' "${_rm_src##*/}" | cut -c 1-15)
+            ;;
+        *)
+            _rm_k=$(part_kept "$_rm_hd" "$_rm_prev" "$_rm_p")
+
+            if [ -n "$_rm_k" ]; then
+                _rm_name=$(printf '%s' "$_rm_k" | cut -f 1)
+                _rm_src="$_rm_hd/$_rm_prev/${_rm_name%/}"
+                _rm_taken=$(printf '%s' "$_rm_k" | cut -f 2)
+                _rm_sha=$(printf '%s' "$_rm_k" | cut -f 3)
+            fi
+            ;;
+        esac
+
+        _rm_name=${_rm_name%/}
 
         if [ -n "$_rm_src" ] && [ -d "$_rm_src" ]; then
             # A boot medium: every file of it, its own SHA256SUMS too
@@ -14434,25 +14501,27 @@ run_make() {
                 find . ! -type d | while IFS= read -r _rm_x; do ln "$_rm_x" "$_rm_tmp/$_rm_name/$_rm_x" 2>/dev/null || cp -p "$_rm_x" "$_rm_tmp/$_rm_name/$_rm_x"; done
             )
             chmod 700 "$_rm_tmp/$_rm_name"
-            _rm_taken=${_rm_src##*/}
             _rm_size=$(backup_size "$_rm_src/medium.tar")
+            _rm_sha=-
             sed -n 's|^\([0-9a-f]*\)  \./|\1  '"$_rm_name"'/|p' "$_rm_src/SHA256SUMS" >>"$_rm_tmp/SHA256SUMS" 2>/dev/null || true
             _rm_name="$_rm_name/"
         elif [ -n "$_rm_src" ] && [ -f "$_rm_src" ]; then
             mkdir -p "$(dirname "$_rm_tmp/$_rm_name")"
             ln "$_rm_src" "$_rm_tmp/$_rm_name" 2>/dev/null || cp -p "$_rm_src" "$_rm_tmp/$_rm_name"
-            _rm_taken=$(printf '%s' "${_rm_src##*/}" | cut -c 1-15)
             _rm_size=$(backup_size "$_rm_src")
-            _rm_sha=$(part_sha "$_rm_st" "$_rm_src")
 
-            if [ "$_rm_sha" != - ]; then
+            case "$_rm_sha" in
+            '' | -) _rm_sha=$(backup_sha "$_rm_src") ;;
+            esac
+
+            if [ -n "$_rm_sha" ] && [ "$_rm_sha" != - ]; then
                 printf '%s  %s\n' "$_rm_sha" "$_rm_name" >>"$_rm_tmp/SHA256SUMS"
             fi
         else
             _rm_note="${_rm_note:+$_rm_note; }no copy"
         fi
 
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_rm_name" "$_rm_done" "$_rm_taken" "$_rm_size" "$_rm_sha" "$_rm_note" >>"$_rm_tmp/MANIFEST"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_rm_name" "$_rm_done" "$_rm_taken" "$_rm_size" "${_rm_sha:--}" "$_rm_note" >>"$_rm_tmp/MANIFEST"
     done <"$4"
 
     find "$_rm_tmp" -maxdepth 1 -type d -exec chmod 700 {} +
@@ -14472,10 +14541,11 @@ run_make() {
 
 # backup_assemble NAME DIR STORE - after the backup of a host: a run of
 # it when something new came (or it has none yet), else what this backup
-# found is added to the MANIFEST of its newest run
+# found is added to the MANIFEST of its newest run. What was fetched into
+# state/ is in the run then, and goes from there
 # shellcheck disable=SC2317,SC2329
 backup_assemble() {
-    _ba_hd=${3%/.parts}
+    _ba_hd=${3%/state}
     [ -s "$2/parts" ] || return 0
     _ba_latest=$(backup_runs "$_ba_hd" | head -n 1)
 
@@ -14490,6 +14560,7 @@ backup_assemble() {
         echo "==> $1: nothing new, run $_ba_latest is still the newest"
     fi
 
+    state_purge "$3"
     return 0
 }
 
@@ -15567,7 +15638,8 @@ backup_medium() {
     mkdir -p "$_bm_store" && chmod 700 "$_bm_store"
     _bm_file=$(backup_state "$_bm_store" file)
 
-    if [ -n "$_bm_file" ] && [ -f "$_bm_store/$_bm_file/medium.tar" ]; then
+    # The sum only counts while the newest run has a copy
+    if [ -n "$_bm_file" ] && part_in_latest "${3%/state}" medium; then
         _bm_last=$(backup_state "$_bm_store" sum | tr -cd 'a-f0-9')
     fi
 
@@ -15719,7 +15791,7 @@ $(remote_medium_script)")
             medium_dirs "$_bm_store" | tail -n +2 | while IFS= read -r _bm_old; do
                 rm -rf "${_bm_store:?}/$_bm_old"
             done
-            echo "==> $h_name: boot medium ${o_green}saved${o_off} in medium/$_bm_stamp ($_bm_size): $_bm_desc; restore-usb.sh writes a new stick from it"
+            echo "==> $h_name: boot medium ${o_green}saved${o_off} ($_bm_size): $_bm_desc; restore-usb.sh in medium/ of the run writes a new stick from it"
             part_done "$_bm_dir" medium new "$_bm_desc"
         else
             _bm_why="what came cannot be unpacked here: $(tail -n 1 "$_bm_dir/merr" 2>/dev/null)"
@@ -16188,7 +16260,7 @@ $(remote_volume_script)")
     backup_files "$_bo_d" | tail -n +2 | while IFS= read -r _bo_old; do
         rm -f "$_bo_d/$_bo_old"
     done
-    echo "==> $h_name: volume $_bo_vol ${o_green}saved${o_off} as volumes/${_bo_d##*/}/$_bo_file ($_bo_size of $3, $_bo_fs, $_bo_tool)${_bo_note:+ ($_bo_note)}"
+    echo "==> $h_name: volume $_bo_vol ${o_green}saved${o_off} ($_bo_size of $3, $_bo_fs, $_bo_tool)${_bo_note:+ ($_bo_note)}"
     part_done "$_bv_dir" "volume:$_bo_vol" new "$_bo_size of $3, $_bo_tool${_bo_note:+; $_bo_note}"
 }
 
@@ -16424,7 +16496,7 @@ backup_extras_of() {
             continue
         fi
 
-        backup_extra "$_bx_p" "$_bx_kb" "$_bx_d"
+        backup_extra "$_bx_p" "$_bx_kb" "$_bx_d" "$_bx_store"
     done 8<"$_bx_store/extra/list"
 }
 
@@ -16443,8 +16515,8 @@ backup_extra() {
     : >"$_bx_dir/xhead"
     _bx_f=$(backup_state "$_bx_d" file)
 
-    # The sum only counts while its file is still here
-    if [ -n "$_bx_f" ] && [ -f "$_bx_d/$_bx_f" ]; then
+    # The sum only counts while the newest run has a copy
+    if [ -n "$_bx_f" ] && part_in_latest "${_bx_store%/state}" "path:$_bx_p"; then
         _bx_last=$(backup_state "$_bx_d" sum | tr -cd 'a-f0-9')
     fi
 
@@ -16532,7 +16604,7 @@ backup_extra() {
     backup_files "$_bx_d" | tail -n +2 | while IFS= read -r _bx_old; do
         rm -f "$_bx_d/$_bx_old"
     done
-    echo "==> $h_name: $_bx_p ${o_green}saved${o_off} as extra/${_bx_d##*/}/$_bx_file ($_bx_size)${_bx_note:+ ($_bx_note)}"
+    echo "==> $h_name: $_bx_p ${o_green}saved${o_off} ($_bx_size)${_bx_note:+ ($_bx_note)}"
     part_done "$_bx_dir" "path:$_bx_p" new "$_bx_note"
 }
 
@@ -16689,8 +16761,8 @@ backup_host() {
     if mkdir -p "$_bh_store" 2>"$_bh_dir/err" && chmod 700 "$_bh_store"; then
         _bh_file=$(backup_state "$_bh_store" file)
 
-        # The sum only counts while its file is still here
-        if [ -n "$_bh_file" ] && [ -f "$_bh_store/$_bh_file" ]; then
+        # The sum only counts while the newest run has a copy
+        if [ -n "$_bh_file" ] && part_in_latest "${_bh_store%/state}" system; then
             _bh_last=$(backup_state "$_bh_store" sum | tr -cd 'a-f0-9')
         fi
     else
@@ -16818,7 +16890,7 @@ backup_host() {
             backup_state_set "$_bh_store" "sum=$_bh_sum" "file=$_bh_file" "kind=$_bh_kind" "size=$_bh_size" \
                 "checked=$_bh_now" "changed=$_bh_now" "note=$_bh_note" "error="
             backup_prune "$_bh_store"
-            echo "==> $h_name: ${o_green}saved${o_off} $_bh_file ($_bh_size)${_bh_note:+ ($_bh_note)}"
+            echo "==> $h_name: system ${o_green}saved${o_off} ($_bh_size)${_bh_note:+ ($_bh_note)}"
             part_done "$_bh_dir" system new "$_bh_note"
             phase_set "$_bh_dir" "done: saved $_bh_size"
         fi
@@ -16953,7 +17025,7 @@ backup_list_show() {
 
     for _bl_n in "$@"; do
         _bl_s=$(backup_store "$_bl_n")
-        _bl_hd=${_bl_s%/.parts}
+        _bl_hd=${_bl_s%/state}
         _bl_i=0
         printf '%s  (in %s, %s run(s) kept)\n' "$_bl_n" "$_bl_hd" "$(host_keep "$_bl_s")"
 

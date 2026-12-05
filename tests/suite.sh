@@ -5843,22 +5843,23 @@ backups_of() {
 bout=$(deploy_backup --backup b1)
 rc=$?
 assert_rc "backup exit" 0
-assert_contains "backup saved" "$bout" "==> b1: saved "
-bfile=$(find "$work/b-store/b1/self/.parts" -maxdepth 1 -name '*.tar.gz')
+assert_contains "backup saved" "$bout" "==> b1: system saved "
+bfile=$(find "$work/b-store/b1/self/latest/" -maxdepth 1 -name 'system.*')
 assert_contains "backup holds etc" "$(tar -tzf "$bfile")" "etc/motd.link"
-assert_eq "backup private" "700 600" "$(stat -c %a "$work/b-store/b1/self/.parts") $(stat -c %a "$bfile")"
-assert_contains "backup state" "$(cat "$work/b-store/b1/self/.parts/state")" "kind=tar"
+assert_eq "backup private" "700 600" "$(stat -c %a "$work/b-store/b1/self/state") $(stat -c %a "$bfile")"
+assert_eq "backup: nothing waits in state/ after its run" 0 "$(find "$work/b-store/b1/self/state" -name '*.gz' | grep -c .)"
+assert_contains "backup state" "$(cat "$work/b-store/b1/self/state/state")" "kind=tar"
 bout=$(deploy_backup --backup b1)
 assert_contains "backup unchanged" "$bout" "==> b1: unchanged since 20"
 assert_eq "backup unchanged keeps one" 1 "$(backups_of b1)"
 touch "$broot/etc/motd"
 assert_contains "backup times do not count" "$(deploy_backup --backup b1)" "unchanged since"
 chmod 600 "$broot/etc/motd"
-assert_contains "backup mode counts" "$(deploy_backup --backup b1)" "==> b1: saved "
+assert_contains "backup mode counts" "$(deploy_backup --backup b1)" "==> b1: system saved "
 echo two >"$broot/etc/motd"
 bout=$(deploy_backup --backup)
-assert_contains "backup content counts" "$bout" "==> b1: saved "
-assert_contains "backup all hosts" "$bout" "==> b2: saved "
+assert_contains "backup content counts" "$bout" "==> b1: system saved "
+assert_contains "backup all hosts" "$bout" "==> b2: system saved "
 assert_eq "backup kept" 3 "$(backups_of b1)"
 # BACKUP_KEEP: the older ones go; BACKUP_PATHS names what is fetched
 echo 'BACKUP_KEEP=2' >"$work/b-deploy.conf"
@@ -5866,10 +5867,11 @@ echo 'BACKUP_PATHS="/etc /usr/local/etc /nowhere"' >"$broot/etc/autoupgrade/auto
 bout=$(deploy_backup --backup b1)
 assert_contains "backup paths note" "$bout" "(not there: /nowhere)"
 assert_eq "backup keep" 2 "$(backups_of b1)"
-assert_contains "backup paths" "$(tar -tzf "$work/b-store/b1/self/.parts/$(sed -n 's/^file=//p' "$work/b-store/b1/self/.parts/state")")" "usr/local/etc/x.conf"
-# The file gone here: fetched again though nothing changed there
-rm -f "$work/b-store/b1/self/.parts"/[0-9]*
-assert_contains "backup again when lost" "$(deploy_backup --backup b1)" "==> b1: saved "
+assert_contains "backup paths" "$(tar -tzf "$work/b-store/b1/self/latest/system.tar.gz")" "usr/local/etc/x.conf"
+# The copy gone from the newest run: fetched again though nothing changed
+# there
+rm -f "$work/b-store/b1/self/latest/"system.*
+assert_contains "backup again when lost" "$(deploy_backup --backup b1)" "==> b1: system saved "
 # --backups lists them; --restore sends one back, into a directory of
 # its own, the host's files left alone
 bout=$(deploy_backup --backups b1)
@@ -5881,7 +5883,7 @@ echo three >"$broot/etc/motd"
 bout=$(deploy_backup --restore b1)
 rc=$?
 assert_rc "restore exit" 0
-bstamp=$(sed -n 's/^file=//p' "$work/b-store/b1/self/.parts/state" | cut -d . -f 1)
+bstamp=$(readlink "$work/b-store/b1/self/latest")
 assert_contains "restore said" "$bout" "unpacked on b1 in /var/tmp/autoupgrade-restore/$bstamp"
 assert_eq "restore unpacked" two "$(cat "$broot/var/tmp/autoupgrade-restore/$bstamp/etc/motd" 2>/dev/null)"
 assert_eq "restore leaves the host alone" three "$(cat "$broot/etc/motd")"
@@ -5895,14 +5897,14 @@ rc=$?
 assert_rc "backup failed exit" 1
 assert_contains "backup not reached" "$bout" "==> b2: no backup: not reached"
 assert_contains "backup others done" "$bout" "==> b1: unchanged"
-assert_contains "backup error kept" "$(cat "$work/b-store/b2/self/.parts/state")" "error=not reached"
+assert_contains "backup error kept" "$(cat "$work/b-store/b2/self/state/state")" "error=not reached"
 # What came is checked: a broken stream is not kept
 printf '#!/bin/sh\nprintf "#kind tar\\n#name tar.gz\\n#sum abc\\n#data\\nnot a gzip"\n' >"$work/b-badssh"
 chmod +x "$work/b-badssh"
 bout=$(SSH="$work/b-badssh" DEPLOY_HOSTS="$work/b-hosts.conf" DEPLOY_BACKUPS="$work/b-store" DEPLOY_ROUTES="$work/b-routes" \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --backup b2 2>&1)
 assert_contains "backup broken refused" "$bout" "==> b2: no backup: what came is not whole"
-assert_eq "backup broken not kept" "" "$(find "$work/b-store/b2/self/.parts" -name '.incoming')"
+assert_eq "backup broken not kept" "" "$(find "$work/b-store/b2/self/state" -name '.incoming')"
 # Diskless Alpine: the apkovl of the last lbu commit, as it is
 cp -R "$AU_FIXTURES/roots/alpine-diskless" "$work/b-diskless"
 echo dl >"$work/b-diskless/etc/hostname"
@@ -5911,8 +5913,8 @@ bout=$(deploy_backup --backup b2)
 assert_contains "backup no apkovl" "$bout" "==> b2: no backup: no dl.apkovl.tar.gz in /media/usb"
 printf 'apkovl bytes' >"$work/b-diskless/media/usb/dl.apkovl.tar.gz"
 bout=$(deploy_backup --backup b2)
-assert_contains "backup apkovl saved" "$bout" "==> b2: saved "
-bfile=$(find "$work/b-store/b2/self/.parts" -name '*.apkovl.tar.gz')
+assert_contains "backup apkovl saved" "$bout" "==> b2: system saved "
+bfile=$(find "$work/b-store/b2/self/latest/" -maxdepth 1 -name 'system.apkovl.tar.gz')
 assert_eq "backup apkovl as it is" "apkovl bytes" "$(cat "$bfile")"
 assert_contains "backup apkovl unchanged" "$(deploy_backup --backup b2)" "==> b2: unchanged since"
 bout=$(deploy_backup --restore b2)
@@ -6009,20 +6011,20 @@ echo "vg0 { }" >"$(printf '%s' "$2" | sed 's/%s/vg0/')"
 STUB
 chmod +x "$work/mbin"/*
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
-assert_contains "medium saved" "$bout" "==> b2: boot medium saved in medium/"
-assert_contains "medium what it is" "$bout" "sdb1 (vfat, FAT32) on sdb, 2 partition(s), boot loader: syslinux; restore-usb.sh writes a new stick from it"
+assert_contains "medium saved" "$bout" "==> b2: boot medium saved ("
+assert_contains "medium what it is" "$bout" "sdb1 (vfat, FAT32) on sdb, 2 partition(s), boot loader: syslinux; restore-usb.sh in medium/ of the run writes a new stick from it"
 assert_contains "medium what is in no backup, said every time" "$bout" "==> b2: in no backup: the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap); the volume group(s) on other disks: vgdata on /dev/nvme0n1p3 (their layout is saved, their contents are not)"
 assert_not_contains "medium: the partition of the volumes is taken care of" "$bout" "the other partitions"
 # The LVM volumes on the boot device: partclone of a snapshot, the first
 # time without being asked
-assert_contains "volume saved" "$bout" "==> b2: volume vg0/lv_images saved as volumes/vg0__lv_images/"
+assert_contains "volume saved" "$bout" "==> b2: volume vg0/lv_images saved ("
 assert_contains "volume saved: what and how" "$bout" " of 20.0G, ext4, partclone.extfs)"
-bvol=$(find "$work/b-store/b2/self/.parts/volumes/vg0__lv_images" -name '*.ext4.ptcl.gz')
+bvol=$(find "$work/b-store/b2/self/latest/volumes/" -name 'vg0__lv_images.ext4.ptcl.gz')
 assert_contains "volume: the image, read from the snapshot" "$(gzip -dc "$bvol")" "IMAGE of /dev/vg0/autoupgrade-backup-"
 assert_contains "volume: the snapshot was made" "$(cat "$work/lv.log")" "lvcreate -s -L 1024m -n autoupgrade-backup-"
 assert_contains "volume: and removed" "$(cat "$work/lv.log")" "lvremove -fy vg0/autoupgrade-backup-"
-assert_eq "volume private" "700 600" "$(stat -c %a "$work/b-store/b2/self/.parts/volumes/vg0__lv_images") $(stat -c %a "$bvol")"
-assert_eq "volumes: the list, a snapshot is none of them" "vg0/lv_images 21474836480 ext4 partclone.extfs|vg0/lv_backup 2147483648 xfs !partclone.xfs|vg0/lv_swap 1073741824 swap -" "$(tr '\t' ' ' <"$work/b-store/b2/self/.parts/volumes/list" | paste -s -d '|' -)"
+assert_eq "volume private" "700 600" "$(stat -c %a "$work/b-store/b2/self/latest/") $(stat -c %a "$bvol")"
+assert_eq "volumes: the list, a snapshot is none of them" "vg0/lv_images 21474836480 ext4 partclone.extfs|vg0/lv_backup 2147483648 xfs !partclone.xfs|vg0/lv_swap 1073741824 swap -" "$(tr '\t' ' ' <"$work/b-store/b2/self/state/volumes/list" | paste -s -d '|' -)"
 # A physical volume pvs names otherwise than the kernel does (by-id, or a
 # name from when the stick was another sdX): found by its device number
 echo 8:18 >"$broot/sys/block/sdb/sdb2/dev"
@@ -6045,14 +6047,14 @@ exit 1
 STUB
 chmod +x "$work/mbin/stat"
 PVS_NAME=/dev/disk/by-id/usb-stick-part2 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
-assert_contains "volumes: a physical volume by another name" "$(cat "$work/b-store/b2/self/.parts/volumes/list")" "vg0/lv_images	21474836480	ext4	partclone.extfs"
-assert_not_contains "volumes: and not on another disk" "$(cat "$work/b-store/b2/self/.parts/medium/look")" "vg0 on"
-assert_contains "volumes: such a volume is fetched too" "$(PVS_NAME=/dev/disk/by-id/usb-stick-part2 PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:vg0/lv_images b2)" "==> b2: volume vg0/lv_images saved as volumes/vg0__lv_images/"
+assert_contains "volumes: a physical volume by another name" "$(cat "$work/b-store/b2/self/state/volumes/list")" "vg0/lv_images	21474836480	ext4	partclone.extfs"
+assert_not_contains "volumes: and not on another disk" "$(cat "$work/b-store/b2/self/state/medium/look")" "vg0 on"
+assert_contains "volumes: such a volume is fetched too" "$(PVS_NAME=/dev/disk/by-id/usb-stick-part2 PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:vg0/lv_images b2)" "==> b2: volume vg0/lv_images saved ("
 PVS_NAME=/dev/sda2 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
-assert_contains "volumes: one that is not on the stick says where it is" "$(cat "$work/b-store/b2/self/.parts/medium/look")" "the volume group(s) on other disks: vg0 on /dev/sda2, vgdata on /dev/nvme0n1p3"
+assert_contains "volumes: one that is not on the stick says where it is" "$(cat "$work/b-store/b2/self/state/medium/look")" "the volume group(s) on other disks: vg0 on /dev/sda2, vgdata on /dev/nvme0n1p3"
 rm -f "$work/mbin/stat" "$broot/sys/block/sdb/sdb2/dev"
 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
-bmed=$(find "$work/b-store/b2/self/.parts/medium" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort | tail -n 1)
+bmed=$(find "$work/b-store/b2/self/latest/" -maxdepth 1 -type d -name medium)
 assert_eq "medium the files" "./boot/syslinux/ldlinux.sys|./boot/vmlinuz-lts|./dl.apkovl.tar.gz" "$(tar -tf "$bmed/medium.tar" | grep -v '/$' | grep -v 'keep$' | LC_ALL=C sort | paste -s -d '|' -)"
 assert_eq "medium the apkovl is in it" "apkovl bytes" "$(tar -xOf "$bmed/medium.tar" ./dl.apkovl.tar.gz)"
 assert_eq "medium the first sectors up to the first partition" "$((2048 * 512))" "$(wc -c <"$bmed/meta/head.bin" | tr -d ' ')"
@@ -6085,7 +6087,7 @@ assert_contains "restore-usb.sh: no device" "$($AU_TEST_SHELL "$bmed/restore-usb
 assert_contains "restore-usb.sh: not a block device" "$($AU_TEST_SHELL "$bmed/restore-usb.sh" "$bmed/medium.tar" 2>&1)" "is no block device"
 assert_contains "restore-usb.sh: help" "$($AU_TEST_SHELL "$bmed/restore-usb.sh" --help 2>&1)" "EVERYTHING on it is lost"
 # Only when it changed
-mkept=$(find "$work/b-store/b2/self/.parts/medium" -name medium.tar | grep -c .)
+mkept=$(find "$work/b-store/b2/self" -path '*/medium/medium.tar' -exec stat -c %i {} + | sort -u | grep -c .)
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
 assert_contains "medium unchanged" "$bout" "==> b2: boot medium unchanged since"
 assert_contains "medium unchanged: still said what is in no backup" "$bout" "==> b2: in no backup: the LVM volumes vg0/lv_backup"
@@ -6106,7 +6108,7 @@ exec head "$@"
 STUB
 chmod +x "$work/bbhead/head"
 echo kernel1b >"$broot/media/usb/boot/vmlinuz-lts"
-assert_contains "medium: no head -c on the stream" "$(PATH="$work/bbhead:$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium saved in medium/"
+assert_contains "medium: no head -c on the stream" "$(PATH="$work/bbhead:$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium saved ("
 # Which volumes: all, none, the named ones
 assert_contains "volumes: --volumes takes them now" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)" "==> b2: volume vg0/lv_images saved"
 assert_not_contains "volumes: --no-volumes" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --no-volumes b2)" "volume vg0/lv_images saved"
@@ -6114,45 +6116,45 @@ assert_contains "volumes: named with its host" "$(PATH="$work/mbin:$PATH" deploy
 assert_contains "volumes: named" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes=vg0/lv_images b2)" "==> b2: volume vg0/lv_images saved"
 assert_not_contains "volumes: another host's" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes=b1:vg0/lv_images b2)" "volume vg0/lv_images saved"
 assert_contains "volumes: what the option takes" "$(deploy_backup --backup '--volumes=a b' b2)" "--volumes= takes VG/LV or HOST:VG/LV"
-# The newest image in .parts; the older ones in the runs that have them,
-# no more than the runs kept
-assert_eq "volumes: the newest image in .parts" 1 "$(find "$work/b-store/b2/self/.parts/volumes/vg0__lv_images" -name '*.ptcl.gz' | grep -c .)"
+# The images in the runs that have them, none in state/, no more than the
+# runs kept
+assert_eq "volumes: none in state/" 0 "$(find "$work/b-store/b2/self/state" -name '*.ptcl.gz' | grep -c .)"
 bimg=$(find "$work/b-store/b2/self" -path '*/volumes/*' -name '*.ptcl.gz' -exec stat -c %i {} + | sort -u | grep -c .)
 assert_eq "volumes: no more images than the runs kept" yes "$([ "$bimg" -ge 1 ] && [ "$bimg" -le 3 ] && echo yes || echo "no: $bimg")"
 # No room for a snapshot: from the volume as it is, and said
 bout=$(LV_NOSNAP=1 PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)
 assert_contains "volume without a snapshot" "$bout" "(no snapshot (Volume group vg0 has insufficient free space): taken from the volume as it is)"
-assert_contains "volume without a snapshot: the volume itself" "$(gzip -dc "$(find "$work/b-store/b2/self/.parts/volumes/vg0__lv_images" -name '*.ptcl.gz' | sort | tail -n 1)")" "IMAGE of /dev/vg0/lv_images"
+assert_contains "volume without a snapshot: the volume itself" "$(gzip -dc "$work/b-store/b2/self/latest/volumes/vg0__lv_images.ext4.ptcl.gz")" "IMAGE of /dev/vg0/lv_images"
 # partclone fails: no backup of it, the host's backup failed, the older
 # images stay
 bout=$(PC_FAIL=1 PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)
 rc=$?
 assert_contains "volume failed: said" "$bout" "==> b2: no backup of the volume vg0/lv_images: partclone: bitmap of the file system is broken"
 assert_rc "volume failed: the backup failed" 1
-assert_contains "volume failed: in the state of the host" "$(cat "$work/b-store/b2/self/.parts/state")" "error=volume vg0/lv_images: partclone: bitmap"
-assert_eq "volume failed: the older image stays" 1 "$(find "$work/b-store/b2/self/.parts/volumes/vg0__lv_images" -name '*.ptcl.gz' | grep -c .)"
+assert_contains "volume failed: in the state of the host" "$(cat "$work/b-store/b2/self/state/state")" "error=volume vg0/lv_images: partclone: bitmap"
+assert_eq "volume failed: the older image stays" yes "$([ -s "$work/b-store/b2/self/latest/volumes/vg0__lv_images.ext4.ptcl.gz" ] && echo yes || echo no)"
 assert_contains "volume failed: said in the newest run" "$(cat "$work/b-store/b2/self/latest/MANIFEST")" "volume:vg0/lv_images failed: partclone"
 PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2 >/dev/null
-assert_eq "volume there again: no error left" "" "$(sed -n 's/^error=//p' "$work/b-store/b2/self/.parts/state")"
+assert_eq "volume there again: no error left" "" "$(sed -n 's/^error=//p' "$work/b-store/b2/self/state/state")"
 # A look: what is on the boot device, nothing fetched (what p does before
 # it asks). Of a host that is not diskless nothing is noted
-mkept=$(find "$work/b-store/b2/self/.parts/medium" -name medium.tar | grep -c .)
-vkept=$(find "$work/b-store/b2/self/.parts/volumes" -name '*.ptcl.gz' | grep -c .)
+mkept=$(find "$work/b-store/b2/self" -path '*/medium/medium.tar' -exec stat -c %i {} + | sort -u | grep -c .)
+vkept=$(find "$work/b-store/b2/self" -name '*.ptcl.gz' -exec stat -c %i {} + | sort -u | grep -c .)
 echo kernel-look >"$broot/media/usb/boot/vmlinuz-lts"
-rm -f "$work/b-store/b2/self/.parts/volumes/list"
+rm -f "$work/b-store/b2/self/state/volumes/list"
 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 b1 >/dev/null
-assert_eq "look: nothing fetched" "$mkept $vkept" "$(find "$work/b-store/b2/self/.parts/medium" -name medium.tar | grep -c .) $(find "$work/b-store/b2/self/.parts/volumes" -name '*.ptcl.gz' | grep -c .)"
-assert_contains "look: the volumes" "$(cat "$work/b-store/b2/self/.parts/volumes/list")" "vg0/lv_images"
-assert_contains "look: the medium and its size" "$(cat "$work/b-store/b2/self/.parts/medium/look")" "desc=sdb1 (vfat, FAT32) on sdb"
-assert_contains "look: the size is a number" "$(grep '^kb=[0-9][0-9]*$' "$work/b-store/b2/self/.parts/medium/look")" "kb="
-assert_contains "look: what is in no backup, for the dialog" "$(cat "$work/b-store/b2/self/.parts/medium/look")" "miss=the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap)"
+assert_eq "look: nothing fetched" "$mkept $vkept" "$(find "$work/b-store/b2/self" -path '*/medium/medium.tar' -exec stat -c %i {} + | sort -u | grep -c .) $(find "$work/b-store/b2/self" -name '*.ptcl.gz' -exec stat -c %i {} + | sort -u | grep -c .)"
+assert_contains "look: the volumes" "$(cat "$work/b-store/b2/self/state/volumes/list")" "vg0/lv_images"
+assert_contains "look: the medium and its size" "$(cat "$work/b-store/b2/self/state/medium/look")" "desc=sdb1 (vfat, FAT32) on sdb"
+assert_contains "look: the size is a number" "$(grep '^kb=[0-9][0-9]*$' "$work/b-store/b2/self/state/medium/look")" "kb="
+assert_contains "look: what is in no backup, for the dialog" "$(cat "$work/b-store/b2/self/state/medium/look")" "miss=the LVM volumes vg0/lv_backup (partclone.xfs is not on the host: apk add partclone), vg0/lv_swap (swap)"
 # A host that is not reached: the look ends all the same
 assert_eq "look: a host not reached does not hold it up" 0 "$(FAKESSH_DOWN=10.0.0.1 deploy_backup --backup-look b1 b2 >/dev/null; echo $?)"
 # A host that is not diskless has nothing there
 cp "$broot/etc/os-release" "$work/osr.keep"
 echo 'ID=debian' >"$broot/etc/os-release"
 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
-assert_eq "look: not diskless, nothing noted" "no no" "$([ -e "$work/b-store/b2/self/.parts/medium/look" ] && echo yes || echo no) $([ -e "$work/b-store/b2/self/.parts/volumes/list" ] && echo yes || echo no)"
+assert_eq "look: not diskless, nothing noted" "no no" "$([ -e "$work/b-store/b2/self/state/medium/look" ] && echo yes || echo no) $([ -e "$work/b-store/b2/self/state/volumes/list" ] && echo yes || echo no)"
 cp "$work/osr.keep" "$broot/etc/os-release"
 PATH="$work/mbin:$PATH" deploy_backup --backup-look b2 >/dev/null
 # --backup-tools: what backups need, installed as root when it lacks
@@ -6194,43 +6196,43 @@ rm -f "$work/tools.log"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:vg0/lv_images b2)
 assert_contains "only: the volume" "$bout" "==> b2: volume vg0/lv_images saved"
 assert_contains "only: the medium is left out, and that it changed is said" "$bout" "==> b2: boot medium left out; it changed since its backup of"
-assert_eq "only: no medium fetched" "$mkept" "$(find "$work/b-store/b2/self/.parts/medium" -name medium.tar | grep -c .)"
+assert_eq "only: no medium fetched" "$mkept" "$(find "$work/b-store/b2/self" -path '*/medium/medium.tar' -exec stat -c %i {} + | sort -u | grep -c .)"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=b2:medium b2)
-assert_contains "only: the medium" "$bout" "==> b2: boot medium saved in medium/"
+assert_contains "only: the medium" "$bout" "==> b2: boot medium saved ("
 assert_not_contains "only: no volume" "$bout" "volume vg0/lv_images saved"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --only= b2)
 assert_not_contains "only nothing: the settings alone" "$bout" "boot medium saved"
 assert_contains "only: what it takes" "$(deploy_backup --backup '--only=a b' b2)" "--only= takes medium, VG/LV, a path of BACKUP_EXTRA, -system (the system left out), each also as HOST:..."
 # The preset of a host: after how many days each part is taken again by
 # a backup that was not told what to take (d in the dialog of p sets it)
-printf 'days vg0/lv_images never\n' >"$work/b-store/b2/self/.parts/preset"
+printf 'days vg0/lv_images never\n' >"$work/b-store/b2/self/state/preset"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup --preset b2)
 assert_contains "preset: a volume that is never taken by itself" "$bout" "==> b2: volume vg0/lv_images (ext4, 20.0G): never taken by the preset of the host; its backup is 0 day(s) old"
 assert_not_contains "preset: it is not taken" "$bout" "volume vg0/lv_images saved"
 assert_contains "preset: the medium at every backup" "$bout" "==> b2: boot medium unchanged since"
-rm -rf "$work/b-store/b2/self/.parts/volumes/vg0__lv_images"
+rm -rf "$work/b-store/b2/self/state/volumes/vg0__lv_images"
 assert_contains "preset: never, and no backup of it at all" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: in no backup: the volume vg0/lv_images (ext4, 20.0G) is never taken by the preset of the host, and was never taken"
-printf 'days vg0/lv_images 30\n' >"$work/b-store/b2/self/.parts/preset"
+printf 'days vg0/lv_images 30\n' >"$work/b-store/b2/self/state/preset"
 assert_contains "preset: never taken is due" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: volume vg0/lv_images saved"
 assert_contains "preset: not again within its days" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "not taken now, its backup is 0 day(s) old (every 30 by the preset)"
 # Its days are over: 31 days ago
-vstate="$work/b-store/b2/self/.parts/volumes/vg0__lv_images/state"
+vstate="$work/b-store/b2/self/state/volumes/vg0__lv_images/state"
 sed "s/^at=.*/at=$(($(date +%s) - 31 * 86400))/" "$vstate" >"$vstate.new" && mv "$vstate.new" "$vstate"
 assert_contains "preset: taken again after its days" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: volume vg0/lv_images saved"
-printf 'days vg0/lv_images 0\n' >"$work/b-store/b2/self/.parts/preset"
+printf 'days vg0/lv_images 0\n' >"$work/b-store/b2/self/state/preset"
 assert_contains "preset: 0 days is every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: volume vg0/lv_images saved"
 # The medium has days as well: not fetched before they are over, though
 # it changed, and that is said
-printf 'days medium 5\ndays vg0/lv_images never\n' >"$work/b-store/b2/self/.parts/preset"
+printf 'days medium 5\ndays vg0/lv_images never\n' >"$work/b-store/b2/self/state/preset"
 echo kernel-preset >"$broot/media/usb/boot/vmlinuz-lts"
 bout=$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)
 assert_contains "preset: the medium within its days" "$bout" "==> b2: boot medium left out (by the preset: every 5 day(s)); it changed since its backup of"
-printf 'days medium never\n' >"$work/b-store/b2/self/.parts/preset"
+printf 'days medium never\n' >"$work/b-store/b2/self/state/preset"
 assert_contains "preset: the medium never by itself" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium left out (by the preset: never); it changed"
-assert_contains "preset: named all the same" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=medium b2)" "==> b2: boot medium saved in medium/"
-rm -f "$work/b-store/b2/self/.parts/preset"
+assert_contains "preset: named all the same" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --only=medium b2)" "==> b2: boot medium saved ("
+rm -f "$work/b-store/b2/self/state/preset"
 echo kernel-nopreset >"$broot/media/usb/boot/vmlinuz-lts"
-assert_contains "no preset: the medium at every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2 | paste -s -d '|' -)" "boot medium saved in medium/"
+assert_contains "no preset: the medium at every backup" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2 | paste -s -d '|' -)" "boot medium saved ("
 # The tree of backups: HOST/self, HOST/vm/NAME for a guest, whether its
 # name is on one line or more; kept as before (under its key) is moved
 # there once, and made runs
@@ -6239,10 +6241,10 @@ printf 'g1 root@10.0.0.1 on=b1\nha root@10.0.0.1 on=b1\nha root@10.0.0.2 on=b2\n
 mkdir -p "$work/b-store/g1"
 echo old >"$work/b-store/g1/marker"
 echo "file=20261201-000000.tar.gz" >"$work/b-store/g1/state"
-cp "$(find "$work/b-store/b1/self/.parts" -maxdepth 1 -name '*.tar.gz' | head -n 1)" "$work/b-store/g1/20261201-000000.tar.gz"
+cp "$work/b-store/b1/self/latest/system.tar.gz" "$work/b-store/g1/20261201-000000.tar.gz"
 assert_eq "backup tree: where each host has its backups" "b1 b1/self|b2 b2/self|g1 b1/vm/g1|ha-b1 b1/vm/ha|ha-b2 b2/vm/ha" \
     "$(deploy_backup --export | sed -n 's/^bkdir\t//p' | cut -f 1,2 | tr '\t' ' ' | sort | paste -s -d '|' -)"
-assert_eq "backup tree: an old one moved" "old" "$(cat "$work/b-store/b1/vm/g1/.parts/marker" 2>/dev/null)"
+assert_eq "backup tree: an old one moved" "old" "$(cat "$work/b-store/b1/vm/g1/state/marker" 2>/dev/null)"
 assert_eq "backup tree: not kept under the name" no "$([ -e "$work/b-store/g1" ] && echo yes || echo no)"
 assert_contains "backup tree: an old one made a run" "$(cat "$work/b-store/b1/vm/g1/20261201-000000/MANIFEST")" "system.tar.gz	migrated	20261201-000000"
 deploy_backup --backup g1 >/dev/null
@@ -6251,7 +6253,7 @@ assert_eq "backup tree: latest" yes "$([ -f "$work/b-store/b1/vm/g1/latest/MANIF
 # A guest on another host now: its backups along
 sed 's/^g1 root@10.0.0.1 on=b1$/g1 root@10.0.0.1 on=b2/' "$work/b-hosts.conf" >"$work/b-hosts.new"
 deploy_backup --hosts-put - <"$work/b-hosts.new" >/dev/null
-assert_eq "backup tree: moved with its host" yes "$([ -d "$work/b-store/b2/vm/g1/.parts" ] && [ ! -e "$work/b-store/b1/vm/g1" ] && echo yes || echo no)"
+assert_eq "backup tree: moved with its host" yes "$([ -d "$work/b-store/b2/vm/g1/state" ] && [ ! -e "$work/b-store/b1/vm/g1" ] && echo yes || echo no)"
 rm -rf "$work/b-store/b1/vm" "$work/b-store/b2/vm"
 cp "$work/b-hosts.keep" "$work/b-hosts.conf"
 # BACKUP_EXTRA: each path a tar.gz of its own, looked at by the look before
@@ -6263,20 +6265,20 @@ mkdir -p "$broot/etc/autoupgrade"
 echo 'BACKUP_EXTRA="/srv/www /nothere"' >"$broot/etc/autoupgrade/autoupgrade.conf"
 deploy_backup --backup-look b1 >/dev/null
 assert_eq "extra: the look lists the paths, one that is not there with -" "/srv/www|/nothere	-" \
-    "$(cut -f 1 "$work/b-store/b1/self/.parts/extra/list" | head -n 1)|$(tail -n 1 "$work/b-store/b1/self/.parts/extra/list")"
+    "$(cut -f 1 "$work/b-store/b1/self/state/extra/list" | head -n 1)|$(tail -n 1 "$work/b-store/b1/self/state/extra/list")"
 bout=$(deploy_backup --backup b1)
 rc=$?
-assert_contains "extra: saved on its own" "$bout" "==> b1: /srv/www saved as extra/srv__www/"
+assert_contains "extra: saved on its own" "$bout" "==> b1: /srv/www saved ("
 assert_contains "extra: one that is not there is no backup" "$bout" "==> b1: no backup of /nothere: BACKUP_EXTRA names it, and it is not there on the host"
 assert_rc "extra: a path not there fails the backup" 1
-xfile=$(find "$work/b-store/b1/self/.parts/extra/srv__www" -name '*.tar.gz')
+xfile=$(find "$work/b-store/b1/self/latest/extra/" -name 'srv__www.tar.gz')
 assert_contains "extra: what it holds" "$(tar -tzf "$xfile")" "srv/www/img/logo.png"
 assert_eq "extra: only that path" 0 "$(tar -tzf "$xfile" | grep -vc '^srv/www')"
 assert_eq "extra: private" "600" "$(stat -c %a "$xfile")"
 echo 'BACKUP_EXTRA="/srv/www"' >>"$broot/etc/autoupgrade/autoupgrade.conf"
 assert_contains "extra: unchanged, nothing sent" "$(deploy_backup --backup b1)" "==> b1: /srv/www unchanged since"
 echo page2 >"$broot/srv/www/index.html"
-assert_contains "extra: changed, fetched" "$(deploy_backup --backup b1)" "==> b1: /srv/www saved as extra/srv__www/"
+assert_contains "extra: changed, fetched" "$(deploy_backup --backup b1)" "==> b1: /srv/www saved ("
 assert_eq "extra: both in the runs" 2 "$(find "$work/b-store/b1/self" -path '*/extra/srv__www.tar.gz' -exec stat -c %i {} + | sort -u | grep -c .)"
 # The runs kept: --keep for this backup, the oldest go
 echo page3 >"$broot/srv/www/index.html"
@@ -6287,38 +6289,38 @@ assert_eq "extra: and its copy only" 1 "$(find "$work/b-store/b1/self" -path '*/
 echo page4 >"$broot/srv/www/index.html"
 assert_contains "extra: left out by --only" "$(deploy_backup --backup --only=b1:medium b1)" "==> b1: /srv/www: not taken now"
 assert_contains "extra: named by --only" "$(deploy_backup --backup --only=b1:/srv/www b1)" "==> b1: /srv/www saved"
-printf 'days /srv/www never\n' >"$work/b-store/b1/self/.parts/preset"
+printf 'days /srv/www never\n' >"$work/b-store/b1/self/state/preset"
 echo page5 >"$broot/srv/www/index.html"
 assert_contains "extra: never by the preset" "$(deploy_backup --backup b1)" "==> b1: /srv/www: never taken by the preset of the host"
-rm -f "$work/b-store/b1/self/.parts/preset"
+rm -f "$work/b-store/b1/self/state/preset"
 assert_contains "extra: in the list of backups" "$(deploy_backup --backups b1)" "extra/srv__www.tar.gz"
 # The host reads no path its own settings do not name, whatever it is asked
 xout=$(eval "$(sed -n '/^remote_extra_script() {/,/^SCRIPT$/p' "$top/tools/deploy.sh"; echo '}')"; remote_extra_script | ROOT="$broot" MODE=take XPATH=/etc LAST="" sh 2>&1)
 assert_contains "extra: a path not named is not read" "$xout" "#error /etc is not named in BACKUP_EXTRA of this host"
 # The system left out: the host is still asked what it is, nothing comes
-bsys=$(find "$work/b-store/b1/self/.parts" -maxdepth 1 -name '[0-9]*' | grep -c .)
+bsys=$(backups_of b1)
 assert_contains "system left out by --only" "$(deploy_backup --backup --only=b1:-system b1)" "==> b1: system: not taken now, its backup is 0 day(s) old"
-printf 'days system never\n' >"$work/b-store/b1/self/.parts/preset"
+printf 'days system never\n' >"$work/b-store/b1/self/state/preset"
 assert_contains "system never by the preset" "$(deploy_backup --backup b1)" "==> b1: system: never taken by the preset of the host"
-assert_eq "system: nothing fetched" "$bsys" "$(find "$work/b-store/b1/self/.parts" -maxdepth 1 -name '[0-9]*' | grep -c .)"
+assert_eq "system: no run made" "$bsys" "$(backups_of b1)"
 assert_contains "system: named by --only, taken whatever the preset" "$(deploy_backup --backup --only=b1:medium b1)" "==> b1: unchanged since"
-rm -f "$work/b-store/b1/self/.parts/preset"
+rm -f "$work/b-store/b1/self/state/preset"
 # Without BACKUP_EXTRA: /usr/local when it is there; "" takes none
 echo 'REBOOT=no' >"$broot/etc/autoupgrade/autoupgrade.conf"
 mkdir -p "$broot/usr/local/bin"
 echo tool >"$broot/usr/local/bin/tool"
 deploy_backup --backup-look b1 >/dev/null
-assert_eq "extra: /usr/local by default" "/usr/local" "$(cut -f 1 "$work/b-store/b1/self/.parts/extra/list")"
+assert_eq "extra: /usr/local by default" "/usr/local" "$(cut -f 1 "$work/b-store/b1/self/state/extra/list")"
 rm -rf "${broot:?}/usr/local"
 deploy_backup --backup-look b1 >/dev/null
-assert_eq "extra: the default not there is no error" no "$([ -f "$work/b-store/b1/self/.parts/extra/list" ] && echo yes || echo no)"
+assert_eq "extra: the default not there is no error" no "$([ -f "$work/b-store/b1/self/state/extra/list" ] && echo yes || echo no)"
 mkdir -p "$broot/usr/local/bin"
 echo 'BACKUP_EXTRA=""' >"$broot/etc/autoupgrade/autoupgrade.conf"
 deploy_backup --backup-look b1 >/dev/null
-assert_eq "extra: none when set empty" no "$([ -f "$work/b-store/b1/self/.parts/extra/list" ] && echo yes || echo no)"
+assert_eq "extra: none when set empty" no "$([ -f "$work/b-store/b1/self/state/extra/list" ] && echo yes || echo no)"
 rm -rf "${broot:?}/usr/local"
 rm -f "$broot/etc/autoupgrade/autoupgrade.conf"
-rm -rf "$work/b-store/b1/self/.parts/extra"
+rm -rf "$work/b-store/b1/self/state/extra"
 
 # The snapshot of a guest before its release upgrade (SNAPSHOT=release in
 # its settings, no datasets of its own): asked of the host it is a guest
@@ -8421,8 +8423,8 @@ for greq in "backup" "backup everything" "backup settings" "backup settings nosu
     assert_rc "gate refuses: $greq" 64
 done
 gout=$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)
-assert_contains "backup through the gate: saved" "$gout" "==> gw: saved "
-assert_eq "backup through the gate: kept here" 1 "$(find "$work/g-store/gw/self/.parts" -maxdepth 1 -name '*.tar.gz' | grep -c .)"
+assert_contains "backup through the gate: saved" "$gout" "==> gw: system saved "
+assert_eq "backup through the gate: kept here" 1 "$(find "$work/g-store/gw/self/latest/" -maxdepth 1 -name 'system.*' | grep -c .)"
 assert_contains "backup through the gate: what it asked" "$(tail -n 5 "$work/gate-ssh.log")" "backup settings -"
 assert_contains "backup through the gate: unchanged" "$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)" "==> gw: unchanged since"
 # A path BACKUP_EXTRA names in the host's own settings: that one only, as
@@ -8444,8 +8446,8 @@ for greq in "backup extra" "backup extra take" "backup extra look more" "backup 
     assert_rc "gate refuses: $greq" 64
 done
 gout=$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)
-assert_contains "backup extra through the gate: saved" "$gout" "==> gw: /srv/www saved as extra/srv__www/"
-assert_contains "backup extra through the gate: what it holds" "$(tar -tzf "$(find "$work/g-store/gw/self/.parts/extra/srv__www" -name '*.tar.gz')")" "srv/www/index.html"
+assert_contains "backup extra through the gate: saved" "$gout" "==> gw: /srv/www saved ("
+assert_contains "backup extra through the gate: what it holds" "$(tar -tzf "$work/g-store/gw/self/latest/extra/srv__www.tar.gz")" "srv/www/index.html"
 assert_contains "backup extra through the gate: unchanged" "$(DEPLOY_BACKUPS="$work/g-store" gate_server --backup gw)" "==> gw: /srv/www unchanged since"
 cp "$work/gconf.keep" "$groot/etc/autoupgrade/autoupgrade.conf"
 # A host whose build is older than this: said, with what to do

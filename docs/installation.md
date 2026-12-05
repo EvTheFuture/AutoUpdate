@@ -616,7 +616,7 @@ your machine. What it fetches:
   never taken by itself. Without a preset the medium is looked at at
   every backup (0 days; it is sent only when it changed) and a volume is
   taken every `BACKUP_VOLUME_DAYS` (7). The preset is the file
-  `preset` in `.parts` of the host (`days medium 0`,
+  `preset` in `state/` of the host (`days medium 0`,
   `days vg0/lv_images 30`, `days vg0/lv_scratch never`, and `keep 5`:
   the runs kept of it).
   - `p` in the overview first asks the hosts what is on their boot
@@ -679,6 +679,7 @@ directory keeps them in `hosts/backups/`), as a tree of the hosts:
 ```
 minibomb/self/20261205-001801/     a run of minibomb: a whole backup
 minibomb/self/latest               the newest run
+minibomb/self/state/               what is known: preset, last look, states
 minibomb/vm/backup/20261205-001801/  a run of its guest backup (on=minibomb)
 minibomb/vm/ha/...                 a guest of the same name elsewhere is apart
 ```
@@ -696,9 +697,13 @@ is a whole backup to restore from. A backup that brings nothing new makes
 no run: the newest one gets a line in its `MANIFEST`. The newest
 `BACKUP_KEEP` (3) runs of a host are kept, or what its preset says
 (`keep N`, set in the dialog of a backup, K in the terminal); a copy goes
-with the last run that has it. `.parts` of the host keeps the newest copy
-of each part and what is known of it. Backups kept by 0.9.64 and before
-(`NAME/`, `NAME-ON/`) are moved into the tree once and made runs. A guest
+with the last run that has it. The backups are only in the runs: a new
+run links what was not taken from the newest one. `state/` of the host
+holds what is known, small files only: its preset, what the last look
+found, the state of each part (when it was last checked, the sum it had,
+the last error); a part fetched now waits there until its run is made.
+Backups kept by 0.9.64 and before (`NAME/`, `NAME-ON/`) are moved into the
+tree once and made runs; `.parts` of 0.9.65 to 0.9.67 becomes `state/`. A guest
 whose `on=` changes (in the hosts file of the web page) or a host that is
 renamed takes its backups along.
 They hold the hosts' secrets (`/etc/shadow`, ssh host keys, the

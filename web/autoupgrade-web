@@ -371,8 +371,12 @@ def take_rows(store, host, volume_days, keep=3):
 
     # The system: the size of its last backup
     system = state_lines(os.path.join(store, "state"))
-    last = os.path.join(store, system.get("file", "x/"))
-    size = os.path.getsize(last) if BACKUP_FILE_RE.match(system.get("file", "")) and plain_file(last) else 0
+    latest = os.path.join(os.path.dirname(store), "latest")
+    size = 0
+
+    for name in ("system.tar.gz", "system.apkovl.tar.gz"):
+        if plain_file(os.path.join(latest, name)):
+            size = os.path.getsize(os.path.join(latest, name))
     row("system", size, "apkovl" if system.get("kind") == "apkovl" else "tar", number(system.get("checked", "")) or 0, 0)
     # The runs of the host kept, on the row of its system
     rows[-1]["keep"] = number(preset.get("keep", "")) or keep
@@ -2242,7 +2246,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(409, "where the backups are kept is not known yet: the overview has to be read once")
             return None
 
-        return os.path.join(self.backup_home(base, host), ".parts")
+        return os.path.join(self.backup_home(base, host), "state")
 
     def backup_home(self, base, host):
         """The directory of a host in the tree of backups, as deploy.sh
@@ -2275,7 +2279,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def backup_ids(self, store):
         """What of a host can be named to download or look into: the runs
-        and their parts, and what is kept in .parts."""
+        and their parts."""
         ids = backups_of(store)["ids"]
         ids.update(runs_of(os.path.dirname(store))["ids"])
         return ids
