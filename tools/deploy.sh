@@ -10066,24 +10066,7 @@ center_view() {
     _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 9 : 7); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
     # The check box of each row: a host marked [x]; a group, or a host with
     # others under it (a dom0), [x] when all of it is marked, [-] when some
-    _cv_box=$(awk -F '\t' -v m=" $c_marks " '
-        { k[NR] = $3; kind[NR] = $1; p[NR] = " " $5 " "; mk[NR] = ($1 == "host" && index(m, " " $3 " ")) }
-        END {
-            for (i = 1; i <= NR; i++) {
-                if (kind[i] == "guest")
-                    continue
-                a = 0
-                t = 0
-                for (j = 1; j <= NR; j++)
-                    if (kind[j] == "host" && (k[j] == k[i] || index(p[j], " " k[i] " "))) {
-                        t++
-                        a += mk[j]
-                    }
-                if (t > 0)
-                    printf " %s:%s", k[i], (a == t ? "x" : (a > 0 ? "-" : "_"))
-            }
-            printf " "
-        }' "$stage/c.tree")
+    _cv_box=$(center_box_marks)
 
     if [ "$_cv_nw" -gt $((_cv_w - 85 - _cv_gw)) ]; then
         _cv_nw=$((_cv_w - 85 - _cv_gw))
@@ -10708,7 +10691,94 @@ center_view() {
         }' "$stage/c.view")"
     c_gen=$((c_gen + 1))
     c_dirty=0
+    c_boxes=0
     c_width=$TERM_COLS
+}
+
+# center_box_marks - the check box of every row of the tree by the marks,
+# as " KEY:x KEY:- KEY:_ ": a host marked x; a group, or a host with
+# others under it (a dom0), x when all of it is marked, - when some
+center_box_marks() {
+    awk -F '\t' -v m=" $c_marks " '
+        { k[NR] = $3; kind[NR] = $1; p[NR] = " " $5 " "; mk[NR] = ($1 == "host" && index(m, " " $3 " ")) }
+        END {
+            for (i = 1; i <= NR; i++) {
+                if (kind[i] == "guest")
+                    continue
+                a = 0
+                t = 0
+                for (j = 1; j <= NR; j++)
+                    if (kind[j] == "host" && (k[j] == k[i] || index(p[j], " " k[i] " "))) {
+                        t++
+                        a += mk[j]
+                    }
+                if (t > 0)
+                    printf " %s:%s", k[i], (a == t ? "x" : (a > 0 ? "-" : "_"))
+            }
+            printf " "
+        }' "$stage/c.tree"
+}
+
+# center_boxes - the marks changed and nothing else: the check boxes of
+# the rows there are, put into their texts. The view is not made anew
+# (that reads every host's state again, some thirty programs), and only
+# the rows whose box changed are drawn anew
+center_boxes() {
+    _cbx=$(center_box_marks)
+    _cbx_n=1
+
+    while [ "$_cbx_n" -le "${c_lines:-0}" ]; do
+        eval "_cbx_k=\${CV_1_$_cbx_n-}"
+        eval "_cbx_t=\${CV_T_$_cbx_n-}"
+        _cbx_n=$((_cbx_n + 1))
+
+        case "$_cbx" in
+        *" $_cbx_k:"*) ;;
+        *) continue ;;
+        esac
+
+        _cbx_c=${_cbx#*" $_cbx_k:"}
+        _cbx_c=${_cbx_c%"${_cbx_c#?}"}
+
+        if [ "$_cbx_c" = _ ]; then
+            _cbx_c=" "
+        fi
+
+        # What says how the row, or its first cell, is coloured comes
+        # before its box
+        _cbx_pre=""
+
+        while :; do
+            _cbx_1=${_cbx_t%"${_cbx_t#?}"}
+
+            case "$_cbx_1" in
+            '') break ;;
+            "$M_WARN" | "$M_GOOD" | "$M_SKIP" | "$M_BAD" | "$C_WARN" | "$C_BAD" | "$C_GOOD" | "$C_INFO" | "$V_ON")
+                _cbx_pre=$_cbx_pre$_cbx_1
+                _cbx_t=${_cbx_t#?}
+                ;;
+            *) break ;;
+            esac
+        done
+
+        case "$_cbx_t" in
+        "[$_cbx_c] "*) ;;
+        "["?"] "*)
+            _cbx_t="$_cbx_pre[$_cbx_c]${_cbx_t#???}"
+            eval "CV_T_$((_cbx_n - 1))=\$_cbx_t"
+            ;;
+        *)
+            # A row that is not as expected: the whole view then
+            c_dirty=1
+            ;;
+        esac
+    done
+
+    c_boxes=0
+
+    if [ "$c_dirty" = 1 ]; then
+        center_view
+    fi
 }
 
 # center_field N - field N of the selected row
@@ -10719,14 +10789,21 @@ center_field() {
 # center_row SLOT N highlight|"" - view row N (0 the header) on the screen
 # row SLOT; drawn by ui_row_set once per view and look, then kept
 center_row() {
-    _rw_g=""
-    eval "_rw_g=\${RC_G_${2}_${3:-n}-}"
+    _rw_t=""
+    _rw_was=""
+    eval "_rw_t=\${CV_T_$2-}"
+    eval "_rw_was=\${RC_T_${2}_${3:-n}-}"
+    _rw_now="$TERM_COLS $_rw_t"
 
-    if [ "$_rw_g" != "$c_gen" ]; then
-        eval "ui_row_set \"\$1\" \"\${CV_T_$2-}\" \"\$3\""
-        eval "RC_R_${2}_${3:-n}=\$SCR_N_$1 RC_G_${2}_${3:-n}=\$c_gen"
-    else
+    # Made before from the same text for a screen as wide: as it was. Only
+    # the rows that changed are made anew (a mark is one row and those
+    # above it), each costs a few programs
+    if [ "$_rw_was" = "$_rw_now" ]; then
         eval "SCR_N_$1=\$RC_R_${2}_${3:-n}"
+    else
+        ui_row_set "$1" "$_rw_t" "$3"
+        eval "RC_R_${2}_${3:-n}=\$SCR_N_$1"
+        eval "RC_T_${2}_${3:-n}=\$_rw_now"
     fi
 }
 
@@ -10770,15 +10847,24 @@ center_mark() {
     done
 
     for _cmk_h in "$@"; do
-        # shellcheck disable=SC2086
-        c_marks=$(printf '%s\n' $c_marks | grep -vxF -- "$_cmk_h" | tr '\n' ' ')
+        _cmk_new=""
+
+        for _cmk_w in $c_marks; do
+
+            if [ "$_cmk_w" != "$_cmk_h" ]; then
+                _cmk_new="$_cmk_new $_cmk_w"
+            fi
+        done
+
+        c_marks=$_cmk_new
 
         if [ "$_cmk_all" = 0 ]; then
             c_marks="$c_marks $_cmk_h"
         fi
     done
 
-    c_dirty=1
+    # Only the check boxes changed (center_boxes)
+    c_boxes=1
 }
 
 # center_toggle open|close|flip - open or close the selected row
@@ -20614,6 +20700,7 @@ center_main() {
     c_top=1
     c_msg=""
     c_marks=""
+    c_boxes=0
     c_act=""
     c_act_hosts=""
     c_act_note=""
@@ -20647,6 +20734,8 @@ center_main() {
 
         if [ "$c_dirty" = 1 ] || [ "$c_width" != "$TERM_COLS" ]; then
             center_view
+        elif [ "$c_boxes" = 1 ]; then
+            center_boxes
         fi
 
         _cm_page=$((TERM_ROWS - 6))
@@ -20704,7 +20793,14 @@ center_main() {
             _cm_way="as root"
         fi
 
-        _cm_title="autoupgrade $(cat "$top/VERSION" 2>/dev/null) hosts, $_cm_way"
+        # Read here, no program started: this is done at every key
+        _cm_ver=""
+
+        if [ -f "$top/VERSION" ]; then
+            read -r _cm_ver <"$top/VERSION" || true
+        fi
+
+        _cm_title="autoupgrade $_cm_ver hosts, $_cm_way"
 
         if [ $# -gt 0 ]; then
             _cm_title="$_cm_title, $# marked"
@@ -20792,7 +20888,7 @@ center_main() {
             ;;
         c)
             c_marks=""
-            c_dirty=1
+            c_boxes=1
             ;;
         x) center_menu ;;
         S) center_settings ;;

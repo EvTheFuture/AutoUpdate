@@ -8593,6 +8593,49 @@ gact() {
         center_act
     ) >/dev/null 2>&1
 }
+# Marking a host does not make the whole view anew: the check boxes are
+# put into the rows there are
+cboxes() {
+    (
+        eval "$(sed -n '/^center_boxes() {/,/^}/p;/^center_mark() {/,/^}/p' "$top/tools/deploy.sh")"
+        M_WARN=$(printf '\001')
+        M_GOOD=$(printf '\002')
+        M_SKIP=$(printf '\003')
+        M_BAD=$(printf '\005')
+        C_WARN=$(printf '\016')
+        C_BAD=$(printf '\017')
+        C_GOOD=$(printf '\022')
+        C_INFO=$(printf '\024')
+        V_ON=$(printf '\006')
+        c_lines=4
+        c_dirty=0
+        c_boxes=0
+        c_marks=""
+        CV_1_1=dom1
+        CV_T_1="${C_WARN}[ ] - dom1"
+        CV_1_2=ga1
+        CV_T_2="${M_WARN}[ ]     ga1"
+        CV_1_3=guest:dom1:other
+        CV_T_3="          other"
+        CV_1_4=gb1
+        CV_T_4=${CBOX_ROW4:-"[x]     gb1"}
+        # shellcheck disable=SC2317,SC2329
+        center_box_marks() { printf ' dom1:- ga1:x gb1:_ '; }
+        # shellcheck disable=SC2317,SC2329
+        center_view() { echo "the whole view"; }
+        center_mark ga1
+        center_mark ga1 gb1
+        center_mark gb1
+        echo "marks=$c_marks boxes=$c_boxes"
+        center_boxes
+        printf '%s|%s|%s|%s|%s\n' "$CV_T_1" "$CV_T_2" "$CV_T_3" "$CV_T_4" "$c_boxes" | tr -d '\001\016'
+    )
+}
+cout=$(cboxes)
+assert_contains "mark: one more, then all of them, one off again" "$cout" "marks= ga1 boxes=1"
+assert_contains "mark: the boxes into the rows, after what colours them" "$cout" "[-] - dom1|[x]     ga1|          other|[ ]     gb1|0"
+assert_not_contains "mark: the view is not made anew" "$cout" "the whole view"
+assert_contains "mark: a row that is not as expected makes the view anew" "$(CBOX_ROW4="gb1 without a box" cboxes)" "the whole view"
 # cmnote MARKS KIND KEY - center_marks_note with those marks and the
 # cursor on a row of that kind and key
 cmnote() {
