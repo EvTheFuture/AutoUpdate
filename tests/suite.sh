@@ -6548,6 +6548,19 @@ assert_contains "extra /: what is left out does not count" "$(xextra take / "$xs
 echo new >"$xr/etc/new.conf"
 assert_not_contains "extra /: a new file counts" "$(xextra take / "$xsum" | head -n 3)" "#same"
 rm -f "$xr/etc/new.conf" "$xr/tmp/junk2"
+# A df that breaks the line after a long device name (/ on a volume): the
+# size is still read, the path is not dropped
+mkdir -p "$work/xdf"
+cat >"$work/xdf/df" <<'STUB'
+#!/bin/sh
+# Stand-in: one line with -P, the name on a line of its own without
+case " $* " in
+*" -kP "* | *" -P "*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mapper/vg_md0-lv_nvmehost--disk 6061632 1234567 4500000 22%% /\n' ;;
+*) printf 'Filesystem           1K-blocks      Used Available Use%% Mounted on\n/dev/mapper/vg_md0-lv_nvmehost--disk\n                       6061632   1234567   4500000  22%% /\n' ;;
+esac
+STUB
+chmod +x "$work/xdf/df"
+assert_contains "extra /: its size from a df that breaks lines" "$(PATH="$work/xdf:$PATH" xextra look)" "#extra / 1234567"
 # A tar that cannot stay on one file system (busybox) is given the names
 mkdir -p "$work/xtar"
 cat >"$work/xtar/tar" <<STUB

@@ -19117,6 +19117,12 @@ x_ram() {
 
     return 1
 }
+# x_used - what the file system of / has in use, in KB. One line for it
+# (-P): df breaks the line after a long name of a device, as a volume
+# has (/dev/mapper/vg-lv), and the numbers are on the next one then
+x_used() {
+    df -kP "$ROOT/" 2>/dev/null | awk 'NR > 1 && NF >= 6 { u = $(NF - 3) } END { print u + 0 }'
+}
 # x_dev PATH - the file system PATH is on, as a number
 x_dev() {
     stat -c '%d' "$1" 2>/dev/null
@@ -19205,7 +19211,7 @@ if [ "$MODE" = look ]; then
             if x_ram; then
                 echo "#skip / the root of this system is in memory (diskless): its boot medium is its backup"
             else
-                echo "#extra / $(df -k "$ROOT/" 2>/dev/null | awk 'NR > 1 { u = $(NF - 3) } END { print u + 0 }')"
+                echo "#extra / $(x_used)"
             fi
         elif [ "$x_root" = 1 ] && [ -e "$ROOT/$x_r" ] && [ "$(x_dev "$ROOT/$x_r")" = "$(x_dev "$ROOT/")" ]; then
             echo "#skip $x_a it is in the backup of /"
@@ -19255,7 +19261,7 @@ if [ "$x_a" = / ]; then
         exit 0
     fi
 
-    x_kb=$(df -k "$ROOT/" 2>/dev/null | awk 'NR > 1 { u = $(NF - 3) } END { print u + 0 }')
+    x_kb=$(x_used)
     echo "#size $x_kb"
     x_more=$(x_others)
 
