@@ -6574,6 +6574,11 @@ xout=$(xextra look)
 assert_contains "extra /: not on a diskless system" "$xout" "#skip / the root of this system is in memory (diskless): its boot medium is its backup"
 assert_contains "extra /: its other paths are taken as before" "$xout" "#extra /usr/local "
 assert_contains "extra /: asked for all the same" "$(xextra take /)" "#error the root of this system is in memory"
+# / alone there: /usr/local is taken as when nothing is named
+echo 'BACKUP_EXTRA="/"' >"$xr/etc/autoupgrade/autoupgrade.conf"
+assert_contains "extra /: alone on a diskless system, /usr/local as by default" "$(xextra look)" "#extra /usr/local "
+assert_contains "extra /: and that one is read then" "$(xextra take /usr/local | head -n 1)" "#sum "
+echo 'BACKUP_EXTRA="/ /usr/local /nothere"' >"$xr/etc/autoupgrade/autoupgrade.conf"
 printf '/dev/sda1 / ext4 rw 0 0\n/dev/sda2 /home ext4 rw 0 0\n' >"$xr/proc/mounts"
 # Fetched: a part of its own, the paths it holds said, the other file
 # systems noted
@@ -6586,6 +6591,7 @@ assert_contains "extra /: saved" "$bout" "==> b1: / saved"
 assert_contains "extra /: the file systems that are not in it" "$bout" "not in it, file systems of their own: /home"
 assert_contains "extra /: a path in it is not taken on its own" "$bout" "==> b1: /usr/local: not taken on its own: it is in the backup of /"
 assert_contains "extra /: in the list of backups" "$(deploy_backup --backups b1)" "extra/_root.tar.gz"
+assert_eq "extra /: what is named and not taken is kept for the dialog" "/usr/local	it is in the backup of /" "$(cat "$work/b-store/b1/self/state/extra/skip" 2>/dev/null)"
 # The system left out: the host is still asked what it is, nothing comes
 bsys=$(backups_of b1)
 assert_contains "system left out by --only" "$(deploy_backup --backup --only=b1:-system b1)" "==> b1: system: not taken now, its backup is 0 day(s) old"

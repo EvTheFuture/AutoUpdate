@@ -395,6 +395,18 @@ def take_rows(store, host, volume_days, keep=3):
     for entry in found["extra"]:
         row(entry["path"], entry["bytes"], "tar", entry["at"], 0, "" if entry["there"] else "not there on the host")
 
+    # A path the host names and does not take on its own, with why (/ on
+    # a system that runs in memory, a path that is in the backup of /)
+    try:
+        with open(os.path.join(store, "extra", "skip"), encoding="utf-8", errors="replace") as file:
+            skipped = [line.rstrip("\n").split("\t") for line in file][:50]
+    except OSError:
+        skipped = []
+
+    for fields in skipped:
+        if len(fields) == 2 and EXTRA_PATH_RE.match(fields[0]) and re.fullmatch(r"[A-Za-z0-9 ():,./-]{1,200}", fields[1]):
+            row(fields[0], 0, "tar", 0, 0, fields[1])
+
     return rows
 
 

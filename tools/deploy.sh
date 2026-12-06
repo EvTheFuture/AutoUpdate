@@ -12860,6 +12860,15 @@ center_take_ask() {
             done <"$_cva_s/extra/list"
         fi
 
+        # A path it names and does not take on its own (/ on a system in
+        # memory, a path that is in the backup of /): shown with why
+        if [ -f "$_cva_s/extra/skip" ]; then
+
+            while IFS='	' read -r _cva_p _cva_no; do
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' 0 "$_cva_h" "$_cva_p" 0 "tar" 0 0 "$_cva_no" >>"$stage/c.vsel"
+            done <"$_cva_s/extra/skip"
+        fi
+
         [ -f "$_cva_s/volumes/list" ] || continue
 
         while IFS='	' read -r _cva_vol _cva_bytes _cva_fs _cva_how; do
@@ -19162,13 +19171,25 @@ x_others() {
         $2 !~ /^\/(proc|sys|dev|run)(\/|$)/ { printf "%s ", $2 }' "$ROOT/proc/mounts" 2>/dev/null
 }
 set -f
-# / is named: a path on its file system is in that backup already
+# / is named: a path on its file system is in that backup already. On a
+# system that runs in memory / is not taken; /usr/local is then, as when
+# nothing is named (when it is there)
 x_root=0
 
 for x_p in $x_paths; do
 
     if [ "$x_p" = / ] && ! x_ram; then
         x_root=1
+    elif [ "$x_p" = / ]; then
+
+        case " $x_paths " in
+        *" /usr/local "* | *" /usr/local/ "*) ;;
+        *)
+            if [ -e "$ROOT/usr/local" ]; then
+                x_paths="$x_paths /usr/local"
+            fi
+            ;;
+        esac
     fi
 done
 
@@ -19362,6 +19383,14 @@ extra_look() {
         cp "$_el_dir/xlist" "$3/extra/list"
     else
         rm -f "$3/extra/list"
+    fi
+
+    # For the dialog that asks what to take: it shows them with the reason
+    if [ -s "$_el_dir/xskip" ]; then
+        mkdir -p "$3/extra" && chmod 700 "$3/extra"
+        cp "$_el_dir/xskip" "$3/extra/skip"
+    else
+        rm -f "$3/extra/skip"
     fi
 }
 

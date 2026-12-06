@@ -591,7 +591,10 @@ your machine. What it fetches:
   how often it is taken. Capabilities and ACLs go along where the host
   has GNU tar; with the tar of busybox they do not.
   On a diskless Alpine `/` is in memory: it is not taken, the backup
-  says so, and the boot medium is the backup of such a host.
+  and the dialog of `p` say so (a row that cannot be ticked, with the
+  reason, as for a path that is in the backup of `/`), and the boot
+  medium is the backup of such a host. With `/` as the only path there,
+  `/usr/local` is taken as when nothing is named.
   To put it back: a new file system, mounted, then
   `tar -xzpf _root.tar.gz --numeric-owner -C /mnt` (with `--xattrs
   --acls` when the backup has them), and the boot loader as for a new
