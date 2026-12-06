@@ -8636,10 +8636,23 @@ echo "$work/jp/a.tar" >"$work/jp/root/2/watch"
 echo 300 >"$work/jp/root/2/total"
 head -c 150 /dev/zero >"$work/jp/a.tar"
 assert_eq "progress: the run and the file at first" "1 3 46 - 0|h2	fetching /a	50	150B of 300B	62			2/2" "$(jprog | paste -s -d '|' -)"
-echo 1002 >"$work/jp/now"
+# 4 s on: 25 bytes a second, the time left of the file by the mean since
+# it started; of the run: that, and the host not started (as the mean of
+# the others, 250 bytes) at 25 bytes a second
+echo 1004 >"$work/jp/now"
 head -c 250 /dev/zero >"$work/jp/a.tar"
-assert_eq "progress: speed and time left" "h2	fetching /a	83	250B of 300B	87	50	1	2/2" "$(jprog | sed 1d)"
-assert_contains "progress: the run's speed" "$(jprog | head -n 1)" "1 3 59 "
+assert_eq "progress: speed and time left" "h2	fetching /a	83	250B of 300B	87	25	2	2/2" "$(jprog | sed 1d)"
+assert_eq "progress: the run's percent, time left and speed" "1 3 59 12 25" "$(jprog | head -n 1)"
+# A volume: what partclone says it has in use is its weight, not the
+# guess of the plan (1000 bytes here, 50 blocks of 4096 in use)
+rm -rf "$work/jp/root/2/rate"
+printf 'system\t100\nvolume:vg/lv\t1000\n' >"$work/jp/root/2/plan"
+echo "volume:vg/lv" >"$work/jp/root/2/cur"
+rm -f "$work/jp/root/2/total"
+printf 'Partclone v0.3.27\nSpace in use:  204.8 KB = 50 Blocks\nBlock size:   4096 Byte\n\rElapsed: 00:00:01, Remaining: 00:00:09, Completed:  10.00%%, Rate: 1.00MB/min,\n' >"$work/jp/pc.err"
+echo "$work/jp/pc.err" >"$work/jp/root/2/pcent"
+assert_eq "progress: a volume by what is in use" 10 "$(jprog | sed 1d | cut -f 5)"
+rm -f "$work/jp/root/2/pcent"
 # What reboots or upgrades the release asks first while the backup of a
 # host goes on or waits in the queue
 gguard() {

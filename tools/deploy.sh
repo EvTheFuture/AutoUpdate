@@ -7038,12 +7038,12 @@ jobs_progress() {
         fi
 
         if [ -f "$_jp_d/end" ]; then
-            printf '%s\t100\t0\n' "$_jp_w" >>"$1/.hosts"
+            printf '%s\t100\t0\t-\t-\tend\n' "$_jp_w" >>"$1/.hosts"
             continue
         fi
 
         if [ ! -f "$_jp_d/start" ]; then
-            printf '%s\t0\t0\n' "$_jp_w" >>"$1/.hosts"
+            printf '%s\t0\t0\t-\t-\twait\n' "$_jp_w" >>"$1/.hosts"
             continue
         fi
 
@@ -7054,6 +7054,7 @@ jobs_progress() {
         _jp_b=""
         _jp_t=""
         _jp_p=""
+        _jp_u=""
 
         if [ -f "$_jp_d/watch" ]; then
             _jp_f=$(cat "$_jp_d/watch")
@@ -7068,13 +7069,19 @@ jobs_progress() {
 
             if [ -f "$_jp_d/pcent" ]; then
                 _jp_p=$(tail -c 400 "$(cat "$_jp_d/pcent")" 2>/dev/null | tr '\r' '\n' | sed -n 's/.*Completed: *\([0-9]*\)[0-9.]*%.*/\1/p' | tail -n 1)
+                # What partclone says the volume has in use, in bytes: what
+                # it takes, in place of the guess of the plan
+                _jp_u=$(head -c 4000 "$(cat "$_jp_d/pcent")" 2>/dev/null | tr '\r' '\n' | awk '
+                    /Space in use:/ { for (i = 1; i < NF; i++) if ($i == "=") u = $(i + 1) }
+                    /Block size:/ { b = $3 }
+                    END { if (u > 0 && b > 0) printf "%.0f", u * b }')
             fi
         fi
 
         : >>"$_jp_d/plan"
         : >>"$_jp_d/parts"
         : >>"$_jp_d/rate"
-        awk -F '\t' -v now="$_jp_now" -v b="$_jp_b" -v t="$_jp_t" -v pp="$_jp_p" -v w="$_jp_f" -v hw="$_jp_w" \
+        awk -F '\t' -v now="$_jp_now" -v b="$_jp_b" -v t="$_jp_t" -v pp="$_jp_p" -v u="$_jp_u" -v w="$_jp_f" -v hw="$_jp_w" \
             -v cur="$(cat "$_jp_d/cur" 2>/dev/null)" -v name="$(cat "$_jp_d/name")" -v phase="$(cat "$_jp_d/phase" 2>/dev/null)" \
             -v rf="$_jp_d/rate" -v hf="$1/.hosts" '
             function size(x) {
@@ -7090,7 +7097,7 @@ jobs_progress() {
             FILENAME == ARGV[2] { done[$1] = 1; next }
             FILENAME == ARGV[3] { split($0, q, " "); next }
             END {
-                for (i = 1; i <= 5; i++)
+                for (i = 1; i <= 8; i++)
                     if (q[i] == "-")
                         q[i] = ""
                 p = pp
@@ -7099,20 +7106,27 @@ jobs_progress() {
                     if (p > 99)
                         p = 99
                 }
-                # Bytes and percent a second, each an average that follows
-                # the newest more (once a second at most); a new file (fewer
-                # bytes than before) starts it again
+                # Bytes and percent a second: what is shown follows the
+                # newest more (once a second at most); the time left is by
+                # the mean since the file started, as the speed comes and
+                # goes. A new file (fewer bytes than before) starts both
                 r = q[3]
                 pr = q[4]
                 t0 = q[1]
                 b0 = q[2]
                 p0 = q[5]
+                ts = q[6]
+                bs = q[7]
+                ps = q[8]
                 if (t0 == "" || (b != "" && b0 != "" && b + 0 < b0 + 0)) {
                     r = ""
                     pr = ""
                     t0 = now
                     b0 = b
                     p0 = p
+                    ts = now
+                    bs = b
+                    ps = p
                 } else if (now - t0 >= 1) {
                     dt = now - t0
                     if (b != "" && b0 != "") {
@@ -7127,18 +7141,39 @@ jobs_progress() {
                     b0 = b
                     p0 = p
                 }
-                printf "%s %s %s %s %s\n", t0, (b0 == "" ? "-" : b0), (r == "" ? "-" : r), (pr == "" ? "-" : pr), (p0 == "" ? "-" : p0) > rf
+                printf "%s %s %s %s %s %s %s %s\n", t0, (b0 == "" ? "-" : b0), (r == "" ? "-" : r), (pr == "" ? "-" : pr), (p0 == "" ? "-" : p0), \
+                    (ts == "" ? "-" : ts), (bs == "" ? "-" : bs), (ps == "" ? "-" : ps) > rf
+                # The means since the file started (3 s at least)
+                rm = ""
+                pm = ""
+                if (ts != "" && now - ts >= 3) {
+                    if (b != "" && bs != "")
+                        rm = (b - bs) / (now - ts)
+                    if (p != "" && ps != "")
+                        pm = (p - ps) / (now - ts)
+                }
                 eta = ""
-                if (t > 0 && b != "" && r > 0)
-                    eta = int((t - b) / r)
-                else if (p != "" && pr > 0)
-                    eta = int((100 - p) / pr)
+                if (t > 0 && b != "" && rm > 0)
+                    eta = int((t - b) / rm)
+                else if (p != "" && pm > 0)
+                    eta = int((100 - p) / pm)
                 if (eta != "" && eta < 0)
                     eta = 0
                 # The host: the parts done and the one going on, weighted by
-                # their bytes
+                # their bytes; the one going on by what it really has once
+                # that is known (the size it comes to, what partclone has
+                # in use), and what comes after it
                 hp = 0
                 file = ""
+                ra = 0
+                if (cur in wt) {
+                    cs = (t > 0 ? t : (u > 0 ? u : wt[cur]))
+                    tot += cs - wt[cur]
+                    wt[cur] = cs
+                }
+                for (i = 1; i <= np; i++)
+                    if (!(plan[i] in done) && plan[i] != cur)
+                        ra += wt[plan[i]]
                 if (tot > 0) {
                     d = 0
                     n = 0
@@ -7155,7 +7190,7 @@ jobs_progress() {
                         hp = 99
                     file = (n < np ? n + 1 : np) "/" np
                 }
-                printf "%s\t%s\t%d\n", hw, hp, (r == "" || r < 0 ? 0 : r) >> hf
+                printf "%s\t%s\t%d\t%.0f\t%s\trun\t%d\n", (tot > 0 ? tot : hw), hp, (r == "" || r < 0 ? 0 : r), ra, (eta == "" ? "-" : eta), (rm == "" || rm < 0 ? 0 : rm) >> hf
                 if (w == "") {
                     print name
                     exit
@@ -7171,7 +7206,11 @@ jobs_progress() {
             n++
             w[n] = $1
             f[n] = $2
+            ra[n] = $4
+            fe[n] = $5
+            st[n] = $6
             R += $3
+            RM += $7
             if ($1 != "-") {
                 kw += $1
                 k++
@@ -7201,6 +7240,25 @@ jobs_progress() {
             }
             printf "%s %s %s\n", q[1], q[2], pr > rf
             eta = (pr != "-" && pr > 0 ? int((100 - pc) / pr) : "-")
+            # By bytes, when they come: the file each host is at as its own
+            # time left says, what comes after it and the hosts not started
+            # at the mean speed of the files going on
+            left = 0
+            fmax = 0
+            known = 1
+            for (i = 1; i <= n; i++) {
+                if (st[i] == "wait")
+                    left += (w[i] == "-" ? m : w[i])
+                else if (st[i] == "run") {
+                    left += ra[i] + 0
+                    if (fe[i] == "-")
+                        known = 0
+                    else if (fe[i] + 0 > fmax)
+                        fmax = fe[i] + 0
+                }
+            }
+            if (RM > 0 && known)
+                eta = int(fmax + left / RM)
             printf "%s %s %d %s %d\n", done, total, pc, eta, R
         }' "$1/.hosts" "$1/.rate"
     cat "$1/.lines"

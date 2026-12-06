@@ -741,7 +741,11 @@ back, `l` its output, `a` aborts it): a bar per file with its speed and
 time left, and which file of how many of the host it is. The percent
 weighs each part by its bytes as the last backup and look knew them (a
 part never taken yet as what the look said, a volume as a quarter of
-its size), and a host not started yet as the others. `q` or Ctrl-C while
+its size until partclone says what it has in use), and a host not
+started yet as the others. The speed shown is the one of now; the time
+left is by the mean speed since each file started (the speed comes and
+goes): for the run, the time left of the files going on, then what
+comes after them at the mean speed of all of them. `q` or Ctrl-C while
 it goes on asks: quit and let it go on, abort it (what waits stays), or
 abort it and empty the queue (Esc stays). The backup is a run of its own:
 it goes on when the overview is quit or the terminal goes, and an
