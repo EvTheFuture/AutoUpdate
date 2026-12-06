@@ -6245,10 +6245,53 @@ xen_dom0_facts() {
         }' "$stage/xd.tree" "$stage/xd.cache"
 }
 
-# deploy_host NAME DIR - deploy to one host: the output on stdout, what it
-# does now in DIR/phase; DIR/rc, DIR/status and DIR/problem for the end
+# host_busy_dir - where a deploy marks the hosts it is at (a file each,
+# its pid in it), so that a backup of one waits until it is done
+host_busy_dir() {
+    printf '%s' "$state_dir/busy"
+}
+
+# host_busy NAME - a deploy (an upgrade, a run) is at the host now
+# shellcheck disable=SC2317,SC2329
+host_busy() {
+    _hb_f="$(host_busy_dir)/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+    _hb_pid=""
+
+    if [ -f "$_hb_f" ]; then
+        read -r _hb_pid <"$_hb_f" || true
+    fi
+
+    [ -n "$_hb_pid" ] && kill -0 "$_hb_pid" 2>/dev/null
+}
+
+# deploy_host NAME DIR - deploy to one host (deploy_host_do), the host
+# marked as busy meanwhile. Left out while its backup goes on: a deploy
+# or an upgrade would change what is being copied
 # shellcheck disable=SC2317,SC2329
 deploy_host() {
+
+    case "$(backup_queue_marks)" in
+    *" $1=now "*)
+        echo "==> $1: left out: its backup goes on; nothing is changed on it until that is done (the overview: v)"
+        printf '%s: left out: its backup goes on (again when it is done)\n' "$1" >"$2/problem"
+        echo 1 >"$2/rc"
+        phase_set "$2" "left out (its backup goes on)"
+        return 0
+        ;;
+    esac
+
+    mkdir -p "$(host_busy_dir)"
+    _dhb_f="$(host_busy_dir)/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+    # The job's own shell: what kill -0 asks
+    sh -c 'echo "$PPID"' >"$_dhb_f"
+    deploy_host_do "$@" || true
+    rm -f "$_dhb_f"
+}
+
+# deploy_host_do NAME DIR - deploy to one host: the output on stdout, what
+# it does now in DIR/phase; DIR/rc, DIR/status and DIR/problem for the end
+# shellcheck disable=SC2317,SC2329
+deploy_host_do() {
     _dh_dir=$2
     host_resolve "$1"
     host=$h_name
@@ -11986,8 +12029,9 @@ center_backup_guard() {
         return 0
     fi
 
-    ui_modal_confirm "Backup" ${_cg_now:+"Their backup goes on now:$_cg_now"} ${_cg_wait:+"Their backup waits in the queue:$_cg_wait"} "" \
-        "A reboot or a release upgrade now can break it, or what it" "fetches. Go on all the same?"
+    ui_modal_confirm "Backup" ${_cg_now:+"Their backup goes on now (they are left out until it is done):$_cg_now"} \
+        ${_cg_wait:+"Their backup waits in the queue (it waits for this then):$_cg_wait"} "" \
+        "A deploy, an upgrade or a reboot changes what a backup copies." "Go on with the others all the same?"
 }
 
 # center_fetch_lines PROGRESS - the hosts of a run that fetch something
@@ -12333,9 +12377,9 @@ center_act() {
     _ca_what="Deploy $(cat "$top/VERSION" 2>/dev/null) to"
     _ca_opt=""
 
-    # What reboots or upgrades the release while a backup goes on or waits
+    # What changes a host while a backup goes on or waits
     case "$c_act" in
-    b | U | B)
+    d | u | b | U | B)
         center_backup_guard "$@" || return 0
         ;;
     esac
@@ -17854,6 +17898,16 @@ look_host() {
 backup_host() {
     _bh_dir=$2
     host_resolve "$1"
+    # A deploy or an upgrade at the host: waited for (3 hours at most), the
+    # backup would copy what it changes
+    _bh_w=0
+
+    while host_busy "$h_name" && [ "$_bh_w" -lt 10800 ]; do
+        phase_set "$_bh_dir" "waiting: a deploy or upgrade of it goes on"
+        sleep 10
+        _bh_w=$((_bh_w + 10))
+    done
+
     phase_set "$_bh_dir" connecting
     _bh_store=$(backup_store "$h_name")
     _bh_now=$(date +%s)

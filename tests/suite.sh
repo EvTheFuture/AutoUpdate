@@ -6084,6 +6084,24 @@ kill "$(cat "$work/bq.child")" 2>/dev/null || true
 deploy_backup --backup-queue-stop=all >/dev/null
 assert_eq "queue stop all: empty" no "$([ -e "$bq_dir/queue" ] && echo yes || echo no)"
 rm -f "$XDG_STATE_HOME/autoupgrade/runs/2000"* "$XDG_STATE_HOME/autoupgrade/runs/2099"*
+# While its backup goes on a host is left out of a deploy or a run:
+# nothing changes what is being copied
+mkdir -p "$bq_dir/worker"
+echo 20990101-000000-8 >"$bq_dir/worker/run"
+echo "$$" >"$XDG_STATE_HOME/autoupgrade/runs/20990101-000000-8.pid"
+: >"$XDG_STATE_HOME/autoupgrade/runs/20990101-000000-8.log"
+printf 'b1\tauto\t0\t\t\n' >"$bq_dir/running"
+bout=$(deploy_backup --run b1 2>&1)
+assert_contains "backup going on: the host left out" "$bout" "b1: left out: its backup goes on"
+assert_not_contains "backup going on: not connected" "$bout" "Running: autoupgrade"
+rm -rf "$bq_dir"
+rm -f "$XDG_STATE_HOME/autoupgrade/runs/2099"*
+# A deploy at a host: its backup waits for it
+eval "$(sed -n '/^host_busy_dir() {/,/^}/p;/^host_busy() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/hb/busy"
+echo "$$" >"$work/hb/busy/b1"
+echo 99999999 >"$work/hb/busy/b2"
+assert_eq "host busy: a deploy at it, one gone" "yes no no" "$(for hb_h in b1 b2 b3; do state_dir=$work/hb host_busy "$hb_h" && printf 'yes ' || printf 'no '; done | sed 's/ $//')"
 # A host not reached: said, the others still done, exit 1
 bout=$(FAKESSH_DOWN=10.0.0.2 deploy_backup --backup)
 rc=$?
@@ -8675,8 +8693,8 @@ echo "$$" >"$work/gguard/runs/20260101-000000-1.pid"
 : >"$work/gguard/runs/20260101-000000-1.log"
 assert_eq "backup guard: none of these" go "$(gguard old j1)"
 assert_eq "backup guard: one waits, one goes on" stop "$(gguard web db old)"
-assert_contains "backup guard: says which" "$(cat "$work/gguard/box")" "Their backup goes on now: web"
-assert_contains "backup guard: and which wait" "$(cat "$work/gguard/box")" "Their backup waits in the queue: db"
+assert_contains "backup guard: says which" "$(cat "$work/gguard/box")" "Their backup goes on now (they are left out until it is done): web"
+assert_contains "backup guard: and which wait" "$(cat "$work/gguard/box")" "Their backup waits in the queue (it waits for this then): db"
 # The run that took it gone: what it ran goes on no more
 echo "?" >"$work/gguard/runs/20260101-000000-1.rc"
 assert_eq "backup guard: the run is over" go "$(gguard web)"

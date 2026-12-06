@@ -754,8 +754,12 @@ control center was upgraded meanwhile (the next batch of the queue runs
 the new version). When this machine stopped, the backup that was going
 on is first in the queue again; when the overview starts with backups
 waiting and nothing taking them, it asks whether to start them, remove
-them or leave them. Reboots (`O`, `b`, `B`) and release upgrades (`U`) of a host whose
-backup goes on or waits ask first. The web queues its backups the same
+them or leave them. A host whose backup goes on is left out of any deploy or run
+(`d`, `u`, `b`, `U`, `B`, the web, the command line: "left out: its
+backup goes on"), as that would change what is being copied; the
+overview asks first when a host it is given has its backup going on or
+waiting. The other way round, a backup of a host that a deploy or an
+upgrade is at waits for it to end (3 hours at most). The web queues its backups the same
 way (`--bg --backup` is `--queue`), `--backup-queue-stop[=all]` stops it.
 The BACKUP column and the details (`i`) show what is
 kept, and `S` sets the directory, how many are kept and after how many
