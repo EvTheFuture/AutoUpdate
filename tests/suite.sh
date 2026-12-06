@@ -1724,6 +1724,12 @@ ip)
     *"addr show"*) [ -f "$VR/addr" ] && echo "2: eth0 inet 10.3.0.2/24 scope global eth0" ;;
     esac
     ;;
+ping)
+    # Its gateway answers from the ping in $VR/pingworks on
+    n=$(($(cat "$VR/pings" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$VR/pings"
+    [ "$n" -ge "$(cat "$VR/pingworks" 2>/dev/null || echo 1)" ] || exit 1
+    ;;
 nmcli)
     [ -f "$VR/nm" ] || exit 1
 
@@ -1738,12 +1744,12 @@ exit 0
 STUB
 chmod +x "$vr/bin/stub"
 
-for vr_c in rc-service ip ifdown ifup logger nmcli; do
+for vr_c in rc-service ip ifdown ifup logger nmcli ping; do
     ln -sf stub "$vr/bin/$vr_c"
 done
 
 vif_reup() {
-    rm -f "$vr/calls" "$vr/log" "$vr/ups" "$vr/addr"
+    rm -f "$vr/calls" "$vr/log" "$vr/ups" "$vr/addr" "$vr/pings"
     PATH="$vr/bin:$PATH" VR="$vr" VIF_REUP_FG=1 VIF_REUP_WAIT=0 VIF_REUP_TRIES="${VR_TRIES:-4}" VIF_REUP_INTERFACES="$vr/interfaces" \
         VIF_REUP_RUN="$vr/run" $AU_TEST_SHELL "$top/extras/xen-net/vif-reup" "$@" >/dev/null 2>&1
     cat "$vr/log" 2>/dev/null
@@ -1771,6 +1777,18 @@ assert_contains "vif-reup: neither ifupdown nor NetworkManager" "$(vif_reup eth7
 assert_eq "vif-reup: NetworkManager" "-t vif-reup eth7 configured again (try 1)" "$(vif_reup eth7)"
 assert_eq "vif-reup: NetworkManager, no ifup" "1 0" "$(grep -c '^nmcli device connect eth7' "$vr/calls") $(grep -c '^ifup' "$vr/calls")"
 rm -f "$vr/nm"
+# With a gateway: done when it answers a ping; configured but silent, it
+# is taken down and up again (a Xen interface of kernel 7.3 can be so)
+printf '\nauto eth6\niface eth6 inet static\n    address 10.3.0.6/24\n    gateway 10.3.0.1\n' >>"$vr/interfaces"
+echo 1 >"$vr/works"
+echo 2 >"$vr/pingworks"
+vout=$(vif_reup eth6)
+assert_contains "vif-reup: its gateway silent" "$vout" "eth6: try 1 configured it, but its gateway 10.3.0.1 does not answer"
+assert_contains "vif-reup: down and up again until it answers" "$vout" "eth6 configured again (try 2)"
+assert_contains "vif-reup: the ping on it" "$(cat "$vr/calls")" "ping -c 3 -W 1 -I eth6 10.3.0.1"
+echo 99 >"$vr/pingworks"
+assert_contains "vif-reup: given up when it never answers" "$(vif_reup eth6)" "eth6: given up after 4 tries"
+rm -f "$vr/pingworks"
 # A stanza in interfaces.d counts
 mkdir -p "$vr/interfaces.d"
 printf 'iface eth5 inet dhcp\n' >"$vr/interfaces.d/eth5"

@@ -49,7 +49,10 @@ settings files stay).
    and `ifup`. The interface appears before what is behind it is ready
    (the driver domain's bridge, a DHCP server on it), so it does that in
    the background until the interface has the address that
-   `/etc/network/interfaces` gives it: every 5 seconds for 2 minutes, from
+   `/etc/network/interfaces` gives it and its gateway (the default route on
+   it, else `gateway` of its stanza) answers a ping: a vif of kernel 7.3 can
+   be up with its address and carry nothing until it is taken down and up
+   once more. Every 5 seconds for 2 minutes, from
    the second try on with `-f`. Each try that did not do it is in the
    system log with what `ifup` and `ifdown` said, and so is the end:
    "eth0 configured again (try N)" or "given up after 24 tries". At boot it
