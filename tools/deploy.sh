@@ -4335,14 +4335,13 @@ center_key() {
     printf '%s' "$_ck"
 }
 
-# center_of NAME - cn_dest, cn_port, cn_via and cn_backup of the center
-# NAME of centers.conf, and cn_opts: what ssh takes to reach it, its
-# address last. Not true when there is no such center
+# center_of NAME - cn_dest, cn_port and cn_via of the center NAME of
+# centers.conf, and cn_opts: what ssh takes to reach it, its address
+# last. Not true when there is no such center
 center_of() {
     cn_dest=""
     cn_port=""
     cn_via=""
-    cn_backup=no
     cn_opts=""
     _co_line=$(centers_lines | awk -v n="$1" '$1 == n { print; exit }')
 
@@ -4384,7 +4383,9 @@ center_of() {
             '' | ,* | *, | *,,* | *[!A-Za-z0-9._@:,-]* | -*) fail "$(centers_file): '$_co_opt' for $_co_name takes [USER@]JUMP[:PORT], several separated by single commas" ;;
             esac
             ;;
-        backup=yes | backup=no) cn_backup=${_co_opt#backup=} ;;
+        backup=yes | backup=no)
+            # Whose backups are kept here: backup_place reads it
+            ;;
         *) fail "$(centers_file): unknown option '$_co_opt' for $_co_name (port= via= backup=yes)" ;;
         esac
     done
@@ -4834,6 +4835,7 @@ center_serve() {
     do)
         shift
         center_serve_do "$_cs_client" "$_cs_rights" "$@"
+        # shellcheck disable=SC2317
         exit 0
         ;;
     follow | stop)
@@ -5256,6 +5258,7 @@ center_do() {
 
 # center_do_stop - the runs asked of other control centers that go on:
 # told to stop (this program is being stopped)
+# shellcheck disable=SC2317,SC2329
 center_do_stop() {
     if [ ! -s "$stage/delegated" ]; then
         return 0
@@ -20928,7 +20931,7 @@ while [ $# -gt 0 ]; do
     --centers | --center-clients) centers_mode=${1#--} ;;
     --center-ask)
         [ $# -ge 3 ] || fail "--center-ask needs a center and what to ask it (hosts-get, hosts-put SUM, host-put NAME, conf-list, conf-set KEY=VALUE, activate, publish, backups NAME)"
-        centers_mode=center-ask
+        centers_mode="center-ask"
         centers_arg=$2
         shift 2
         centers_words=$*
@@ -20936,7 +20939,7 @@ while [ $# -gt 0 ]; do
         ;;
     --center-publish)
         [ $# -ge 2 ] || fail "--center-publish needs a center of centers.conf, or all"
-        centers_mode=center-publish
+        centers_mode="center-publish"
         centers_arg=$2
         shift
         ;;
@@ -21243,6 +21246,7 @@ center-client-remove)
     ;;
 center-serve)
     center_serve "$centers_arg"
+    # shellcheck disable=SC2317
     exit 0
     ;;
 center-ask)
@@ -22338,12 +22342,13 @@ if [ "$backup_mode" = 1 ]; then
                 echo "what to take (--only, --keep, --volumes=) is said where a backup is kept: at another control center it takes what is due by its presets"
             fi
 
+            # shellcheck disable=SC2013
             for _bp_p in $(cut -f 1 "$stage/bp.there" | sort -u); do
 
                 if [ "$backup_queue" = 1 ]; then
                     # From the overview or the web: a run of its own here,
                     # which has the center take them and shows how it goes
-                    # shellcheck disable=SC2046
+                    # shellcheck disable=SC2046,SC2086
                     bg_start "$top/tools/deploy.sh" ${_bp_words#--backup} --backup --at "$_bp_p" $(awk -F '\t' -v p="$_bp_p" '$1 == p { print $3 }' "$stage/bp.there")
                     echo "$_cbg_id"
                 else

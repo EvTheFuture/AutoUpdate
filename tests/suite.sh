@@ -9794,11 +9794,11 @@ STUB
 chmod +x "$work/cen/serve-b"
 # cen_b ARGS - deploy.sh on the center B; cen_c ARGS - on the central
 cen_b() {
-    # shellcheck disable=SC2046
+    # shellcheck disable=SC2046,SC2086
     env $(cen_env b) FAKESSH_GATE="$work/cen/hostgate" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
 }
 cen_c() {
-    # shellcheck disable=SC2046
+    # shellcheck disable=SC2046,SC2086
     env $(cen_env c) FAKESSH_GATE="$work/cen/serve-b" FAKESSH_LOG="$work/cen/c-ssh.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
 }
 # cen_ask REQUEST - B asked as sshd would, by the client CEN_AS
@@ -9992,6 +9992,7 @@ cwhere() {
         # shellcheck disable=SC2317,SC2329
         bg_start() { printf '%s\n' "$*" >>"$work/cwh/bg"; }
         center_backup_where "$@"
+        # shellcheck disable=SC2154
         echo "here=$c_bw_here msg=$c_msg"
     ) 2>&1
 }
