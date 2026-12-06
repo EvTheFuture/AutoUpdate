@@ -13779,7 +13779,7 @@ center_extra_add() {
     _cea_s=$(backup_store "$1")
     _cea_now=$(cut -f 1 "$_cea_s/extra/list" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
 
-    if ! ui_prompt "Paths more for BACKUP_EXTRA of $1, separated by spaces, a tar each (now: ${_cea_now:-none known})" ""; then
+    if ! ui_prompt "Paths more for BACKUP_EXTRA of $1, separated by spaces, a tar each; / is the whole system without /proc, /tmp and such (now: ${_cea_now:-none known})" ""; then
         return 1
     fi
 
@@ -19079,19 +19079,98 @@ if ! grep -q '^[ \t]*BACKUP_EXTRA=' "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/
     x_paths=/usr/local
     x_default=1
 fi
+# x_rel PATH - x_r: the path from the root on (. for / itself), x_a: as
+# it is named
 x_rel() {
     case "$1" in
     *[!A-Za-z0-9._@+/-]* | */../* | */.. | /../* | /.. | */./* | */. | //*) return 1 ;;
+    /)
+        x_r=.
+        x_a=/
+        return 0
+        ;;
     /?*)
         x_r=${1#/}
         x_r=${x_r%/}
+        x_a=/$x_r
         return 0
         ;;
     esac
 
     return 1
 }
+# x_ram - true when the root of this system is in memory (a diskless
+# Alpine): there is nothing of / to take, its boot medium is its backup
+x_ram() {
+    case "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" in
+    tmpfs | ramfs | rootfs) return 0 ;;
+    esac
+
+    return 1
+}
+# x_dev PATH - the file system PATH is on, as a number
+x_dev() {
+    stat -c '%d' "$1" 2>/dev/null
+}
+# What a backup of / leaves out though it is on its file system, because
+# it is no state of the system: x_cut (directories; they are there
+# themselves, empty) and x_swaps (swap files), from the root on. What is
+# mounted below / (/proc, /sys, /dev, /run, other disks) is left out
+# because only the file system of / is taken
+x_cut="proc sys dev run tmp var/tmp var/cache/apk var/cache/apt/archives lost+found"
+x_swaps=""
+
+for x_s in $(awk '$2 == "file" { print $1 }' "$ROOT/proc/swaps" 2>/dev/null); do
+
+    case "$x_s" in
+    /*[!A-Za-z0-9._@+/-]*) ;;
+    /?*) x_swaps="$x_swaps ${x_s#/}" ;;
+    esac
+done
+x_nl='
+'
+# x_walk print|stat - everything of that backup: its names, a line each,
+# or name, size, time, owner, mode and kind of each (of a directory left
+# out without its time). A name with a line end in it is left out
+x_walk() {
+    x_how=$1
+    set --
+
+    for x_c in $x_cut; do
+        set -- "$@" ${1:+-o} -path "./$x_c"
+    done
+
+    # Left out altogether: such names, and the swap files
+    x_gone=""
+
+    for x_c in $x_swaps; do
+        x_gone="$x_gone -o -path ./$x_c"
+    done
+
+    # shellcheck disable=SC2086
+    if [ "$x_how" = print ]; then
+        (cd "$ROOT/" && find . -xdev \( -name "*$x_nl*" $x_gone \) -prune -o \( "$@" \) -prune -print -o -print)
+    else
+        (cd "$ROOT/" && find . -xdev \( -name "*$x_nl*" $x_gone \) -prune -o \( "$@" \) -prune -exec stat -c '%n %a %u %g %F' {} + \
+            -o -exec stat -c '%n %s %Y %a %u %g %F' {} +)
+    fi
+}
+# x_others - the file systems mounted below / that a backup of / does not
+# hold: disks and datasets, not what the kernel makes up
+x_others() {
+    awk '$2 != "/" && $2 ~ /^\// && ($1 ~ /^\/dev\// || $3 == "zfs" || $3 == "nfs" || $3 == "nfs4") &&
+        $2 !~ /^\/(proc|sys|dev|run)(\/|$)/ { printf "%s ", $2 }' "$ROOT/proc/mounts" 2>/dev/null
+}
 set -f
+# / is named: a path on its file system is in that backup already
+x_root=0
+
+for x_p in $x_paths; do
+
+    if [ "$x_p" = / ] && ! x_ram; then
+        x_root=1
+    fi
+done
 
 if [ "$MODE" = look ]; then
     for x_p in $x_paths; do
@@ -19100,10 +19179,19 @@ if [ "$MODE" = look ]; then
             continue
         fi
 
-        if [ -e "$ROOT/$x_r" ]; then
-            echo "#extra /$x_r $(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')"
+        if [ "$x_a" = / ]; then
+
+            if x_ram; then
+                echo "#skip / the root of this system is in memory (diskless): its boot medium is its backup"
+            else
+                echo "#extra / $(df -k "$ROOT/" 2>/dev/null | awk 'NR > 1 { u = $(NF - 3) } END { print u + 0 }')"
+            fi
+        elif [ "$x_root" = 1 ] && [ -e "$ROOT/$x_r" ] && [ "$(x_dev "$ROOT/$x_r")" = "$(x_dev "$ROOT/")" ]; then
+            echo "#skip $x_a it is in the backup of /"
+        elif [ -e "$ROOT/$x_r" ]; then
+            echo "#extra $x_a $(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')"
         elif [ "$x_default" = 0 ]; then
-            echo "#extra /$x_r -"
+            echo "#extra $x_a -"
         fi
     done
 
@@ -19114,7 +19202,7 @@ x_named=0
 
 for x_p in $x_paths; do
 
-    if x_rel "$x_p" && [ "/$x_r" = "$XPATH" ]; then
+    if x_rel "$x_p" && [ "$x_a" = "$XPATH" ]; then
         x_named=1
     fi
 done
@@ -19129,27 +19217,90 @@ if [ ! -e "$ROOT/$x_r" ]; then
     exit 3
 fi
 
-# What it holds: every file's content, and owner, mode and link target of
-# everything; times do not count
-x_new=$(
-    cd "$ROOT/" || exit 1
-    {
-        find "$x_r" -type f -exec sha256sum {} +
-        find "$x_r" -exec stat -c '%a %u %g %F %N' {} +
-    } 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{ print $1 }'
-)
-echo "#sum $x_new"
+if [ "$x_a" = / ]; then
 
-if [ "$x_new" = "$LAST" ]; then
-    echo "#same"
-    exit 0
+    if x_ram; then
+        echo "#error the root of this system is in memory (diskless): its boot medium is its backup"
+        exit 3
+    fi
+
+    # What it holds: the name, size, time, owner, mode and kind of
+    # everything (reading every file of a system for a sum takes too long)
+    x_new=$(x_walk stat 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{ print $1 }')
+    echo "#sum $x_new"
+
+    if [ "$x_new" = "$LAST" ]; then
+        echo "#same"
+        exit 0
+    fi
+
+    x_kb=$(df -k "$ROOT/" 2>/dev/null | awk 'NR > 1 { u = $(NF - 3) } END { print u + 0 }')
+    echo "#size $x_kb"
+    x_more=$(x_others)
+
+    if [ -n "$x_more" ]; then
+        echo "#others $x_more"
+    fi
+
+    # Capabilities and ACLs go along where this tar can (GNU tar)
+    x_opts=""
+
+    for x_o in --xattrs --acls; do
+
+        if tar "$x_o" --no-recursion -cf /dev/null -C "$ROOT/" . 2>/dev/null; then
+            x_opts="$x_opts $x_o"
+        fi
+    done
+
+    # A tar that stays on one file system itself (GNU tar) walks it: a
+    # file that goes while it reads is a note then, not the end. Another
+    # one (busybox) is given the names
+    if tar --one-file-system --no-recursion -cf /dev/null -C "$ROOT/" . 2>/dev/null; then
+
+        for x_c in $x_cut; do
+            x_opts="$x_opts --exclude=./$x_c/*"
+        done
+
+        for x_c in $x_swaps; do
+            x_opts="$x_opts --exclude=./$x_c"
+        done
+
+        echo "#data"
+        # shellcheck disable=SC2086
+        tar -C "$ROOT/" $x_opts --one-file-system -czf - . &
+        x_pid=$!
+    elif tar --no-recursion -cf /dev/null -C "$ROOT/" . 2>/dev/null; then
+        echo "#data"
+        # shellcheck disable=SC2086
+        x_walk print | tar -C "$ROOT/" $x_opts --no-recursion -czf - -T - &
+        x_pid=$!
+    else
+        echo "#error the tar of this host can neither stay on one file system nor take a list of names: / is not taken"
+        exit 3
+    fi
+else
+    # What it holds: every file's content, and owner, mode and link target of
+    # everything; times do not count
+    x_new=$(
+        cd "$ROOT/" || exit 1
+        {
+            find "$x_r" -type f -exec sha256sum {} +
+            find "$x_r" -exec stat -c '%a %u %g %F %N' {} +
+        } 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{ print $1 }'
+    )
+    echo "#sum $x_new"
+
+    if [ "$x_new" = "$LAST" ]; then
+        echo "#same"
+        exit 0
+    fi
+
+    x_kb=$(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')
+    echo "#size $x_kb"
+    echo "#data"
+    tar -C "$ROOT/" -czf - "$x_r" &
+    x_pid=$!
 fi
-
-x_kb=$(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')
-echo "#size $x_kb"
-echo "#data"
-tar -C "$ROOT/" -czf - "$x_r" &
-x_pid=$!
 
 # How far it is, on the error output as partclone says it: what tar has
 # read of the size du gave (the data comes compressed, its size says
@@ -19171,7 +19322,8 @@ SCRIPT
 # extra_dir STORE PATH - where the backups of PATH of a host are kept
 extra_dir() {
     _ed_n=$(printf '%s' "$2" | sed 's|^/||; s|/|__|g' | tr -c 'A-Za-z0-9._+-' '_')
-    printf '%s/extra/%s' "$1" "${_ed_n:-_}"
+    # / itself: _root
+    printf '%s/extra/%s' "$1" "${_ed_n:-_root}"
 }
 
 # extra_cmd WORDS... - the command for the host that runs
@@ -19201,6 +19353,9 @@ extra_look() {
     # shellcheck disable=SC2086
     limited $ssh_cmd $h_opts "$h_target" "$(extra_cmd look)" >"$_el_dir/xlook" 2>"$_el_dir/xerr" || true
     sed -n 's/^#extra \(\/[A-Za-z0-9._@+\/-]*\) \(-\|[0-9][0-9]*\)$/\1	\2/p' "$_el_dir/xlook" >"$_el_dir/xlist"
+    # What it names and does not take, and why (a path that is in the
+    # backup of /; / on a system that runs in memory)
+    sed -n 's/^#skip \(\/[A-Za-z0-9._@+\/-]*\) \([A-Za-z0-9 ():,.\/-]*\)$/\1	\2/p' "$_el_dir/xlook" >"$_el_dir/xskip"
 
     if [ -s "$_el_dir/xlist" ]; then
         mkdir -p "$3/extra" && chmod 700 "$3/extra"
@@ -19257,6 +19412,10 @@ backup_extras_of() {
     _bx_why=""
     phase_set "$_bx_dir" "looking at the paths of BACKUP_EXTRA"
     extra_look "$1" "$_bx_dir" "$_bx_store"
+
+    while IFS='	' read -r _bx_p _bx_kb; do
+        echo "==> $h_name: $_bx_p: not taken on its own: $_bx_kb"
+    done <"$_bx_dir/xskip"
 
     [ -f "$_bx_store/extra/list" ] || return 0
 
@@ -19384,6 +19543,13 @@ backup_extra() {
     # tar ended with 1: it read a file that changed meanwhile
     if [ "$_bx_rc" = 1 ]; then
         _bx_note="tar: $(tr -d '\r' <"$_bx_dir/xerr" 2>/dev/null | grep -v '^$' | tail -n 1)"
+    fi
+
+    # / is its own file system only: the others mounted below it are named
+    _bx_others=$(sed -n 's/^#others //p' "$_bx_dir/xhead" | head -n 1 | tr -cd 'A-Za-z0-9._@+/ -' | sed 's/ *$//')
+
+    if [ -n "$_bx_others" ]; then
+        _bx_note="${_bx_note:+$_bx_note; }not in it, file systems of their own: $_bx_others"
     fi
 
     _bx_stamp=${backup_run_stamp:-$(date -u +%Y%m%d-%H%M%S)}

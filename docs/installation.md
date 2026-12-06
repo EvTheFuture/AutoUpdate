@@ -571,6 +571,31 @@ your machine. What it fetches:
   path its own setting does not name, through the gate as well, and the
   setting is changed by a root deploy only
   (`deploy.sh --set 'BACKUP_EXTRA=/srv/www /root' NAME`).
+- `/` as a path of `BACKUP_EXTRA` (`BACKUP_EXTRA="/"`, or `/` typed at
+  `e` in the dialog of `p`) is the whole system: `extra/_root.tar.gz` in
+  a run. It holds the file system of `/` and nothing mounted below it,
+  so `/proc`, `/sys`, `/dev`, `/run` and other disks are not in it; the
+  other disks and datasets mounted below `/` (`/boot`, `/home` on a
+  partition of its own) are named with the backup, and are taken when
+  `BACKUP_EXTRA` names them as well (`BACKUP_EXTRA="/ /boot /home"`).
+  Left out though they are on the file system of `/`: what is in `/tmp`,
+  `/var/tmp`, `/var/cache/apk`, `/var/cache/apt/archives` and
+  `lost+found`, and swap files. The directories themselves are in it,
+  empty. A path of `BACKUP_EXTRA` that is on the file system of `/` is
+  in that backup and not taken on its own any more; `/etc` stays in the
+  system part as well, which is small and what a look at one setting
+  needs.
+  Whether it changed is told by the names, sizes, times, owners and
+  modes of its files, not by reading them all; on a system that runs it
+  always did (logs), so its days in the preset (the dialog of `p`) say
+  how often it is taken. Capabilities and ACLs go along where the host
+  has GNU tar; with the tar of busybox they do not.
+  On a diskless Alpine `/` is in memory: it is not taken, the backup
+  says so, and the boot medium is the backup of such a host.
+  To put it back: a new file system, mounted, then
+  `tar -xzpf _root.tar.gz --numeric-owner -C /mnt` (with `--xattrs
+  --acls` when the backup has them), and the boot loader as for a new
+  install; a guest that a dom0 boots with its own kernel needs none.
 - From a diskless Alpine the apkovl of its last `lbu commit`, as it is on
   the boot media (encrypted when lbu encrypts it). Changes not committed
   yet are not in it; the backup says how many there are.

@@ -6508,6 +6508,84 @@ assert_contains "extra: in the list of backups" "$(deploy_backup --backups b1)" 
 # The host reads no path its own settings do not name, whatever it is asked
 xout=$(eval "$(sed -n '/^remote_extra_script() {/,/^SCRIPT$/p' "$top/tools/deploy.sh"; echo '}')"; remote_extra_script | ROOT="$broot" MODE=take XPATH=/etc LAST="" sh 2>&1)
 assert_contains "extra: a path not named is not read" "$xout" "#error /etc is not named in BACKUP_EXTRA of this host"
+# / as a path of BACKUP_EXTRA: the file system of / alone, without what
+# is no state of the system
+xr="$work/xroot"
+mkdir -p "$xr/etc/autoupgrade" "$xr/proc" "$xr/tmp" "$xr/usr/local/bin" "$xr/var/cache/apk" "$xr/home/u/a b" "$xr/dev" "$xr/var/tmp" "$xr/lost+found"
+echo 'BACKUP_EXTRA="/ /usr/local /nothere"' >"$xr/etc/autoupgrade/autoupgrade.conf"
+echo x >"$xr/tmp/junk"
+echo y >"$xr/usr/local/bin/tool"
+echo z >"$xr/home/u/a b/a file"
+echo c >"$xr/var/cache/apk/pkg.apk"
+echo s >"$xr/swapfile"
+printf 'Filename Type Size Used Priority\n/swapfile file 4 0 -2\n' >"$xr/proc/swaps"
+printf '/dev/sda1 / ext4 rw 0 0\n/dev/sda2 /home ext4 rw 0 0\nproc /proc proc rw 0 0\n' >"$xr/proc/mounts"
+# xextra MODE [PATH [LAST]] - the script of the host on that root
+xextra() {
+    (
+        eval "$(sed -n '/^remote_extra_script() {/,/^SCRIPT$/p' "$top/tools/deploy.sh"; echo '}')"
+        remote_extra_script | ROOT="$xr" MODE="$1" XPATH="${2:-}" LAST="${3:-}" sh 2>/dev/null
+    )
+}
+xout=$(xextra look)
+assert_contains "extra /: looked at, by what its file system uses" "$xout" "#extra / "
+assert_contains "extra /: a path on its file system is in it" "$xout" "#skip /usr/local it is in the backup of /"
+assert_contains "extra /: a path that is not there is still said" "$xout" "#extra /nothere -"
+xextra take / >"$work/xroot.out"
+xlist=$(sed '1,/^#data$/d' "$work/xroot.out" | tar -tzf - 2>/dev/null | sort | tr '\n' ' ')
+assert_contains "extra /: a file of the system" "$xlist" "./usr/local/bin/tool"
+assert_contains "extra /: a name with a space" "$xlist" "./home/u/a b/a file"
+assert_contains "extra /: a directory left out is there itself" "$xlist" " ./tmp"
+assert_not_contains "extra /: not what is in /tmp" "$xlist" "junk"
+assert_not_contains "extra /: not the package cache" "$xlist" "pkg.apk"
+assert_not_contains "extra /: not a swap file" "$xlist" "swapfile"
+assert_not_contains "extra /: not what is in /proc" "$xlist" "proc/swaps"
+assert_contains "extra /: the other file systems are named" "$(sed -n '/^#data$/q;p' "$work/xroot.out")" "#others /home"
+xsum=$(sed -n 's/^#sum //p' "$work/xroot.out" | head -n 1)
+assert_contains "extra /: unchanged, by names, sizes and times" "$(xextra take / "$xsum" | head -n 3)" "#same"
+echo more >"$xr/tmp/junk2"
+assert_contains "extra /: what is left out does not count" "$(xextra take / "$xsum" | head -n 3)" "#same"
+echo new >"$xr/etc/new.conf"
+assert_not_contains "extra /: a new file counts" "$(xextra take / "$xsum" | head -n 3)" "#same"
+rm -f "$xr/etc/new.conf" "$xr/tmp/junk2"
+# A tar that cannot stay on one file system (busybox) is given the names
+mkdir -p "$work/xtar"
+cat >"$work/xtar/tar" <<STUB
+#!/bin/sh
+# Stand-in: the tar there is, without --one-file-system, --xattrs, --acls
+for a in "\$@"; do
+
+    case "\$a" in
+    --one-file-system | --xattrs | --acls)
+        echo "tar: unrecognized option \$a" >&2
+        exit 1
+        ;;
+    esac
+done
+
+exec "$(command -v tar)" "\$@"
+STUB
+chmod +x "$work/xtar/tar"
+xlist2=$(PATH="$work/xtar:$PATH" xextra take / | sed '1,/^#data$/d' | tar -tzf - 2>/dev/null | sort | tr '\n' ' ')
+assert_eq "extra /: the same from a tar that is given the names" "$xlist" "$xlist2"
+# A system that runs in memory has no / to take
+printf 'tmpfs / tmpfs rw 0 0\n' >"$xr/proc/mounts"
+xout=$(xextra look)
+assert_contains "extra /: not on a diskless system" "$xout" "#skip / the root of this system is in memory (diskless): its boot medium is its backup"
+assert_contains "extra /: its other paths are taken as before" "$xout" "#extra /usr/local "
+assert_contains "extra /: asked for all the same" "$(xextra take /)" "#error the root of this system is in memory"
+printf '/dev/sda1 / ext4 rw 0 0\n/dev/sda2 /home ext4 rw 0 0\n' >"$xr/proc/mounts"
+# Fetched: a part of its own, the paths it holds said, the other file
+# systems noted
+echo 'BACKUP_EXTRA="/ /usr/local"' >"$xr/etc/autoupgrade/autoupgrade.conf"
+bout=$(
+    broot="$xr"
+    deploy_backup --backup --only=/,-system b1
+)
+assert_contains "extra /: saved" "$bout" "==> b1: / saved"
+assert_contains "extra /: the file systems that are not in it" "$bout" "not in it, file systems of their own: /home"
+assert_contains "extra /: a path in it is not taken on its own" "$bout" "==> b1: /usr/local: not taken on its own: it is in the backup of /"
+assert_contains "extra /: in the list of backups" "$(deploy_backup --backups b1)" "extra/_root.tar.gz"
 # The system left out: the host is still asked what it is, nothing comes
 bsys=$(backups_of b1)
 assert_contains "system left out by --only" "$(deploy_backup --backup --only=b1:-system b1)" "==> b1: system: not taken now, its backup is 0 day(s) old"

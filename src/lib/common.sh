@@ -323,7 +323,7 @@ config_validate() {
         case "$_cv_val" in
         *[!A-Za-z0-9._@+/-]*) die "BACKUP_EXTRA takes paths of letters, digits and . _ @ + / - only, got '$_cv_val'" ;;
         */../* | */.. | */./* | */. | //*) die "BACKUP_EXTRA takes paths without . or .. or //, got '$_cv_val'" ;;
-        /?*) ;;
+        / | /?*) ;;
         *) die "BACKUP_EXTRA takes absolute paths separated by spaces, got '$_cv_val'" ;;
         esac
     done
