@@ -1177,7 +1177,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(started, [])
         fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": hour}, now)
         fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": hour}, now + 600)
-        self.assertEqual(started, [("backup", ["a", "b"])])
+        # No names: deploy.sh takes every host whose backups are kept here
+        self.assertEqual(started, [("backup", [])])
         self.assertEqual(said, [("schedule", "action=backup hosts=all by the schedule run=run1")])
         fleet.auto_backup({"backup_auto_days": "1", "backup_auto_hour": hour}, now + 86400)
         self.assertEqual(len(started), 2)

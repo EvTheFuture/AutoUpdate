@@ -194,6 +194,17 @@
 #                          Several texts at once are fine, and - reads
 #                          them from standard input. A host that is in
 #                          the hosts file already keeps its line
+#   --at CENTER|here       with --backup: where the backups of the
+#                          hosts named are kept this time: here (fetched
+#                          through the host's center), or at a control
+#                          center of centers.conf, which takes them as a
+#                          run of its own. Without it: as a rule (here
+#                          for own hosts and those of a center with
+#                          backup=yes, else at the center that takes
+#                          them, else at the host's own)
+#   --backup-due           for cron (every hour): the backups by
+#                          schedule, as the web page does them by itself
+#                          (BACKUP_AUTO_DAYS, BACKUP_AUTO_HOUR)
 #   --centers              the other control centers this one reaches
 #                          (centers.conf) and what each says; their
 #                          hosts are shown here as NAME@CENTER and
@@ -561,6 +572,8 @@ centers_mode=""
 centers_arg=""
 set_words=""
 delegated_rc=0
+backup_at=""
+backup_due=0
 config_local=0
 gate_key_add=""
 gate_key_remove=""
@@ -4796,6 +4809,8 @@ center_serve() {
         printf '#center %s %s\n' "$(center_here)" "$(cat "$top/VERSION" 2>/dev/null || echo -)"
         hosts_own | sed 's/^/line /'
         hosts_scan dirs | awk -F '\t' '{ print "dir", $1, $2 }'
+        # The centers whose hosts it backs up (backup=yes in its centers.conf)
+        centers_lines | awk '{ for (i = 3; i <= NF; i++) if ($i == "backup=yes") print "takes", $1 }'
         exit 0
         ;;
     do)
@@ -5080,7 +5095,7 @@ center_do() {
 
     printf '%s\t%s\n' "$_cdo_c" "$_cdo_id" >>"$stage/delegated"
     echo "==> center $_cdo_c: its run $_cdo_id; it goes on there should the connection be lost"
-    rm -f "$stage/do.rc"
+    rm -f "$stage/do.rc" "$stage/do.failed"
     # shellcheck disable=SC2086
     $ssh_cmd $ssh_batch $cn_opts "follow $_cdo_id" </dev/null 2>>"$stage/do.err" | {
         while IFS= read -r _cdo_l; do
@@ -5106,7 +5121,20 @@ center_do() {
                         mv -f "$DEPLOY_PROGRESS.new" "$DEPLOY_PROGRESS"
                 fi
                 ;;
-            *) printf '%s\n' "$_cdo_l" ;;
+            *)
+                printf '%s\n' "$_cdo_l"
+
+                # A backup run ends well though hosts of it failed: its
+                # last line says how many
+                case "$_cdo_l" in
+                *"host(s):"*" failed"*)
+                    case "$(printf '%s' "$_cdo_l" | sed 's/.*[^0-9]\([0-9][0-9]*\) failed.*/\1/')" in
+                    0 | *[!0-9]*) ;;
+                    *) : >"$stage/do.failed" ;;
+                    esac
+                    ;;
+                esac
+                ;;
             esac
         done
     }
@@ -5114,6 +5142,12 @@ center_do() {
     grep -v "^$_cdo_c	$_cdo_id\$" "$stage/delegated" >"$stage/delegated.new" 2>/dev/null || true
     mv -f "$stage/delegated.new" "$stage/delegated"
     _cdo_rc=$(cat "$stage/do.rc" 2>/dev/null || echo lost)
+
+    if [ "$_cdo_rc" = 0 ] && [ -f "$stage/do.failed" ]; then
+        _cdo_rc="hosts that failed"
+    fi
+
+    rm -f "$stage/do.failed"
 
     case "$_cdo_rc" in
     0)
@@ -5149,6 +5183,99 @@ center_do_stop() {
     done <"$stage/delegated"
 
     : >"$stage/delegated"
+}
+
+# backup_takers CENTER - the control centers that say they take the
+# backups of CENTER's hosts (backup=yes for it in their centers.conf), as
+# they last said; a line each
+backup_takers() {
+    for _bt_c in $(centers_names); do
+
+        if [ "$_bt_c" != "$1" ] && grep -qx "takes $1" "$(centers_dir)/$_bt_c.hosts" 2>/dev/null; then
+            printf '%s\n' "$_bt_c"
+        fi
+    done
+}
+
+# backup_place NAME - where the backups of the host NAME are kept as a
+# rule: here (a host of our own, or of a center that has backup=yes
+# here), else at the first center that takes those of its center, else
+# at its own center
+backup_place() {
+    _bpl_c=$(host_center "$1")
+
+    if [ -z "$_bpl_c" ]; then
+        echo here
+        return 0
+    fi
+
+    if centers_lines | awk -v n="$_bpl_c" '$1 == n { for (i = 3; i <= NF; i++) if ($i == "backup=yes") f = 1 } END { exit !f }'; then
+        echo here
+        return 0
+    fi
+
+    _bpl_t=$(backup_takers "$_bpl_c" | head -n 1)
+    printf '%s\n' "${_bpl_t:-$_bpl_c}"
+}
+
+# backup_there NAME PLACE - the name the control center PLACE has for
+# the host NAME: its own host without the @, a host of another center
+# as here. Not true for a host of ours, which no other center reaches
+backup_there() {
+    _bth_c=$(host_center "$1")
+
+    if [ -z "$_bth_c" ]; then
+        return 1
+    fi
+
+    if [ "$_bth_c" = "$2" ]; then
+        printf '%s' "${1%@*}"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# backup_due_run - --backup-due, for cron on a control center without the
+# web page (which does the same by itself): in the hour BACKUP_AUTO_HOUR,
+# when the last time is BACKUP_AUTO_DAYS days ago (less half a day, so
+# that it stays in its hour), every host whose backups are kept here is
+# queued for what is due by its preset. The time is kept in the file the
+# web keeps it in: the two never both take one
+backup_due_run() {
+    _bdr_days=$(conf_number BACKUP_AUTO_DAYS 0 0 365)
+
+    if [ "$_bdr_days" = 0 ]; then
+        echo "no backups by schedule: BACKUP_AUTO_DAYS is 0 in $deploy_conf"
+        return 0
+    fi
+
+    _bdr_hour=$(conf_number BACKUP_AUTO_HOUR 3 0 23)
+
+    if [ "$(date +%H | sed 's/^0//')" != "$_bdr_hour" ] && [ -z "${DEPLOY_DUE_NOW:-}" ]; then
+        return 0
+    fi
+
+    _bdr_mark=$state_dir/web-backup-auto
+    _bdr_last=0
+
+    if [ -f "$_bdr_mark" ]; then
+        read -r _bdr_last <"$_bdr_mark" || _bdr_last=0
+    fi
+
+    case "$_bdr_last" in
+    '' | *[!0-9]*) _bdr_last=0 ;;
+    esac
+
+    _bdr_now=$(date +%s)
+
+    if [ $((_bdr_now - _bdr_last)) -lt $((_bdr_days * 86400 - 43200)) ]; then
+        return 0
+    fi
+
+    mkdir -p "$state_dir"
+    printf '%s\n' "$_bdr_now" >"$_bdr_mark"
+    echo "backups by schedule (every $_bdr_days day(s), at $_bdr_hour): queued"
+    exec "$top/tools/deploy.sh" --queue --backup
 }
 
 # centers_show - the centers of centers.conf: what each says of itself
@@ -9683,8 +9810,27 @@ center_backups() {
         printf '%s\t%s\t%s\n' "$_cb_k" "$_cb_n" "$_cb_hd/state/state" >>"$stage/c.bstates"
     done <"$stage/c.bdirs"
 
+    # What other control centers fetched of each host (this one passed it
+    # on): the last time one fetched its system and it went well
+    : >"$stage/c.bfetched"
+
+    if [ -d "$state_dir/fetched" ]; then
+
+        for _cb_f in "$state_dir/fetched"/*; do
+
+            if [ -f "$_cb_f" ]; then
+                awk -F '\t' -v k="${_cb_f##*/}" '$3 == "settings" && $4 == 0 { t = $1; c = $2 } END { if (t != "") print k "\t" t "\t" c }' "$_cb_f" >>"$stage/c.bfetched"
+            fi
+        done
+    fi
+
     # One awk for all of them
     awk -F '\t' '
+        FILENAME == ff {
+            ft[$1] = $2
+            fc[$1] = $3
+            next
+        }
         {
             delete v
             while ((getline line < $3) > 0) {
@@ -9693,8 +9839,19 @@ center_backups() {
                     v[substr(line, 1, e - 1)] = substr(line, e + 1)
             }
             close($3)
+            # Kept elsewhere since: that one counts
+            if (($1 in ft) && ft[$1] + 0 > v["checked"] + 0) {
+                v["checked"] = ft[$1]
+                v["error"] = ""
+                v["note"] = "kept at " fc[$1]
+            }
+            delete ft[$1]
             printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, v["checked"], v["changed"], v["error"], $2, v["size"], v["note"]
-        }' "$stage/c.bstates"
+        }
+        END {
+            for (k in ft)
+                printf "%s\t%s\t\t\t0\t\t%s\n", k, ft[k], "kept at " fc[k]
+        }' ff="$stage/c.bfetched" "$stage/c.bfetched" "$stage/c.bstates"
 }
 
 # center_view - the visible rows: key, kind, rows under it, the keys
@@ -12809,6 +12966,109 @@ center_backup_pass() {
     cat "$stage/c.backup.pass" >>"$stage/c.backup"
 }
 
+# center_backup_where HOW NAME... - the hosts of other control centers
+# among the names: where their backups are kept this time, asked for
+# each center (HOW ask) or as a rule (HOW preset: P, every host). Those
+# kept elsewhere are started there (a run here shows how it goes); the
+# hosts whose backups are fetched here are left in c_bw_here
+center_backup_where() {
+    _cbw_how=$1
+    shift
+    c_bw_here=""
+    _cbw_cs=""
+    : >"$stage/c.bw"
+
+    for _cbw_h in "$@"; do
+        _cbw_c=$(host_center "$_cbw_h")
+
+        if [ -z "$_cbw_c" ]; then
+            c_bw_here="$c_bw_here $_cbw_h"
+            continue
+        fi
+
+        printf '%s\t%s\n' "$_cbw_c" "$_cbw_h" >>"$stage/c.bw"
+
+        case " $_cbw_cs " in
+        *" $_cbw_c "*) ;;
+        *) _cbw_cs="$_cbw_cs $_cbw_c" ;;
+        esac
+    done
+
+    _cbw_said=""
+
+    for _cbw_c in $_cbw_cs; do
+        _cbw_names=$(awk -F '\t' -v c="$_cbw_c" '$1 == c { printf "%s ", $2 }' "$stage/c.bw")
+        _cbw_n=$(printf '%s' "$_cbw_names" | wc -w | tr -d ' ')
+        _cbw_usual=$(backup_place "${_cbw_names%% *}")
+        # The places: here, its own center, the centers that take its backups
+        _cbw_places="here $_cbw_c $(backup_takers "$_cbw_c" | tr '\n' ' ')"
+        _cbw_place=$_cbw_usual
+
+        if [ "$_cbw_how" = ask ]; then
+            set --
+            _cbw_i=0
+
+            for _cbw_p in $_cbw_places; do
+                _cbw_i=$((_cbw_i + 1))
+
+                case "$_cbw_p" in
+                here) _cbw_t="here: fetched through $_cbw_c, kept in $(backup_dir)" ;;
+                "$_cbw_c") _cbw_t="at $_cbw_c, their own control center" ;;
+                *) _cbw_t="at $_cbw_p, which takes the backups of $_cbw_c" ;;
+                esac
+
+                if [ "$_cbw_p" = "$_cbw_usual" ]; then
+                    _cbw_t="$_cbw_t (as usual)"
+                fi
+
+                set -- "$@" "$_cbw_i  $_cbw_t"
+            done
+
+            ui_box_draw "Backup: where is it kept?" "1 to $_cbw_i, Enter as usual, Esc leaves them out" \
+                "The backup of $_cbw_n host(s) of $_cbw_c:" "$(printf '%s' "$_cbw_names" | cut -c 1-60)" "" "$@" "" \
+                "Kept elsewhere, that control center takes what is due" "by its presets, as a run of its own (v shows it here)."
+            _cbw_place=""
+
+            while :; do
+                _cbw_k=$(tui_key)
+
+                case "$_cbw_k" in
+                [1-9])
+                    if [ "$_cbw_k" -le "$_cbw_i" ]; then
+                        # shellcheck disable=SC2086
+                        _cbw_place=$(printf '%s\n' $_cbw_places | sed -n "${_cbw_k}p")
+                        break
+                    fi
+                    ;;
+                enter)
+                    _cbw_place=$_cbw_usual
+                    break
+                    ;;
+                esc | q | n | eof) break ;;
+                esac
+            done
+
+            ui_invalidate
+        fi
+
+        case "$_cbw_place" in
+        '') ;;
+        here) c_bw_here="$c_bw_here $_cbw_names" ;;
+        *)
+            # shellcheck disable=SC2086
+            bg_start "$top/tools/deploy.sh" --backup --at "$_cbw_place" $_cbw_names
+            _cbw_said="$_cbw_said${_cbw_said:+; }$_cbw_n of $_cbw_c at $_cbw_place"
+            ;;
+        esac
+    done
+
+    if [ -n "$_cbw_said" ]; then
+        c_msg="backup asked for: $_cbw_said (v shows it)"
+    fi
+
+    c_bw_here=$(printf '%s' "$c_bw_here" | tr -s ' ' | sed 's/^ //; s/ $//')
+}
+
 # center_backup HOW NAME... - fetch their backups. HOW ask: the hosts are
 # asked what is on their boot devices, then it is asked what to take, and
 # that is queued. HOW preset: no question, every host with its preset.
@@ -12843,6 +13103,17 @@ center_backup() {
 
         if [ $# = 0 ]; then
             c_msg="nothing changed: the queue of backups stays as it was"
+            return 0
+        fi
+    fi
+
+    # Hosts of other control centers: where their backups are kept
+    if [ -n "$(centers_names)" ]; then
+        center_backup_where "$([ "$_cbk_how" = preset ] && echo preset || echo ask)" "$@"
+        # shellcheck disable=SC2086
+        set -- $c_bw_here
+
+        if [ $# = 0 ]; then
             return 0
         fi
     fi
@@ -20561,6 +20832,13 @@ while [ $# -gt 0 ]; do
     --reboot) reboot_now=1 ;;
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
+    --backup-due) backup_due=1 ;;
+    --at)
+        need_arg $# "$1"
+        backup_at=$2
+        shift
+        ;;
+    --at=*) backup_at=${1#--at=} ;;
     --volumes) backup_volumes=all ;;
     --preset) backup_volumes=preset ;;
     --backup-tools)
@@ -21686,6 +21964,10 @@ elif [ -n "$hosts" ] && [ -n "$excludes" ]; then
     hosts=$(exclude_hosts $hosts | tr '\n' ' ')
 fi
 
+if [ -n "$backup_at" ] && [ "$backup_mode" != 1 ]; then
+    fail "--at says where a backup is kept: it goes with --backup"
+fi
+
 # A deploy, an upgrade or a run of a host of another control center is
 # done by that center: its build, its settings, its run. This one starts
 # it there, shows it as it comes, and asks the hosts how they are after
@@ -21761,12 +22043,102 @@ if [ "$backup_mode" != 1 ] && [ -n "$hosts" ] && [ -n "$(centers_names)" ]; then
     fi
 fi
 
+# --backup-due: the backups by schedule, when it is their time (cron)
+if [ "$backup_due" = 1 ]; then
+    backup_due_run
+    exit 0
+fi
+
 # --backup: the hosts named, or all of them; nothing deployed
 if [ "$backup_mode" = 1 ]; then
+    _bp_named=1
 
     if [ -z "$hosts" ]; then
+        _bp_named=0
         # shellcheck disable=SC2046
         hosts=$(exclude_hosts $(all_targets) | tr '\n' ' ')
+    fi
+
+    case "$backup_at" in
+    '' | here) ;;
+    *)
+        if ! centers_names | grep -qxF -- "$backup_at"; then
+            fail "--at takes here or a control center of $(centers_file): $(centers_names | tr '\n' ' ')"
+        fi
+        ;;
+    esac
+
+    # Where each backup is kept: here, or at another control center, which
+    # then takes it as a run of its own (its store, its presets). Without
+    # names, only what is kept here is taken: the others take theirs
+    if [ "$backup_look" != 1 ] && [ "$backup_tools" != 1 ] && [ -n "$(centers_names)" ]; then
+        _bp_here=""
+        _bp_left=0
+        : >"$stage/bp.there"
+
+        for _bp_h in $hosts; do
+            _bp_p=${backup_at:-$(backup_place "$_bp_h")}
+
+            if [ "$_bp_p" = here ]; then
+                _bp_here="$_bp_here $_bp_h"
+            elif [ "$_bp_named" = 0 ] && [ -z "$backup_at" ]; then
+                _bp_left=$((_bp_left + 1))
+            elif _bp_n=$(backup_there "$_bp_h" "$_bp_p"); then
+                printf '%s\t%s\t%s\n' "$_bp_p" "$_bp_n" "$_bp_h" >>"$stage/bp.there"
+            else
+                fail "$_bp_h is a host of this control center: $_bp_p does not reach it, its backups are kept here"
+            fi
+        done
+
+        if [ "$_bp_left" -gt 0 ]; then
+            echo "$_bp_left host(s) of other control centers left out: their backups are kept there (named, they are taken where they are kept; with --at here, here)"
+        fi
+
+        if [ -s "$stage/bp.there" ]; then
+            _bp_words="--backup"
+
+            case "$backup_volumes" in
+            all) _bp_words="$_bp_words --volumes" ;;
+            preset) _bp_words="$_bp_words --preset" ;;
+            none) _bp_words="$_bp_words --no-volumes" ;;
+            esac
+
+            _bp_more=0
+
+            case "$backup_volumes" in
+            auto | all | preset | none) ;;
+            *) _bp_more=1 ;;
+            esac
+
+            if [ -n "$backup_only$backup_keep_for" ] || [ "$_bp_more" = 1 ]; then
+                echo "what to take (--only, --keep, --volumes=) is said where a backup is kept: at another control center it takes what is due by its presets"
+            fi
+
+            for _bp_p in $(cut -f 1 "$stage/bp.there" | sort -u); do
+
+                if [ "$backup_queue" = 1 ]; then
+                    # From the overview or the web: a run of its own here,
+                    # which has the center take them and shows how it goes
+                    # shellcheck disable=SC2046
+                    bg_start "$top/tools/deploy.sh" ${_bp_words#--backup} --backup --at "$_bp_p" $(awk -F '\t' -v p="$_bp_p" '$1 == p { print $3 }' "$stage/bp.there")
+                    echo "$_cbg_id"
+                else
+                    # shellcheck disable=SC2046,SC2086
+                    center_do "$_bp_p" $_bp_words $(awk -F '\t' -v p="$_bp_p" '$1 == p { print $2 }' "$stage/bp.there") || delegated_rc=1
+                fi
+            done
+        fi
+
+        hosts=${_bp_here# }
+
+        if [ -z "$hosts" ]; then
+
+            if [ ! -s "$stage/bp.there" ]; then
+                echo "no host whose backups are kept here"
+            fi
+
+            exit "$delegated_rc"
+        fi
     fi
 
     # shellcheck disable=SC2086

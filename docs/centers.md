@@ -127,11 +127,72 @@ now"), and a backup that is asked for while a deploy is at the host
 waits for it. What was fetched by whom is noted at the center
 (`fetched/NAME` in its state directory).
 
+## Where a backup is kept
+
+A backup is kept by the control center that takes it, in its own store,
+with its own presets. As a rule that is:
+
+- here, for the hosts of this control center's own file, and for the
+  hosts of a center that has `backup=yes` in `centers.conf` here (they
+  are fetched through that center and kept under `_center_NAME/` in
+  `BACKUP_DIR`);
+- else at the first center that says it takes the backups of the host's
+  center (it has `backup=yes` for it);
+- else at the host's own center.
+
+For two sites A and B that back each other up: `B ... backup=yes` in the
+`centers.conf` of A, and `A ... backup=yes` in that of B, with the right
+`backup` for each at the other. The central control center has both
+without `backup=yes`; it takes none of their backups itself.
+
+`p` in the overview asks, for the hosts of each center among those
+chosen, where the backup is kept this time: here, at their own center,
+or at a center that takes their backups; Enter is as usual. `P` (every
+host) takes each as usual without asking. On the command line:
+
+```
+autoupgrade-deploy --backup www@B               # as a rule
+autoupgrade-deploy --backup --at B www@B        # at its own center, this time
+autoupgrade-deploy --backup --at here www@B     # fetched here
+autoupgrade-deploy --backup                     # every host whose backups are kept here
+```
+
+A backup kept at another control center is a run of that one: it takes
+what is due by its presets, and this control center shows its output and
+its progress (`v`). What to take part by part (the dialog of `p`,
+`--only=`) is said where the backup is kept.
+
+When center A cannot take the backups of B's hosts (A is down, the line
+is), `p` on them from the central control center with "at B", or `p` on
+B itself, keeps them at B meanwhile. Nothing takes over by itself.
+
+The center of a host shows a backup another control center fetched of it
+like one of its own: the BACKUP column counts from when it was fetched,
+the details say `kept at A`, and the warning for an old backup
+(`BACKUP_WARN_DAYS`) comes when nobody fetched one for that long. So a
+control center that stopped taking backups is seen at the hosts' own
+center and at the central one.
+
+### By schedule
+
+The web page takes backups by itself (`BACKUP_AUTO_DAYS`,
+`BACKUP_AUTO_HOUR`). A center without the web page does the same from
+cron, every hour:
+
+```
+7 * * * *  /usr/local/bin/autoupgrade-deploy --backup-due
+```
+
+In the hour `BACKUP_AUTO_HOUR`, when the last time is `BACKUP_AUTO_DAYS`
+days ago, it queues every host whose backups are kept there, each for
+what is due by its preset. Both keep the time in the same file, so a
+machine with the web page and the cron line takes one, not two.
+
 ## What is not there yet
 
-- The choice of where a backup is kept, and backups by schedule on a
-  center without the web (the next step).
 - The hosts file and the settings of a center edited from another
   control center, and the backups a center keeps browsed from there.
 - A host that is in the laptop's own hosts file (for root) and comes
   from a center too is shown twice there.
+- Nothing of it has run between real machines yet: it is tried against
+  stand-ins for ssh and for the gate of a host.

@@ -1435,7 +1435,9 @@ class Fleet:
             with open(mark, "w", encoding="utf-8") as handle:
                 handle.write(f"{int(now)}\n")
 
-            run_id = self.start("backup", sorted(hosts))
+            # Without names: every host whose backups are kept here (the
+            # hosts of other control centers are backed up by those)
+            run_id = self.start("backup", [])
             words = f"action=backup hosts=all by the schedule run={run_id}"
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             words = f"action=backup by the schedule not started: {error}"

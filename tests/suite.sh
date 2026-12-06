@@ -9913,6 +9913,98 @@ cout=$(FAKESSH_DOWN=10.1.0.250 cen_c --refresh www@B own)
 assert_contains "central: a center that does not answer is said" "$cout" "center B does not answer (ssh: connect to host 10.1.0.250 port 22: Connection timed out): its hosts as it last said them"
 assert_contains "central: its host is unreachable then" "$cout" "==> www@B: unreachable"
 assert_contains "central: the hosts it had said stay" "$(cen_c --status)" "fw@B"
+# Where a backup is kept: here, or at a control center that takes it as
+# a run of its own
+cen_c --center-add "B cc@10.1.0.250 port=2222" >/dev/null
+cout=$(cen_c --backup www@B)
+assert_contains "backup of a center's host: asked of its center as a rule" "$cout" "==> center B: asked for: --backup www"
+assert_contains "backup at a center: hosts that failed there failed" "$cout" "==> center B: FAILED (its run "
+cout=$(cen_c --backup)
+assert_contains "backup of every host: those kept elsewhere are left out" "$cout" "3 host(s) of other control centers left out: their backups are kept there"
+assert_contains "backup of every host: the own ones" "$cout" "Backup of 2 host(s) into"
+cout=$(cen_c --backup --at here www@B)
+assert_contains "backup --at here: fetched through the center" "$cout" "==> www@B: run "
+assert_contains "backup --at here: kept under the center" "$cout" "_center_B/dabomb/vm/www/"
+assert_contains "backup --at: a center of centers.conf" "$(cen_c --backup --at X www@B)" "--at takes here or a control center of"
+assert_contains "backup --at: an own host is kept here" "$(cen_c --backup --at B own)" "own is a host of this control center: B does not reach it"
+assert_contains "--at goes with --backup" "$(cen_c --at B www@B)" "--at says where a backup is kept: it goes with --backup"
+cen_run=$(cen_c --bg --backup www@B fw@B | tail -n 1)
+assert_contains "backup from the overview: a run here that has the center take it" "$(cat "$work/cen/c/state/autoupgrade/runs/$cen_run.cmd" 2>/dev/null)" \
+    "deploy.sh --backup --at B www@B fw@B"
+cen_n=0
+
+while [ ! -f "$work/cen/c/state/autoupgrade/runs/$cen_run.rc" ] && [ "$cen_n" -lt 60 ]; do
+    sleep 1
+    cen_n=$((cen_n + 1))
+done
+
+assert_contains "backup from the overview: the center's run in ours" "$(cat "$work/cen/c/state/autoupgrade/runs/$cen_run.log" 2>/dev/null)" "==> center B: its run "
+# backup=yes: the backups of that center's hosts are kept here, and it
+# says so to those who ask it
+printf 'B cc@10.1.0.250 port=2222 backup=yes\n' >"$work/cen/c/conf/centers.conf"
+assert_contains "backup=yes: kept here as a rule" "$(cen_c --backup www@B)" "Backup of 1 host(s) into"
+printf 'A cc@10.2.0.250 backup=yes\n' >"$work/cen/b/conf/centers.conf"
+cen_ask hosts
+assert_contains "center hosts: whose backups it takes" "$out" "takes A"
+rm -f "$work/cen/b/conf/centers.conf"
+printf 'B cc@10.1.0.250 port=2222\n' >"$work/cen/c/conf/centers.conf"
+# The center shows a backup another control center fetched
+printf '%s\tpartner\tsettings\t0\n' 1700000000 >"$work/cen/b/state/autoupgrade/fetched/fw"
+assert_contains "center: a backup fetched by another counts" "$(cen_b --export | awk -F '\t' '$1 == "row" && $2 == "fw"')" "1700000000"
+# The backups by schedule, for cron
+assert_contains "backup-due: off" "$(cen_b --backup-due)" "no backups by schedule: BACKUP_AUTO_DAYS is 0"
+printf 'ACCESS=gate\nCENTER_NAME=B\nBACKUP_AUTO_DAYS=1\nBACKUP_AUTO_HOUR=%s\n' "$(date +%H | sed 's/^0//')" >"$work/cen/b/conf/deploy.conf"
+assert_contains "backup-due: in its hour" "$(cen_b --backup-due)" "backups by schedule (every 1 day(s), at "
+assert_eq "backup-due: once" "" "$(cen_b --backup-due)"
+printf 'ACCESS=gate\nCENTER_NAME=B\nBACKUP_AUTO_DAYS=1\nBACKUP_AUTO_HOUR=%s\n' "$(( ($(date +%H | sed 's/^0//') + 5) % 24 ))" >"$work/cen/b/conf/deploy.conf"
+rm -f "$work/cen/b/state/autoupgrade/web-backup-auto"
+assert_eq "backup-due: not in another hour" "" "$(cen_b --backup-due)"
+printf 'ACCESS=gate\nCENTER_NAME=B\n' >"$work/cen/b/conf/deploy.conf"
+# The question of the overview: where the backups of a center's hosts go
+mkdir -p "$work/cwh/centers"
+printf 'B cc@10.1.0.250\nA cc@10.2.0.250\n' >"$work/cwh/centers.conf"
+printf '#center A 1\ntakes B\n' >"$work/cwh/centers/A.hosts"
+# cwhere KEYS HOW NAME... - center_backup_where with those keys pressed
+cwhere() {
+    printf '%s\n' "$1" | tr ' ' '\n' >"$work/cwh/keys"
+    rm -f "$work/cwh/bg" "$work/cwh/box"
+    shift
+    (
+        eval "$(sed -n '/^center_backup_where() {/,/^}/p;/^backup_place() {/,/^}/p;/^backup_takers() {/,/^}/p;/^host_center() {/,/^}/p;/^centers_lines() {/,/^}/p;/^centers_names() {/,/^}/p' "$top/tools/deploy.sh")"
+        stage=$work/cwh
+        c_msg=""
+        # shellcheck disable=SC2317,SC2329
+        centers_file() { echo "$work/cwh/centers.conf"; }
+        # shellcheck disable=SC2317,SC2329
+        centers_dir() { echo "$work/cwh/centers"; }
+        # shellcheck disable=SC2317,SC2329
+        backup_dir() { echo /store; }
+        # shellcheck disable=SC2317,SC2329
+        ui_box_draw() { printf '%s\n' "$@" >"$work/cwh/box"; }
+        # shellcheck disable=SC2317,SC2329
+        ui_invalidate() { :; }
+        # shellcheck disable=SC2317,SC2329
+        tui_key() {
+            head -n 1 "$work/cwh/keys"
+            sed 1d "$work/cwh/keys" >"$work/cwh/keys.new"
+            mv "$work/cwh/keys.new" "$work/cwh/keys"
+        }
+        # shellcheck disable=SC2317,SC2329
+        bg_start() { printf '%s\n' "$*" >>"$work/cwh/bg"; }
+        center_backup_where "$@"
+        echo "here=$c_bw_here msg=$c_msg"
+    ) 2>&1
+}
+assert_eq "where: own hosts are not asked about" "here=own msg=" "$(cwhere "" ask own)"
+cout=$(cwhere enter ask own www@B fw@B)
+assert_contains "where: the places of a center's hosts" "$(cat "$work/cwh/box")" "3  at A, which takes the backups of B (as usual)"
+assert_contains "where: its own center is one" "$(cat "$work/cwh/box")" "2  at B, their own control center"
+assert_eq "where: Enter is as usual" "here=own msg=backup asked for: 2 of B at A (v shows it)" "$cout"
+assert_eq "where: started there" "$top/tools/deploy.sh --backup --at A www@B fw@B" "$(cat "$work/cwh/bg")"
+assert_eq "where: 1 keeps them here" "here=own www@B msg=" "$(cwhere 1 ask own www@B)"
+assert_eq "where: Esc leaves them out" "here=own msg=" "$(cwhere esc ask own www@B)"
+assert_eq "where: 2 is their own center" "$top/tools/deploy.sh --backup --at B www@B" "$(cwhere 2 ask www@B >/dev/null; cat "$work/cwh/bg")"
+assert_eq "where: every host (P) goes as usual, unasked" "here=own msg=backup asked for: 1 of B at A (v shows it)" "$(cwhere "" preset own www@B)"
 assert_contains "center remove" "$(cen_c --center-remove B)" "center B is out of"
 assert_not_contains "central: no hosts of a center that is gone" "$(cen_c --status)" "@B"
 
