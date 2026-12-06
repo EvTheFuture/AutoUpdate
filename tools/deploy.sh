@@ -8596,7 +8596,27 @@ center_view() {
     _cv_so=$(hosts_scan lines 2>/dev/null | awk '/ snap=/ { printf "%s ", $1 }' || true)
 
     # As wide as the longest name with its indent, if the screen has room
-    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 6 : 4); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
+    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 9 : 7); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
+    # The check box of each row: a host marked [x]; a group, or a host with
+    # others under it (a dom0), [x] when all of it is marked, [-] when some
+    _cv_box=$(awk -F '\t' -v m=" $c_marks " '
+        { k[NR] = $3; kind[NR] = $1; p[NR] = " " $5 " "; mk[NR] = ($1 == "host" && index(m, " " $3 " ")) }
+        END {
+            for (i = 1; i <= NR; i++) {
+                if (kind[i] == "guest")
+                    continue
+                a = 0
+                t = 0
+                for (j = 1; j <= NR; j++)
+                    if (kind[j] == "host" && (k[j] == k[i] || index(p[j], " " k[i] " "))) {
+                        t++
+                        a += mk[j]
+                    }
+                if (t > 0)
+                    printf " %s:%s", k[i], (a == t ? "x" : (a > 0 ? "-" : "_"))
+            }
+            printf " "
+        }' "$stage/c.tree")
 
     if [ "$_cv_nw" -gt $((_cv_w - 85 - _cv_gw)) ]; then
         _cv_nw=$((_cv_w - 85 - _cv_gw))
@@ -8620,7 +8640,7 @@ center_view() {
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw - _cv_sw))" -v gw="$_cv_gw" -v sw="$_cv_sw" -v so=" $_cv_so" -v lgw="$(conf_number LOG_GROWTH_WARN_MB 500 0 1000000)" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
-        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v bq="$(backup_queue_marks)" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
+        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v bq="$(backup_queue_marks)" -v boxes="$_cv_box" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
         # rebooting NAME - when a host that reboots now was told to (the
         # hosts of rbt, NAME=TIME each), 0 for a host that does not
         function rebooting(name,    i, k, p, e) {
@@ -8817,7 +8837,14 @@ center_view() {
             sign = "  "
             if ($6 > 0)
                 sign = (index(open, " " $3 " ") ? "- " : "+ ")
-            label[n] = ($1 == "host" && index(marks, " " $3 " ") ? "*" : " ") ind sign ($1 == "group" ? "[" $4 "]" : ($1 == "host" && $8 != "" ? $8 : $4))
+            # Its check box: [x], [-] some under it, [ ]; none for a guest
+            # that is not in the hosts file
+            bx = "    "
+            if ((bi = index(boxes, " " $3 ":")) > 0) {
+                bc = substr(boxes, bi + length($3) + 2, 1)
+                bx = "[" (bc == "_" ? " " : bc) "] "
+            }
+            label[n] = bx ind sign ($1 == "group" ? "[" $4 "]" : ($1 == "host" && $8 != "" ? $8 : $4))
             sev[n] = 0
             depth[n] = $2
             disp[n] = ($1 == "host" && $8 != "" ? $8 : $4)
@@ -19015,8 +19042,8 @@ center_main() {
                 "Enter        on a group: open or close it" \
                 "i            details: times, reboot, guests" \
                 "*            open every row" \
-                "Space        mark the host (on a group: all of it)" \
-                "m            mark the row and all under it (a dom0, guests)" \
+                "Space        tick the host's box (on a group: all of it)" \
+                "m            tick the row and all under it (a dom0 and its guests)" \
                 "c            no host marked any more" \
                 "x            a command for the marked hosts, as a menu" \
                 "Enter        on a host: every command for it, as a menu" \

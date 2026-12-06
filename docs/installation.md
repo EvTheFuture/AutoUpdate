@@ -351,8 +351,8 @@ refresh; `r` asks again.
 | Enter | on a host: a menu of everything for it (details, live and latest log, shell, refresh, deploy, run, release upgrade, test notification, copy settings from another host, configure, change the address, rename), the key of each in brackets; on a group: open or close |
 | `i` | all that is known of the host: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
 | `*` | open every row |
-| Space | mark the host (on a group row: all of the group, or none again) and go to the next row; the title counts the marked hosts |
-| `m` | mark the row and everything under it: a dom0 with its guests |
+| Space | tick the host's box (on a group row: all of the group, or none again) and go to the next row; the title counts the marked hosts. Each row has its box: `[x]` marked, `[ ]` not; a group, or a dom0 with guests, `[x]` when all of it is marked and `[-]` when some is |
+| `m` | tick the row and everything under it: a dom0 with its guests (all of them, or none again) |
 | `c` | no host marked any more |
 | `x` | a menu of the commands below for the marked hosts |
 | `r`, `R` | ask again; `R` every host |
