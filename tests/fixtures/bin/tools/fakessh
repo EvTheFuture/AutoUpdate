@@ -75,6 +75,24 @@ if [ "$tunnel" = 1 ]; then
     exit 0
 fi
 
+# A host of another control center: its address, then "to NAME" and the
+# request, which ssh puts together
+prev2=""
+
+if [ $# -ge 3 ]; then
+    eval "prev2=\${$(($# - 1))}"
+fi
+
+case "$prev2" in
+"to "?*)
+    while [ $# -gt 3 ]; do
+        shift
+    done
+
+    set -- "$1" "$2 $3"
+    ;;
+esac
+
 while [ $# -gt 2 ]; do
     shift
 done

@@ -55,6 +55,7 @@ autoupgrade --dry-run           # a full run without the upgrade
 | [docs/reference.md](docs/reference.md) | command line, exit codes, files, state, hooks, troubleshooting |
 | [docs/gate.md](docs/gate.md) | reaching hosts without root: a restricted user, a fixed list of requests, signed builds |
 | [docs/web.md](docs/web.md) | the control center as a web page, for a phone and a computer: live overview, runs with their logs, actions |
+| [docs/centers.md](docs/centers.md) | several control centers: one per site, their hosts shown and commanded from a central one, backups kept next to the hosts |
 | [docs/xen-network.md](docs/xen-network.md) | Xen: guests get their network back after a network driver domain restarts (set up by the deploy) |
 | [docs/wg-watch.md](docs/wg-watch.md) | a watchdog that brings a stuck WireGuard tunnel back (a new source port, then a restart), installed and shown by the control center |
 | [etc/autoupgrade.conf.example](etc/autoupgrade.conf.example) | every setting with its default |

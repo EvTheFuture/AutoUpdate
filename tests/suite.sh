@@ -8476,6 +8476,7 @@ gact() {
         gact_hosts=$2
         center_hosts() { echo "$gact_hosts"; }
         hosts_lines() { cat "$work/gact/hostlines"; }
+        hosts_own() { cat "$work/gact/hostlines"; }
         c_act_hosts=${GACT_HOSTS:-}
         c_act_note=${GACT_NOTE:-}
         c_act_note2=""
@@ -9747,6 +9748,173 @@ assert_contains "event: needs what happened" "$out" "--event takes what happened
 out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 $AU_TEST_SHELL "$AU_BIN" --config "$work/event.conf" --event "WireGuard: wg0 is back" 2>&1)
 rc=$?
 assert_rc "event: without a channel nothing fails" 0
+
+# Several control centers: a center "B" with three hosts behind a stand-in
+# for their gate, another control center ("central") that reaches B with a
+# key B ties to --center-serve, and one that may only look and back up
+mkdir -p "$work/cen/b/conf" "$work/cen/b/state" "$work/cen/c/conf" "$work/cen/c/state" "$work/cen/b/home"
+cat >"$work/cen/hostgate" <<'STUB'
+#!/bin/sh
+# Stand-in for the gate of a host: answers the few requests the tests ask
+echo "$SSH_ORIGINAL_COMMAND" >>"${HOSTGATE_LOG:-/dev/null}"
+set -f
+# shellcheck disable=SC2086
+set -- $SSH_ORIGINAL_COMMAND
+
+case "$1" in
+caps) echo "gate=1 caps=caps,info,au,install,snapshot,watch,backup,wg" ;;
+info)
+    echo "#installed 0.9.95 abc1234"
+    echo "#host os=alpine"
+    ;;
+backup) printf 'DATA of %s\n' "$*" ;;
+au) echo "au did $2" ;;
+*)
+    echo "gate: refused: unknown request" >&2
+    exit 64
+    ;;
+esac
+STUB
+chmod +x "$work/cen/hostgate"
+printf 'ACCESS=gate\nCENTER_NAME=B\n' >"$work/cen/b/conf/deploy.conf"
+printf 'dabomb root@10.1.0.1\nwww root@10.1.0.2 on=dabomb\nfw root@10.1.0.3 group=edge snap=dabomb:tank/fw\n' >"$work/cen/b/conf/hosts.conf"
+# cen_env WHO - what deploy.sh of the center B (b) or of the central (c)
+# runs with
+cen_env() {
+    printf 'HOME=%s DEPLOY_CONF=%s DEPLOY_HOSTS=%s DEPLOY_CENTER_CLIENTS=%s DEPLOY_CENTERS=%s XDG_STATE_HOME=%s DEPLOY_STATUS=%s DEPLOY_LOG=%s DEPLOY_KEYS_REFRESH=no DEPLOY_FOLLOW_STEP=1 SSH=%s' \
+        "$work/cen/$1/home" "$work/cen/$1/conf/deploy.conf" "$work/cen/$1/conf/hosts.conf" "$work/cen/$1/conf/center_clients" "$work/cen/$1/conf/centers.conf" \
+        "$work/cen/$1/state" "$work/cen/$1/status" "$work/cen/$1/log" "$AU_FIXTURES/bin/tools/fakessh"
+}
+# The center B as its authorized_keys starts it for a client (CEN_AS)
+cat >"$work/cen/serve-b" <<STUB
+#!/bin/sh
+exec env $(cen_env b) FAKESSH_GATE="$work/cen/hostgate" HOSTGATE_LOG="$work/cen/hostgate.log" \\
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --center-serve "\${CEN_AS:-central}"
+STUB
+chmod +x "$work/cen/serve-b"
+# cen_b ARGS - deploy.sh on the center B; cen_c ARGS - on the central
+cen_b() {
+    # shellcheck disable=SC2046
+    env $(cen_env b) FAKESSH_GATE="$work/cen/hostgate" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+cen_c() {
+    # shellcheck disable=SC2046
+    env $(cen_env c) FAKESSH_GATE="$work/cen/serve-b" FAKESSH_LOG="$work/cen/c-ssh.log" $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+# cen_ask REQUEST - B asked as sshd would, by the client CEN_AS
+cen_ask() {
+    out=$(SSH_ORIGINAL_COMMAND="$1" "$work/cen/serve-b" 2>&1 </dev/null)
+    rc=$?
+}
+cen_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStandInKeyStandInKeyStandInKeyStandInKey0123456789"
+assert_contains "center: nobody may ask yet" "$(cen_b --center-clients)" "No other control center may ask this one (B)"
+cen_ask caps
+assert_rc "center: a key without a client exit" 64
+assert_contains "center: a key without a client" "$out" "central is no client of this control center"
+assert_contains "center client: needs three things" "$(cen_b --center-client-add "central all")" "takes 'NAME RIGHTS KEY'"
+assert_contains "center client: rights from the list" "$(cen_b --center-client-add "central root $cen_key")" "the rights are all, or of view, backup, act, edit and store"
+assert_contains "center client: a key" "$(cen_b --center-client-add "central all ssh-ed25519 short")" "not a public ssh key"
+assert_contains "center client added" "$(DEPLOY_CENTER_PROGRAM=/usr/local/bin/autoupgrade-deploy cen_b --center-client-add "central all $cen_key")" "central may ask this control center (B): all"
+DEPLOY_CENTER_PROGRAM=/usr/local/bin/autoupgrade-deploy cen_b --center-client-add "partner backup $cen_key" >/dev/null
+assert_eq "center client: its key runs the gate of the center only" \
+    "restrict,command=\"/usr/local/bin/autoupgrade-deploy --center-serve partner\" $cen_key center-partner" \
+    "$(grep 'serve partner' "$work/cen/b/home/.ssh/authorized_keys")"
+echo "ssh-ed25519 AAAAmine me@laptop" >>"$work/cen/b/home/.ssh/authorized_keys"
+DEPLOY_CENTER_PROGRAM=/usr/local/bin/autoupgrade-deploy cen_b --center-client-add "gone view $cen_key" >/dev/null
+assert_contains "center client removed" "$(cen_b --center-client-remove gone)" "gone is no client of this control center any more"
+assert_eq "center clients: other keys of the file stay, ours once" "1 2 0" \
+    "$(grep -c 'me@laptop' "$work/cen/b/home/.ssh/authorized_keys") $(grep -c 'center-serve' "$work/cen/b/home/.ssh/authorized_keys") $(grep -c 'serve gone' "$work/cen/b/home/.ssh/authorized_keys")"
+assert_contains "center clients listed" "$(cen_b --center-clients)" "partner          backup"
+# What a client may ask
+cen_ask caps
+assert_eq "center caps" "center=B version=$(cat "$top/VERSION") access=gate rights=view,backup,act,edit,store" "$out"
+cen_ask hosts
+assert_contains "center hosts: who" "$out" "#center B "
+assert_contains "center hosts: a line" "$out" "line www root@10.1.0.2 on=dabomb"
+assert_contains "center hosts: where its backups are" "$out" "dir www dabomb/vm/www"
+cen_ask "to www info"
+assert_contains "center passes a request on" "$out" "#installed 0.9.95 abc1234"
+assert_eq "center: the host's gate got the request alone" "info" "$(tail -n 1 "$work/cen/hostgate.log")"
+cen_ask "to nohost info"
+assert_contains "center: only its own hosts" "$out" "center: refused: no host nohost here"
+cen_ask "to www rm -rf"
+assert_contains "center: only requests of the gate" "$out" "center: refused: unknown request for a host"
+cen_ask 'to www info;id'
+assert_contains "center: no character a request does not have" "$out" "center: refused: a character no request has"
+cen_ask "shell"
+assert_contains "center: unknown request" "$out" "center: refused: unknown request"
+CEN_AS=partner cen_ask caps
+assert_contains "center: backup comes with view" "$out" "rights=view,backup"
+CEN_AS=partner cen_ask "to www backup settings -"
+assert_eq "center: a backup passed on" "DATA of backup settings -" "$out"
+assert_contains "center: who fetched what is noted" "$(cat "$work/cen/b/state/autoupgrade/fetched/www")" "	partner	settings	0"
+CEN_AS=partner cen_ask "to www au reboot"
+assert_rc "center: no act without the right exit" 64
+assert_contains "center: no act without the right" "$out" "partner may not ask that here (it has: view backup; this takes act)"
+CEN_AS=partner cen_ask "do --run www"
+assert_contains "center: no run without the right" "$out" "this takes act"
+cen_ask "do"
+assert_contains "center do: needs hosts" "$out" "do takes the hosts it is about"
+cen_ask "do --uninstall www"
+assert_contains "center do: options from the list" "$out" "--uninstall is no option of a run asked for from another control center"
+cen_ask "do --set lower=1 www"
+assert_contains "center do: a setting by its name" "$out" "--set takes KEY=VALUE"
+cen_ask "do --run www elsewhere"
+assert_contains "center do: hosts of here" "$out" "no host elsewhere here"
+cen_ask "follow 1234"
+assert_contains "center follow: an ID" "$out" "follow takes the ID of a run"
+cen_ask "follow 20200101-000000-1"
+assert_contains "center follow: a run of here" "$out" "no run 20200101-000000-1 here"
+printf 'ACCESS=root\nCENTER_NAME=B\n' >"$work/cen/b/conf/deploy.conf"
+cen_ask "to www info"
+assert_contains "center: passes on through its gate key only" "$out" "reaches its hosts as root: it passes nothing on"
+printf 'ACCESS=gate\nCENTER_NAME=B\n' >"$work/cen/b/conf/deploy.conf"
+cen_ask "do --refresh www fw"
+cen_run=$out
+cen_ask "follow $cen_run"
+assert_contains "center follow: the output of the run" "$out" "==> fw: "
+assert_contains "center follow: how it ended" "$(printf '%s\n' "$out" | tail -n 1)" "#au-center end 0"
+cen_ask "stop $cen_run"
+assert_contains "center stop: a run that ended" "$out" "$cen_run had ended"
+# The central: B in its centers.conf, the hosts of B next to its own
+printf 'ACCESS=root\n' >"$work/cen/c/conf/deploy.conf"
+printf 'own root@10.9.0.1\nwww root@10.9.0.2\n' >"$work/cen/c/conf/hosts.conf"
+assert_contains "centers: none yet" "$(cen_c --centers)" "No other control center in $work/cen/c/conf/centers.conf"
+assert_contains "center add: a name" "$(cen_c --center-add "B.x cc@10.1.0.250")" "is not a name for a center"
+assert_contains "center add: not the name of a host" "$(cen_c --center-add "own cc@10.1.0.250")" "a center needs a name no host has"
+assert_contains "center add: its options" "$(cen_c --center-add "B cc@10.1.0.250 alt=x")" "unknown option 'alt=x' for B"
+assert_contains "center add: a line that does not hold is not kept" "$(cen_c --centers)" "No other control center in"
+cout=$(cen_c --center-add "B cc@10.1.0.250 port=2222")
+assert_contains "center add" "$cout" "it answers: 3 host(s), shown here as NAME@B"
+assert_contains "centers shown" "$(cen_c --centers)" "3 host(s)  center=B version="
+cout=$(cen_c --refresh --all)
+assert_contains "central: a host of the center asked through it" "$cout" "==> www@B: "
+assert_contains "central: its own host of the same name is another" "$cout" "==> www: "
+assert_contains "central: to the center, the host named in the request" "$(grep 'to www info' "$work/cen/c-ssh.log" | tail -n 1)" "-p 2222 cc@10.1.0.250 to www info"
+cout=$(cen_c --status)
+assert_contains "central: the hosts of a center are a group" "$cout" "[B]"
+assert_contains "central: a guest under its dom0 there" "$(printf '%s\n' "$cout" | grep -A 1 '  dabomb@B')" "    www@B"
+assert_contains "central: a group of the center" "$cout" "[B.edge]"
+cexp=$(cen_c --export)
+assert_contains "central export: the hosts of the center" "$cexp" "hostline	fw@B root@10.1.0.3 center=B snap=dabomb@B:tank/fw group=B.edge"
+assert_contains "central export: where their backups are kept here" "$cexp" "bkdir	www@B	_center_B/dabomb/vm/www"
+assert_contains "central: configure is done there" "$(cen_c --configure www@B)" "www@B is a host of the control center B: the configuration of a host is done there"
+assert_contains "central: uninstall is done there" "$(cen_c --uninstall www@B)" "an uninstall is done there"
+assert_contains "central: its line is the center's" "$(printf 'root@1.2.3.4\n' | cen_c --host-put www@B)" "www@B is not in"
+# A run of hosts of the center is the center's run, shown here
+cout=$(cen_c --no-check --run www@B fw@B)
+assert_contains "central: a run is asked of the center" "$cout" "==> center B: asked for: --run --no-check www fw"
+assert_contains "central: the center's run, as it says it" "$cout" "no signed build in"
+assert_contains "central: how the center's run ended" "$cout" "==> center B: FAILED (its run "
+cen_c --no-check --run www@B >/dev/null
+assert_eq "central: a run that failed there failed here" 1 "$?"
+# The center does not answer: its hosts stay as it last said them
+cout=$(FAKESSH_DOWN=10.1.0.250 cen_c --refresh www@B own)
+assert_contains "central: a center that does not answer is said" "$cout" "center B does not answer (ssh: connect to host 10.1.0.250 port 22: Connection timed out): its hosts as it last said them"
+assert_contains "central: its host is unreachable then" "$cout" "==> www@B: unreachable"
+assert_contains "central: the hosts it had said stay" "$(cen_c --status)" "fw@B"
+assert_contains "center remove" "$(cen_c --center-remove B)" "center B is out of"
+assert_not_contains "central: no hosts of a center that is gone" "$(cen_c --status)" "@B"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

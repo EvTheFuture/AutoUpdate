@@ -194,6 +194,22 @@
 #                          Several texts at once are fine, and - reads
 #                          them from standard input. A host that is in
 #                          the hosts file already keeps its line
+#   --centers              the other control centers this one reaches
+#                          (centers.conf) and what each says; their
+#                          hosts are shown here as NAME@CENTER and
+#                          reached through them (docs/centers.md)
+#   --center-add 'NAME [USER@]ADDRESS [port=N] [via=JUMP] [backup=yes]'
+#                          one more of them, or one changed
+#   --center-remove NAME   no longer one
+#   --center-clients       the control centers that may ask this one
+#   --center-client-add 'NAME RIGHTS KEY'
+#                          let one in: RIGHTS is all, or of view, backup
+#                          and act those it has, with commas; KEY its
+#                          public key. The key is tied to --center-serve
+#                          in authorized_keys and gets nothing else
+#   --center-client-remove NAME
+#   --center-serve NAME    what that key runs: a request of the client
+#                          NAME from a fixed list (not for a terminal)
 #   --sign                 build, and sign the build with SIGN_KEY
 #                          (ssh-keygen -Y sign) into the builds directory:
 #                          what a control center with ACCESS=gate deploys
@@ -541,6 +557,11 @@ gate_setup=0
 gate_guide=0
 gate_test=0
 gate_keys_list=0
+centers_mode=""
+centers_arg=""
+set_words=""
+delegated_rc=0
+config_local=0
 gate_key_add=""
 gate_key_remove=""
 sign_only=0
@@ -3676,7 +3697,7 @@ defaults_list() {
 program_keys() {
     printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_KEEP BACKUP_SNAPSHOT_MB BACKUP_STALL BACKUP_VOLUME_DAYS BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
-        RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
+        RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS CENTER_KEY CENTER_NAME
 }
 
 # defaults_misplaced - the settings of this program that are in the
@@ -4221,6 +4242,306 @@ hosts_scan() {
 # under its name here (see hosts_scan)
 hosts_lines() {
     hosts_scan lines
+    centers_virtual
+}
+
+# hosts_own - the entries of this control center's own hosts file
+# (hosts_scan lines): what is edited here, and what its jump hosts and
+# its gate keys are worked out from
+hosts_own() {
+    hosts_scan lines
+}
+
+# centers_file - the other control centers this one reaches (centers.conf
+# next to deploy.conf), a line each:
+#   NAME [USER@]ADDRESS [port=N] [via=[USER@]JUMP[:PORT][,...]] [backup=yes]
+# Their hosts are shown here as NAME@CENTER and reached through that
+# center, which passes a request on to the host (--center-serve there)
+centers_file() {
+    printf '%s' "${DEPLOY_CENTERS:-$conf_dir/centers.conf}"
+}
+
+# centers_lines - its lines without comments
+centers_lines() {
+    if [ -f "$(centers_file)" ]; then
+        sed 's/#.*//; s/^[ \t]*//; s/[ \t]*$//; /^$/d' "$(centers_file)" | tr -s ' \t' ' '
+    fi
+}
+
+# centers_names - the names of the centers, in the order of the file
+centers_names() {
+    centers_lines | awk '{ print $1 }'
+}
+
+# centers_dir - what the centers last said: NAME.hosts (their hosts),
+# NAME.at (when, seconds), NAME.err (why the last question failed)
+centers_dir() {
+    printf '%s' "$state_dir/centers"
+}
+
+# center_name_ok NAME - a name a center can have
+center_name_ok() {
+    case "$1" in
+    '' | *[!A-Za-z0-9_-]* | -*) return 1 ;;
+    esac
+
+    [ "${#1}" -le 32 ]
+}
+
+# center_here - the name of this control center (CENTER_NAME in
+# deploy.conf, or the name of the machine up to its first dot)
+center_here() {
+    _ch_n=$(deploy_conf_str CENTER_NAME)
+
+    if [ -z "$_ch_n" ]; then
+        _ch_n=$(hostname 2>/dev/null | sed 's/\..*//' | tr -c 'A-Za-z0-9_\n-' '_')
+    fi
+
+    printf '%s' "${_ch_n:-center}"
+}
+
+# center_key - the private key this control center shows another one
+# (CENTER_KEY; the key of the gate when there is one, else what ssh has)
+center_key() {
+    _ck=$(deploy_conf_str CENTER_KEY)
+
+    if [ -z "$_ck" ] && [ -f "$(gate_key)" ]; then
+        _ck=$(gate_key)
+    fi
+
+    printf '%s' "$_ck"
+}
+
+# center_of NAME - cn_dest, cn_port, cn_via and cn_backup of the center
+# NAME of centers.conf, and cn_opts: what ssh takes to reach it, its
+# address last. Not true when there is no such center
+center_of() {
+    cn_dest=""
+    cn_port=""
+    cn_via=""
+    cn_backup=no
+    cn_opts=""
+    _co_line=$(centers_lines | awk -v n="$1" '$1 == n { print; exit }')
+
+    if [ -z "$_co_line" ]; then
+        return 1
+    fi
+
+    # shellcheck disable=SC2086
+    set -- $_co_line
+    center_name_ok "$1" || fail "$(centers_file): '$1' is not a name for a center (letters, digits, _ -)"
+    _co_name=$1
+
+    if [ $# -lt 2 ]; then
+        fail "$(centers_file): no address for $1"
+    fi
+
+    cn_dest=$2
+
+    case "$cn_dest" in
+    *[!A-Za-z0-9._@:-]* | -*) fail "$(centers_file): '$cn_dest' is not an address ([USER@]ADDRESS)" ;;
+    esac
+
+    shift 2
+
+    for _co_opt in "$@"; do
+
+        case "$_co_opt" in
+        port=*)
+            cn_port=${_co_opt#port=}
+
+            case "$cn_port" in
+            '' | *[!0-9]*) fail "$(centers_file): '$_co_opt' for $_co_name takes a number" ;;
+            esac
+            ;;
+        via=*)
+            cn_via=${_co_opt#via=}
+
+            case "$cn_via" in
+            '' | ,* | *, | *,,* | *[!A-Za-z0-9._@:,-]* | -*) fail "$(centers_file): '$_co_opt' for $_co_name takes [USER@]JUMP[:PORT], several separated by single commas" ;;
+            esac
+            ;;
+        backup=yes | backup=no) cn_backup=${_co_opt#backup=} ;;
+        *) fail "$(centers_file): unknown option '$_co_opt' for $_co_name (port= via= backup=yes)" ;;
+        esac
+    done
+
+    cn_opts=""
+    _co_key=$(center_key)
+
+    if [ -n "$_co_key" ]; then
+        cn_opts="$cn_opts -i $_co_key -o IdentitiesOnly=yes"
+    fi
+
+    if [ -n "$cn_port" ]; then
+        cn_opts="$cn_opts -p $cn_port"
+    fi
+
+    if [ -n "$cn_via" ]; then
+        cn_opts="$cn_opts -J $cn_via"
+    fi
+
+    cn_opts="${cn_opts# } $cn_dest"
+    cn_opts=${cn_opts# }
+}
+
+# center_fetch NAME - ask the center NAME for its hosts and keep the
+# answer (centers_dir); what it had said before stays when it does not
+# answer, with the reason next to it
+# shellcheck disable=SC2317,SC2329
+center_fetch() {
+    _cf_d=$(centers_dir)
+    mkdir -p "$_cf_d"
+
+    if ! center_of "$1"; then
+        return 1
+    fi
+
+    _cf_new=$(mktemp "$_cf_d/.$1.XXXXXX")
+    _cf_rc=0
+    # shellcheck disable=SC2086
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "${centers_limit:-30}" $ssh_cmd $ssh_batch $cn_opts hosts >"$_cf_new" 2>"$_cf_new.err" </dev/null || _cf_rc=$?
+    else
+        $ssh_cmd $ssh_batch $cn_opts hosts >"$_cf_new" 2>"$_cf_new.err" </dev/null || _cf_rc=$?
+    fi
+
+    # Only an answer of a center is kept: its first line says so, and no
+    # line has a character a hosts file does not take
+    if [ "$_cf_rc" = 0 ] && sed -n 1p "$_cf_new" | grep -q '^#center [A-Za-z0-9_-]* ' &&
+        [ -z "$(LC_ALL=C tr -d 'A-Za-z0-9._:=,@/+#\t\n []-' <"$_cf_new" | head -c 1)" ]; then
+        mv -f "$_cf_new" "$_cf_d/$1.hosts"
+        date +%s >"$_cf_d/$1.at"
+        rm -f "$_cf_d/$1.err" "$_cf_new.err"
+        return 0
+    fi
+
+    _cf_why=$(tr -d '\r' <"$_cf_new.err" 2>/dev/null | grep -v '^ *$' | tail -n 1)
+
+    if [ -z "$_cf_why" ]; then
+
+        case "$_cf_rc" in
+        0) _cf_why="its answer is not that of a control center" ;;
+        124) _cf_why="no answer within ${centers_limit:-30}s" ;;
+        *) _cf_why="ssh ended with $_cf_rc" ;;
+        esac
+    fi
+
+    printf '%s\n' "$_cf_why" >"$_cf_d/$1.err"
+    rm -f "$_cf_new" "$_cf_new.err"
+    return 1
+}
+
+# centers_fetch [NAME...] - ask the centers (all of centers.conf) for
+# their hosts, all at once; says which did not answer
+centers_fetch() {
+    if [ $# = 0 ]; then
+        # shellcheck disable=SC2046
+        set -- $(centers_names)
+    fi
+
+    if [ $# = 0 ]; then
+        return 0
+    fi
+
+    for _cfa_n in "$@"; do
+        (center_fetch "$_cfa_n" || true) &
+    done
+
+    wait
+
+    for _cfa_n in "$@"; do
+
+        if [ -f "$(centers_dir)/$_cfa_n.err" ]; then
+            echo "center $_cfa_n does not answer ($(head -n 1 "$(centers_dir)/$_cfa_n.err")): its hosts as it last said them"
+        fi
+    done
+}
+
+# centers_virtual - the hosts of the centers as lines of a hosts file:
+# NAME@CENTER, its address there (to show; it is reached through the
+# center), where the overview puts it (on= and group= with the center's
+# name), snap=, and center=CENTER. The routes of the center to it are
+# not ours
+centers_virtual() {
+    if [ ! -d "$(centers_dir)" ] || [ ! -f "$(centers_file)" ]; then
+        return 0
+    fi
+
+    for _cv_c in $(centers_names); do
+
+        if center_name_ok "$_cv_c" && [ -f "$(centers_dir)/$_cv_c.hosts" ]; then
+            awk -v c="$_cv_c" '
+                $1 == "line" && NF >= 3 && $2 !~ /@/ {
+                    out = $2 "@" c " " $3 " center=" c
+                    grp = ""
+                    as = ""
+
+                    for (i = 4; i <= NF; i++) {
+                        if ($i ~ /^center=/)
+                            next
+                        if ($i == "on=-")
+                            out = out " on=-"
+                        else if ($i ~ /^on=/)
+                            out = out " " $i "@" c
+                        else if ($i ~ /^group=/)
+                            grp = "." substr($i, 7)
+                        else if ($i ~ /^snap=/) {
+                            s = substr($i, 6)
+                            p = index(s, ":")
+                            if (p > 1)
+                                out = out " snap=" substr(s, 1, p - 1) "@" c substr(s, p)
+                        } else if ($i ~ /^as=/)
+                            as = " " $i "@" c
+                    }
+
+                    print out " group=" c grp as
+                }' "$(centers_dir)/$_cv_c.hosts"
+        fi
+    done
+}
+
+# centers_dirs - where the backups of a center's hosts are kept here:
+# the key, and the directory under BACKUP_DIR (_center_NAME/ and the
+# directory the host has at its center)
+centers_dirs() {
+    if [ ! -d "$(centers_dir)" ] || [ ! -f "$(centers_file)" ]; then
+        return 0
+    fi
+
+    for _cd_c in $(centers_names); do
+
+        if center_name_ok "$_cd_c" && [ -f "$(centers_dir)/$_cd_c.hosts" ]; then
+            awk -v c="$_cd_c" '$1 == "dir" && NF == 3 && $2 !~ /@/ && $3 !~ /^\/|\.\./ { print $2 "@" c "\t_center_" c "/" $3 "\t" }' "$(centers_dir)/$_cd_c.hosts"
+        fi
+    done
+}
+
+# host_center NAME - the center the host NAME is a host of (the part
+# after its @, when centers.conf has it); nothing for a host of our own
+host_center() {
+    case "$1" in
+    ?*@?*)
+        if centers_names | grep -qx "${1##*@}"; then
+            printf '%s' "${1##*@}"
+        fi
+        ;;
+    esac
+}
+
+# center_only_there WHAT NAME... - WHAT is done at a host's own control
+# center: not here for a host of another one
+center_only_there() {
+    _cot_what=$1
+    shift
+
+    for _cot_n in "$@"; do
+        _cot_c=$(host_center "$_cot_n")
+
+        if [ -n "$_cot_c" ]; then
+            fail "$_cot_n is a host of the control center $_cot_c: $_cot_what is done there (autoupgrade-deploy on $_cot_c)"
+        fi
+    done
 }
 
 # hosts_twice - the names here that are on more than one line all the
@@ -4238,6 +4559,686 @@ hosts_twice() {
 # hosts_names - the names in the hosts file, in its order
 hosts_names() {
     hosts_lines | awk '{ print $1 }'
+}
+
+# center_clients_file - who may ask this control center (center_clients
+# next to deploy.conf), a line each: NAME RIGHTS KEY. RIGHTS is all, or
+# of view, backup, act, edit and store those it has, with commas
+center_clients_file() {
+    printf '%s' "${DEPLOY_CENTER_CLIENTS:-$conf_dir/center_clients}"
+}
+
+# center_clients_lines - its lines without comments
+center_clients_lines() {
+    if [ -f "$(center_clients_file)" ]; then
+        sed 's/^[ \t]*//; s/[ \t]*$//; /^#/d; /^$/d' "$(center_clients_file)" | tr -s ' \t' ' '
+    fi
+}
+
+# center_rights_ok RIGHTS - true for all, or words of the list with commas
+center_rights_ok() {
+    case ",$1," in
+    ,all,) return 0 ;;
+    ,,) return 1 ;;
+    esac
+
+    printf '%s\n' "$1" | tr ',' '\n' | awk '
+        $0 !~ /^(view|backup|act|edit|store)$/ { bad = 1 }
+        END { exit bad }'
+}
+
+# center_rights NAME - what the client NAME may ask, the words with a
+# space around each; nothing when center_clients has no such client
+center_rights() {
+    _cr=$(center_clients_lines | awk -v n="$1" '$1 == n { print $2; exit }')
+
+    case "$_cr" in
+    '') ;;
+    all) printf ' view backup act edit store ' ;;
+    *)
+        if center_rights_ok "$_cr"; then
+            # backup needs what view shows
+            printf ' view %s ' "$(printf '%s' "$_cr" | tr ',' ' ')"
+        fi
+        ;;
+    esac
+}
+
+# center_program - the control center as authorized_keys starts it
+center_program() {
+    if [ -n "${DEPLOY_CENTER_PROGRAM:-}" ]; then
+        printf '%s' "$DEPLOY_CENTER_PROGRAM"
+    elif [ -x /usr/local/bin/autoupgrade-deploy ]; then
+        printf '%s' /usr/local/bin/autoupgrade-deploy
+    else
+        printf '%s' "$top/tools/deploy.sh"
+    fi
+}
+
+# center_authorized_file - the authorized_keys of the user this control
+# center runs as
+center_authorized_file() {
+    printf '%s' "${DEPLOY_CENTER_AUTHORIZED:-${HOME:-.}/.ssh/authorized_keys}"
+}
+
+# center_clients_apply - the keys of center_clients into authorized_keys,
+# between two lines of ours: each key starts --center-serve with the name
+# of its client and nothing else (restrict: no terminal, no forwarding).
+# Other lines of the file stay as they are
+center_clients_apply() {
+    _ca_f=$(center_authorized_file)
+    mkdir -p "${_ca_f%/*}"
+    chmod 700 "${_ca_f%/*}" 2>/dev/null || true
+    _ca_new=$(mktemp "$_ca_f.XXXXXX")
+
+    {
+        if [ -f "$_ca_f" ]; then
+            awk '
+                $0 == "# autoupgrade centers: begin" { skip = 1; next }
+                $0 == "# autoupgrade centers: end" { skip = 0; next }
+                !skip { print }' "$_ca_f"
+        fi
+
+        if [ -n "$(center_clients_lines)" ]; then
+            echo "# autoupgrade centers: begin"
+            center_clients_lines | awk -v p="$(center_program)" '
+                NF >= 4 && $1 ~ /^[A-Za-z0-9_-]+$/ {
+                    printf "restrict,command=\"%s --center-serve %s\" %s %s %s\n", p, $1, $3, $4, "center-" $1
+                }'
+            echo "# autoupgrade centers: end"
+        fi
+    } >"$_ca_new"
+
+    chmod 600 "$_ca_new"
+    mv -f "$_ca_new" "$_ca_f"
+}
+
+# center_client_add LINE - NAME RIGHTS KEY: a client of this control
+# center, new or with other rights or another key
+center_client_add() {
+    _cca=$(printf '%s' "$1" | tr -s ' \t\r\n' ' ' | sed 's/^ //; s/ $//')
+    # shellcheck disable=SC2086
+    set -- $_cca
+
+    if [ $# -lt 4 ]; then
+        fail "--center-client-add takes 'NAME RIGHTS KEY': a name, all or of view,backup,act,edit,store, and a public key (ssh-ed25519 AAAA...)"
+    fi
+
+    center_name_ok "$1" || fail "'$1' is not a name for a client (letters, digits, _ -)"
+    center_rights_ok "$2" || fail "'$2': the rights are all, or of view, backup, act, edit and store those it has, with commas"
+    gate_key_line_ok "$3 $4" || fail "not a public ssh key: its type and the key (ssh-ed25519 AAAA...)"
+    _cca_f=$(center_clients_file)
+    mkdir -p "${_cca_f%/*}"
+
+    {
+        if [ -f "$_cca_f" ]; then
+            awk -v n="$1" '{ l = $0; sub(/^[ \t]+/, "", l); split(l, w, /[ \t]+/); if (w[1] != n) print }' "$_cca_f"
+        else
+            printf '%s\n' "# Who may ask this control center, a line each: NAME RIGHTS KEY" \
+                "# RIGHTS: all, or of view,backup,act,edit,store those it has"
+        fi
+
+        printf '%s %s %s %s\n' "$1" "$2" "$3" "$4"
+    } >"$_cca_f.new"
+
+    mv -f "$_cca_f.new" "$_cca_f"
+    chmod 600 "$_cca_f" 2>/dev/null || true
+    center_clients_apply
+    echo "$1 may ask this control center ($(center_here)): $2. Its key is in $(center_authorized_file), tied to that and nothing else"
+}
+
+# center_client_remove NAME - no longer a client
+center_client_remove() {
+    _ccr_f=$(center_clients_file)
+
+    if [ -z "$(center_rights "$1")" ]; then
+        fail "no client $1 in $_ccr_f"
+    fi
+
+    awk -v n="$1" '{ l = $0; sub(/^[ \t]+/, "", l); split(l, w, /[ \t]+/); if (w[1] != n) print }' "$_ccr_f" >"$_ccr_f.new"
+    mv -f "$_ccr_f.new" "$_ccr_f"
+    chmod 600 "$_ccr_f" 2>/dev/null || true
+    center_clients_apply
+    echo "$1 is no client of this control center any more; its key is out of $(center_authorized_file)"
+}
+
+# center_clients_show - the clients and what each may ask
+center_clients_show() {
+    if [ -z "$(center_clients_lines)" ]; then
+        echo "No other control center may ask this one ($(center_here)): --center-client-add 'NAME RIGHTS KEY' lets one in"
+        return 0
+    fi
+
+    echo "Who may ask this control center ($(center_here)):"
+    center_clients_lines | awk '{ printf "  %-16s %-28s %s %s...\n", $1, $2, $3, substr($4, 1, 24) }'
+}
+
+# pass_dir - the hosts a request of another control center is passed on
+# to right now (a file each, NAME.PID), so that no deploy starts at one
+# whose backup is being fetched
+pass_dir() {
+    printf '%s' "$state_dir/passing"
+}
+
+# pass_busy NAME - a backup of the host is being passed on now
+# shellcheck disable=SC2317,SC2329
+pass_busy() {
+    _pb_n=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')
+
+    for _pb_f in "$(pass_dir)/$_pb_n".*; do
+
+        if [ -f "$_pb_f" ] && kill -0 "${_pb_f##*.}" 2>/dev/null; then
+            return 0
+        fi
+
+        rm -f "$_pb_f" 2>/dev/null || true
+    done
+
+    return 1
+}
+
+# fetched_file NAME - what other control centers fetched of the host's
+# backups: when (seconds), who, what, how it ended; a line each
+fetched_file() {
+    printf '%s/fetched/%s' "$state_dir" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+}
+
+# center_refuse TEXT - say why and end; nothing was done
+center_refuse() {
+    echo "center: refused: $1" >&2
+    exit 64
+}
+
+# center_serve CLIENT - what the key of another control center runs here
+# (command= in authorized_keys, whatever it asked for; what it asked for
+# is in SSH_ORIGINAL_COMMAND). A request is a few words of a fixed list:
+#
+#   caps                 who this is and what the client may ask
+#   hosts                the hosts of this control center (view)
+#   do WORD...           a run here (the options of one and its hosts),
+#                        started as the overview starts it; prints its ID
+#   follow ID            the output of that run as it comes (view)
+#   stop ID              that run stopped
+#   to NAME REQUEST      REQUEST passed on to the gate of the host NAME
+#                        with this control center's key: caps, info,
+#                        watch, wg (view), backup (backup), au and
+#                        install (act). The gate checks it again
+#
+# Nothing of a request is evaluated: its words are compared and handed on
+center_serve() {
+    _cs_client=$1
+    _cs_req=${SSH_ORIGINAL_COMMAND:-}
+    center_name_ok "$_cs_client" || center_refuse "no client"
+    _cs_rights=$(center_rights "$_cs_client")
+
+    if [ -z "$_cs_rights" ]; then
+        center_refuse "$_cs_client is no client of this control center"
+    fi
+
+    case "$_cs_req" in
+    '') center_refuse "no request (this key reaches the control center $(center_here) for its hosts only)" ;;
+    *[!A-Za-z0-9._:=,@/+\ -]*) center_refuse "a character no request has" ;;
+    esac
+
+    set -f
+    # shellcheck disable=SC2086
+    set -- $_cs_req
+    set +f
+
+    case "${1:-}" in
+    caps)
+        [ $# = 1 ] || center_refuse "caps takes nothing else"
+        echo "center=$(center_here) version=$(cat "$top/VERSION" 2>/dev/null || echo -) access=$access_own rights=$(printf '%s' "$_cs_rights" | sed 's/^ //; s/ $//' | tr ' ' ',')"
+        exit 0
+        ;;
+    hosts)
+        [ $# = 1 ] || center_refuse "hosts takes nothing else"
+        printf '#center %s %s\n' "$(center_here)" "$(cat "$top/VERSION" 2>/dev/null || echo -)"
+        hosts_own | sed 's/^/line /'
+        hosts_scan dirs | awk -F '\t' '{ print "dir", $1, $2 }'
+        exit 0
+        ;;
+    do)
+        shift
+        center_serve_do "$_cs_client" "$_cs_rights" "$@"
+        exit 0
+        ;;
+    follow | stop)
+        if [ $# != 2 ] || ! center_run_id_ok "$2"; then
+            center_refuse "$1 takes the ID of a run"
+        fi
+
+        if [ "$1" = follow ]; then
+            center_serve_follow "$2"
+            exit 0
+        fi
+
+        case "$_cs_rights" in
+        *" act "* | *" backup "*) ;;
+        *) center_refuse "$_cs_client may not stop a run here" ;;
+        esac
+
+        if [ ! -f "$state_dir/runs/$2.log" ]; then
+            center_refuse "no run $2 here"
+        fi
+
+        if center_run_alive "$2"; then
+            center_run_stop "$2"
+            echo "stopped $2"
+        else
+            echo "$2 had ended"
+        fi
+
+        exit 0
+        ;;
+    to) ;;
+    *) center_refuse "unknown request" ;;
+    esac
+
+    if [ $# -lt 3 ]; then
+        center_refuse "to takes a host and what is asked of it"
+    fi
+
+    _cs_name=$2
+
+    case "$3" in
+    caps | info | watch | wg) _cs_need=view ;;
+    backup) _cs_need=backup ;;
+    au | install) _cs_need=act ;;
+    *) center_refuse "unknown request for a host" ;;
+    esac
+
+    case "$_cs_rights" in
+    *" $_cs_need "*) ;;
+    *) center_refuse "$_cs_client may not ask that here (it has:${_cs_rights% }; this takes $_cs_need)" ;;
+    esac
+
+    if ! hosts_own | awk -v n="$_cs_name" '$1 == n { f = 1 } END { exit !f }'; then
+        center_refuse "no host $_cs_name here"
+    fi
+
+    if [ "$access_own" != gate ]; then
+        center_refuse "this control center reaches its hosts as root: it passes nothing on (ACCESS=gate in its deploy.conf does)"
+    fi
+
+    _cs_what=$3
+    _cs_part="${4:-} ${5:-}"
+    shift 2
+    _cs_ask="$*"
+    ssh_extra=$ssh_batch
+    host_resolve "$_cs_name"
+
+    if ! host_connect >"$stage/pass.routes" 2>"$stage/pass.err"; then
+        tunnel_report 2>>"$stage/pass.err" || true
+        echo "center $(center_here): $_cs_name does not answer ($(tr -d '\r' <"$stage/pass.err" | grep -v '^ *$' | tail -n 1))" >&2
+        exit 255
+    fi
+
+    _cs_mark=""
+
+    if [ "$_cs_what" = backup ]; then
+        # Not while a deploy or an upgrade is at the host (it would
+        # change what is copied); and none starts while this goes on
+        _cs_n=0
+
+        while host_busy "$_cs_name" && [ "$_cs_n" -lt 360 ]; do
+            sleep 5
+            _cs_n=$((_cs_n + 1))
+        done
+
+        mkdir -p "$(pass_dir)"
+        _cs_mark="$(pass_dir)/$(printf '%s' "$_cs_name" | tr -c 'A-Za-z0-9._-' '_').$$"
+        : >"$_cs_mark"
+    fi
+
+    _cs_rc=0
+    # shellcheck disable=SC2086
+    $ssh_cmd $h_opts "$h_target" "$_cs_ask" || _cs_rc=$?
+
+    if [ -n "$_cs_mark" ]; then
+        rm -f "$_cs_mark"
+        mkdir -p "$state_dir/fetched"
+        _cs_ff=$(fetched_file "$_cs_name")
+        printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$_cs_client" "$(printf '%s' "$_cs_part" | sed 's/ [0-9a-f-]*$//; s/ $//')" "$_cs_rc" >>"$_cs_ff"
+
+        if [ "$(wc -l <"$_cs_ff")" -gt 400 ]; then
+            tail -n 200 "$_cs_ff" >"$_cs_ff.new" && mv -f "$_cs_ff.new" "$_cs_ff"
+        fi
+    fi
+
+    tunnel_close "$_cs_name"
+    exit "$_cs_rc"
+}
+
+# center_run_id_ok ID - the ID of a run, as bg_start makes them
+center_run_id_ok() {
+    case "$1" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*) ;;
+    *) return 1 ;;
+    esac
+
+    case "${1#????????-??????-}" in
+    '' | *[!0-9]*) return 1 ;;
+    esac
+}
+
+# center_serve_do CLIENT RIGHTS WORD... - "do": a run of this control
+# center, started for another one as the overview starts it (--bg);
+# prints its ID. The words are options of a run from a fixed list and
+# names of hosts here, nothing else: a backup needs the right backup,
+# a refresh view, everything else act
+center_serve_do() {
+    _sd_client=$1
+    _sd_rights=$2
+    shift 2
+    _sd_need=act
+    _sd_hosts=0
+    _sd_set=0
+    _sd_all=$(hosts_lines | awk '{ print $1 }')
+
+    for _sd_w in "$@"; do
+
+        if [ "$_sd_set" = 1 ]; then
+            _sd_set=0
+
+            case "$_sd_w" in
+            [A-Z]*=*) ;;
+            *) center_refuse "--set takes KEY=VALUE" ;;
+            esac
+
+            case "${_sd_w%%=*}" in
+            *[!A-Z0-9_]*) center_refuse "--set takes KEY=VALUE" ;;
+            esac
+
+            continue
+        fi
+
+        case "$_sd_w" in
+        --backup) _sd_need=backup ;;
+        --refresh) _sd_need=view ;;
+        --run | --check | --no-check | --preset | --volumes | --no-volumes | --all) ;;
+        --run=*)
+            case "${_sd_w#--run=}" in
+            '' | *[!a-z,-]*) center_refuse "not the flags of a run" ;;
+            esac
+            ;;
+        --set) _sd_set=1 ;;
+        -*) center_refuse "$_sd_w is no option of a run asked for from another control center" ;;
+        *)
+            if ! printf '%s\n' "$_sd_all" | grep -qxF -- "$_sd_w"; then
+                center_refuse "no host $_sd_w here"
+            fi
+
+            _sd_hosts=$((_sd_hosts + 1))
+            ;;
+        esac
+    done
+
+    if [ "$_sd_set" = 1 ]; then
+        center_refuse "--set takes KEY=VALUE"
+    fi
+
+    # A backup or a refresh with something that changes a host is not one
+    case " $* " in
+    *" --run"* | *" --set "*) _sd_need=act ;;
+    esac
+
+    case "$_sd_rights" in
+    *" $_sd_need "*) ;;
+    *) center_refuse "$_sd_client may not ask that here (it has:${_sd_rights% }; this takes $_sd_need)" ;;
+    esac
+
+    case " $* " in
+    *" --all "*) ;;
+    *)
+        if [ "$_sd_hosts" = 0 ]; then
+            center_refuse "do takes the hosts it is about (or --all)"
+        fi
+        ;;
+    esac
+
+    exec "$top/tools/deploy.sh" --bg "$@"
+}
+
+# center_serve_follow ID - the output of the run ID from its start, as it
+# comes, until it ends; then "#au-center end RC". Between whole lines,
+# when what the run says of its progress changed: "#au-center progress
+# N" and those N lines
+center_serve_follow() {
+    _sf=$state_dir/runs/$1
+
+    if [ ! -f "$_sf.log" ]; then
+        center_refuse "no run $1 here"
+    fi
+
+    _sf_off=0
+    _sf_sum=""
+
+    while :; do
+        _sf_done=0
+
+        if ! center_run_alive "$1"; then
+            _sf_done=1
+        fi
+
+        _sf_size=$(wc -c <"$_sf.log" | tr -d ' ')
+
+        if [ "$_sf_size" -gt "$_sf_off" ]; then
+            tail -c "+$((_sf_off + 1))" "$_sf.log" | head -c "$((_sf_size - _sf_off))"
+            _sf_off=$_sf_size
+        fi
+
+        if [ -s "$_sf.progress" ] && { [ "$_sf_off" = 0 ] || [ "$(tail -c 1 "$_sf.log" | wc -l)" -eq 1 ]; }; then
+            cp "$_sf.progress" "$stage/follow.progress" 2>/dev/null || : >"$stage/follow.progress"
+            _sf_now=$(cksum <"$stage/follow.progress")
+
+            if [ "$_sf_now" != "$_sf_sum" ] && [ -s "$stage/follow.progress" ]; then
+                _sf_sum=$_sf_now
+                printf '#au-center progress %s\n' "$(wc -l <"$stage/follow.progress" | tr -d ' ')"
+                cat "$stage/follow.progress"
+            fi
+        fi
+
+        if [ "$_sf_done" = 1 ]; then
+            break
+        fi
+
+        sleep "${DEPLOY_FOLLOW_STEP:-2}"
+    done
+
+    if [ "$_sf_off" -gt 0 ] && [ "$(tail -c 1 "$_sf.log" | wc -l)" -ne 1 ]; then
+        echo
+    fi
+
+    printf '#au-center end %s\n' "$(cat "$_sf.rc" 2>/dev/null || echo '?')"
+}
+
+# center_do CENTER WORD... - have the control center CENTER do what the
+# words say (the options and hosts of a run, as it knows them): the run
+# is its own, with its build and its settings; its output is shown here
+# as it comes, its progress goes where ours goes. True when that run
+# ended well. When the connection is lost the run goes on there
+# shellcheck disable=SC2317,SC2329
+center_do() {
+    _cdo_c=$1
+    shift
+
+    if ! center_of "$_cdo_c"; then
+        echo "==> center $_cdo_c: ${o_red}FAILED${o_off} ($(centers_file) has no such center)"
+        return 1
+    fi
+
+    echo "==> center $_cdo_c: asked for: $*"
+    # shellcheck disable=SC2086
+    _cdo_id=$($ssh_cmd $ssh_batch $cn_opts "do $*" </dev/null 2>"$stage/do.err" | tail -n 1) || _cdo_id=""
+
+    if ! center_run_id_ok "$_cdo_id"; then
+        _cdo_why=$(tr -d '\r' <"$stage/do.err" | grep -v '^ *$' | tail -n 1)
+        echo "==> center $_cdo_c: ${o_red}FAILED${o_off} (${_cdo_why:-${_cdo_id:-it started no run}})"
+        return 1
+    fi
+
+    printf '%s\t%s\n' "$_cdo_c" "$_cdo_id" >>"$stage/delegated"
+    echo "==> center $_cdo_c: its run $_cdo_id; it goes on there should the connection be lost"
+    rm -f "$stage/do.rc"
+    # shellcheck disable=SC2086
+    $ssh_cmd $ssh_batch $cn_opts "follow $_cdo_id" </dev/null 2>>"$stage/do.err" | {
+        while IFS= read -r _cdo_l; do
+
+            case "$_cdo_l" in
+            "#au-center end "*) printf '%s\n' "${_cdo_l#"#au-center end "}" >"$stage/do.rc" ;;
+            "#au-center progress "*)
+                _cdo_n=${_cdo_l#"#au-center progress "}
+                : >"$stage/do.progress"
+
+                case "$_cdo_n" in
+                '' | *[!0-9]*) _cdo_n=0 ;;
+                esac
+
+                while [ "$_cdo_n" -gt 0 ] && IFS= read -r _cdo_l; do
+                    printf '%s\n' "$_cdo_l" >>"$stage/do.progress"
+                    _cdo_n=$((_cdo_n - 1))
+                done
+
+                # Its hosts under their names here
+                if [ -n "${DEPLOY_PROGRESS:-}" ]; then
+                    awk -F '\t' -v OFS='\t' -v c="$_cdo_c" 'NR > 1 && NF > 1 && $1 !~ /@/ { $1 = $1 "@" c } { print }' "$stage/do.progress" >"$DEPLOY_PROGRESS.new" 2>/dev/null &&
+                        mv -f "$DEPLOY_PROGRESS.new" "$DEPLOY_PROGRESS"
+                fi
+                ;;
+            *) printf '%s\n' "$_cdo_l" ;;
+            esac
+        done
+    }
+
+    grep -v "^$_cdo_c	$_cdo_id\$" "$stage/delegated" >"$stage/delegated.new" 2>/dev/null || true
+    mv -f "$stage/delegated.new" "$stage/delegated"
+    _cdo_rc=$(cat "$stage/do.rc" 2>/dev/null || echo lost)
+
+    case "$_cdo_rc" in
+    0)
+        echo "==> center $_cdo_c: ${o_green}done${o_off} (its run $_cdo_id)"
+        return 0
+        ;;
+    lost)
+        echo "==> center $_cdo_c: ${o_red}the connection was lost${o_off}; its run $_cdo_id goes on there (autoupgrade-deploy on $_cdo_c: v shows it)"
+        ;;
+    *) echo "==> center $_cdo_c: ${o_red}FAILED${o_off} (its run $_cdo_id ended with $_cdo_rc)" ;;
+    esac
+
+    return 1
+}
+
+# center_do_stop - the runs asked of other control centers that go on:
+# told to stop (this program is being stopped)
+center_do_stop() {
+    if [ ! -s "$stage/delegated" ]; then
+        return 0
+    fi
+
+    while IFS='	' read -r _cds_c _cds_id; do
+
+        if center_of "$_cds_c"; then
+            # shellcheck disable=SC2086
+            if command -v timeout >/dev/null 2>&1; then
+                timeout 20 $ssh_cmd $ssh_batch $cn_opts "stop $_cds_id" </dev/null >/dev/null 2>&1 || true
+            else
+                $ssh_cmd $ssh_batch $cn_opts "stop $_cds_id" </dev/null >/dev/null 2>&1 || true
+            fi
+        fi
+    done <"$stage/delegated"
+
+    : >"$stage/delegated"
+}
+
+# centers_show - the centers of centers.conf: what each says of itself
+# now, and how many hosts it has
+centers_show() {
+    if [ -z "$(centers_names)" ]; then
+        echo "No other control center in $(centers_file): --center-add 'NAME [USER@]ADDRESS [port=N] [via=JUMP] [backup=yes]' names one"
+        return 0
+    fi
+
+    centers_fetch >/dev/null
+
+    for _csh_n in $(centers_names); do
+        center_of "$_csh_n"
+        _csh_caps=""
+
+        if [ ! -f "$(centers_dir)/$_csh_n.err" ]; then
+            # shellcheck disable=SC2086
+            _csh_caps=$($ssh_cmd $ssh_batch $cn_opts caps </dev/null 2>/dev/null | head -n 1) || _csh_caps=""
+        fi
+
+        _csh_hosts=$(grep -c '^line ' "$(centers_dir)/$_csh_n.hosts" 2>/dev/null) || _csh_hosts=0
+
+        if [ -f "$(centers_dir)/$_csh_n.err" ]; then
+            printf '%-12s %-28s does not answer: %s (%s host(s) as it last said)\n' "$_csh_n" "$cn_dest" "$(head -n 1 "$(centers_dir)/$_csh_n.err")" "$_csh_hosts"
+        else
+            printf '%-12s %-28s %s host(s)  %s\n' "$_csh_n" "$cn_dest" "$_csh_hosts" "$_csh_caps"
+        fi
+    done
+}
+
+# center_add LINE - NAME ADDRESS and options: a center, new or changed
+center_add_line() {
+    _cal=$(printf '%s' "$1" | tr -s ' \t\r\n' ' ' | sed 's/^ //; s/ $//')
+    _cal_n=${_cal%% *}
+    center_name_ok "$_cal_n" || fail "'$_cal_n' is not a name for a center (letters, digits, _ -)"
+
+    case "$_cal" in
+    *" "*) ;;
+    *) fail "--center-add takes 'NAME [USER@]ADDRESS [port=N] [via=JUMP] [backup=yes]'" ;;
+    esac
+
+    if hosts_own | awk -v n="$_cal_n" '$1 == n { f = 1 } END { exit !f }'; then
+        fail "$_cal_n is a host of $(hosts_file): a center needs a name no host has"
+    fi
+
+    _cal_f=$(centers_file)
+    mkdir -p "${_cal_f%/*}"
+
+    {
+        if [ -f "$_cal_f" ]; then
+            awk -v n="$_cal_n" '{ l = $0; sub(/^[ \t]+/, "", l); split(l, w, /[ \t]+/); if (w[1] != n) print }' "$_cal_f"
+        else
+            printf '%s\n' "# The other control centers this one reaches, a line each:" \
+                "# NAME [USER@]ADDRESS [port=N] [via=JUMP[,JUMP]] [backup=yes]"
+        fi
+
+        printf '%s\n' "$_cal"
+    } >"$_cal_f.new"
+
+    cp "$_cal_f.new" "$stage/centers.try"
+
+    # Read as it will be: a line that does not hold is not kept
+    if ! (DEPLOY_CENTERS="$stage/centers.try" center_of "$_cal_n") >/dev/null; then
+        rm -f "$_cal_f.new"
+        exit 1
+    fi
+
+    mv -f "$_cal_f.new" "$_cal_f"
+    echo "center $_cal_n is in $_cal_f"
+
+    if center_fetch "$_cal_n"; then
+        echo "it answers: $(grep -c '^line ' "$(centers_dir)/$_cal_n.hosts") host(s), shown here as NAME@$_cal_n"
+    else
+        echo "it does not answer yet ($(head -n 1 "$(centers_dir)/$_cal_n.err")): there, --center-client-add '$(center_here) RIGHTS KEY' lets this control center in; its key: $(center_key | grep . || echo "what ssh has").pub"
+    fi
+}
+
+# center_remove NAME - no longer a center here; what it said is forgotten
+center_remove() {
+    _crm_f=$(centers_file)
+
+    if ! centers_names | grep -qx "$1"; then
+        fail "no center $1 in $_crm_f"
+    fi
+
+    awk -v n="$1" '{ l = $0; sub(/^[ \t]+/, "", l); split(l, w, /[ \t]+/); if (w[1] != n) print }' "$_crm_f" >"$_crm_f.new"
+    mv -f "$_crm_f.new" "$_crm_f"
+    rm -f "$(centers_dir)/$1.hosts" "$(centers_dir)/$1.at" "$(centers_dir)/$1.err"
+    echo "center $1 is out of $_crm_f; its hosts are no longer shown here (the backups kept of them stay)"
 }
 
 # host_resolve ARG - h_name, h_dest, h_port and h_via for a name of the
@@ -4260,6 +5261,10 @@ host_resolve() {
     _hr_altvia=""
     _hr_altwait=""
     h_gate_user=""
+    h_center=""
+    # A host of another control center is reached through the gate of
+    # that one, whatever this one has for its own hosts
+    access=${access_own:-${access:-root}}
     # In a variable, not a file: hosts are looked up in parallel jobs
     _hr_all=$(hosts_lines)
     _hr_line=$(printf '%s\n' "$_hr_all" | awk -v n="$1" '$1 == n { print; exit }')
@@ -4288,6 +5293,13 @@ host_resolve() {
     set -- $_hr_line
 
     case "$1" in
+    *@*)
+        # NAME@CENTER, as centers_virtual made it
+        case " $* " in
+        *" center=${1##*@} "*) ;;
+        *) fail "$(hosts_file): '$1' is not a valid name (letters, digits, . _ -)" ;;
+        esac
+        ;;
     *[!A-Za-z0-9._-]*) fail "$(hosts_file): '$1' is not a valid name (letters, digits, . _ -)" ;;
     esac
 
@@ -4355,6 +5367,11 @@ host_resolve() {
         as=*)
             # The name in the file of a host on several lines (hosts_scan)
             ;;
+        center=*)
+            # A host of that control center (centers_virtual)
+            h_center=${_hr_opt#center=}
+            access=gate
+            ;;
         gate-user=*)
             h_gate_user=${_hr_opt#gate-user=}
 
@@ -4378,6 +5395,7 @@ host_resolve() {
         on=* | group=*)
             # Where the overview shows the host; nothing to do with ssh
             case "${_hr_opt#*=}" in
+            ?*@"$h_center") [ -n "$h_center" ] || fail "$(hosts_file): '$_hr_opt' for $h_name takes a name (letters, digits, . _ -)" ;;
             '' | *[!A-Za-z0-9._-]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a name (letters, digits, . _ -)" ;;
             esac
             ;;
@@ -4655,7 +5673,7 @@ hosts_check() {
                 fail "${_hc_twice%%	*} is there ${_hc_twice##*	} times: each needs its own on=, or another name"
             fi
 
-            for _hc_n in $(hosts_names); do
+            for _hc_n in $(hosts_own | awk '{ print $1 }'); do
                 host_resolve "$_hc_n"
             done
         ) 2>&1 >/dev/null
@@ -4707,7 +5725,7 @@ hosts_put() {
     fi
 
     hosts_store "$stage/hosts.put" "--hosts-put"
-    echo "saved $(hosts_file): $(hosts_names | wc -l | tr -d ' ') host(s); the file before is $(hosts_file).bak"
+    echo "saved $(hosts_file): $(hosts_own | wc -l | tr -d ' ') host(s); the file before is $(hosts_file).bak"
 }
 
 # host_put NAME - --host-put: the address and options of one host from
@@ -4743,7 +5761,7 @@ host_put() {
 # hosts_dups - hosts of the hosts file that share their address (without
 # the user), port and jump host: NAME, the others, the address a line
 hosts_dups() {
-    hosts_lines | awk '
+    hosts_own | awk '
         {
             a = $2
             sub(/^.*@/, "", a)
@@ -4825,15 +5843,21 @@ hosts_tree() {
         # pick(d, g) - the host that is the guest g of d: the one named
         # for both (ha-minibomb), one named as the guest, then one with
         # that address, of several the one that says on= d
-        function pick(d, g,   i, c, first) {
-            c = g "-" tolower(d)
+        function pick(d, g,   i, c, first, s, dn) {
+            # The hosts of a center among themselves, ours among ours
+            s = (d in cen) ? cen[d] : ""
+            dn = (s == "") ? d : substr(d, 1, length(d) - length(s))
+            c = tolower(g "-" dn s)
             if ((c in byname) && mine(byname[c], d))
                 return byname[c]
-            if ((g in byname) && mine(byname[g], d))
-                return byname[g]
+            c = tolower(g s)
+            if ((c in byname) && mine(byname[c], d))
+                return byname[c]
             first = ""
             for (i = 1; i <= nba[g]; i++) {
                 c = ba[g, i]
+                if (((c in cen) ? cen[c] : "") != s)
+                    continue
                 if (!mine(c, d))
                     continue
                 if ((c in on) && on[c] == d)
@@ -4873,6 +5897,8 @@ hosts_tree() {
                     grp[w[1]] = substr(w[i], 7)
                 else if (w[i] ~ /^as=/)
                     written[w[1]] = substr(w[i], 4)
+                else if (w[i] ~ /^center=/)
+                    cen[w[1]] = "@" substr(w[i], 8)
             }
             next
         }
@@ -5300,6 +6326,21 @@ route_connect() {
     h_target=$h_dest
     h_probe=true
 
+    # A host of another control center: ssh goes to that center, and what
+    # is asked of the host follows "to NAME" (ssh puts the words together)
+    if [ -n "$h_center" ]; then
+
+        if ! center_of "$h_center"; then
+            echo "$h_name: $(centers_file) has no center $h_center" >&2
+            return 1
+        fi
+
+        h_opts="$ssh_extra $cn_opts"
+        h_target="to ${h_name%@*}"
+        h_probe=caps
+        return 0
+    fi
+
     # Through the gate: as the restricted user, with this control
     # center's key and no other; "caps" is what it answers a probe with
     if [ "$access" = gate ]; then
@@ -5344,7 +6385,7 @@ route_connect() {
 # the address is one of a host of the hosts file; the usual restricted
 # user and - when it is not (a router: --jump-setup makes that user there)
 gate_hop() {
-    hosts_lines | awk -v a="$1" -v du="$(gate_user_default)" '
+    hosts_own | awk -v a="$1" -v du="$(gate_user_default)" '
         function addr(s) {
             sub(/^.*@/, "", s)
             return s
@@ -5380,7 +6421,7 @@ gate_hop() {
 # host_at ADDRESS - the name of the host of the hosts file that has this
 # address (its own, or alt=); nothing when none has
 host_at() {
-    hosts_lines | awk -v a="$1" '
+    hosts_own | awk -v a="$1" '
         function addr(s) {
             sub(/^.*@/, "", s)
             return s
@@ -5402,7 +6443,7 @@ host_at() {
 # jumps_outside - the jump hosts of the hosts file that are no hosts of
 # it (routers), as via= and alt-via= name them, a line each
 jumps_outside() {
-    hosts_lines | awk '
+    hosts_own | awk '
         function addr(s) {
             sub(/^.*@/, "", s)
             return s
@@ -5528,7 +6569,7 @@ jump_setup() {
 # between. Its gate lets the keys of the control centers forward there
 # and nowhere else
 gate_opens() {
-    hosts_lines | awk -v mine="$*" '
+    hosts_own | awk -v mine="$*" '
         function addr(s) {
             sub(/^.*@/, "", s)
             return s
@@ -5891,6 +6932,8 @@ tunnel_close() {
 # (they ignore SIGINT, as every background job of a script does)
 # shellcheck disable=SC2317,SC2329
 deploy_abort() {
+    center_do_stop 2>/dev/null || true
+
     if [ -s "$stage/pids" ]; then
         trap '' TERM
         kill -TERM 0 2>/dev/null
@@ -5903,6 +6946,8 @@ deploy_abort() {
 # (run from the EXIT trap)
 # shellcheck disable=SC2317,SC2329
 deploy_cleanup() {
+    _dc_status=$?
+
     if [ -f "$stage/tunnels" ]; then
 
         while IFS="$(printf '\t')" read -r _dc_sock _dc_jump; do
@@ -5915,6 +6960,11 @@ deploy_cleanup() {
     fi
 
     rm -rf "$stage"
+
+    # What another control center did for this run failed: so did the run
+    if [ "$_dc_status" = 0 ] && [ "${delegated_rc:-0}" != 0 ]; then
+        exit "$delegated_rc"
+    fi
 }
 
 # all_targets - the names of the hosts file; without one, every host of
@@ -6279,6 +7329,14 @@ deploy_host() {
         return 0
         ;;
     esac
+
+    if pass_busy "$1"; then
+        echo "==> $1: left out: another control center fetches its backup now; nothing is changed on it until that is done"
+        printf '%s: left out: another control center fetches its backup now (again when it is done)\n' "$1" >"$2/problem"
+        echo 1 >"$2/rc"
+        phase_set "$2" "left out (its backup is fetched)"
+        return 0
+    fi
 
     mkdir -p "$(host_busy_dir)"
     _dhb_f="$(host_busy_dir)/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
@@ -10549,7 +11607,7 @@ export_overview() {
         backup_auto_days "$(conf_number BACKUP_AUTO_DAYS 0 0 365)" backup_auto_hour "$(conf_number BACKUP_AUTO_HOUR 3 0 23)" \
         near_min "$c_near_min" count "$c_count" tzoff "$(date +%z)" machine "$(hostname 2>/dev/null || echo -)"
     center_view
-    hosts_scan lines | awk '{ print "hostline\t" $0 }'
+    hosts_lines | awk '{ print "hostline\t" $0 }'
     # Where the backups of each host are kept, under BACKUP_DIR
     backup_dirs | sed 's/^/bkdir\t/'
     awk -F '\t' '{ print "rebooting\t" $1 "\t" $2 }' "$(rebooting_file)" 2>/dev/null || true
@@ -12106,6 +13164,20 @@ center_int() {
     exit 1
 }
 
+# center_theirs WHAT [NAME] - true, with a line saying so, when the host
+# of the row (or NAME) is a host of another control center, where WHAT
+# is done
+center_theirs() {
+    _cth_c=$(host_center "${2:-$(center_field 1)}")
+
+    if [ -z "$_cth_c" ]; then
+        return 1
+    fi
+
+    c_msg="$1 is done at its own control center: autoupgrade-deploy on $_cth_c"
+    return 0
+}
+
 # center_backup_guard NAME... - before what reboots hosts or upgrades
 # their release: when the backup of one goes on or waits, asked whether
 # to go on all the same; false when not
@@ -13070,6 +14142,7 @@ center_access_toggle() {
     if ui_modal_confirm "Reaching the hosts" "Reach the hosts $([ "$_cat_to" = gate ] && echo "through the gate, as $(gate_user_default) with $(gate_key)" || echo "as root, as the hosts file says") for the rest of this session?" "" \
         "What the gate cannot do yet (logs, backups, configure," "a shell) says so. ACCESS in deploy.conf stays $(deploy_conf_str ACCESS | grep . || echo root)."; then
         access=$_cat_to
+        access_own=$_cat_to
         access_opt=$_cat_to
         DEPLOY_ACCESS=$_cat_to
         export DEPLOY_ACCESS
@@ -13108,7 +14181,7 @@ center_gate_lacking() {
 # gate_opens_all - every jump host of the hosts file with what its gate
 # has to forward to, as gate_opens says it: "NAME LIST", a tab between
 gate_opens_all() {
-    hosts_lines | awk '
+    hosts_own | awk '
         function addr(s) {
             sub(/^.*@/, "", s)
             return s
@@ -13256,6 +14329,14 @@ center_gate() {
 
     _cg_hosts=$*
     _cg_n=$#
+
+    for _cg_h in "$@"; do
+
+        if center_theirs "the set-up of the gate (a first deploy as root)" "$_cg_h"; then
+            return 0
+        fi
+    done
+
     center_gate_ready || return 0
     center_preflight || return 0
 
@@ -13603,6 +14684,10 @@ center_copy() {
 # center_address NAME - the rest of its line in the hosts file (address
 # and options), typed anew; a line host_resolve does not take is put back
 center_address() {
+    if center_theirs "the address of a host" "$1"; then
+        return 0
+    fi
+
     _cad_file=$(hosts_file)
     _cad_line=$(hosts_line_of "$1")
     _cad_now=$(awk -v l="$_cad_line" 'FNR == l { sub(/#.*/, ""); sub(/^[ \t]*[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$_cad_file")
@@ -13848,7 +14933,7 @@ center_edit() {
 # it; the first problem in $c_msg
 center_check_hosts() {
     _cch_err=$( (
-        hosts_lines | while read -r _cch_n _cch_rest; do
+        hosts_own | while read -r _cch_n _cch_rest; do
             host_resolve "$_cch_n"
         done
     ) 2>&1 >/dev/null) || true
@@ -15412,12 +16497,12 @@ backup_warn() {
 # same
 # shellcheck disable=SC2317,SC2329
 backup_dirs() {
-    _bd_sum=$(cksum <"$(hosts_file)" 2>/dev/null)
+    _bd_sum=$({ cat "$(hosts_file)"; centers_dirs; } 2>/dev/null | cksum)
 
     if [ "$(head -n 1 "$stage/backup.dirs" 2>/dev/null)" != "#$_bd_sum" ]; then
         # Jobs that run side by side each write their own, then put it in
         _bd_new=$(mktemp "$stage/backup.dirs.XXXXXX")
-        { echo "#$_bd_sum"; hosts_scan dirs; } >"$_bd_new" 2>/dev/null
+        { echo "#$_bd_sum"; hosts_scan dirs; centers_dirs; } >"$_bd_new" 2>/dev/null
         mv -f "$_bd_new" "$stage/backup.dirs"
     fi
 
@@ -19095,12 +20180,12 @@ center_main() {
             fi
             ;;
         s)
-            if [ "$(center_field 2)" = host ]; then
+            if [ "$(center_field 2)" = host ] && ! center_theirs "a shell on the host"; then
                 center_shell nowait center_ssh "$(center_field 1)"
             fi
             ;;
         e)
-            if [ "$(center_field 2)" = host ]; then
+            if [ "$(center_field 2)" = host ] && ! center_theirs "the configuration of a host"; then
                 center_shell wait "$top/tools/deploy.sh" --configure "$(center_field 1)"
             fi
             ;;
@@ -19163,7 +20248,7 @@ center_main() {
                 "under its dom0 by itself, or with on=NAME (on=- not)"
             ;;
         n)
-            if [ "$(center_field 2)" = host ]; then
+            if [ "$(center_field 2)" = host ] && ! center_theirs "renaming a host"; then
                 center_rename
             fi
             ;;
@@ -19372,6 +20457,13 @@ while [ $# -gt 0 ]; do
         access_opt=gate
         ;;
     --gate-keys) gate_keys_list=1 ;;
+    --centers | --center-clients) centers_mode=${1#--} ;;
+    --center-add | --center-remove | --center-client-add | --center-client-remove | --center-serve)
+        [ $# -ge 2 ] || fail "$1 needs what it is about (see --help)"
+        centers_mode=${1#--}
+        centers_arg=$2
+        shift
+        ;;
     --gate-key-add)
         [ $# -ge 2 ] || fail "--gate-key-add needs a public key (ssh-ed25519 AAAA... name)"
         gate_key_add=$2
@@ -19564,12 +20656,14 @@ while [ $# -gt 0 ]; do
         ;;
     --config-from)
         need_arg $# "$1"
+        config_local=1
         config_from=$2
         configure=1
         shift
         ;;
     --config)
         need_arg $# "$1"
+        config_local=1
         [ -f "$2" ] || fail "config file $2 not found"
         cp "$2" "$stage/deploy/autoupgrade.conf"
         configure=1
@@ -19577,6 +20671,7 @@ while [ $# -gt 0 ]; do
         ;;
     --secrets)
         need_arg $# "$1"
+        config_local=1
         [ -f "$2" ] || fail "secrets file $2 not found"
         cp "$2" "$stage/deploy/secrets"
         configure=1
@@ -19585,15 +20680,18 @@ while [ $# -gt 0 ]; do
     --set)
         need_arg $# "$1"
         stage_pair settings "$2"
+        set_words="$set_words --set $2"
         shift
         ;;
     --secret)
         need_arg $# "$1"
+        config_local=1
         stage_pair secret "$2"
         shift
         ;;
     --ask-secret)
         need_arg $# "$1"
+        config_local=1
         ask_secret "$2"
         shift
         ;;
@@ -19611,6 +20709,7 @@ auto | primary | alt | alt[1-9] | alt[1-9][0-9]) ;;
 esac
 
 access=$(access_mode)
+access_own=$access
 
 # What --center starts reaches the hosts the same way
 if [ -n "$access_opt" ]; then
@@ -19625,6 +20724,39 @@ gate_only_root() {
         fail "$1 is not possible through the gate (ACCESS=gate in $deploy_conf, or --access gate): a control center with root on the hosts does it"
     fi
 }
+
+# Other control centers: the ones this one reaches, the ones that may ask
+# this one, and what the key of such a one runs here
+case "$centers_mode" in
+centers)
+    centers_show
+    exit 0
+    ;;
+center-add)
+    center_add_line "$centers_arg"
+    exit 0
+    ;;
+center-remove)
+    center_remove "$centers_arg"
+    exit 0
+    ;;
+center-clients)
+    center_clients_show
+    exit 0
+    ;;
+center-client-add)
+    center_client_add "$centers_arg"
+    exit 0
+    ;;
+center-client-remove)
+    center_client_remove "$centers_arg"
+    exit 0
+    ;;
+center-serve)
+    center_serve "$centers_arg"
+    exit 0
+    ;;
+esac
 
 # --build-take, --build-show: the signed build of a control center
 if [ -n "$build_from" ]; then
@@ -20469,6 +21601,28 @@ fi
 # --status and --refresh: the hosts named, or all of them
 if [ "$outdated" = 0 ] && { [ "$status_mode" = 1 ] || [ "$refresh" = 1 ]; }; then
 
+    # The other control centers say their hosts anew: all of them when
+    # every host is asked, else those the hosts named are hosts of
+    if [ "$refresh" = 1 ] && [ -z "$hosts" ]; then
+        centers_fetch
+    elif [ "$refresh" = 1 ]; then
+        _rf_cs=""
+
+        for _rf_h in $hosts; do
+            _rf_c=$(host_center "$_rf_h")
+
+            case " $_rf_cs " in
+            *" $_rf_c "*) ;;
+            *) _rf_cs="$_rf_cs $_rf_c" ;;
+            esac
+        done
+
+        if [ -n "${_rf_cs# }" ]; then
+            # shellcheck disable=SC2086
+            centers_fetch $_rf_cs
+        fi
+    fi
+
     if [ -z "$hosts" ]; then
         hosts=$(all_targets | tr '\n' ' ')
     fi
@@ -20530,6 +21684,81 @@ if [ "$outdated" = 1 ]; then
 elif [ -n "$hosts" ] && [ -n "$excludes" ]; then
     # shellcheck disable=SC2086
     hosts=$(exclude_hosts $hosts | tr '\n' ' ')
+fi
+
+# A deploy, an upgrade or a run of a host of another control center is
+# done by that center: its build, its settings, its run. This one starts
+# it there, shows it as it comes, and asks the hosts how they are after
+if [ "$backup_mode" != 1 ] && [ -n "$hosts" ] && [ -n "$(centers_names)" ]; then
+    _dl_own=""
+    _dl_theirs=""
+    _dl_centers=""
+
+    for _dl_h in $hosts; do
+        _dl_c=$(host_center "$_dl_h")
+
+        if [ -z "$_dl_c" ]; then
+            _dl_own="$_dl_own $_dl_h"
+            continue
+        fi
+
+        _dl_theirs="$_dl_theirs $_dl_h"
+
+        case " $_dl_centers " in
+        *" $_dl_c "*) ;;
+        *) _dl_centers="$_dl_centers $_dl_c" ;;
+        esac
+    done
+
+    if [ -n "$_dl_theirs" ]; then
+
+        # shellcheck disable=SC2086
+        if [ "$uninstall" = 1 ]; then
+            center_only_there "an uninstall" $_dl_theirs
+        elif [ "$interactive" = 1 ] || [ "$config_local" = 1 ]; then
+            center_only_there "the configuration of a host" $_dl_theirs
+        elif [ "$gate_setup" = 1 ]; then
+            center_only_there "the set-up of the gate (a first deploy as root)" $_dl_theirs
+        fi
+
+        case "$set_words" in
+        *[!A-Za-z0-9._:=,@/+\ -]*) fail "a setting with such a value is set at the control center of the host, not from here: $set_words" ;;
+        esac
+
+        _dl_words=$set_words
+
+        if [ "$run_now" = 1 ]; then
+            _dl_words="$_dl_words --run${run_list:+=$(printf '%s' "$run_list" | tr ' ' ',')}"
+        fi
+
+        case "$run_check" in
+        0) _dl_words="$_dl_words --no-check" ;;
+        2) _dl_words="$_dl_words --check" ;;
+        esac
+
+        for _dl_c in $_dl_centers; do
+            _dl_names=""
+
+            for _dl_h in $_dl_theirs; do
+
+                if [ "${_dl_h##*@}" = "$_dl_c" ]; then
+                    _dl_names="$_dl_names ${_dl_h%@*}"
+                fi
+            done
+
+            # shellcheck disable=SC2086
+            center_do "$_dl_c" $_dl_words $_dl_names || delegated_rc=1
+        done
+
+        # How they are now, as each says it through its center
+        # shellcheck disable=SC2086
+        refresh_run $_dl_theirs >/dev/null 2>&1 || true
+        hosts=${_dl_own# }
+
+        if [ -z "$hosts" ]; then
+            exit "$delegated_rc"
+        fi
+    fi
 fi
 
 # --backup: the hosts named, or all of them; nothing deployed
