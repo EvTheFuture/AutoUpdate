@@ -66,9 +66,10 @@ touched and keeps its shell.
 | `act` | everything else a host's gate does (a signed build, a run, a reboot), and runs of the center: deploy, upgrade, release upgrade, settings |
 | `all` | all of these |
 
-`backup` and `act` come with `view`. `edit` and `store` are names kept
-for what is to come (the hosts file and the settings of a center, and
-the backups it keeps, from another control center).
+| `edit` | the hosts file and the settings of the center read and changed, hosts activated there, a signed build given to it |
+| `store` | the list of the backups the center keeps of a host |
+
+`backup` and `act` come with `view`; `all` has `edit` and `store` too.
 
 ## Reaching a center
 
@@ -126,6 +127,34 @@ no upgrade at that host ("another control center fetches its backup
 now"), and a backup that is asked for while a deploy is at the host
 waits for it. What was fetched by whom is noted at the center
 (`fetched/NAME` in its state directory).
+
+## The center's own files, from here
+
+With the right `edit` (it is part of `all`):
+
+```
+autoupgrade-deploy --center-ask B hosts-get              # its hosts file, with a checksum first
+autoupgrade-deploy --center-ask B hosts-put SUM <FILE    # the whole file back (SUM from hosts-get, or -)
+autoupgrade-deploy --center-ask B host-put www <LINE     # the address and options of one host
+autoupgrade-deploy --center-ask B conf-list              # its settings
+autoupgrade-deploy --center-ask B conf-set JOBS=4
+autoupgrade-deploy --center-ask B activate <TEXTS        # the texts a first deploy printed
+autoupgrade-deploy --center-publish B                    # the signed build in use here; or: all
+autoupgrade-deploy --center-ask B backups www            # with store: what it keeps of a host
+```
+
+In the overview, `S` (settings) has "Hosts file of center B" for each
+center: the file is fetched, opened in the editor, and sent back when it
+was changed. The center checks it as it checks its own (a file that does
+not hold is not saved and says why; what you wrote is kept here), keeps
+the file before as `.bak`, and refuses it when somebody changed the file
+there meanwhile.
+
+These are the same doors the web page has for its own control center:
+the settings are numbers within their limits and choices among words;
+`ACCESS`, `BACKUP_DIR` and the `GATE_` and `SIGN_` settings are not
+changed this way. A build is taken only when its signature verifies
+against the signing key the center has, and no older one than it has.
 
 ## Where a backup is kept
 
@@ -190,8 +219,12 @@ machine with the web page and the cron line takes one, not two.
 
 ## What is not there yet
 
-- The hosts file and the settings of a center edited from another
-  control center, and the backups a center keeps browsed from there.
+- The backups a center keeps browsed and downloaded from another
+  control center (the list is there: `--center-ask B backups NAME`).
+- The program of a center itself updated from another control center
+  (`install-client.sh` there does it).
+- In the web page: the choice of where a backup is kept (it goes as a
+  rule there), and the hosts file of a center.
 - A host that is in the laptop's own hosts file (for root) and comes
   from a center too is shown twice there.
 - Nothing of it has run between real machines yet: it is tried against

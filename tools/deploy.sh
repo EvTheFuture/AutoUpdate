@@ -212,6 +212,15 @@
 #   --center-add 'NAME [USER@]ADDRESS [port=N] [via=JUMP] [backup=yes]'
 #                          one more of them, or one changed
 #   --center-remove NAME   no longer one
+#   --center-ask CENTER REQUEST...
+#                          one request to that control center, its
+#                          answer printed (what is read on standard
+#                          input goes along): hosts-get, hosts-put SUM,
+#                          host-put NAME, conf-list, conf-set KEY=VALUE,
+#                          activate, publish, backups NAME, caps, hosts
+#   --center-publish CENTER|all
+#                          the signed build in use here to that control
+#                          center, which checks its signature itself
 #   --center-clients       the control centers that may ask this one
 #   --center-client-add 'NAME RIGHTS KEY'
 #                          let one in: RIGHTS is all, or of view, backup
@@ -570,6 +579,7 @@ gate_test=0
 gate_keys_list=0
 centers_mode=""
 centers_arg=""
+centers_words=""
 set_words=""
 delegated_rc=0
 backup_at=""
@@ -4772,6 +4782,14 @@ center_refuse() {
 #                        started as the overview starts it; prints its ID
 #   follow ID            the output of that run as it comes (view)
 #   stop ID              that run stopped
+#   hosts-get, hosts-put SUM, host-put NAME, conf-list,
+#   conf-set KEY=VALUE, activate
+#                        the hosts file and the settings of this control
+#                        center, as --hosts-get and the others do them
+#                        here, with their checks (edit)
+#   publish              a signed build as a text, taken when its
+#                        signature verifies (edit or act)
+#   backups NAME         the backups kept here of a host (store)
 #   to NAME REQUEST      REQUEST passed on to the gate of the host NAME
 #                        with this control center's key: caps, info,
 #                        watch, wg (view), backup (backup), au and
@@ -4845,6 +4863,59 @@ center_serve() {
         fi
 
         exit 0
+        ;;
+    hosts-get | conf-list)
+        center_need edit
+        [ $# = 1 ] || center_refuse "$1 takes nothing else"
+        center_self "--$1"
+        ;;
+    hosts-put)
+        center_need edit
+
+        [ $# = 2 ] || center_refuse "hosts-put takes the checksum hosts-get gave, or -"
+
+        case "$2" in
+        -) ;;
+        *[!0-9a-f]*) center_refuse "hosts-put takes the checksum hosts-get gave, or -" ;;
+        esac
+
+        center_self --hosts-put "$2"
+        ;;
+    host-put | backups)
+        if [ "$1" = backups ]; then
+            center_need store
+        else
+            center_need edit
+        fi
+
+        [ $# = 2 ] || center_refuse "$1 takes the name of a host"
+
+        if ! hosts_lines | awk -v n="$2" '$1 == n { f = 1 } END { exit !f }'; then
+            center_refuse "no host $2 here"
+        fi
+
+        center_self "--$1" "$2"
+        ;;
+    conf-set)
+        center_need edit
+        [ $# = 2 ] || center_refuse "conf-set takes KEY=VALUE"
+
+        case "$2" in
+        [A-Z]*=*) ;;
+        *) center_refuse "conf-set takes KEY=VALUE" ;;
+        esac
+
+        center_self --conf-set "$2"
+        ;;
+    activate)
+        center_need edit
+        [ $# = 1 ] || center_refuse "activate takes the texts on standard input"
+        center_self --activate -
+        ;;
+    publish)
+        center_need edit act
+        [ $# = 1 ] || center_refuse "publish takes the build as a text on standard input"
+        center_self --build-take -
         ;;
     to) ;;
     *) center_refuse "unknown request" ;;
@@ -4937,6 +5008,26 @@ center_run_id_ok() {
     esac
 }
 
+# center_self ARG... - this program anew with ARGs, and its end is ours
+center_self() {
+    _cse_rc=0
+    "$top/tools/deploy.sh" "$@" || _cse_rc=$?
+    exit "$_cse_rc"
+}
+
+# center_need RIGHT... - the client of this request (center_serve) has
+# one of these rights, or the request is refused
+center_need() {
+    for _cne_r in "$@"; do
+
+        case "$_cs_rights" in
+        *" $_cne_r "*) return 0 ;;
+        esac
+    done
+
+    center_refuse "$_cs_client may not ask that here (it has:${_cs_rights% }; this takes $1)"
+}
+
 # center_serve_do CLIENT RIGHTS WORD... - "do": a run of this control
 # center, started for another one as the overview starts it (--bg);
 # prints its ID. The words are options of a run from a fixed list and
@@ -5012,7 +5103,7 @@ center_serve_do() {
         ;;
     esac
 
-    exec "$top/tools/deploy.sh" --bg "$@"
+    center_self --bg "$@"
 }
 
 # center_serve_follow ID - the output of the run ID from its start, as it
@@ -5275,7 +5366,95 @@ backup_due_run() {
     mkdir -p "$state_dir"
     printf '%s\n' "$_bdr_now" >"$_bdr_mark"
     echo "backups by schedule (every $_bdr_days day(s), at $_bdr_hour): queued"
-    exec "$top/tools/deploy.sh" --queue --backup
+    center_self --queue --backup
+}
+
+# center_ask CENTER REQUEST... - ask the control center CENTER one thing
+# (hosts-get, hosts-put SUM, host-put NAME, conf-list, conf-set
+# KEY=VALUE, activate, publish, backups NAME, caps, hosts); what this
+# reads on standard input goes along, its answer is printed
+center_ask() {
+    _cak_c=$1
+    shift
+
+    if ! center_of "$_cak_c"; then
+        fail "no center $_cak_c in $(centers_file)"
+    fi
+
+    # shellcheck disable=SC2086
+    $ssh_cmd $ssh_batch $cn_opts "$*"
+}
+
+# build_text - the signed build in $signed_build as one text (what
+# --bundle writes into a file, and --build-take reads)
+build_text() {
+    _bx_dir=${signed_build%/*}
+    _bx_name=${signed_build##*/}
+    command -v base64 >/dev/null 2>&1 || fail "the build as a text needs base64"
+    (cd "$_bx_dir" && tar -cf - "$_bx_name" "$_bx_name.sig") | gzip -9 | base64 >"$stage/text.body"
+    printf '%s\n' "-----BEGIN AUTOUPGRADE BUILD-----"
+    printf 'name=%s sum=%s\n' "$_bx_name" "$(tr -d ' \t\r\n' <"$stage/text.body" | cksum | cut -d ' ' -f 1)"
+    cat "$stage/text.body"
+    printf '%s\n' "-----END AUTOUPGRADE BUILD-----"
+}
+
+# center_publish CENTER|all - the signed build in use here to that
+# control center (or to every one of centers.conf): it takes it when the
+# signature verifies against its own signing key, as --build-take does
+center_publish() {
+    build_current
+    build_text >"$stage/publish.text"
+
+    if [ "$1" = all ]; then
+        # shellcheck disable=SC2046
+        set -- $(centers_names)
+    fi
+
+    _cpb_rc=0
+
+    for _cpb_c in "$@"; do
+
+        if _cpb_out=$(center_ask "$_cpb_c" publish <"$stage/publish.text" 2>&1); then
+            echo "$_cpb_c: $(printf '%s\n' "$_cpb_out" | tail -n 1)"
+        else
+            echo "$_cpb_c: not taken: $(printf '%s\n' "$_cpb_out" | grep -v '^ *$' | tail -n 1)"
+            _cpb_rc=1
+        fi
+    done
+
+    return "$_cpb_rc"
+}
+
+# center_hosts_edit CENTER - the hosts file of that control center in
+# the editor: fetched, and when it was changed, sent back; the center
+# checks it as it checks its own and keeps the file before
+center_hosts_edit() {
+    _che_f="$stage/hosts.$1"
+
+    if ! center_ask "$1" hosts-get >"$_che_f.reply" 2>"$_che_f.err" </dev/null; then
+        c_msg="center $1: $(grep -v '^ *$' "$_che_f.err" | tail -n 1)"
+        return 0
+    fi
+
+    _che_sum=$(sed -n '1s/^hosts	\([^	]*\)	.*/\1/p' "$_che_f.reply")
+    sed 1d "$_che_f.reply" >"$_che_f"
+    cp "$_che_f" "$_che_f.before"
+    center_edit "$_che_f" ""
+
+    if cmp -s "$_che_f" "$_che_f.before"; then
+        c_msg="the hosts file of $1 is as it was"
+        return 0
+    fi
+
+    if _che_out=$(center_ask "$1" hosts-put "${_che_sum:--}" <"$_che_f" 2>&1); then
+        c_msg="center $1: $(printf '%s\n' "$_che_out" | tail -n 1)"
+        center_fetch "$1" || true
+        c_dirty=1
+    else
+        cp "$_che_f" "$state_dir/centers/$1.hosts-not-saved" 2>/dev/null || true
+        ui_modal "Hosts file of $1: not saved" "$(printf '%s\n' "$_che_out" | grep -v '^ *$' | tail -n 3)" "" \
+            "What you wrote is kept in" "$state_dir/centers/$1.hosts-not-saved"
+    fi
 }
 
 # centers_show - the centers of centers.conf: what each says of itself
@@ -15237,6 +15416,20 @@ center_settings() {
             "gkeys	Keys of the gate	$(gate_keys | wc -l | tr -d ' ') key(s): add, remove, put on the hosts" \
             "-		" \
             "q	Back	" >"$stage/items"
+
+        # The hosts file of each other control center, before how the
+        # hosts are reached
+        if [ -n "$(centers_names)" ]; then
+
+            for _cs_c in $(centers_names); do
+                printf 'chosts:%s\tHosts file of center %s\tedited here, checked and kept there\n' "$_cs_c" "$_cs_c"
+            done >"$stage/items.centers"
+
+            awk 'FNR == NR { c[++n] = $0; next } /^access\t/ { for (i = 1; i <= n; i++) print c[i] } { print }' \
+                "$stage/items.centers" "$stage/items" >"$stage/items.new"
+            mv -f "$stage/items.new" "$stage/items"
+        fi
+
         mkdir -p "$stage/pos"
         tui=1
         menu_free=0
@@ -15247,6 +15440,10 @@ center_settings() {
         : >"$stage/header"
 
         case "$choice" in
+        chosts:*)
+            center_hosts_edit "${choice#chosts:}"
+            return 0
+            ;;
         hosts)
             center_edit "$(hosts_file)" "# NAME  [USER@]ADDRESS  [port=N] [via=...] [alt=...] [group=GROUP] [on=NAME|-]"
             center_check_hosts
@@ -20729,6 +20926,20 @@ while [ $# -gt 0 ]; do
         ;;
     --gate-keys) gate_keys_list=1 ;;
     --centers | --center-clients) centers_mode=${1#--} ;;
+    --center-ask)
+        [ $# -ge 3 ] || fail "--center-ask needs a center and what to ask it (hosts-get, hosts-put SUM, host-put NAME, conf-list, conf-set KEY=VALUE, activate, publish, backups NAME)"
+        centers_mode=center-ask
+        centers_arg=$2
+        shift 2
+        centers_words=$*
+        break
+        ;;
+    --center-publish)
+        [ $# -ge 2 ] || fail "--center-publish needs a center of centers.conf, or all"
+        centers_mode=center-publish
+        centers_arg=$2
+        shift
+        ;;
     --center-add | --center-remove | --center-client-add | --center-client-remove | --center-serve)
         [ $# -ge 2 ] || fail "$1 needs what it is about (see --help)"
         centers_mode=${1#--}
@@ -21033,6 +21244,19 @@ center-client-remove)
 center-serve)
     center_serve "$centers_arg"
     exit 0
+    ;;
+center-ask)
+    case "$centers_words" in
+    *[!A-Za-z0-9._:=,@/+\ -]*) fail "--center-ask: a character no request has" ;;
+    esac
+
+    # shellcheck disable=SC2086
+    center_ask "$centers_arg" $centers_words && _ca_rc=0 || _ca_rc=$?
+    exit "$_ca_rc"
+    ;;
+center-publish)
+    center_publish "$centers_arg" && _ca_rc=0 || _ca_rc=1
+    exit "$_ca_rc"
     ;;
 esac
 

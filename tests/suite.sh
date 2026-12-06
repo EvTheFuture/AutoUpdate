@@ -10005,6 +10005,31 @@ assert_eq "where: 1 keeps them here" "here=own www@B msg=" "$(cwhere 1 ask own w
 assert_eq "where: Esc leaves them out" "here=own msg=" "$(cwhere esc ask own www@B)"
 assert_eq "where: 2 is their own center" "$top/tools/deploy.sh --backup --at B www@B" "$(cwhere 2 ask www@B >/dev/null; cat "$work/cwh/bg")"
 assert_eq "where: every host (P) goes as usual, unasked" "here=own msg=backup asked for: 1 of B at A (v shows it)" "$(cwhere "" preset own www@B)"
+# The hosts file, the settings and the builds of a center, from here
+cout=$(cen_c --center-ask B hosts-get)
+assert_contains "center ask: its hosts file" "$cout" "www root@10.1.0.2 on=dabomb"
+cen_sum=$(printf '%s\n' "$cout" | sed -n '1s/^hosts	\([^	]*\)	.*/\1/p')
+assert_contains "center ask: a hosts file changed meanwhile is not saved" "$(printf 'x root@1.1.1.1\n' | cen_c --center-ask B hosts-put 123)" "the hosts file was changed by someone else meanwhile"
+assert_contains "center ask: the center checks the file as its own" "$(printf 'x\n' | cen_c --center-ask B hosts-put "$cen_sum")" "not saved: line 1: x has no address"
+cout=$({ cat "$work/cen/b/conf/hosts.conf"; echo "new root@10.1.0.9"; } | cen_c --center-ask B hosts-put "$cen_sum")
+assert_contains "center ask: its hosts file saved there" "$cout" "saved $work/cen/b/conf/hosts.conf: 4 host(s)"
+assert_contains "center ask: the line of one host" "$(printf 'root@10.1.0.99 group=edge\n' | cen_c --center-ask B host-put new)" "saved the line of new"
+assert_eq "center ask: that line, there" "new root@10.1.0.99 group=edge" "$(awk '$1 == "new" { $1 = $1; print }' "$work/cen/b/conf/hosts.conf")"
+grep -v '^new' "$work/cen/b/conf/hosts.conf" >"$work/cen/b/conf/hosts.new" && mv "$work/cen/b/conf/hosts.new" "$work/cen/b/conf/hosts.conf"
+assert_contains "center ask: its settings" "$(cen_c --center-ask B conf-list)" "conf	JOBS	"
+assert_contains "center ask: a setting" "$(cen_c --center-ask B conf-set JOBS=4)" "JOBS is 4 now"
+assert_contains "center ask: not what decides whom it reaches" "$(cen_c --center-ask B conf-set ACCESS=root)" "ACCESS is no setting that is changed this way"
+assert_contains "center ask: no character a request does not have" "$(cen_c --center-ask B conf-set 'JOBS=4;id')" "a character no request has"
+assert_contains "center ask: the backups it keeps of a host" "$(cen_c --center-ask B backups www)" "dabomb/vm/www"
+assert_contains "center ask: a text that activates nothing" "$(echo "au-host v=1 nonsense" | cen_c --center-ask B activate)" "--activate: "
+assert_contains "center ask: an unknown center" "$(cen_c --center-ask X caps)" "no center X in"
+CEN_AS=partner cen_ask hosts-get
+assert_contains "center: its hosts file only with the right edit" "$out" "this takes edit"
+CEN_AS=partner cen_ask "backups www"
+assert_contains "center: its backups only with the right store" "$out" "this takes store"
+CEN_AS=partner cen_ask publish
+assert_contains "center: a build only with edit or act" "$out" "this takes edit"
+assert_contains "center publish: needs a signed build here" "$(cen_c --center-publish B)" "no signed build in"
 assert_contains "center remove" "$(cen_c --center-remove B)" "center B is out of"
 assert_not_contains "central: no hosts of a center that is gone" "$(cen_c --status)" "@B"
 
