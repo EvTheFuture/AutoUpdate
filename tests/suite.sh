@@ -4040,6 +4040,28 @@ assert_contains "request refused" "$(XB_SELF=2 XB_ANSWER="refused app did not sh
 xbout=$(XB_SELF=2 XB_ANSWER="ok 1" xb xen_backend_reboot; echo "rc=$?")
 assert_contains "request ok" "$xbout" "the dom0 stopped the guests on this host's disks"
 assert_contains "request ok rc" "$xbout" "rc=0"
+# A dom0 that says what it is at, and takes its time: shown as it comes,
+# and again when nothing new came for a while
+xbout=$(
+    AU_XB_SAY=1
+    AU_XB_TOTAL=3
+    XB_SELF=2
+    XB_ANSWER="working 1 shutting down app (1 of 2)"
+    xb xen_backend_reboot
+    echo "rc=$?"
+)
+assert_contains "request: the answer of the dom0 is said" "$xbout" "the dom0 answered: it stops the guests on this host's disks"
+assert_contains "request: what the dom0 is at" "$xbout" "the dom0: shutting down app (1 of 2)"
+assert_contains "request: still at it, with the time" "$xbout" "still at it: shutting down app (1 of 2) ("
+assert_contains "request: given up in the end" "$xbout" "the dom0 did not finish stopping the guests within 3 s"
+xbout=$(
+    AU_XB_SAY=1
+    AU_XB_TOTAL=3
+    XB_SELF=2
+    XB_ANSWER="working 1"
+    xb xen_backend_reboot
+)
+assert_contains "request: a dom0 that only says it works" "$xbout" "still at it ("
 # The dom0's side: zfs asks; its guests stop, it reboots, they start
 xb_store
 mkdir -p "$work/xb/local/domain/2/data/autoupgrade"
@@ -4048,6 +4070,7 @@ xbout=$(xb xen_broker_scan; echo "rc=$?")
 xblog=$(cat "$work/xb.log")
 assert_contains "broker working first" "$xblog" "write /local/domain/2/data/autoupgrade/reboot-ack working"
 assert_contains "broker stops a guest" "$xblog" "xl shutdown app"
+assert_contains "broker says which guest it stops, of how many" "$(printf '%s\n' "$xblog" | grep 'reboot-ack working [0-9]* shutting down app')" "of 2)"
 assert_contains "broker stops the other" "$xblog" "xl shutdown net"
 assert_not_contains "broker leaves the others" "$xblog" "xl shutdown plain"
 assert_not_contains "broker leaves what it is on" "$xblog" "xl shutdown nvme"

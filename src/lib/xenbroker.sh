@@ -9,7 +9,9 @@
 #      its own xenstore node (data/autoupgrade/reboot; a guest can write
 #      there, and only it and the dom0 can) and waits.
 #   2. The dom0 ("autoupgrade --xen-watch", the autoupgrade-xen service)
-#      answers "working", finds the guests that use its disks, and the
+#      answers "working" (and from then on what it is at: "working
+#      SECONDS shutting down NAME (2 of 3)", which the driver domain's
+#      run shows), finds the guests that use its disks, and the
 #      guests that use theirs (a ZFS driver domain on an NVMe one), waits
 #      for any of them that is in an autoupgrade run of its own, and shuts
 #      them down from the outside in.
@@ -95,6 +97,8 @@ xen_backend_reboot() {
 
     _xq_waited=0
     _xq_seen=0
+    _xq_text=""
+    _xq_said=0
 
     while :; do
         _xq_ack=$(xen_note_read reboot-ack)
@@ -109,8 +113,36 @@ xen_backend_reboot() {
             xen_note_rm reboot
             return 1
             ;;
-        working*) _xq_seen=1 ;;
+        working*)
+            # What the dom0 is at, after its time ("working SECONDS TEXT");
+            # an older one says no more than that it works
+            _xq_now=$(printf '%s' "$_xq_ack" | sed 's/^working *[0-9]* *//')
+
+            if [ "$_xq_seen" = 0 ]; then
+                _xq_seen=1
+                check_item info "the dom0 answered: it stops the guests on this host's disks, then this host reboots"
+                _xq_said=$_xq_waited
+            fi
+
+            if [ -n "$_xq_now" ] && [ "$_xq_now" != "$_xq_text" ]; then
+                _xq_text=$_xq_now
+                check_item info "the dom0: $_xq_text"
+                _xq_said=$_xq_waited
+            fi
+            ;;
         esac
+
+        # Nothing new for a while: said, so that it is seen to go on
+        if [ $((_xq_waited - _xq_said)) -ge "${AU_XB_SAY:-30}" ]; then
+
+            if [ "$_xq_seen" = 0 ]; then
+                check_item info "waiting for the dom0 to answer ($_xq_waited s)"
+            else
+                check_item info "still at it${_xq_text:+: $_xq_text} ($_xq_waited s)"
+            fi
+
+            _xq_said=$_xq_waited
+        fi
 
         if [ "$_xq_seen" = 0 ] && [ "$_xq_waited" -ge "$AU_XB_ANSWER" ]; then
             check_item fail "the dom0 did not answer the reboot request within $AU_XB_ANSWER s: is autoupgrade there, and its autoupgrade-xen service running?"
@@ -399,6 +431,12 @@ xen_broker_ack() {
     xs write "/local/domain/$1/data/autoupgrade/reboot-ack" "$2" >/dev/null 2>&1
 }
 
+# xen_broker_says ID TEXT - what the dom0 is at for the guest ID that asked
+# for a reboot ("working SECONDS TEXT"): the guest's run shows it
+xen_broker_says() {
+    xen_broker_ack "$1" "working $(date +%s) $2"
+}
+
 # xen_broker_pending - "id<TAB>name" of the guests with a reboot request
 # that is not answered for good yet
 xen_broker_pending() {
@@ -450,6 +488,10 @@ xen_broker_runs_wait() {
         if [ "$_xr_waited" -ge "$AU_XB_RUNS" ]; then
             printf '%s\n' "$_xr_busy"
             return 1
+        fi
+
+        if [ -n "${_xb_id:-}" ]; then
+            xen_broker_says "$_xb_id" "waiting for $_xr_busy, which is in an autoupgrade run of its own" || true
         fi
 
         xen_guests_write
@@ -521,8 +563,12 @@ xen_broker_handle() {
     AU_XEN_VIA_XENSTORE=0
     _xb_failed=""
     : >"$AU_TMP/xb-stopped"
+    _xb_all=$(grep -c . "$AU_TMP/xb-deps") || _xb_all=0
+    _xb_nth=0
 
     while IFS="$AU_TAB" read -r _xb_did _xb_dname _xb_drv <&6; do
+        _xb_nth=$((_xb_nth + 1))
+        xen_broker_says "$_xb_id" "shutting down $_xb_dname ($_xb_nth of $_xb_all)" || true
 
         if xen_domain_stop "$_xb_did" "$_xb_dname" && xen_domain_wait "$_xb_did" "$_xb_dname"; then
             printf '%s\t%s\n' "$_xb_dname" "$_xb_drv" >>"$AU_TMP/xb-stopped"
