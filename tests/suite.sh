@@ -8593,6 +8593,32 @@ gact() {
         center_act
     ) >/dev/null 2>&1
 }
+# cmnote MARKS KIND KEY - center_marks_note with those marks and the
+# cursor on a row of that kind and key
+cmnote() {
+    (
+        eval "$(sed -n '/^center_marks_note() {/,/^}/p' "$top/tools/deploy.sh")"
+        c_marks=$1
+        cm_kind=$2
+        cm_key=$3
+        S_WARN=""
+        S_OFF=""
+        # shellcheck disable=SC2317,SC2329
+        center_marked() { printf '%s' "$c_marks"; }
+        # shellcheck disable=SC2317,SC2329
+        center_field() {
+            case "$1" in
+            1) echo "$cm_key" ;;
+            2) echo "$cm_kind" ;;
+            esac
+        }
+        center_marks_note
+    )
+}
+assert_contains "marks: a key on a row that is not marked says whom it is about" "$(cmnote "grok homevpn-wg" host zfshost)" "These are the marked hosts, not the row of the cursor (zfshost)."
+assert_eq "marks: the row is one of them" "" "$(cmnote "grok zfshost" host zfshost)"
+assert_eq "marks: none" "" "$(cmnote "" host zfshost)"
+assert_eq "marks: the cursor on a group" "" "$(cmnote "grok" group edge)"
 gact y "web db" d root "$ghome/conf/laptop4.conf"
 assert_contains "gate box ticked where a host lacks it" "$(cat "$work/gact/box" 2>/dev/null)" "[x] Set up the gate on the host"
 assert_contains "gate box names the hosts without it" "$(cat "$work/gact/box" 2>/dev/null)" "(missing or to renew on: web)"

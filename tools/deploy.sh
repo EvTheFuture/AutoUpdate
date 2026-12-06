@@ -13987,16 +13987,40 @@ center_snap_plan() {
         }' "$stage/c.tree" "$stage/c.rows"
 }
 
+# center_marks_note - two lines for a question about hosts, when the
+# marks decide which they are and the row of the cursor is a host that is
+# not marked: who presses a key on a row means that row
+center_marks_note() {
+    if [ -z "$(center_marked)" ] || [ "$(center_field 2)" != host ]; then
+        return 0
+    fi
+
+    _cmn_k=$(center_field 1)
+
+    case " $c_marks " in
+    *" $_cmn_k "*) return 0 ;;
+    esac
+
+    printf '%s\n' "${S_WARN}These are the marked hosts, not the row of the cursor ($_cmn_k).$S_OFF" \
+        "For that row alone: Esc, c clears the marks, then the key again."
+}
+
 # center_act KEY - what the key does to center_hosts: r refresh, d deploy,
 # u deploy and run, b the same with reboot-if-needed, t test notification
 center_act() {
     # The hosts under the cursor or marked, or the ones a key chose
     # itself (D: every host with an older version)
     # shellcheck disable=SC2046,SC2086
+    _ca_m1=""
+    _ca_m2=""
+
     if [ -n "${c_act_hosts:-}" ]; then
         set -- $c_act_hosts
     else
         set -- $(center_hosts)
+        _ca_m=$(center_marks_note 2>/dev/null) || _ca_m=""
+        _ca_m1=$(printf '%s\n' "$_ca_m" | sed -n 1p)
+        _ca_m2=$(printf '%s\n' "$_ca_m" | sed -n 2p)
     fi
 
     if [ $# = 0 ]; then
@@ -14091,7 +14115,7 @@ center_act() {
     esac
 
     while :; do
-        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_note:+"$_ca_note"} ${c_act_note:+"$c_act_note"} ${c_act_note2:+"$c_act_note2"}
+        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_m1:+"$_ca_m1"} ${_ca_m2:+"$_ca_m2"} ${_ca_note:+"$_ca_note"} ${c_act_note:+"$c_act_note"} ${c_act_note2:+"$c_act_note2"}
         _ca_foot="y to confirm, n or Esc to cancel"
 
         if [ -s "$stage/c.plan" ]; then
