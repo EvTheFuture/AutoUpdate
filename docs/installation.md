@@ -129,6 +129,7 @@ TIMEOUT=1200     # seconds a host may take (--timeout; unset: 900 for a
 REBOOT_WAIT=30   # minutes "wait" waits for a host after its reboot
 BACKUP_DIR=~/.local/share/autoupgrade/backups   # where --backup keeps them
 BACKUP_KEEP=3    # runs (whole backups) kept per host, when its preset does not say
+BACKUP_STALL=900 # a boot medium, volume or path is given up when nothing came for this long
 BACKUP_VOLUME_DAYS=7   # a backup that was not told which volumes takes one
                        # again after this many days (0: every time)
 BACKUP_SNAPSHOT_MB=1024   # room for the LVM snapshot a volume is read from

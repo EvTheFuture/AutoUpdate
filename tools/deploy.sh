@@ -3674,7 +3674,7 @@ defaults_list() {
 # program_keys - the settings of this program (deploy.conf): none of them
 # is a setting of a host
 program_keys() {
-    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_KEEP BACKUP_SNAPSHOT_MB BACKUP_VOLUME_DAYS BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
+    printf '%s\n' ACCESS BACKUP_AUTO_DAYS BACKUP_AUTO_HOUR BACKUP_DIR BACKUP_KEEP BACKUP_SNAPSHOT_MB BACKUP_STALL BACKUP_VOLUME_DAYS BACKUP_WARN_DAYS BUILDS_KEEP EOL_CHECK GATE_CLIENTS GATE_FROM \
         GATE_KEY GATE_PUBKEY GATE_USER JOBS LOG_GROWTH_WARN_MB REBOOT_WAIT REFRESH_EVERY_MIN REFRESH_ON_OPEN_MIN \
         RUN_NEAR_MIN SIGN_KEY SIGN_PUBKEY TIMEOUT WATCH_MAX WATCH_STEP WATCH_STEP_ROWS
 }
@@ -6911,6 +6911,76 @@ limited() {
     else
         "$@"
     fi
+}
+
+# stall_limited FILE... -- COMMAND... - COMMAND, given up (exit 124) only
+# when the FILEs (what it writes, what it says of how far it is) have not
+# grown for BACKUP_STALL seconds (deploy.conf, 900), or after a day: a
+# large backup over a slow line takes as long as it takes, one that hangs
+# does not
+# shellcheck disable=SC2317,SC2329
+stall_limited() {
+    _sl_files=""
+
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+        _sl_files="$_sl_files
+$1"
+        shift
+    done
+
+    shift
+    _sl_stall=$(conf_number BACKUP_STALL 900 60 86400)
+    _sl_flag=$(mktemp "${TMPDIR:-/tmp}/autoupgrade-stall.XXXXXX")
+    rm -f "$_sl_flag"
+    "$@" &
+    _sl_pid=$!
+
+    # The watch, in a process of its own: this one waits for COMMAND (what
+    # is waited for is gone at once, kill -0 then says so)
+    (
+        _sl_last=-1
+        _sl_same=0
+        _sl_all=0
+
+        while kill -0 "$_sl_pid" 2>/dev/null; do
+            sleep 5
+            _sl_all=$((_sl_all + 5))
+            _sl_b=0
+
+            while IFS= read -r _sl_f; do
+
+                if [ -n "$_sl_f" ] && [ -f "$_sl_f" ]; then
+                    _sl_b=$((_sl_b + $(file_bytes "$_sl_f" || echo 0)))
+                fi
+            done <<EOF
+$_sl_files
+EOF
+
+            if [ "$_sl_b" = "$_sl_last" ]; then
+                _sl_same=$((_sl_same + 5))
+            else
+                _sl_same=0
+                _sl_last=$_sl_b
+            fi
+
+            if [ "$_sl_same" -ge "$_sl_stall" ] || [ "$_sl_all" -ge 86400 ]; then
+                : >"$_sl_flag"
+                kill "$_sl_pid" 2>/dev/null || true
+                break
+            fi
+        done
+    ) &
+    _sl_watch=$!
+    wait "$_sl_pid" && _sl_rc=0 || _sl_rc=$?
+    kill "$_sl_watch" 2>/dev/null || true
+    wait "$_sl_watch" 2>/dev/null || true
+
+    if [ -f "$_sl_flag" ]; then
+        rm -f "$_sl_flag"
+        return 124
+    fi
+
+    return "$_sl_rc"
 }
 
 # board_rows - how many status lines fit: the terminal less a few lines
@@ -16838,11 +16908,11 @@ LASTM='$_bm_last'
 LOOK='$_bm_look'
 $(remote_medium_script)")
     fi
-    # A whole stick takes longer than the settings
-    job_limit=$((backup_limit * 6))
+    # A whole stick over a slow line takes as long as it takes: given up
+    # only when nothing comes for a while
     # shellcheck disable=SC2086
     {
-        limited $ssh_cmd $h_opts "$h_target" "$_bm_cmd" 2>"$_bm_dir/merr" && _bm_rc=0 || _bm_rc=$?
+        stall_limited "$_bm_store/.incoming/medium.tar" "$_bm_dir/mhead" -- $ssh_cmd $h_opts "$h_target" "$_bm_cmd" 2>"$_bm_dir/merr" && _bm_rc=0 || _bm_rc=$?
         echo "$_bm_rc" >"$_bm_dir/mrc"
     } | {
         while IFS= read -r _bm_line; do
@@ -16864,7 +16934,6 @@ $(remote_medium_script)")
             esac
         done
     } || true
-    job_limit=$backup_limit
     _bm_rc=$(cat "$_bm_dir/mrc" 2>/dev/null || echo 255)
     # What the dialog of the control center shows of the medium, when the
     # host said what it has; what was known of a host that gave no answer
@@ -16885,7 +16954,7 @@ $(remote_medium_script)")
     if [ -n "$_bm_err" ]; then
         _bm_why=$_bm_err
     elif [ "$_bm_rc" = 124 ]; then
-        _bm_why="no end within $((backup_limit * 6))s"
+        _bm_why="nothing came for $(conf_number BACKUP_STALL 900 60 86400)s (BACKUP_STALL), given up"
     elif [ "$_bm_rc" != 0 ] && [ "$_bm_rc" != 1 ]; then
         _bm_why=$(gate_backup_why "$_bm_dir/merr")
         _bm_why=${_bm_why:-$(ssh_why "$(tr -d '\r' <"$_bm_dir/merr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")}
@@ -17369,11 +17438,12 @@ $(remote_volume_script)")
         _bo_zip=pigz
     fi
 
-    # Hours, not minutes: a volume is many gigabytes
-    job_limit=$((backup_limit * 36))
+    # A volume is many gigabytes: given up only when nothing comes for a
+    # while (neither data nor how far it is)
     # shellcheck disable=SC2086
     {
-        limited $ssh_cmd $h_opts "$h_target" "$_bo_cmd" 2>"$_bv_dir/verr" && _bo_rc=0 || _bo_rc=$?
+        # shellcheck disable=SC2094
+        stall_limited "$_bo_d/.incoming" "$_bv_dir/verr" -- $ssh_cmd $h_opts "$h_target" "$_bo_cmd" 2>"$_bv_dir/verr" && _bo_rc=0 || _bo_rc=$?
         echo "$_bo_rc" >"$_bv_dir/vrc"
     } | {
         while IFS= read -r _bo_line; do
@@ -17387,7 +17457,6 @@ $(remote_volume_script)")
             esac
         done
     } || true
-    job_limit=$backup_limit
     _bo_rc=$(cat "$_bv_dir/vrc" 2>/dev/null || echo 255)
     _bo_fs=$(sed -n 's/^#fs //p' "$_bv_dir/vhead" | head -n 1 | tr -cd 'a-z0-9')
     _bo_tool=$(sed -n 's/^#tool //p' "$_bv_dir/vhead" | head -n 1 | tr -cd 'a-z0-9.')
@@ -17397,7 +17466,7 @@ $(remote_volume_script)")
     if [ -n "$_bo_err" ]; then
         :
     elif [ "$_bo_rc" = 124 ]; then
-        _bo_err="no end within $((backup_limit * 36))s"
+        _bo_err="nothing came for $(conf_number BACKUP_STALL 900 60 86400)s (BACKUP_STALL), given up"
     elif [ "$_bo_rc" != 0 ]; then
         _bo_err=$(gate_backup_why "$_bv_dir/verr")
         _bo_err=${_bo_err:-$(ssh_why "$(tr '\r' '\n' <"$_bv_dir/verr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via \|Completed:\|^Elapsed:' | tail -n 1)")}
@@ -17699,10 +17768,10 @@ backup_extra() {
     # The host says how far it is on its error output
     echo "$_bx_dir/xerr" >"$_bx_dir/pcent"
     # Like a volume: a path can be large
-    job_limit=$((backup_limit * 36))
     # shellcheck disable=SC2086
     {
-        limited $ssh_cmd $h_opts "$h_target" "$(extra_cmd take "$_bx_p" "${_bx_last:--}")" 2>"$_bx_dir/xerr" && _bx_rc=0 || _bx_rc=$?
+        # shellcheck disable=SC2094
+        stall_limited "$_bx_d/.incoming" "$_bx_dir/xerr" -- $ssh_cmd $h_opts "$h_target" "$(extra_cmd take "$_bx_p" "${_bx_last:--}")" 2>"$_bx_dir/xerr" && _bx_rc=0 || _bx_rc=$?
         echo "$_bx_rc" >"$_bx_dir/xrc"
     } | {
         while IFS= read -r _bx_line; do
@@ -17716,7 +17785,6 @@ backup_extra() {
             esac
         done
     } || true
-    job_limit=$backup_limit
     rm -f "$_bx_dir/watch" "$_bx_dir/pcent"
     # What it said, without how far it was
     tr '\r' '\n' <"$_bx_dir/xerr" 2>/dev/null | grep -v '^Completed: [0-9]*%$' >"$_bx_dir/xerr.new" || true
@@ -17729,7 +17797,7 @@ backup_extra() {
     if [ -n "$_bx_err" ]; then
         :
     elif [ "$_bx_rc" = 124 ]; then
-        _bx_err="no end within $((backup_limit * 36))s"
+        _bx_err="nothing came for $(conf_number BACKUP_STALL 900 60 86400)s (BACKUP_STALL), given up"
     elif [ "$_bx_rc" != 0 ] && [ "$_bx_rc" != 1 ]; then
         _bx_err=$(gate_backup_why "$_bx_dir/xerr")
         _bx_err=${_bx_err:-$(ssh_why "$(tr -d '\r' <"$_bx_dir/xerr" 2>/dev/null | sed 's/^ *//' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1)")}

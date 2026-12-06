@@ -8607,6 +8607,22 @@ grecover
 assert_eq "queue recover: first again, the newer request kept" "a b c" "$(cut -f 1 "$work/grec/backup-queue/queue" | paste -s -d ' ' -)"
 assert_eq "queue recover: b as queued anew" "preset" "$(awk -F '\t' '$1 == "b" { print $2 }' "$work/grec/backup-queue/queue")"
 assert_eq "queue recover: running gone" no "$([ -e "$work/grec/backup-queue/running" ] && echo yes || echo no)"
+# stall_limited: a large backup over a slow line goes on as long as what
+# it writes grows; given up (124) when nothing came for BACKUP_STALL
+gstall() {
+    (
+        eval "$(sed -n '/^stall_limited() {/,/^}/p;/^file_bytes() {/,/^}/p' "$top/tools/deploy.sh")"
+        # shellcheck disable=SC2317,SC2329
+        conf_number() { echo 5; }
+        stall_limited "$work/stall.out" -- "$@"
+        echo "rc=$?"
+    )
+}
+rm -f "$work/stall.out"
+assert_eq "stall: what ends ends" "rc=3" "$(gstall sh -c 'sleep 1; exit 3')"
+# shellcheck disable=SC2016
+assert_eq "stall: growing goes on" "rc=0" "$(gstall sh -c 'for i in 1 2 3 4; do echo x >>"$1"; sleep 3; done' sh "$work/stall.out")"
+assert_eq "stall: nothing comes, given up" "rc=124" "$(gstall sleep 60)"
 # ui_box_rows: the lines of a box that changed only, each in its place
 gbox() {
     (
