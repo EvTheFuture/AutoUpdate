@@ -554,8 +554,8 @@ plan_report() {
 
 # Refresh package metadata and list what an upgrade would change
 check_pending() {
-    if ! be refresh; then
-        check_item fail "package metadata refresh failed, see $AU_LOG_FILE"
+    if ! packages_refresh; then
+        check_item fail "the package sources could not be asked (package metadata refresh failed $AU_REFRESH_WHY), see $AU_LOG_FILE"
         return 0
     fi
 

@@ -70,15 +70,20 @@ upgrade_progress_start() {
     fi
 
     _up_from=$(wc -l <"$AU_LOG_FILE" 2>/dev/null || echo 0)
+    AU_PROGRESS_READY="${AU_TMP:-/tmp}/progress-watch.$$"
+    rm -f -- "$AU_PROGRESS_READY"
     (
         # None of the run's traps here (its cleanup above all); output that
         # is gone ends this alone
         trap - EXIT HUP INT TERM PIPE
+        : >"$AU_PROGRESS_READY"
         _up_last=""
         _up_at=$(date +%s)
         _up_said=$_up_at
 
-        while sleep "${AU_PROGRESS_EVERY:-5}"; do
+        # The sleep outlives this subshell when it is ended: it must not
+        # hold the lock of the run (fd 9) or its output meanwhile
+        while sleep "${AU_PROGRESS_EVERY:-5}" >/dev/null 2>&1 9>&-; do
             _up_now=$(tail -n "+$((_up_from + 1))" "$AU_LOG_FILE" 2>/dev/null | awk -v total="$1" '
                 /^\( *[0-9]+\/[0-9]+\) / {
                     s = $0
@@ -127,10 +132,73 @@ upgrade_progress_start() {
 # upgrade_progress_stop - the lines of upgrade_progress_start end
 upgrade_progress_stop() {
     if [ -n "${AU_PROGRESS_PID:-}" ]; then
-        kill "$AU_PROGRESS_PID" 2>/dev/null || true
-        wait "$AU_PROGRESS_PID" 2>/dev/null || true
+        bg_stop "$AU_PROGRESS_PID" "$AU_PROGRESS_READY"
         AU_PROGRESS_PID=""
     fi
+}
+
+# packages_refresh - the package sources asked for what there is (the
+# refresh of the backend). It waits for every source: minutes when one
+# does not answer (a tunnel that is down, no name service). So that this
+# is seen, a line on the output after 15 s and then every 30 s; and when
+# it failed, AU_REFRESH_WHY has how long it took and what the package
+# manager said of it
+packages_refresh() {
+    AU_REFRESH_WHY=""
+    _pr_from=0
+
+    if [ -n "$AU_LOG_FILE" ] && [ -f "$AU_LOG_FILE" ]; then
+        _pr_from=$(wc -c <"$AU_LOG_FILE" 2>/dev/null | tr -d ' ')
+    fi
+
+    _pr_t0=$(date +%s)
+    _pr_pid=""
+    _pr_ready="${AU_TMP:-/tmp}/refresh-watch.$$"
+
+    if [ "${AU_PROGRESS:-1}" = 1 ]; then
+        rm -f -- "$_pr_ready"
+        (
+            trap - EXIT HUP INT TERM PIPE
+            : >"$_pr_ready"
+            _pr_n=0
+            _pr_next=${AU_REFRESH_SAY:-15}
+
+            # The sleep outlives this subshell when it is ended: it must
+            # not hold the lock of the run (fd 9) or its output meanwhile,
+            # the next run and whoever reads the output would wait for it
+            while sleep 5 >/dev/null 2>&1 9>&-; do
+                _pr_n=$((_pr_n + 5))
+
+                if [ "$_pr_n" -ge "$_pr_next" ]; then
+                    printf '  [info] the package sources are asked for %s s now: one of them may not answer (network, name service)\n' "$_pr_n"
+                    _pr_next=$((_pr_n + 30))
+                fi
+            done
+        ) &
+        _pr_pid=$!
+    fi
+
+    be refresh && _pr_rc=0 || _pr_rc=$?
+
+    if [ -n "$_pr_pid" ]; then
+        bg_stop "$_pr_pid" "$_pr_ready"
+    fi
+
+    if [ "$_pr_rc" != 0 ]; then
+        _pr_said=""
+
+        # What the package manager wrote of it: its warnings and errors,
+        # the first two of them
+        if [ -n "$AU_LOG_FILE" ] && [ -f "$AU_LOG_FILE" ]; then
+            _pr_said=$(tail -c "+$((_pr_from + 1))" "$AU_LOG_FILE" 2>/dev/null |
+                sed -n 's/^[ \t]*\(WARNING\|ERROR\|E\|W\|Err\|error\):[0-9]* *//p' |
+                awk 'NF && !seen[$0]++ { printf "%s%s", (n++ ? "; " : ""), $0 } n >= 2 { exit }' | cut -c 1-240)
+        fi
+
+        AU_REFRESH_WHY="after $(($(date +%s) - _pr_t0)) s${_pr_said:+: $_pr_said}"
+    fi
+
+    return "$_pr_rc"
 }
 
 # run_finish STATUS SUMMARY EXIT_CODE
@@ -446,8 +514,8 @@ run_main() {
         return
     fi
 
-    if ! be refresh; then
-        check_item fail "package metadata refresh failed, see $AU_LOG_FILE"
+    if ! packages_refresh; then
+        check_item fail "the package sources could not be asked (package metadata refresh failed $AU_REFRESH_WHY), see $AU_LOG_FILE"
         run_finish "ACTION NEEDED" "package metadata refresh failed" "$AU_EXIT_ACTION"
         return
     fi

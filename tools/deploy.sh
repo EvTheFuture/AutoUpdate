@@ -10727,6 +10727,9 @@ center_boxes() {
     _cbx=$(center_box_marks)
     _cbx_n=1
 
+    _cbx_k=""
+    _cbx_t=""
+
     while [ "$_cbx_n" -le "${c_lines:-0}" ]; do
         eval "_cbx_k=\${CV_1_$_cbx_n-}"
         eval "_cbx_t=\${CV_T_$_cbx_n-}"
@@ -10764,7 +10767,7 @@ center_boxes() {
         case "$_cbx_t" in
         "[$_cbx_c] "*) ;;
         "["?"] "*)
-            _cbx_t="$_cbx_pre[$_cbx_c]${_cbx_t#???}"
+            _cbx_t="${_cbx_pre}[$_cbx_c]${_cbx_t#???}"
             eval "CV_T_$((_cbx_n - 1))=\$_cbx_t"
             ;;
         *)
@@ -14096,13 +14099,14 @@ center_marks_note() {
 center_act() {
     # The hosts under the cursor or marked, or the ones a key chose
     # itself (D: every host with an older version)
-    # shellcheck disable=SC2046,SC2086
     _ca_m1=""
     _ca_m2=""
 
     if [ -n "${c_act_hosts:-}" ]; then
+        # shellcheck disable=SC2086
         set -- $c_act_hosts
     else
+        # shellcheck disable=SC2046
         set -- $(center_hosts)
         _ca_m=$(center_marks_note 2>/dev/null) || _ca_m=""
         _ca_m1=$(printf '%s\n' "$_ca_m" | sed -n 1p)

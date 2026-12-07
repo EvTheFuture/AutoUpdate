@@ -558,6 +558,31 @@ lock_is_held() {
     return 0
 }
 
+# bg_stop PID FILE - end a background subshell of this shell that writes
+# FILE once it has let go of this shell's traps (trap - ..., then : >FILE).
+# A signal that comes before that would run the traps of this shell in the
+# subshell (the cleanup of the run), or be lost and the wait below would
+# never end: both seen when the work in between took a few milliseconds.
+# So the file is waited for first, a moment at most
+bg_stop() {
+    _bs_n=0
+
+    while [ ! -e "$2" ] && [ "$_bs_n" -lt 20000 ]; do
+        _bs_n=$((_bs_n + 1))
+    done
+
+    _bs_n=0
+
+    while [ ! -e "$2" ] && [ "$_bs_n" -lt 5 ]; do
+        sleep 1
+        _bs_n=$((_bs_n + 1))
+    done
+
+    kill "$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+    rm -f -- "$2"
+}
+
 # cleanup_add COMMAND - run COMMAND (eval) when the script exits, newest
 # first. Used to remount read-only filesystems back.
 cleanup_add() {

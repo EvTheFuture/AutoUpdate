@@ -2631,7 +2631,27 @@ assert_contains "check unmounted /boot" "$out" "[FAIL] /boot is in fstab but not
 
 e2e alpine-sys broken --check
 assert_rc "check refresh failure exit" 30
-assert_contains "check refresh failure" "$out" "[FAIL] package metadata refresh failed"
+assert_contains "check refresh failure" "$out" "[FAIL] the package sources could not be asked (package metadata refresh failed after "
+assert_contains "check refresh failure: what the package manager said" "$out" " s: http://dl-cdn.alpinelinux.org/alpine/v3.22/main: temporary error (try again later)), see "
+# A refresh that takes its time says so while it waits
+pout=$(
+    AU_LOG_FILE="$work/refresh.log"
+    AU_REFRESH_SAY=5
+    : >"$AU_LOG_FILE"
+    AU_BACKEND_PREFIXES=slowsrc
+    # shellcheck disable=SC2317,SC2329
+    slowsrc_refresh() {
+        sleep 7
+        echo "W: Failed to fetch http://deb.example/InRelease  Temporary failure resolving 'deb.example'" >>"$AU_LOG_FILE"
+        return 100
+    }
+    packages_refresh
+    # shellcheck disable=SC2153
+    echo "rc=$? why=[$AU_REFRESH_WHY]"
+)
+assert_contains "refresh: said while it waits" "$pout" "[info] the package sources are asked for 5 s now: one of them may not answer"
+assert_contains "refresh: how long, and why" "$pout" "s: Failed to fetch http://deb.example/InRelease  Temporary failure resolving 'deb.example']"
+assert_contains "refresh: its exit" "$pout" "rc=100 why=[after "
 
 e2e alpine-diskless alpine --check
 assert_rc "check diskless exit" 0

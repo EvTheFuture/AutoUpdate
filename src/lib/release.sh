@@ -530,7 +530,7 @@ release_main() {
     # own here, that does not reboot (the release upgrade decides that,
     # with the reboot it leaves pending) and sends no notification of
     # its own (the report of the release upgrade says it)
-    be refresh || die "package metadata refresh failed"
+    packages_refresh || die "the package sources could not be asked (package metadata refresh failed $AU_REFRESH_WHY)"
     be plan >"$AU_TMP/pre-plan" || die "upgrade simulation failed"
 
     if [ -s "$AU_TMP/pre-plan" ] && [ "$AU_DRY_RUN" = 1 ]; then
