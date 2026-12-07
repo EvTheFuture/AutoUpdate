@@ -15,7 +15,10 @@
 4. **Guards**: a planned removal of a protected package, or more than
    `MAX_REMOVALS` removals, stops the run.
 5. **Disk space**: downloads, installed size growth plus a margin, a new
-   kernel set and its fallback copy, summed per filesystem.
+   kernel set and its fallback copy, summed per filesystem (a diskless
+   host: one new set on the boot media, the current one becomes the
+   fallback by a rename; when the media is short, the previous sets older
+   than the newest count as room and a run removes them first).
 6. **Hooks**: `pre-upgrade.d`; a failure stops the run.
 7. **Fallback kernel** when the kernel set changes (see below).
 8. **Upgrade**, non-interactive, keeping existing config files.
@@ -53,7 +56,7 @@ including the boot target and the fallback without changing anything.
 |---|---|
 | Debian, Proxmox VE | `apt-get full-upgrade` with `--force-confdef --force-confold`; held packages pinned at their version in a temporary preferences file |
 | Alpine | `apk upgrade` (only the other packages named when holding some) |
-| Alpine diskless | the boot media is remounted read-write, `apk upgrade`, `apk cache download`, `lbu commit` (see `LBU_COMMIT`), read-only again |
+| Alpine diskless | the boot media is remounted read-write, `apk upgrade`, `apk cache download`, `lbu commit` (see `LBU_COMMIT`), after a commit `apk cache clean` (the files of versions that are no longer installed leave the cache on the media), read-only again |
 | PiKVM | `rw`, `pacman -Syu --noconfirm --ignore <held>`, `ro` |
 
 ### Colours

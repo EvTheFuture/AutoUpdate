@@ -878,6 +878,36 @@ alpine_diskless_upgrade() {
         log ERROR "lbu commit failed"
         return 1
     fi
+
+    alpine_diskless_cache_clean
+}
+
+# The package files of versions that are no longer installed leave the apk
+# cache on the boot media: every upgrade adds its files there and nothing
+# else takes the old ones away (a release upgrade leaves a whole release
+# behind). Only after the upgrade was committed; a failure is a note in
+# the log, the files do no harm
+alpine_diskless_cache_clean() {
+    if [ ! -L "$AU_ROOT/etc/apk/cache" ]; then
+        return 0
+    fi
+
+    _cc_before=$(space_free_kb "/media/$AU_ALPINE_MEDIA")
+
+    if ! apk cache clean >>"$AU_LOG_FILE" 2>&1; then
+        log WARN "apk cache clean failed, old package files stay in the cache on the boot media"
+        return 0
+    fi
+
+    sync
+    _cc_after=$(space_free_kb "/media/$AU_ALPINE_MEDIA")
+    _cc_mb=$(((${_cc_after:-0} - ${_cc_before:-0}) / 1024))
+    log INFO "apk cache clean: $_cc_mb MB freed on the boot media"
+
+    if [ "$_cc_mb" -ge 1 ]; then
+        AU_RUN_INFO="${AU_RUN_INFO:-}apk cache on the boot media: $_cc_mb MB of package versions that are no longer installed removed
+"
+    fi
 }
 
 # On diskless hosts the kernel runs from the boot media and its modules

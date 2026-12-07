@@ -724,23 +724,84 @@ alpine_diskless_rotate() {
     done
 }
 
-# alpine_diskless_prune BOOT - remove the oldest previous sets (never the
-# newest) while the media has less room than the next kernel update needs
-alpine_diskless_prune() {
-    _pr_need=$((BOOT_MIN_MB * 1024 + $(alpine_kernel_set_kb) * 5 / 4))
-
+# alpine_diskless_room BOOT KB - remove the oldest previous sets (never the
+# newest) while the media has less than KB free; false when it still has
+# less with only the newest left
+alpine_diskless_room() {
     while :; do
         _pr_free=$(space_free_kb "/media/$AU_ALPINE_MEDIA")
         _pr_dirs=$(alpine_diskless_backup_dirs "$1")
         _pr_oldest=$(printf '%s\n' "$_pr_dirs" | tail -n 1)
 
-        if [ "${_pr_free:-0}" -ge "$_pr_need" ] || [ "$_pr_oldest" = backup ] || [ -z "$_pr_oldest" ]; then
+        if [ "${_pr_free:-0}" -ge "$2" ]; then
             return 0
+        fi
+
+        if [ "$_pr_oldest" = backup ] || [ -z "$_pr_oldest" ]; then
+            return 1
         fi
 
         check_item info "removed the previous kernel set $_pr_oldest ($(alpine_diskless_set_release "$1/$_pr_oldest")) to keep room on the boot media"
         rm -rf -- "${1:?}/$_pr_oldest"
     done
+}
+
+# alpine_diskless_prune BOOT - the same while the media has less room than
+# the next kernel update needs
+alpine_diskless_prune() {
+    alpine_diskless_room "$1" "$((BOOT_MIN_MB * 1024 + $(alpine_kernel_set_kb) * 5 / 4))" || true
+}
+
+# What the previous sets but the newest take on the media, in KiB: room
+# that alpine_diskless_room can make
+alpine_diskless_reclaim_kb() {
+    _rk_boot="$(alpine_diskless_media)/boot"
+    _rk_sum=0
+
+    for _rk_dir in $(alpine_diskless_backup_dirs "$_rk_boot"); do
+
+        if [ "$_rk_dir" != backup ]; then
+            _rk_kb=$(du -sk "$_rk_boot/$_rk_dir" 2>/dev/null | awk '{ print $1 }')
+            _rk_sum=$((_rk_sum + ${_rk_kb:-0}))
+        fi
+    done
+
+    printf '%s\n' "$_rk_sum"
+}
+
+# alpine_diskless_entries BOOT - the boot entries of the previous sets that
+# are there, written anew (a set was added or removed)
+alpine_diskless_entries() {
+    _de_media=$(alpine_diskless_media)
+    alpine_diskless_prev_list "$1" >"$AU_TMP/prev-list"
+
+    if [ -s "$AU_TMP/prev-list" ]; then
+        alpine_diskless_prev_xen "$1" "$AU_TMP/prev-list" 1
+        alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs"
+
+        while IFS="$AU_TAB" read -r _de_cfg _de_type; do
+
+            if bootcfg_write "$_de_cfg" "$_de_type" "$AU_TMP/prev-list"; then
+                check_item ok "boot entries for $(wc -l <"$AU_TMP/prev-list" | tr -d ' ') previous kernel set(s) in ${_de_cfg#"$_de_media"/}: $(cut -f 3 "$AU_TMP/prev-list" | sed 's/^Previous kernel //' | paste -s -d ' ' -)"
+            else
+                check_item warn "could not add the previous kernel entries to ${_de_cfg#"$_de_media"/}"
+            fi
+        done <"$AU_TMP/bootcfgs"
+    fi
+}
+
+# alpine_diskless_make_room KB - before an upgrade the media has no room
+# for (the downloads go into the apk cache there, then the new kernel
+# set): the oldest previous sets go until KB are free, the newest stays,
+# and the boot entries follow
+alpine_diskless_make_room() {
+    alpine_diskless_media_rw || return 1
+    _mr_boot="$(alpine_diskless_media)/boot"
+    alpine_diskless_room "$_mr_boot" "$1" && _mr_rc=0 || _mr_rc=1
+    alpine_diskless_entries "$_mr_boot"
+    sync
+
+    return "$_mr_rc"
 }
 
 # alpine_diskless_fallback_check - the previous sets on the media: each one
@@ -781,6 +842,16 @@ alpine_diskless_install_set() {
     _di_new="$_di_boot/.autoupgrade-new"
     _di_flavor=$(alpine_flavor)
     rm -rf -- "${_di_new:?}"
+
+    # Room for the new set first: it is copied next to the current one, and
+    # the oldest previous sets were removed only after that, too late for a
+    # media that is short (the newest stays)
+    _di_kb=$(du -sk "$1" 2>/dev/null | awk '{ print $1 }')
+
+    if ! alpine_diskless_room "$_di_boot" "$((${_di_kb:-0} + 1024))"; then
+        log WARN "the boot media has less than the $((${_di_kb:-0} / 1024)) MB of the new kernel set free"
+    fi
+
     mkdir -p "$_di_new" || return 1
 
     for _di_file in "$1"/*; do
@@ -898,21 +969,7 @@ alpine_diskless_install_set() {
     sync
 
     alpine_diskless_prune "$_di_boot"
-    alpine_diskless_prev_list "$_di_boot" >"$AU_TMP/prev-list"
-
-    if [ -s "$AU_TMP/prev-list" ]; then
-        alpine_diskless_prev_xen "$_di_boot" "$AU_TMP/prev-list" 1
-        alpine_diskless_bootcfgs >"$AU_TMP/bootcfgs"
-
-        while IFS="$AU_TAB" read -r _di_cfg _di_type; do
-
-            if bootcfg_write "$_di_cfg" "$_di_type" "$AU_TMP/prev-list"; then
-                check_item ok "boot entries for $(wc -l <"$AU_TMP/prev-list" | tr -d ' ') previous kernel set(s) in ${_di_cfg#"$_di_media"/}: $(cut -f 3 "$AU_TMP/prev-list" | sed 's/^Previous kernel //' | paste -s -d ' ' -)"
-            else
-                check_item warn "could not add the previous kernel entries to ${_di_cfg#"$_di_media"/}"
-            fi
-        done <"$AU_TMP/bootcfgs"
-    fi
+    alpine_diskless_entries "$_di_boot"
 
     sync
     check_item ok "kernel set $2 installed on the boot media"

@@ -41,6 +41,19 @@ size_to_kb() {
 # Start a new list of requirements
 space_need_reset() {
     : >"$AU_TMP/space-need"
+    : >"$AU_TMP/space-credit"
+    rm -f -- "$AU_TMP/space-reclaim"
+}
+
+# space_credit PATH KB WHAT - room on the filesystem of PATH that a run can
+# make before the upgrade (WHAT goes, e.g. old kernel sets): counted when
+# the filesystem is short without it
+space_credit() {
+    if [ "${2:-0}" -le 0 ] 2>/dev/null; then
+        return 0
+    fi
+
+    printf '%s\t%s\t%s\n' "$(space_mount "$1")" "$2" "$3" >>"$AU_TMP/space-credit"
 }
 
 # space_need PATH KB REASON - add a requirement on the filesystem of PATH
@@ -86,6 +99,11 @@ space_evaluate() {
 
         # The mount point is a real path, AU_ROOT does not apply again
         _se_free=$(df -Pk "$_se_mount" 2>/dev/null | awk 'NR == 2 { print $4 }')
+
+        # The tests say what is free
+        if [ -n "${AU_TEST_SPACE_FREE_KB:-}" ]; then
+            _se_free=$AU_TEST_SPACE_FREE_KB
+        fi
         _se_need_mb=$(((_se_kb + 1023) / 1024))
 
         if [ -z "$_se_free" ]; then
@@ -93,8 +111,20 @@ space_evaluate() {
         elif [ "$_se_free" -ge "$_se_kb" ]; then
             check_item ok "$_se_mount: needs $_se_need_mb MB ($_se_why), $((_se_free / 1024)) MB free"
         else
-            check_item fail "$_se_mount: needs $_se_need_mb MB ($_se_why), only $((_se_free / 1024)) MB free"
-            _se_rc=1
+            # Room that a run makes first (space_credit)
+            _se_credit=$(awk -F '\t' -v m="$_se_mount" '$1 == m { s += $2 } END { printf "%.0f", s }' "$AU_TMP/space-credit" 2>/dev/null)
+            _se_what=$(awk -F '\t' -v m="$_se_mount" '$1 == m { printf "%s%s", (n++ ? ", " : ""), $3 }' "$AU_TMP/space-credit" 2>/dev/null)
+
+            if [ "${_se_credit:-0}" -gt 0 ] && [ "$((_se_free + _se_credit))" -ge "$_se_kb" ]; then
+                check_item ok "$_se_mount: needs $_se_need_mb MB ($_se_why), $((_se_free / 1024)) MB free, $(((_se_free + _se_credit) / 1024)) MB without $_se_what: a run removes them as far as needed, before the upgrade"
+                printf '%s\t%s\n' "$_se_mount" "$_se_kb" >"$AU_TMP/space-reclaim"
+            elif [ "${_se_credit:-0}" -gt 0 ]; then
+                check_item fail "$_se_mount: needs $_se_need_mb MB ($_se_why), only $((_se_free / 1024)) MB free, $(((_se_free + _se_credit) / 1024)) MB without $_se_what"
+                _se_rc=1
+            else
+                check_item fail "$_se_mount: needs $_se_need_mb MB ($_se_why), only $((_se_free / 1024)) MB free"
+                _se_rc=1
+            fi
         fi
 
         _se_inodes=$(df -Pi "$_se_mount" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ && $2 > 0 { print $4 }')
@@ -168,6 +198,12 @@ space_plan() {
         fi
     fi
 
+    # A diskless host: the previous kernel sets older than the newest can
+    # go when the boot media is short (for the downloads as for a new set)
+    if [ "$AU_BACKEND" = alpine-diskless ]; then
+        space_credit "/media/$AU_ALPINE_MEDIA" "$(alpine_diskless_reclaim_kb)" "the previous kernel sets older than the newest"
+    fi
+
     if [ "$2" != 1 ] || ! be_has kernel_set_kb; then
         return 0
     fi
@@ -180,7 +216,9 @@ space_plan() {
 
     case "$AU_BACKEND" in
     alpine-diskless)
-        space_need "/media/$AU_ALPINE_MEDIA" "$((_sp_new + _sp_set))" "new kernel set + fallback copy"
+        # The current set becomes the fallback by a rename on the media: no
+        # copy, the room of one new set is all it takes
+        space_need "/media/$AU_ALPINE_MEDIA" "$_sp_new" "new kernel set"
 
         # A staging directory that is mounted for the build only is looked
         # at then: now it would be counted on the RAM root

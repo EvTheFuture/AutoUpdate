@@ -477,6 +477,24 @@ assert_contains "space summed per filesystem" "$sum_out" "needs 1 MB (a, b)"
 space_need_reset
 space_need / 999999999999 "huge"
 assert_eq "space shortage fails" 1 "$(space_evaluate >/dev/null; echo $?)"
+# Room a run can make first counts when the filesystem is short without it
+sp_free=$(df -Pk / | awk 'NR == 2 { print $4 }')
+space_need_reset
+space_need / "$((sp_free + 512000))" "downloads"
+space_credit / 2048000 "the previous kernel sets older than the newest"
+sum_out=$(space_evaluate)
+assert_eq "space credit: enough with it" 0 $?
+assert_contains "space credit: said" "$sum_out" "MB without the previous kernel sets older than the newest: a run removes them as far as needed, before the upgrade"
+assert_eq "space credit: what the run has to make free" "$((sp_free + 512000))" "$(cut -f 2 "$AU_TMP/space-reclaim")"
+space_need_reset
+assert_eq "space credit: forgotten with the needs" no "$([ -e "$AU_TMP/space-reclaim" ] && echo yes || echo no)"
+space_need / "$((sp_free + 4096000))" "downloads"
+space_credit / 1024 "the previous kernel sets older than the newest"
+sum_out=$(space_evaluate)
+assert_eq "space credit: short all the same" 1 $?
+assert_contains "space credit: short, said with it" "$sum_out" "MB without the previous kernel sets older than the newest"
+assert_eq "space credit: nothing to make free then" no "$([ -e "$AU_TMP/space-reclaim" ] && echo yes || echo no)"
+space_need_reset
 
 # ---- kernel verification ----
 kroot="$work/kroot"
@@ -1527,6 +1545,51 @@ pout=$(
 assert_contains "prune oldest" "$pout" "removed the previous kernel set backup.3 (6.18.62-0-lts) to keep room on the boot media"
 assert_contains "prune keeps newest" "$pout" "backup"
 assert_not_contains "prune stops when it fits" "$pout" "removed the previous kernel set backup.2"
+
+# Room on the media before an upgrade: what the previous sets older than
+# the newest take can be made free, the oldest first, the newest stays
+mkdir -p "$work/rc/media/usb/boot"
+
+for d in backup backup.2 backup.3; do
+    mkdir -p "$work/rc/media/usb/boot/$d"
+    dd if=/dev/zero of="$work/rc/media/usb/boot/$d/modloop-lts" bs=1024 count=200 2>/dev/null
+    echo "release=6.6.$d" >"$work/rc/media/usb/boot/$d/autoupgrade-set.info"
+done
+
+rcl() {
+    (
+        AU_ROOT="$work/rc"
+        AU_ALPINE_MEDIA=usb
+        AU_CHECK_FAILS=0
+        rc_boot="$work/rc/media/usb/boot"
+
+        # shellcheck disable=SC2317,SC2329
+        alpine_diskless_media_rw() { :; }
+
+        # shellcheck disable=SC2317,SC2329
+        alpine_diskless_entries() { echo "entries written"; }
+
+        # 1000 KiB free, and 1000 more with every set that is gone
+        # shellcheck disable=SC2317,SC2329
+        space_free_kb() {
+            echo $(((4 - $(alpine_diskless_backup_dirs "$rc_boot" | wc -l)) * 1000))
+        }
+
+        "$@"
+    )
+}
+rc_kb=$(rcl alpine_diskless_reclaim_kb)
+assert_eq "media room: two older sets can go" yes "$([ "$rc_kb" -ge 400 ] && [ "$rc_kb" -lt 700 ] && echo yes || echo no)"
+mout=$(rcl alpine_diskless_make_room 1500 && echo "room made")
+assert_contains "media room: the oldest goes" "$mout" "removed the previous kernel set backup.3 (6.6.backup.3) to keep room on the boot media"
+assert_not_contains "media room: no more than needed" "$mout" "removed the previous kernel set backup.2"
+assert_contains "media room: the boot entries follow" "$mout" "entries written"
+assert_contains "media room: made" "$mout" "room made"
+mout=$(rcl alpine_diskless_make_room 9999 && echo "room made" || echo "still short")
+assert_contains "media room: the next one goes" "$mout" "removed the previous kernel set backup.2"
+assert_contains "media room: short with the newest left" "$mout" "still short"
+assert_eq "media room: the newest stays" backup "$(alpine_diskless_backup_dirs "$work/rc/media/usb/boot" | words_line)"
+assert_eq "media room: nothing left to count on" 0 "$(rcl alpine_diskless_reclaim_kb)"
 
 # The fallback check reads each part of each set
 fout=$(
@@ -7217,6 +7280,8 @@ assert_contains "diskless musl needs reboot" "$out" "upgraded packages that need
 assert_contains "diskless media rw" "$cmds" "mount-stub -o remount,rw /media/usb"
 assert_contains "diskless cache download" "$cmds" "apk cache download"
 assert_contains "diskless lbu commit" "$cmds" "lbu commit"
+# Committed: the files of versions no longer installed leave the cache
+assert_contains "diskless cache cleaned after the commit" "$cmds" "apk cache clean"
 assert_contains "diskless media ro afterwards" "$cmds" "mount-stub -o remount,ro /media/usb"
 assert_contains "diskless kernel note" "$out" "DISKLESS_KERNEL=no, the boot media keeps its kernel set"
 
@@ -7229,6 +7294,7 @@ case "$cmds" in
 *) assert_eq "diskless dirty lbu not committed" no no ;;
 esac
 assert_contains "diskless dirty lbu warning" "$out" "lbu had uncommitted changes before the upgrade"
+assert_not_contains "diskless dirty lbu: the cache is left alone" "$cmds" "apk cache clean"
 assert_contains "diskless dirty lbu: who commits" "$out" "so nothing was committed: you have to run lbu commit yourself"
 
 # The modloop gets the packages of loaded out-of-tree modules also when
@@ -7273,6 +7339,8 @@ if have cpio; then
     rc=$?
     assert_rc "diskless kernel run exit" 20
     assert_contains "diskless update-kernel packages" "$(cat "$work/cmd.log")" "update-kernel -f lts -p zfs-lts"
+    assert_contains "diskless: the media takes one new set" "$out" ", new kernel set, "
+    assert_not_contains "diskless: no fallback copy to count" "$out" "fallback copy"
     assert_contains "diskless update-kernel own cache" "$(cat "$work/cmd.log")" "-p zfs-lts -c "
     assert_contains "diskless update-kernel cache in staging" "$(cat "$work/cmd.log")" "/work/cache"
     assert_contains "diskless set installed" "$out" "[ok]   kernel set 6.12.52-0-lts installed on the boot media"
@@ -7451,6 +7519,29 @@ STUB
     assert_contains "diskless build failed: its last words" "$out" "         | mkinitfs: cannot find the modules"
     assert_contains "diskless build failed: said" "$out" "[FAIL] update-kernel failed, see"
     rm -f "$dl/etc/fstab"
+
+    # A media short of room with a previous set older than the newest: the
+    # check counts on it, and the run makes the room before the upgrade
+    # (here the room is there in truth: nothing goes, the entries are
+    # written anew)
+    mkdir -p "$dl/media/usb/boot/backup" "$dl/media/usb/boot/backup.2"
+    echo "release=6.12.40-0-lts" >"$dl/media/usb/boot/backup.2/autoupgrade-set.info"
+    dd if=/dev/zero of="$dl/media/usb/boot/backup.2/modloop-lts" bs=1024 count=4096 2>/dev/null
+    cp "$work/run.conf" "$work/run-room.conf"
+    printf 'SPACE_MARGIN_MB="1"\n' >>"$work/run-room.conf"
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
+            AU_TEST_MODLOOP_DIR="$work/modloop" AU_TEST_SPACE_FREE_KB=600 \
+            PATH="$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run-room.conf" 2>&1
+    )
+    assert_contains "diskless media room: counted on" "$out" "MB without the previous kernel sets older than the newest: a run removes them as far as needed, before the upgrade"
+    assert_contains "diskless media room: made before the upgrade" "$(printf '%s\n' "$out" | sed -n '/^Upgrade$/,/upgraded$/p')" "boot entries for "
+    assert_not_contains "diskless media room: not a failure" "$out" "could not make the room"
+    rm -rf "$dl/media/usb/boot/backup.2"
 else
     echo "(cpio not installed, diskless kernel set tests skipped)"
 fi

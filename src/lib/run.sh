@@ -434,6 +434,7 @@ run_main() {
     AU_CHECK_FAILS=0
     AU_CHECK_WARNS=0
     AU_RUN_NOTES=""
+    AU_RUN_INFO=""
     AU_DISKLESS_NEW_KVER=""
     AU_DOCKER_UPDATED=0
     AU_DOCKER_FAILED=0
@@ -593,6 +594,18 @@ run_main() {
         return
     fi
 
+    # Room the space check counted on is made now, before the downloads
+    if [ -s "$AU_TMP/space-reclaim" ] && be_has make_room; then
+        IFS="$AU_TAB" read -r _rm_mount _rm_kb <"$AU_TMP/space-reclaim"
+
+        if ! be make_room "$_rm_kb"; then
+            check_item fail "$_rm_mount: could not make the room this upgrade needs ($((_rm_kb / 1024)) MB), see $AU_LOG_FILE"
+            cleanup_run
+            run_finish "ACTION NEEDED" "no room on $_rm_mount" "$AU_EXIT_ACTION"
+            return
+        fi
+    fi
+
     if ! hooks_run pre-upgrade; then
         run_finish "ACTION NEEDED" "a pre-upgrade hook stopped the upgrade" "$AU_EXIT_ACTION"
         return
@@ -681,6 +694,13 @@ run_main() {
     if [ -n "$AU_RUN_NOTES" ]; then
         printf '%s' "$AU_RUN_NOTES" | while IFS= read -r _rm_note; do
             check_item warn "$_rm_note"
+        done
+    fi
+
+    # What the backend did besides, said without a warning
+    if [ -n "${AU_RUN_INFO:-}" ]; then
+        printf '%s' "$AU_RUN_INFO" | while IFS= read -r _rm_note; do
+            check_item info "$_rm_note"
         done
     fi
 
