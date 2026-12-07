@@ -1024,6 +1024,7 @@ printf 'tmpfs / tmpfs rw 0 0\n/dev/sdb1 /media/usb ext4 ro 0 0\n' >"$work/stg/pr
 assert_eq "staging: an ext4 media can" no "$(stg alpine_diskless_media_plain && echo yes || echo no)"
 # auto: RAM when it has room, the media only when it can hold the build
 stg_auto() {
+    # shellcheck disable=SC2016
     stg_ram=$1 stg_media=$2 stg eval '
         DISKLESS_STAGING=auto
         alpine_diskless_ram_free_kb() { echo "$stg_ram"; }
