@@ -350,8 +350,8 @@ DISKLESS_KEEP_SETS="3"
 
 # Where the new kernel set is built. update-kernel downloads and unpacks
 # the kernel, the module packages and all of linux-firmware there, roughly
-# 8 times the size of the current set (vmlinuz + initramfs + modloop; 2 GB
-# and more for linux-lts), and it is all removed afterwards.
+# 13 times the size of the current set (vmlinuz + initramfs + modloop;
+# close to 3 GB for linux-lts), and it is all removed afterwards.
 #   auto     RAM when it has room, otherwise the boot media when that has
 #            room and is not vfat (no symbolic links)
 #   ram      always RAM (/tmp)

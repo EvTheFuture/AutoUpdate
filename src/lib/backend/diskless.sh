@@ -30,8 +30,9 @@ alpine_diskless_media() {
 # place, unpacks them there, copies the modules and the firmware they name
 # for the modloop and writes the new set next to it. What the last build
 # took is in the info file of the set on the media (staging_kb), a fifth
-# goes on top; without it an estimate, eight times the current set (seen:
-# 2.2 GB for a set of 270 MB)
+# goes on top; without it an estimate, thirteen times the current set
+# (measured on a dom0 with linux-lts: 2.8 GB for a set of 219 MB; most of
+# it is the firmware, downloaded, unpacked and copied for the modloop)
 alpine_diskless_staging_kb() {
     _dsk_was=$(sed -n 's/^staging_kb=\([0-9][0-9]*\)$/\1/p' \
         "$(alpine_diskless_set_info "$(alpine_diskless_media)/boot")" 2>/dev/null | head -n 1)
@@ -42,7 +43,7 @@ alpine_diskless_staging_kb() {
     fi
 
     _dsk_set=$(alpine_kernel_set_kb)
-    printf '%s\n' "$((${_dsk_set:-0} * 8))"
+    printf '%s\n' "$((${_dsk_set:-0} * 13))"
 }
 
 # True when the boot media has no symbolic links (vfat and its kin):

@@ -999,7 +999,7 @@ printf 'pigz: abort: write error on <stdout> (No space left on device)\n' |
     AU_LOG_FILE="$work/uk.log" AU_TMP="$work" alpine_diskless_output 0
 assert_eq "update-kernel output: no room seen" yes "$([ -e "$work/update-kernel.nospace" ] && echo yes || echo no)"
 
-# Room for the build: eight times the set, or what the last build took
+# Room for the build: thirteen times the set, or what the last build took
 # (in the info file of the set on the media) and a fifth
 mkdir -p "$work/stg/media/usb/boot" "$work/stg/proc" "$work/stg/etc"
 dd if=/dev/zero of="$work/stg/media/usb/boot/modloop-lts" bs=1024 count=100 2>/dev/null
@@ -1014,7 +1014,7 @@ stg() {
     )
 }
 stg_set=$(stg alpine_kernel_set_kb)
-assert_eq "staging room: eight times the set" "$((stg_set * 8))" "$(stg alpine_diskless_staging_kb)"
+assert_eq "staging room: thirteen times the set" "$((stg_set * 13))" "$(stg alpine_diskless_staging_kb)"
 printf 'release=6.12.1-0-lts\nverified=yes\nstaging_kb=2000000\n' >"$work/stg/media/usb/boot/autoupgrade-set.info"
 assert_eq "staging room: what the last build took" 2400000 "$(stg alpine_diskless_staging_kb)"
 # The boot media: vfat has no symbolic links
