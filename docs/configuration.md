@@ -113,7 +113,7 @@ services:
 | `DISKLESS_STAGING` | `auto` | where update-kernel builds the new set. It downloads and unpacks the kernel, the module packages and all of linux-firmware there: about 13x the current set, close to 3 GB for linux-lts (what a build took is kept with the set on the media, the next space check goes by that). `auto` (RAM if it has room, else the boot media when that has room and is not vfat, which has no symbolic links), `ram`, `media` or a directory on a disk such as `/mnt/data`. A directory that has a line in fstab and is not mounted (`noauto`) is created, mounted for the build and unmounted after it. While it builds, a line per step and per minute says where it is and how much room is left |
 | `DISKLESS_KEEP_SETS` | `3` | previous kernel sets kept on the media (`boot/backup/`, `boot/backup.2/`, ...), each with a boot entry; fewer when the media is short of room (1-9) |
 | `DISKLESS_MODULE_PKGS` | empty | extra modloop packages besides the installed `*-<flavor>` ones and those of loaded ZFS (`zfs-<flavor>`) and xtables-addons modules |
-| `LBU_COMMIT` | `auto` | commit only when nothing else was uncommitted |
+| `LBU_COMMIT` | `auto` | commit only when nothing else was uncommitted. With `auto` and changes lbu has not saved, a release upgrade and an upgrade that builds a new kernel set are not started at all; whatever the setting, a diskless host does not reboot while lbu has changes that are not saved (the reboot would bring back the last commit) |
 | `DISKLESS_XEN_HYPERVISOR` | `report` | Xen dom0 without xen-hypervisor: `report` shows the fix, `install` installs it in a run (xen.gz on the media is renewed from it) |
 
 ### Release upgrades

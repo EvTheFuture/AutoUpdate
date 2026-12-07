@@ -273,11 +273,22 @@ run_guards() {
             check_item info "the release upgrade removes $_rg_count package(s), which is usual (MAX_REMOVALS is for the daily run)${_rg_other:+; not libraries among them: $_rg_other}"
         fi
 
+        run_guard_backend
         return 0
     fi
 
+    run_guard_backend
+
     if [ "$_rg_count" -gt "$MAX_REMOVALS" ]; then
         check_item fail "the upgrade would remove $_rg_count packages, more than MAX_REMOVALS=$MAX_REMOVALS"
+    fi
+}
+
+# What the backend says must not be upgraded now (diskless Alpine: lbu
+# with changes that are not saved)
+run_guard_backend() {
+    if be_has upgrade_guard; then
+        be upgrade_guard
     fi
 }
 

@@ -374,7 +374,10 @@ DISKLESS_MODULE_PKGS=""
 DISKLESS_XEN_HYPERVISOR="report"
 
 # lbu commit after an upgrade: auto commits only when lbu had no
-# uncommitted changes before the run, yes always, no never
+# uncommitted changes before the run, yes always, no never. With auto and
+# changes lbu has not saved, a release upgrade or an upgrade that builds a
+# new kernel set is not started. Whatever this says, the host does not
+# reboot while lbu has changes that are not saved
 LBU_COMMIT="auto"
 
 # PiKVM: a new package that conflicts with an installed one, or is to

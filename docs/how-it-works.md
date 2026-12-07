@@ -129,6 +129,12 @@ the three places is reported; a run then calls `apk cache download` first.
 The check also warns when `/etc/apk/world` has uncommitted changes and
 fails when LVM volumes are active but `lvm2` is not installed.
 
+A diskless host boots into its last `lbu commit`. So while lbu has changes
+that are not saved, a run never reboots it, and with `LBU_COMMIT=auto` a
+release upgrade or an upgrade that builds a new kernel set does not start:
+the new kernel set (with a Xen host's hypervisor) would be on the boot
+media while the reboot brings back the old system.
+
 ## When is a reboot needed
 
 - the kernel set changed (kernel, module packages such as `zfs-lts`, Xen,

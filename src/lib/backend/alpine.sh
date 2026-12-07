@@ -843,6 +843,63 @@ alpine_diskless_lbu_dirty() {
     [ -n "$(lbu status 2>/dev/null)" ]
 }
 
+# What lbu has not saved, at most three of them on one line
+alpine_diskless_lbu_list() {
+    _ll_all=$(lbu status 2>/dev/null | awk 'NF { print $NF }')
+    _ll_n=$(printf '%s\n' "$_ll_all" | grep -c .)
+    printf '%s' "$(printf '%s\n' "$_ll_all" | head -n 3 | paste -s -d ' ' -)"
+
+    if [ "$_ll_n" -gt 3 ]; then
+        printf ' and %s more' "$((_ll_n - 3))"
+    fi
+}
+
+# alpine_diskless_upgrade_guard - before the upgrade: with changes lbu has
+# not saved and LBU_COMMIT=auto, the run commits nothing, and the next
+# boot brings back the system of the last commit. A release upgrade or a
+# new kernel set would then leave the boot media with a kernel set (and
+# its hypervisor) for a system that is not there: neither is done
+alpine_diskless_upgrade_guard() {
+    if [ "$LBU_COMMIT" != auto ] || ! alpine_diskless_lbu_dirty; then
+        return 0
+    fi
+
+    # A kernel set is built only with DISKLESS_KERNEL=yes; without it the
+    # media keeps the one it has
+    if [ -z "${AU_RELEASE_TARGET:-}" ] && { [ "${AU_PLAN_KERNEL:-0}" != 1 ] || [ "$DISKLESS_KERNEL" != yes ]; }; then
+        return 0
+    fi
+
+    _ug_what="the release upgrade"
+
+    if [ -z "${AU_RELEASE_TARGET:-}" ]; then
+        _ug_what="an upgrade with a new kernel set"
+    fi
+
+    check_item fail "lbu has changes that are not saved ($(alpine_diskless_lbu_list)): $_ug_what would not be committed, and the next boot would bring back the old system with the new kernel set on the boot media. Look at them (lbu diff), save them (lbu commit), then run again"
+}
+
+# alpine_diskless_reboot_veto - a reboot loads the system of the last lbu
+# commit: while lbu has changes that are not saved, none. Changes this run
+# made after its own commit (it committed, so there were none before) are
+# committed again first
+alpine_diskless_reboot_veto() {
+    if ! alpine_diskless_lbu_dirty; then
+        return 1
+    fi
+
+    if [ "${AU_DISKLESS_COMMITTED:-0}" = 1 ]; then
+        log INFO "lbu: changes after the commit of this run, committed again: $(alpine_diskless_lbu_list)"
+        alpine_diskless_media_rw >/dev/null 2>&1 || true
+
+        if lbu commit >>"$AU_LOG_FILE" 2>&1 && ! alpine_diskless_lbu_dirty; then
+            return 1
+        fi
+    fi
+
+    printf 'lbu has changes that are not saved (%s): a reboot would bring back the system of the last lbu commit and lose them, the upgrade of this run with them when it was not committed. Look at them (lbu diff), save them (lbu commit), then reboot (b)\n' "$(alpine_diskless_lbu_list)"
+}
+
 # alpine_diskless_upgrade HELD PLANFILE - the media holds the apk cache, so
 # it is writable during the upgrade; afterwards the cache is completed so
 # the next boot installs the new versions, and lbu commit saves /etc
@@ -879,6 +936,7 @@ alpine_diskless_upgrade() {
         return 1
     fi
 
+    AU_DISKLESS_COMMITTED=1
     alpine_diskless_cache_clean
 }
 

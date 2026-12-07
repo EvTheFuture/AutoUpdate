@@ -7296,6 +7296,35 @@ esac
 assert_contains "diskless dirty lbu warning" "$out" "lbu had uncommitted changes before the upgrade"
 assert_not_contains "diskless dirty lbu: the cache is left alone" "$cmds" "apk cache clean"
 assert_contains "diskless dirty lbu: who commits" "$out" "so nothing was committed: you have to run lbu commit yourself"
+# No reboot: it would bring back the system of the last commit
+assert_contains "diskless dirty lbu: no reboot" "$out" "[FAIL] lbu has changes that are not saved (etc/hosts): a reboot would bring back the system of the last lbu commit"
+assert_contains "diskless dirty lbu: the result" "$out" "Result: ACTION NEEDED - "
+assert_contains "diskless dirty lbu: not rebooting" "$out" ", not rebooting"
+assert_not_contains "diskless dirty lbu: no reboot command" "$cmds" "reboot"
+
+# With a new kernel set to build, or a release upgrade: nothing is
+# upgraded at all
+AU_LBU_STATUS="U etc/hosts
+A etc/local.d/x.start
+U etc/fstab
+U etc/apk/world
+"
+export AU_LBU_STATUS
+run_e2e alpine-diskless alpine "$work/run.conf"
+unset AU_LBU_STATUS
+assert_contains "diskless dirty lbu, kernel: stopped" "$out" "[FAIL] lbu has changes that are not saved (etc/hosts etc/local.d/x.start etc/fstab and 1 more): an upgrade with a new kernel set would not be committed"
+assert_contains "diskless dirty lbu, kernel: blocked" "$out" "Result: ACTION NEEDED - upgrade blocked by checks"
+assert_not_contains "diskless dirty lbu, kernel: no upgrade" "$cmds" "apk upgrade"
+assert_not_contains "diskless dirty lbu, kernel: no kernel set" "$cmds" "update-kernel"
+# LBU_COMMIT=yes commits whatever there is: no guard then
+cp "$work/run.conf" "$work/run-lbuyes.conf"
+printf 'LBU_COMMIT=yes\n' >>"$work/run-lbuyes.conf"
+AU_LBU_STATUS="U etc/hosts"
+export AU_LBU_STATUS
+run_e2e alpine-diskless alpine "$work/run-lbuyes.conf"
+unset AU_LBU_STATUS
+assert_not_contains "diskless dirty lbu, LBU_COMMIT=yes: no guard" "$out" "an upgrade with a new kernel set would not be committed"
+assert_contains "diskless dirty lbu, LBU_COMMIT=yes: committed" "$cmds" "lbu commit"
 
 # The modloop gets the packages of loaded out-of-tree modules also when
 # they are not installed

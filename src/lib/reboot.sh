@@ -219,8 +219,11 @@ reboot_phase() {
 
     # What else must be right before this system boots again (PiKVM: the
     # KVMD configuration)
+    # The reboot stays needed: it is recorded as pending
     if be_has reboot_veto && _rb_veto=$(be reboot_veto); then
         check_item fail "$_rb_veto"
+        state_set pending_reboot "$AU_RUN_ID: $_rb_why"
+        state_set pending_reboot_boot_id "$(boot_id)"
         run_finish "ACTION NEEDED" "$_rb_summary, not rebooting" "$AU_EXIT_ACTION"
         return
     fi
