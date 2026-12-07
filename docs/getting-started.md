@@ -15,7 +15,9 @@ unattended upgrades; parts 3 to 6 add the restricted way in and the web.
 7. [Day to day](#7-day-to-day)
 8. [When something is wrong](#8-when-something-is-wrong)
 
-The other documents go deeper: [installation](installation.md),
+The short version of this, and of several sites with a central web page,
+is [QUICKSTART.md](../QUICKSTART.md). The other documents go deeper:
+[installation](installation.md),
 [configuration](configuration.md), [the gate](gate.md), [the web](web.md),
 [how it works](how-it-works.md).
 

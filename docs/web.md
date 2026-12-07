@@ -457,6 +457,6 @@ What is there:
 - Passkeys (WebAuthn) next to the password.
 - The daemon as two processes, so that the part that talks HTTP has no
   access to the ssh key.
-- Configuring a host, the hosts file and the settings; release upgrades;
-  restoring a backup.
+- Configuring a host and the hosts file; restoring a backup. (The
+  settings of the control center and release upgrades are there.)
 - A service for systemd (Debian); OpenRC has one.
