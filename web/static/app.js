@@ -84,6 +84,7 @@
             [["←", "-"], "close it"],
             [["*"], "open every row"],
             [["Enter", "i"], "the details of the host"],
+            [["x"], "the menu of the host: a few facts and what can be done (also a right click, or a long press)"],
             [["Esc"], "close the details, leave the search"],
         ]],
         ["Showing", [
@@ -140,6 +141,13 @@
         z: "snapshot",
         w: "wg_watch",
     };
+
+    // The key of each action, for the menu of a host
+    const ACTION_KEYS = { snapshot_on: "z", snapshot_off: "z", wg_watch_on: "w", wg_watch_off: "w" };
+
+    for (const [key, action] of Object.entries(KEY_ACTIONS)) {
+        ACTION_KEYS[action] = ACTION_KEYS[action] || key;
+    }
 
     const COLUMNS = [
         ["os", "OS", false],
@@ -1318,6 +1326,35 @@
         }
     }
 
+    // What can be done with a host, in the order it is offered (the
+    // details and the menu of the host)
+    function offersFor(row) {
+        const offer = ["refresh", "deploy", "run", "run_reboot"];
+
+        if ((row.info.rsched === "1" || row.info.pending === "1") && !isRebooting(row.key)) {
+            offer.push("cancel_reboot");
+        }
+
+        if (row.info.waiting && row.info.waiting !== "-") {
+            offer.push("start_waiting");
+        }
+
+        offer.push("backup", "release", "release_reboot");
+
+        // The snapshot before a release upgrade, once the host has said
+        if (row.snap === "on" || row.snap === "off") {
+            offer.push(row.snap === "on" ? "snapshot_off" : "snapshot_on");
+        }
+
+        // The WireGuard watchdog, once the host has said whether it has one
+        if (row.info.wgw) {
+            offer.push(row.info.wgw.startsWith("on") ? "wg_watch_off" : "wg_watch_on");
+        }
+
+        offer.push("reboot");
+        return offer;
+    }
+
     function renderHost(key) {
         const row = rowOf(key);
         const body = $("panel-body");
@@ -1342,31 +1379,8 @@
         }
 
         const actions = el("div", "panel-actions");
-        const offer = ["refresh", "deploy", "run", "run_reboot"];
 
-        if ((row.info.rsched === "1" || row.info.pending === "1") && !isRebooting(row.key)) {
-            offer.push("cancel_reboot");
-        }
-
-        if (row.info.waiting && row.info.waiting !== "-") {
-            offer.push("start_waiting");
-        }
-
-        offer.push("backup", "release", "release_reboot");
-
-        // The snapshot before a release upgrade, once the host has said
-        if (row.snap === "on" || row.snap === "off") {
-            offer.push(row.snap === "on" ? "snapshot_off" : "snapshot_on");
-        }
-
-        // The WireGuard watchdog, once the host has said whether it has one
-        if (row.info.wgw) {
-            offer.push(row.info.wgw.startsWith("on") ? "wg_watch_off" : "wg_watch_on");
-        }
-
-        offer.push("reboot");
-
-        for (const name of offer) {
+        for (const name of offersFor(row)) {
             const button = el("button", "btn" + (name === "reboot" ? " danger" : ""), LABELS[name]);
             button.type = "button";
             button.dataset.action = name;
@@ -4827,6 +4841,11 @@
             action = keys.every((key) => (((rowOf(key) || {}).info || {}).wgw || "").startsWith("on")) ? "wg_watch_off" : "wg_watch_on";
         }
 
+        doAction(action, keys);
+    }
+
+    // An action for these hosts: asked about first where it changes one
+    function doAction(action, keys) {
         if (QUESTIONS[action] || action === "backup") {
             start(action, keys);
             return;
@@ -4839,10 +4858,367 @@
         });
     }
 
+    // --- the menu of a host ------------------------------------------------------------------
+    //
+    // A right click on a host (a long press on a touch screen, x or the
+    // menu key with the keys): a few facts of it and what can be done,
+    // without opening its details. On a host that is one of several picked
+    // ones the actions are for all of them, as in a file manager.
+    const menu = {
+        key: "",
+        keys: [],
+        // What had the focus, to give it back
+        from: null,
+        // A long press: its timer, where it began, and the click that
+        // follows it, which is not one
+        timer: 0,
+        x: 0,
+        y: 0,
+        swallow: false,
+    };
+
+    function menuItem(label, what, value, key, cls) {
+        const item = el("button", "menu-item" + (cls ? " " + cls : ""));
+        item.type = "button";
+        item.setAttribute("role", "menuitem");
+        item.dataset[what] = value;
+        item.appendChild(el("span", "menu-label", label));
+
+        if (key) {
+            item.appendChild(el("kbd", "", key));
+        }
+
+        return item;
+    }
+
+    function closeMenu(refocus) {
+        const node = $("menu");
+
+        if (node.hidden) {
+            return;
+        }
+
+        node.hidden = true;
+        node.replaceChildren();
+        menu.key = "";
+
+        if (refocus && menu.from && menu.from.isConnected) {
+            menu.from.focus();
+        } else if (refocus) {
+            // The overview was drawn anew meanwhile: the same host again
+            const again = menu.fid ? $("fleet").querySelector(`[data-fid="${CSS.escape(menu.fid)}"]`) : null;
+
+            if (again) {
+                again.focus();
+            }
+        }
+
+        menu.from = null;
+    }
+
+    // openMenu KEY X Y FROM - the menu of that host at that place of the
+    // window (the place of FROM, what it was opened from, without one)
+    function openMenu(key, x, y, from) {
+        const row = rowOf(key);
+        const node = $("menu");
+
+        if (!row) {
+            return;
+        }
+
+        const several = state.picked.has(key) && state.picked.size > 1;
+        menu.key = key;
+        menu.keys = several ? [...state.picked] : [key];
+        menu.from = from || null;
+        menu.fid = from && from.dataset ? from.dataset.fid || "" : "";
+        node.replaceChildren();
+
+        const head = el("div", "menu-head");
+        const title = el("div", "menu-title");
+        title.appendChild(el("strong", "menu-name", several ? `${menu.keys.length} picked hosts` : row.name));
+
+        // On a phone, where little of the page is left to tap beside it
+        const close = el("button", "btn quiet menu-close", "Close");
+        close.type = "button";
+        close.dataset.menuClose = "1";
+        title.appendChild(close);
+        head.appendChild(title);
+
+        if (several) {
+            head.appendChild(el("span", "menu-sub", names(menu.keys).join(", ")));
+        } else {
+            const facts = el("dl", "facts menu-facts");
+            fact(facts, "System", row.system !== "-" ? row.system : "");
+            // A host that was never asked has not said what it has
+            fact(facts, "autoupgrade", row.version !== "-" ? row.version : (row.state === "unknown" ? "" : "not installed"));
+            fact(facts, "Last run", row.run_at ? `${age(row.run_at)} ago, ${row.run_res}` : (row.run_res !== "-" ? row.run_res : ""));
+            const next = nextRun(row);
+            fact(facts, "Next run", next ? `in ${span(next - now())}` : "");
+            fact(facts, "Up", row.boot ? age(row.boot) : "");
+            fact(facts, "Backup", row.bk_at ? `${age(row.bk_at)} old` : (row.bk_txt !== "-" ? row.bk_txt : ""));
+            head.appendChild(facts);
+            const busy = busyOf(key);
+            const notes = el("div", "menu-notes");
+
+            if (busy) {
+                notes.appendChild(el("span", "note busy", busy));
+            }
+
+            for (const note of row.notes.concat(oldAnswer(row))) {
+                notes.appendChild(el("span", "note s" + note.sev, note.text));
+            }
+
+            if (notes.childElementCount) {
+                head.appendChild(notes);
+            }
+        }
+
+        node.appendChild(head);
+        const list = el("div", "menu-list");
+        list.appendChild(menuItem(several ? `Details of ${row.name}` : "Details", "menu", "details", "i"));
+
+        if (!several) {
+            list.appendChild(menuItem("Edit its line of the hosts file", "menu", "edit", "e"));
+            list.appendChild(menuItem("Backups kept", "menu", "backups", ""));
+        }
+
+        list.appendChild(menuItem(state.picked.has(key) ? `Unpick ${several ? row.name : "it"}` : "Pick it", "menu", "pick", "Space"));
+
+        if (several) {
+            list.appendChild(menuItem("Pick no host", "menu", "clear", "c"));
+        }
+
+        list.appendChild(el("hr", "menu-rule"));
+
+        // For several hosts: what the bar of the picked ones offers, and
+        // the release upgrades
+        const offer = several
+            ? ["refresh", "deploy", "run", "run_reboot", "cancel_reboot", "backup", "release", "release_reboot"]
+            : offersFor(row);
+
+        for (const name of offer) {
+            if (name === "reboot") {
+                list.appendChild(el("hr", "menu-rule"));
+            }
+
+            list.appendChild(menuItem(LABELS[name], "act", name, ACTION_KEYS[name] || "", name === "reboot" ? "danger" : ""));
+        }
+
+        node.appendChild(list);
+        node.hidden = false;
+
+        // On a narrow screen it is a sheet at the bottom (the style sheet
+        // does that); else at the pointer, inside the window
+        const sheet = window.matchMedia("(max-width: 40rem)").matches;
+        node.classList.toggle("sheet", sheet);
+
+        if (sheet) {
+            node.style.removeProperty("left");
+            node.style.removeProperty("top");
+        } else {
+            if (from && !(x > 0 || y > 0)) {
+                const box = from.getBoundingClientRect();
+                x = box.left;
+                y = box.bottom + 4;
+            }
+
+            const box = node.getBoundingClientRect();
+            const left = Math.max(8, Math.min(x, window.innerWidth - box.width - 8));
+            const topAt = Math.max(8, Math.min(y, window.innerHeight - box.height - 8));
+            node.style.setProperty("left", left + "px");
+            node.style.setProperty("top", topAt + "px");
+        }
+
+        const first = node.querySelector(".menu-item");
+
+        if (first) {
+            first.focus({ preventScroll: true });
+        }
+    }
+
+    // What was chosen in the menu
+    function menuChosen(item) {
+        const key = menu.key;
+        const keys = menu.keys;
+        const what = item.dataset.menu;
+        const action = item.dataset.act;
+        closeMenu(!action && what === "pick");
+
+        if (action) {
+            doAction(action, action === "reboot" ? [key] : keys);
+        } else if (what === "details") {
+            openPanel({ type: "host", key });
+        } else if (what === "edit") {
+            edit.open = true;
+            openPanel({ type: "host", key });
+            const first = $("panel-body").querySelector(".host-edit input");
+
+            if (first) {
+                first.focus();
+            }
+        } else if (what === "backups") {
+            openPanel({ type: "backups", key });
+        } else if (what === "pick") {
+            if (state.picked.has(key)) {
+                state.picked.delete(key);
+            } else {
+                state.picked.add(key);
+            }
+
+            render();
+        } else if (what === "clear") {
+            state.picked.clear();
+            render();
+        }
+    }
+
+    // The keys while the menu is open: true when the key was its own
+    function menuKey(event) {
+        const node = $("menu");
+
+        if (node.hidden) {
+            return false;
+        }
+
+        const items = [...node.querySelectorAll(".menu-item")];
+        const at = items.indexOf(document.activeElement);
+
+        if (event.key === "Escape") {
+            closeMenu(true);
+        } else if (event.key === "ArrowDown") {
+            items[(at + 1) % items.length].focus();
+        } else if (event.key === "ArrowUp") {
+            items[(at - 1 + items.length) % items.length].focus();
+        } else if (event.key === "Home") {
+            items[0].focus();
+        } else if (event.key === "End") {
+            items[items.length - 1].focus();
+        } else if (event.key === "Tab") {
+            closeMenu(true);
+        } else {
+            // Enter and Space are for the button with the focus; no other
+            // key does anything in the overview meanwhile
+            return true;
+        }
+
+        event.preventDefault();
+        return true;
+    }
+
+    // The host a place of the page belongs to: a row of the overview, a
+    // tile of the dashboard
+    function hostAt(target) {
+        if (!target || !target.closest) {
+            return null;
+        }
+
+        const row = target.closest("#fleet .row.host");
+
+        if (row) {
+            return { key: row.dataset.key, from: row.querySelector(".name") };
+        }
+
+        const tile = target.closest("#dash-grid .tile");
+        const name = tile ? tile.querySelector("[data-tile]") : null;
+        return name ? { key: name.dataset.tile, from: name } : null;
+    }
+
+    function wireMenu() {
+        // A right click, the menu key, and the long press where the
+        // browser makes one of it. With Shift it is the browser's own menu
+        document.addEventListener("contextmenu", (event) => {
+            const host = hostAt(event.target);
+
+            if (!host || event.shiftKey) {
+                return;
+            }
+
+            event.preventDefault();
+
+            // The long press below was first
+            if (!$("menu").hidden && menu.key === host.key) {
+                return;
+            }
+
+            openMenu(host.key, event.clientX, event.clientY, host.from);
+        });
+
+        // A long press where the browser makes nothing of it (Safari on a
+        // phone): half a second without moving
+        document.addEventListener("pointerdown", (event) => {
+            menu.swallow = false;
+            clearTimeout(menu.timer);
+
+            if (!$("menu").hidden && !event.target.closest("#menu")) {
+                closeMenu(false);
+            }
+
+            const host = event.pointerType === "touch" ? hostAt(event.target) : null;
+
+            if (!host || event.target.closest("input, .fold")) {
+                return;
+            }
+
+            menu.x = event.clientX;
+            menu.y = event.clientY;
+            menu.timer = setTimeout(() => {
+                menu.swallow = true;
+                openMenu(host.key, menu.x, menu.y, host.from);
+            }, 550);
+        }, true);
+
+        const still = (event) => {
+            if (event.type === "pointermove" && Math.abs(event.clientX - menu.x) + Math.abs(event.clientY - menu.y) < 12) {
+                return;
+            }
+
+            clearTimeout(menu.timer);
+        };
+
+        for (const name of ["pointermove", "pointerup", "pointercancel"]) {
+            document.addEventListener(name, still, true);
+        }
+
+        // The click a long press ends with chooses nothing: not the host
+        // under the finger, and not the entry of the menu that came up there
+        document.addEventListener("click", (event) => {
+            if (menu.swallow) {
+                menu.swallow = false;
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        }, true);
+
+        $("menu").addEventListener("click", (event) => {
+            const item = event.target.closest(".menu-item");
+
+            if (item) {
+                menuChosen(item);
+            } else if (event.target.closest("[data-menu-close]")) {
+                closeMenu(true);
+            }
+        });
+
+        // Elsewhere, the menu would point at nothing
+        window.addEventListener("scroll", (event) => {
+            // Its own list scrolls when it is longer than the window
+            if (!(event.target instanceof Element && event.target.closest("#menu"))) {
+                closeMenu(false);
+            }
+        }, { passive: true, capture: true });
+        window.addEventListener("resize", () => closeMenu(false));
+        window.addEventListener("blur", () => closeMenu(false));
+    }
+
     // The button each text to paste goes with, for Ctrl+Enter
     const PASTE_BUTTONS = { "build-text": "build-go", "add-text": "add-go", "hosts-text": "hosts-save" };
 
     function onKey(event) {
+        // The menu of a host has the keys while it is open
+        if (menuKey(event)) {
+            return;
+        }
+
         // Only Esc in a dialog; dialogs close themselves with it
         if ($("app").hidden || $("confirm").open || $("keys").open || $("dash-pick").open) {
             return;
@@ -4966,6 +5342,13 @@
                     first.focus();
                 }
             }
+        } else if (key === "x") {
+            const host = cursorHost();
+            const from = rowWithFocus() ? rowWithFocus().querySelector(".name") : $("panel-title");
+
+            if (host) {
+                openMenu(host, 0, 0, from);
+            }
         } else if (key === "D") {
             deployOlder();
         } else if (key === "R") {
@@ -4983,6 +5366,7 @@
 
     async function boot() {
         wire();
+        wireMenu();
         const answer = await api("/api/session");
 
         if (answer.ok) {

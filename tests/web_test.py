@@ -253,6 +253,16 @@ class WebTest(unittest.TestCase):
         for path in ("/app.js", "/app.css", "/icon.svg"):
             self.assertEqual(self.ask("GET", path)[0], 200)
 
+        # The menu of a host: its place in the page, and the script and the
+        # style sheet that fill it (the page allows no inline style: the
+        # script places the menu through the style of the element)
+        self.assertIn(b'<div id="menu" class="menu" role="menu"', body)
+        script = self.ask("GET", "/app.js")[2]
+        self.assertIn(b'document.addEventListener("contextmenu"', script)
+        self.assertIn(b"function offersFor(row)", script)
+        self.assertNotIn(b'setAttribute("style"', script)
+        self.assertIn(b".menu.sheet {", self.ask("GET", "/app.css")[2])
+
         self.assertEqual(self.ask("GET", "/../web-users")[0], 404)
         self.assertEqual(self.ask("GET", "/autoupgrade-web")[0], 404)
 

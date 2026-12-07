@@ -124,6 +124,16 @@ The machine with the page does not need root on the hosts:
   version), the field finds a host by name, system or note.
 - A click on a host opens its details at the side, with the actions for it.
   The boxes pick several; the bar at the bottom acts on those picked.
+- A right click on a host (a long press on a phone, `x` or the menu key
+  with the keys) opens its menu, in the overview and on the dashboard: the
+  system, the version, the last and the next run, the uptime, the backup
+  and the notes of the host, then what can be done with it, each with its
+  key: details, its line of the hosts file, the backups kept, pick it, and
+  the actions its details offer, Reboot last. On a host that is one of
+  several picked ones the actions are for all of them (Reboot never is).
+  Arrows move in it, Enter takes an entry, Esc or a click elsewhere closes
+  it. With Shift the right click is the browser's own menu. On a phone it
+  comes up from the bottom.
 - Runs lists the background runs by what they do ("Deploy kvm4", "Refresh
   all hosts"), a failed one with the last line of its log; one of them
   opens its log, which is followed while the run goes on. It is a
@@ -306,7 +316,7 @@ The machine with the page does not need root on the hosts:
   filter, the search and the folds), or none of them when all are; on a
   phone the button under the search does it.
 - `?` shows the keyboard shortcuts: arrows to move, Enter for the details,
-  Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
+  `x` for the menu of the host, Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
   `d` `u` `b` `p` `C` `W` `O` for the actions as in the overview of the
   terminal (on the picked hosts, else the one with the focus), `k` host
   keys, `v` runs, `L` the live view, `m` the dashboard, `S` the settings.
