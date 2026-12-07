@@ -975,7 +975,10 @@ i_state=$ROOT/var/lib/autoupgrade/state
 if [ ! -d "$ROOT/var/lib/autoupgrade" ] && [ -d "$ROOT/run/autoupgrade/state" ]; then
     i_state=$ROOT/run/autoupgrade/state
 fi
-i_now=$(date +%s)
+# The time once, as seconds and as a clock: two readings can lie on both
+# sides of a second, and the next run would be a second off
+i_stamp=$(date '+%s %H %M %S %w')
+i_now=${i_stamp%% *}
 # The next daily run: the timer knows it, otherwise from the schedule
 i_next=""
 if [ -z "$ROOT" ] && [ -e /etc/systemd/system/timers.target.wants/autoupgrade.timer ] && command -v systemctl >/dev/null 2>&1; then
@@ -985,7 +988,7 @@ if [ -z "$ROOT" ] && [ -e /etc/systemd/system/timers.target.wants/autoupgrade.ti
     esac
 fi
 if [ -z "$i_next" ]; then
-    i_next=$(printf '%s\n' "$sched" | awk -v now="$i_now" -v t="$(date '+%H %M %S %w')" '
+    i_next=$(printf '%s\n' "$sched" | awk -v now="$i_now" -v t="${i_stamp#* }" '
         $2 ~ /^[0-9][0-9]:[0-9][0-9]$/ {
             split(t, c, " ")
             wd = -1

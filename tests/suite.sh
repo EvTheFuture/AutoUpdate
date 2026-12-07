@@ -172,6 +172,27 @@ assert_eq "proxmox running containers" 1 "$(proxmox_count_running "$AU_FIXTURES/
 # ---- plan parsers ----
 tab=$(printf '\t')
 apk_plan=$(alpine_parse_simulate <"$AU_FIXTURES/output/apk-simulate.txt")
+# apk 3 pads the counter to the width of the total: every line is one
+apk3_plan=$(printf '%s\n' \
+    '(1/1) Upgrading musl (1.2.5-r24 -> 1.2.6-r3)' \
+    'OK: 796.8 MiB in 271 packages' \
+    '(  1/267) Upgrading alpine-baselayout-data (3.7.2-r0 -> 3.7.2-r1)' \
+    '(  7/267) Replacing libcap2 (2.78-r0 -> 2.78-r0)' \
+    '( 36/267) Installing chrony-common (4.8-r7)' \
+    '( 85/267) Upgrading mkinitfs (3.13.0-r0 -> 3.14.1-r0)' \
+    '(211/267) Upgrading xen-hypervisor (4.20.5-r1 -> 4.21.3-r1)' \
+    '(266/267) Purging libxi (1.8.2-r0)' \
+    'OK: 854.4 MiB in 280 packages' | alpine_parse_simulate)
+assert_eq "apk 3 plan: every line, padded or not" \
+    "upgrade musl 1.2.5-r24 1.2.6-r3|upgrade alpine-baselayout-data 3.7.2-r0 3.7.2-r1|reinstall libcap2 2.78-r0 2.78-r0|install chrony-common - 4.8-r7|upgrade mkinitfs 3.13.0-r0 3.14.1-r0|upgrade xen-hypervisor 4.20.5-r1 4.21.3-r1|remove libxi 1.8.2-r0 -" \
+    "$(printf '%s\n' "$apk3_plan" | tr '\t' ' ' | paste -s -d '|' -)"
+# A new hypervisor needs a reboot, whatever REBOOT_IF_UPGRADED says: the
+# tools that came with it cannot talk to the running one
+printf '%s\n' "$apk3_plan" >"$work/apk3.plan"
+assert_eq "reboot packages: musl and the hypervisor" "musl xen-hypervisor" "$(REBOOT_IF_UPGRADED="musl libc6" restart_reboot_pkgs "$work/apk3.plan")"
+assert_eq "reboot packages: the hypervisor by itself" "xen-hypervisor" "$(REBOOT_IF_UPGRADED="" restart_reboot_pkgs "$work/apk3.plan")"
+printf 'upgrade\txen-hypervisor-4.17-amd64\t4.17.3\t4.17.5\nupgrade\txen-utils-common\t4.17.3\t4.17.5\nremove\txen-hypervisor-4.14-amd64\t4.14\t-\n' >"$work/deb-xen.plan"
+assert_eq "reboot packages: Debian's hypervisor, not one that goes" "xen-hypervisor-4.17-amd64" "$(REBOOT_IF_UPGRADED="" restart_reboot_pkgs "$work/deb-xen.plan")"
 assert_eq "apk plan lines" "6" "$(printf '%s\n' "$apk_plan" | wc -l | tr -d ' ')"
 assert_contains "apk upgrade" "$apk_plan" "upgrade${tab}musl${tab}1.2.5-r9${tab}1.2.5-r10"
 assert_contains "apk install" "$apk_plan" "install${tab}libfoo${tab}-${tab}2.1.0-r0"

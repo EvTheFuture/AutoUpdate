@@ -62,7 +62,7 @@ entry run at 03:15), otherwise `REBOOT=auto` never finds the window open.
 | `AUTOREMOVE` | `no` | Debian/Proxmox packages no longer needed (old kernels, leftover dependencies): `no` lists them, `yes` removes them after the upgrade, `purge` also their configuration |
 | `PROTECTED_PKGS` | `auto` | a run that would remove one stops |
 | `MAX_REMOVALS` | `5` | more removals stop the run (not a release upgrade, which says how many it removes) |
-| `REBOOT_IF_UPGRADED` | `musl libc6 glibc systemd` | these need a reboot rather than restarts |
+| `REBOOT_IF_UPGRADED` | `musl libc6 glibc systemd` | these need a reboot rather than restarts. The Xen hypervisor (`xen-hypervisor`, `xen-hypervisor-*`) always does, listed or not: its new tools cannot talk to the running one |
 | `PIKVM_UPDATER` | `auto` | PiKVM: what does the upgrade. `auto`: `pikvm-update`, PiKVM's own updater, where it is installed: everything or nothing (no package is held until the reboot window), yes where a package replaces another one, PiKVM's own transitions. Its reboot at the end is kept from happening: the reboot rules here say when. `pacman`: `pacman -Su` by autoupgrade itself, as on a host without `pikvm-update` |
 | `PIKVM_CONFLICTS` | `ask` | PiKVM: a new package conflicting with an installed one or replacing it (kvmd and `wpa_supplicant-pikvm`, `wiringpi` for `wiringpi-pikvm`): `ask` stops the run and says which and what to do by hand, `remove` lets pacman remove the installed one (`--ask=4`), as answering yes by hand; it also tries once more when pacman dropped a new package in favour of the new version of an installed one that cannot stand in for it (then without upgrading that one, so that it is replaced) |
 

@@ -211,11 +211,15 @@ restart_phase() {
     done
 }
 
-# Packages whose upgrade needs a reboot instead of service restarts
+# Packages whose upgrade needs a reboot instead of service restarts:
+# REBOOT_IF_UPGRADED, and always the Xen hypervisor (xen-hypervisor on
+# Alpine, xen-hypervisor-VERSION-ARCH on Debian). The new one runs only
+# after a reboot, and after a change of its version the tools that came
+# with it cannot talk to the running one ("xl list: Permission denied")
 restart_reboot_pkgs() {
     awk -F '\t' '$1 != "remove" { print $2 }' "$1" | while IFS= read -r _rr_pkg; do
 
-        if pkg_in_list "$_rr_pkg" "$REBOOT_IF_UPGRADED"; then
+        if pkg_in_list "$_rr_pkg" "$REBOOT_IF_UPGRADED xen-hypervisor xen-hypervisor-*"; then
             printf '%s\n' "$_rr_pkg"
         fi
     done | words_line

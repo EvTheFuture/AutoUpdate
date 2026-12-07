@@ -78,8 +78,12 @@ alpine_health() {
 
 # Turn "apk upgrade --simulate" output into plan lines:
 # action<TAB>name<TAB>old<TAB>new
+# apk 3 (Alpine 3.23) pads the counter to the width of the total,
+# "(  1/267)": the blanks go first, or every line before the last digit
+# place was no plan line (the first 99 of 267 packages, musl among them)
 alpine_parse_simulate() {
     awk -v OFS='\t' '
+        /^\( +[0-9]/ { sub(/^\( +/, "(") }
         $1 ~ /^\([0-9]+\/[0-9]+\)$/ {
             old = $4
             new = $6
