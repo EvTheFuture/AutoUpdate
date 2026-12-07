@@ -426,6 +426,19 @@ SNAPSHOT_KEEP=3
 # the last may have come with the first. 0: only SNAPSHOT_KEEP counts
 SNAPSHOT_KEEP_DAYS=7
 
+# The packet filter through an upgrade. Before one, the rules iptables and
+# ip6tables have loaded are counted and kept in a file of the state
+# directory. After it, before any reboot:
+#   - their commands are gone though rules are loaded: installed again
+#   - their commands use nftables now and do not see the rules the old ones
+#     loaded (Alpine 3.19): the service of the package would save an empty
+#     rule set over the saved rules at the reboot (SAVE_ON_STOP=yes). The
+#     rules loaded now are written to its file and the service is marked
+#     stopped, so that it saves nothing at this reboot
+# yes: do that. report: only say it. Whenever it is not right, the run ends
+# with ACTION NEEDED and does not reboot by itself
+FIREWALL_KEEP="yes"
+
 # Volumes left out when the disks of a guest are snapshotted here (this
 # host is the Xen dom0 or driver domain that holds them): patterns for
 # their dataset names, separated by spaces, upper and lower case the

@@ -9938,6 +9938,114 @@ out=$(AU_TEST_SOURCE=0 AU_ALLOW_NONROOT=1 $AU_TEST_SHELL "$AU_BIN" --config "$wo
 rc=$?
 assert_rc "event: without a channel nothing fails" 0
 
+# The packet filter through an upgrade: what loads the rules at the next
+# boot is still there, and takes them
+mkdir -p "$work/fw/bin" "$work/fw/keep" "$work/fw/root/etc/conf.d" "$work/fw/root/etc/iptables" "$work/fw/tmp" "$work/fw/state"
+cat >"$work/fw/bin/iptables-save" <<STUB
+#!/bin/sh
+# Stand-in: the legacy one sees the rules, the one of nftables none
+if [ -f "$work/fw/nft" ]; then
+    echo "# Warning: iptables-legacy tables present, use iptables-legacy-save to see them"
+    exit 0
+fi
+
+printf '*filter\n:INPUT DROP [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT\nCOMMIT\n'
+STUB
+cat >"$work/fw/bin/iptables" <<STUB
+#!/bin/sh
+if [ -f "$work/fw/nft" ]; then
+    echo "iptables v1.8.10 (nf_tables)"
+else
+    echo "iptables v1.8.9 (legacy)"
+fi
+STUB
+cat >"$work/fw/keep/iptables-restore" <<STUB
+#!/bin/sh
+cat >/dev/null
+
+if [ -f "$work/fw/bad" ]; then
+    echo "iptables-restore v1.8.10 (nf_tables): Couldn't load match 'weird'" >&2
+    exit 2
+fi
+
+echo "restore \$*" >>"$work/fw/log"
+STUB
+cat >"$work/fw/bin/rc-service" <<STUB
+#!/bin/sh
+echo "rc-service \$*" >>"$work/fw/log"
+
+case "\$2" in
+status) [ -f "$work/fw/started.\$1" ] ;;
+zap) rm -f "$work/fw/started.\$1" ;;
+esac
+STUB
+cat >"$work/fw/bin/apk" <<STUB
+#!/bin/sh
+echo "apk \$*" >>"$work/fw/log"
+
+if [ "\$1" = add ]; then
+    cp "$work/fw/keep/iptables-restore" "$work/fw/bin/iptables-restore"
+fi
+STUB
+chmod +x "$work/fw/bin/"* "$work/fw/keep/iptables-restore"
+# fwt FUNCTION - one of them with the stand-ins, and what it leaves to say
+fwt() {
+    (
+        PATH="$work/fw/bin:/usr/bin:/bin"
+        AU_ROOT="$work/fw/root"
+        AU_TMP="$work/fw/tmp"
+        AU_STATE_DIR="$work/fw/state"
+        AU_LOG_FILE="$work/fw/logfile"
+        AU_RUN_ID=20261207-120000-1
+        AU_BACKEND=alpine
+        AU_BACKEND_PREFIXES=alpine
+        AU_REPORT="$work/fw/report"
+        AU_CHECK_FAILS=0
+        FIREWALL_KEEP=${FW_KEEP:-yes}
+        : >"$AU_REPORT"
+        "$@"
+        cat "$AU_REPORT"
+        echo "veto=[${AU_FIREWALL_VETO:-}]"
+    ) 2>&1
+}
+cp "$work/fw/keep/iptables-restore" "$work/fw/bin/iptables-restore"
+echo "saved before" >"$work/fw/root/etc/iptables/rules-save"
+: >"$work/fw/started.iptables"
+fwt firewall_before >/dev/null
+assert_eq "firewall: the rules loaded before the upgrade are counted" "iptables 2 legacy" "$(cut -f 1-3 "$work/fw/tmp/fw-before" | tr '\t' ' ')"
+assert_contains "firewall: and kept" "$(cat "$work/fw/state/firewall/iptables.20261207-120000-1")" "-A INPUT -p tcp --dport 22 -j ACCEPT"
+assert_eq "firewall: nothing changed, nothing said" "veto=[]" "$(fwt firewall_after)"
+# The upgrade took the commands away and brought those of nftables
+rm -f "$work/fw/bin/iptables-restore" "$work/fw/log"
+: >"$work/fw/nft"
+fout=$(FW_KEEP=report fwt firewall_after)
+assert_contains "firewall report: commands gone is said" "$fout" "[FAIL] iptables: 2 rule(s) are loaded and the upgrade took its commands away"
+assert_contains "firewall report: no reboot by itself" "$fout" "veto=[the commands of iptables are gone]"
+assert_eq "firewall report: nothing installed" no "$([ -f "$work/fw/log" ] && grep -q '^apk' "$work/fw/log" && echo yes || echo no)"
+fout=$(fwt firewall_after)
+assert_contains "firewall: commands gone are installed again" "$fout" "[ok]   iptables: 2 rule(s) are loaded and the upgrade took its commands away: installed again"
+assert_contains "firewall: the saved rules are kept through the change to nftables" "$fout" "The rules loaded now are written to /etc/iptables/rules-save"
+assert_contains "firewall: nothing stands against the reboot" "$fout" "veto=[]"
+assert_contains "firewall: the file the service loads has the rules loaded now" "$(cat "$work/fw/root/etc/iptables/rules-save")" "-A INPUT -i lo -j ACCEPT"
+assert_eq "firewall: what was saved before is kept next to it" "saved before" "$(cat "$work/fw/root/etc/iptables/rules-save.before-20261207-120000-1")"
+assert_eq "firewall: tried with the new commands, then the service marked stopped" "apk add iptables|restore --test|rc-service iptables status|rc-service iptables zap|rc-service iptables status" "$(paste -s -d '|' "$work/fw/log")"
+: >"$work/fw/started.iptables"
+fout=$(FW_KEEP=report fwt firewall_after)
+assert_contains "firewall report: the saved rules would be lost" "$fout" "an empty rule set over /etc/iptables/rules-save"
+assert_contains "firewall report: no reboot by itself then" "$fout" "veto=[the saved rules of iptables would be lost at the reboot]"
+: >"$work/fw/bad"
+fout=$(fwt firewall_after)
+assert_contains "firewall: rules the new commands do not take" "$fout" "they do not take the 2 rule(s) loaded now (iptables-restore v1.8.10 (nf_tables): Couldn't load match 'weird')"
+assert_contains "firewall: no reboot by itself with those" "$fout" "veto=[the rules of iptables do not load with its new commands]"
+rm -f "$work/fw/bad"
+echo 'SAVE_ON_STOP="no"' >"$work/fw/root/etc/conf.d/iptables"
+fout=$(fwt firewall_after)
+assert_contains "firewall: a service that saves nothing at its stop is left alone" "$fout" "[info] iptables: its commands use nftables from this release on; they take the 2 rule(s) loaded now (tried), and its service loads /etc/iptables/rules-save at boot as before"
+assert_eq "firewall: still started then" yes "$([ -f "$work/fw/started.iptables" ] && echo yes || echo no)"
+rm -f "$work/fw/bin/iptables-save"
+fwt firewall_before >/dev/null
+assert_eq "firewall: no rules loaded, nothing to look after" 0 "$(wc -c <"$work/fw/tmp/fw-before" | tr -d ' ')"
+assert_contains "config: FIREWALL_KEEP" "$(printf 'FIREWALL_KEEP=maybe\n' >"$work/fw/bad.conf"; AU_CONFIG="$work/fw/bad.conf" sh "$AU_BIN" --check 2>&1 | head -n 3)" "FIREWALL_KEEP must be one of: yes report, got 'maybe'"
 # Several control centers: a center "B" with three hosts behind a stand-in
 # for their gate, another control center ("central") that reaches B with a
 # key B ties to --center-serve, and one that may only look and back up

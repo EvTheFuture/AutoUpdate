@@ -822,6 +822,17 @@ alpine_diskless_media_rw() {
     cleanup_add "sync; $(alpine_mount_cmd) -o remount,ro '$_am_mp' >>'$AU_LOG_FILE' 2>&1"
 }
 
+# alpine_firewall_install CMD - the commands of iptables or ip6tables,
+# installed again: under their own name, or with iptables, which has
+# both from 3.19 on
+alpine_firewall_install() {
+    log INFO "firewall: apk add $1"
+
+    if ! apk add "$1" >>"$AU_LOG_FILE" 2>&1; then
+        apk add iptables >>"$AU_LOG_FILE" 2>&1 || return 1
+    fi
+}
+
 # True if lbu reports uncommitted changes
 alpine_diskless_lbu_dirty() {
     [ -n "$(lbu status 2>/dev/null)" ]

@@ -546,6 +546,10 @@ run_main() {
     state_clear release_switched
     _rm_since=$(cut -d ' ' -f 1 "$AU_ROOT/proc/uptime" 2>/dev/null)
 
+    # The packet filter: what is loaded now, to see after the upgrade
+    # that the next boot loads it too
+    firewall_before
+
     # How far it is, now and then, while it runs
     upgrade_progress_start "$AU_PLAN_COUNT"
     be upgrade "$_rm_held" "$AU_TMP/plan" && _rm_up=0 || _rm_up=1
@@ -601,6 +605,10 @@ run_main() {
     if [ "$AU_PLAN_KERNEL" = 1 ] && [ "$FALLBACK" = yes ]; then
         lkg_restore_modules
     fi
+
+    # The commands of the packet filter are still there and take the
+    # rules that are loaded
+    firewall_after
 
     if [ -n "$AU_RUN_NOTES" ]; then
         printf '%s' "$AU_RUN_NOTES" | while IFS= read -r _rm_note; do
@@ -678,8 +686,8 @@ run_main() {
         return
     fi
 
-    if [ "$AU_DOCKER_FAILED" = 1 ]; then
-        run_finish "ACTION NEEDED" "$_rm_summary" "$AU_EXIT_ACTION"
+    if [ "$AU_DOCKER_FAILED" = 1 ] || [ -n "${AU_FIREWALL_VETO:-}" ]; then
+        run_finish "ACTION NEEDED" "$_rm_summary${AU_FIREWALL_VETO:+, $AU_FIREWALL_VETO}" "$AU_EXIT_ACTION"
         return
     fi
 

@@ -225,6 +225,15 @@ reboot_phase() {
         return
     fi
 
+    # The packet filter would not be loaded after this boot (firewall_after
+    # said why)
+    if [ -n "${AU_FIREWALL_VETO:-}" ]; then
+        state_set pending_reboot "$AU_RUN_ID: $_rb_why"
+        state_set pending_reboot_boot_id "$(boot_id)"
+        run_finish "ACTION NEEDED" "$_rb_summary, not rebooting: $AU_FIREWALL_VETO" "$AU_EXIT_ACTION"
+        return
+    fi
+
     state_clear boot_blocked
     AU_KERNEL_TARGET=$(be kernel_target 2>/dev/null)
     # The reason of an earlier pending reboot already starts with its run
