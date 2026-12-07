@@ -442,6 +442,11 @@ run_release_tool() {
 }
 
 run_main() {
+    # What the backend reads before anything is changed
+    if be_has run_begin; then
+        be run_begin
+    fi
+
     AU_CHECK_FAILS=0
     AU_CHECK_WARNS=0
     AU_RUN_NOTES=""

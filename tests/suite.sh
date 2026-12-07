@@ -7326,6 +7326,76 @@ unset AU_LBU_STATUS
 assert_not_contains "diskless dirty lbu, LBU_COMMIT=yes: no guard" "$out" "an upgrade with a new kernel set would not be committed"
 assert_contains "diskless dirty lbu, LBU_COMMIT=yes: committed" "$cmds" "lbu commit"
 
+# A release upgrade on a diskless host, with an lbu that behaves as lbu
+# does: the switch of the package sources is a change of the run itself.
+# It is no reason not to commit (0.9.113 refused the upgrade for it, and
+# before that the upgrade was not committed and rebooted away)
+mkdir -p "$work/lbuc" "$work/rcurl"
+cat >"$work/rcurl/curl" <<'STUB'
+#!/bin/sh
+# The mirror: v3.23 is the latest stable branch; everything else is taken
+case "$*" in
+*latest-releases.yaml*) printf -- '-\n  branch: v3.23\n' ;;
+*"/v3.23/"*) exit 0 ;;
+*dl-cdn.alpinelinux.org*) exit 22 ;;
+esac
+
+exit 0
+STUB
+cat >"$work/rcurl/apk" <<STUB
+#!/bin/sh
+# apk that has nothing left to do once it upgraded on the branch the
+# package sources name
+branch=\$(sed -n 's|.*/\\(v[0-9.]*\\)/main.*|\\1|p' "\$AU_ROOT/etc/apk/repositories" | head -n 1)
+
+case " \$* " in
+*" upgrade "*"--simulate "*)
+
+    if [ "\$(cat "$work/apk-done" 2>/dev/null)" = "\$branch" ]; then
+        echo "OK: 232 MiB in 152 packages"
+        exit 0
+    fi
+    ;;
+" upgrade "*) printf '%s\\n' "\$branch" >"$work/apk-done" ;;
+esac
+
+exec "$AU_FIXTURES/bin/alpine/apk" "\$@"
+STUB
+chmod +x "$work/rcurl/curl" "$work/rcurl/apk"
+# dlr_run - a release upgrade of a copy of the diskless host
+dlr_run() {
+    rm -rf "$work/dlr" "$work/rs" "$work/cmd.log" "$work/apk-done"
+    cp -a "$AU_FIXTURES/roots/alpine-diskless" "$work/dlr"
+    cp "$work/dlr/etc/apk/repositories" "$work/lbuc/repositories"
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$work/dlr" AU_LBU_COMMITTED="$work/lbuc" \
+            PATH="$work/rcurl:$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run-nokernel.conf" --release-upgrade 2>&1
+    )
+    rc=$?
+    cmds=$(cat "$work/cmd.log" 2>/dev/null)
+}
+dlr_run
+assert_contains "diskless release upgrade: done" "$out" "Result: REBOOT PENDING - release upgrade to v3.23"
+assert_not_contains "diskless release upgrade: its own switch is no unsaved change" "$out" "lbu has changes that are not saved"
+assert_not_contains "diskless release upgrade: nor a reason not to commit" "$out" "lbu had uncommitted changes"
+assert_contains "diskless release upgrade: the upgrade" "$cmds" "apk upgrade --available"
+assert_eq "diskless release upgrade: committed after it" "lbu commit" "$(printf '%s\n' "$cmds" | sed -n '/apk upgrade --available/,$p' | grep -x 'lbu commit')"
+assert_contains "diskless release upgrade: the next boot has the new sources" "$(cat "$work/lbuc/repositories")" "/v3.23/main"
+# A change of somebody else that lbu has not saved: nothing is done, the
+# upgrades within the current release that would come first included
+AU_LBU_STATUS="U etc/hosts
+"
+export AU_LBU_STATUS
+dlr_run
+unset AU_LBU_STATUS
+assert_contains "diskless release upgrade, unsaved change: stopped" "$out" "[FAIL] lbu has changes that are not saved (etc/hosts): the release upgrade would not be committed"
+assert_not_contains "diskless release upgrade, unsaved change: nothing upgraded" "$cmds" "apk upgrade"
+assert_contains "diskless release upgrade, unsaved change: the sources stay" "$(cat "$work/dlr/etc/apk/repositories")" "/v3.22/main"
+
 # The modloop gets the packages of loaded out-of-tree modules also when
 # they are not installed
 mkdir -p "$work/mp/proc" "$work/mpbin"

@@ -506,6 +506,16 @@ release_main() {
     esac
 
     be_has release_next || die "release upgrades are not supported on $AU_BACKEND"
+
+    # What the backend reads before anything is changed (the package
+    # sources are switched below)
+    if be_has run_begin; then
+        be run_begin
+    fi
+
+    # The upgrades within the current release that are done first belong
+    # to the release upgrade: what stops it stops them
+    AU_RELEASE_INTENT=1
     AU_CHECK_FAILS=0
     _rl_next=$(be release_next) || die "cannot determine the current release"
 

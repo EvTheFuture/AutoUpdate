@@ -133,7 +133,9 @@ A diskless host boots into its last `lbu commit`. So while lbu has changes
 that are not saved, a run never reboots it, and with `LBU_COMMIT=auto` a
 release upgrade or an upgrade that builds a new kernel set does not start:
 the new kernel set (with a Xen host's hypervisor) would be on the boot
-media while the reboot brings back the old system.
+media while the reboot brings back the old system. What counts is what lbu
+had not saved before the run began: the run's own changes (the package
+sources of a release upgrade) are committed with the upgrade.
 
 ## When is a reboot needed
 

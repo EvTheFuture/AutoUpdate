@@ -1,7 +1,24 @@
 #!/bin/sh
-# Test stub for lbu: status prints $AU_LBU_STATUS, commit is recorded
+# Test stub for lbu: status prints $AU_LBU_STATUS, commit is recorded.
+# With AU_LBU_COMMITTED (a directory) it also behaves as lbu does for
+# /etc/apk/repositories: status lists the file while it differs from the
+# copy of the last commit there, and commit takes a new copy
 
 case "$1" in
-status) printf '%s' "${AU_LBU_STATUS:-}" ;;
+status)
+    printf '%s' "${AU_LBU_STATUS:-}"
+
+    if [ -n "${AU_LBU_COMMITTED:-}" ] &&
+        ! cmp -s "$AU_ROOT/etc/apk/repositories" "$AU_LBU_COMMITTED/repositories"; then
+        printf 'U etc/apk/repositories\n'
+    fi
+    ;;
+commit)
+    printf 'lbu %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+
+    if [ -n "${AU_LBU_COMMITTED:-}" ]; then
+        cp "$AU_ROOT/etc/apk/repositories" "$AU_LBU_COMMITTED/repositories"
+    fi
+    ;;
 *) printf 'lbu %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
 esac

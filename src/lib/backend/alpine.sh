@@ -843,9 +843,43 @@ alpine_diskless_lbu_dirty() {
     [ -n "$(lbu status 2>/dev/null)" ]
 }
 
-# What lbu has not saved, at most three of them on one line
+# alpine_diskless_run_begin - what lbu has not saved, read once before
+# the run changes anything: a release upgrade switches
+# /etc/apk/repositories and a kernel change can add mkinitfs features, and
+# neither is a change of somebody else that the run must not commit
+alpine_diskless_run_begin() {
+    if [ "${AU_LBU_BEFORE_SET:-0}" = 1 ]; then
+        return 0
+    fi
+
+    AU_LBU_BEFORE=$(lbu status 2>/dev/null)
+    AU_LBU_BEFORE_SET=1
+
+    if [ -n "$AU_LBU_BEFORE" ]; then
+        log INFO "lbu has changes that are not saved, before this run: $(alpine_diskless_lbu_list "$AU_LBU_BEFORE")"
+    fi
+}
+
+# True if lbu had changes that were not saved before this run (as
+# alpine_diskless_run_begin read them; read now when it did not run)
+alpine_diskless_lbu_dirty_before() {
+    if [ "${AU_LBU_BEFORE_SET:-0}" = 1 ]; then
+        [ -n "$AU_LBU_BEFORE" ]
+        return
+    fi
+
+    alpine_diskless_lbu_dirty
+}
+
+# alpine_diskless_lbu_list [STATUS] - what lbu has not saved (or the lines
+# of lbu status given), at most three of them on one line
 alpine_diskless_lbu_list() {
-    _ll_all=$(lbu status 2>/dev/null | awk 'NF { print $NF }')
+    if [ $# -gt 0 ]; then
+        _ll_all=$(printf '%s\n' "$1" | awk 'NF { print $NF }')
+    else
+        _ll_all=$(lbu status 2>/dev/null | awk 'NF { print $NF }')
+    fi
+
     _ll_n=$(printf '%s\n' "$_ll_all" | grep -c .)
     printf '%s' "$(printf '%s\n' "$_ll_all" | head -n 3 | paste -s -d ' ' -)"
 
@@ -854,29 +888,31 @@ alpine_diskless_lbu_list() {
     fi
 }
 
-# alpine_diskless_upgrade_guard - before the upgrade: with changes lbu has
-# not saved and LBU_COMMIT=auto, the run commits nothing, and the next
+# alpine_diskless_upgrade_guard - before the upgrade: with changes lbu had
+# not saved before the run and LBU_COMMIT=auto, the run commits nothing, and the next
 # boot brings back the system of the last commit. A release upgrade or a
 # new kernel set would then leave the boot media with a kernel set (and
 # its hypervisor) for a system that is not there: neither is done
 alpine_diskless_upgrade_guard() {
-    if [ "$LBU_COMMIT" != auto ] || ! alpine_diskless_lbu_dirty; then
+    if [ "$LBU_COMMIT" != auto ] || ! alpine_diskless_lbu_dirty_before; then
         return 0
     fi
 
     # A kernel set is built only with DISKLESS_KERNEL=yes; without it the
     # media keeps the one it has
-    if [ -z "${AU_RELEASE_TARGET:-}" ] && { [ "${AU_PLAN_KERNEL:-0}" != 1 ] || [ "$DISKLESS_KERNEL" != yes ]; }; then
+    _ug_release=${AU_RELEASE_TARGET:-}${AU_RELEASE_INTENT:-}
+
+    if [ -z "$_ug_release" ] && { [ "${AU_PLAN_KERNEL:-0}" != 1 ] || [ "$DISKLESS_KERNEL" != yes ]; }; then
         return 0
     fi
 
     _ug_what="the release upgrade"
 
-    if [ -z "${AU_RELEASE_TARGET:-}" ]; then
+    if [ -z "$_ug_release" ]; then
         _ug_what="an upgrade with a new kernel set"
     fi
 
-    check_item fail "lbu has changes that are not saved ($(alpine_diskless_lbu_list)): $_ug_what would not be committed, and the next boot would bring back the old system with the new kernel set on the boot media. Look at them (lbu diff), save them (lbu commit), then run again"
+    check_item fail "lbu has changes that are not saved (${AU_LBU_BEFORE:+$(alpine_diskless_lbu_list "$AU_LBU_BEFORE")}): $_ug_what would not be committed, and the next boot would bring back the old system with the new kernel set on the boot media. Look at them (lbu diff), save them (lbu commit), then run again"
 }
 
 # alpine_diskless_reboot_veto - a reboot loads the system of the last lbu
@@ -908,7 +944,9 @@ alpine_diskless_upgrade() {
     alpine_diskless_media_rw || return 1
     _ad_dirty=0
 
-    if alpine_diskless_lbu_dirty; then
+    # As it was before the run: what the run changed itself since (the
+    # package sources of a release upgrade) is committed with the upgrade
+    if alpine_diskless_lbu_dirty_before; then
         _ad_dirty=1
     fi
 

@@ -110,7 +110,7 @@ done
 | "another autoupgrade run holds the lock" | a run is in progress; `--status` shows it |
 | notifications not arriving | `autoupgrade --test-notify`; `--check` shows spooled ones |
 | diskless: "lbu had uncommitted changes" | changes of your own were there before the upgrade, so autoupgrade committed nothing, the upgrade included, and does not reboot; review them (`lbu diff`) and run `lbu commit` yourself, then reboot (`b`) |
-| diskless: "lbu has changes that are not saved" | before a release upgrade or a new kernel set (`LBU_COMMIT=auto`): nothing was upgraded; at the reboot: the host was not rebooted. Review them (`lbu diff`), `lbu commit`, run again |
+| diskless: "lbu has changes that are not saved" | changes that were there before the run began (the line names them). Before a release upgrade or a new kernel set (`LBU_COMMIT=auto`): nothing was upgraded; at the reboot: the host was not rebooted. Review them (`lbu diff`), `lbu commit`, run again |
 | diskless: "update-kernel ran out of room" | the staging place was too small for the build, the boot media is unchanged; set `DISKLESS_STAGING` to a directory on a disk (an LV with a `noauto` line in fstab does) and run again: the run builds the set that is still pending |
 
 Every run writes its full log to `/var/log/autoupgrade/`; `--status` shows
