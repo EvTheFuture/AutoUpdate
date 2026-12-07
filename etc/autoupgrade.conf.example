@@ -348,14 +348,18 @@ DISKLESS_KERNEL="yes"
 # kernel update needs (1-9)
 DISKLESS_KEEP_SETS="3"
 
-# Where the new kernel set is built. update-kernel unpacks the kernel,
-# modules and firmware there, roughly 5 times the size of the current set
-# (vmlinuz + initramfs + modloop), and removes it all afterwards.
-#   auto     RAM when it has room, otherwise the boot media
+# Where the new kernel set is built. update-kernel downloads and unpacks
+# the kernel, the module packages and all of linux-firmware there, roughly
+# 8 times the size of the current set (vmlinuz + initramfs + modloop; 2 GB
+# and more for linux-lts), and it is all removed afterwards.
+#   auto     RAM when it has room, otherwise the boot media when that has
+#            room and is not vfat (no symbolic links)
 #   ram      always RAM (/tmp)
-#   media    always the boot media (small RAM, slow on SD cards)
-#   /path    a directory on a mounted disk, e.g. "/mnt/data"; a missing
-#            directory stops the kernel update before the media is touched
+#   media    always the boot media (small RAM, slow on SD cards; not vfat)
+#   /path    a directory on a disk, e.g. "/mnt/data". With a line in fstab
+#            (noauto) it is created and mounted for the build and unmounted
+#            after it; a directory that is missing or not mounted otherwise
+#            stops the kernel update before the media is touched
 DISKLESS_STAGING="auto"
 
 # Extra packages for the modloop besides the installed *-<flavor> ones and

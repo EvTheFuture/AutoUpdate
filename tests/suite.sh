@@ -978,6 +978,74 @@ assert_eq "kernel step packages" "installing the kernel and firmware packages (a
 assert_contains "kernel step watched" "$(cat "$work/watch.out")" "kernel set: installing the kernel and firmware packages (apk), 0m0"
 assert_contains "kernel step change shown" "$(cat "$work/watch.out")" "kernel set: compressing the modloop (mksquashfs), 0m0"
 assert_eq "kernel step shown once each" 2 "$(wc -l <"$work/watch.out" | tr -d ' ')"
+# Without a terminal the steps are lines of their own, with the room that
+# is left in the staging place; the least room seen is kept
+(
+    PATH="$work/pgbin:$PATH"
+    AU_LOG_FILE="$work/uk.log"
+    AU_TMP="$work"
+    AU_TEST_WATCH_STEP=1
+    alpine_diskless_watch 0 "$work" >"$work/watch0.out" &
+    _w=$!
+    sleep 2
+    kill "$_w"
+)
+assert_contains "kernel step as a line of its own" "$(cat "$work/watch0.out")" "  [info] kernel set: compressing the modloop (mksquashfs), 0m0"
+assert_contains "kernel step with the room left" "$(cat "$work/watch0.out")" " MB free"
+assert_eq "kernel staging: least room kept" yes "$([ "$(cat "$work/kernel-staging-low")" -gt 0 ] && echo yes || echo no)"
+# A lack of room is told apart from other failures
+rm -f "$work/update-kernel.nospace"
+printf 'pigz: abort: write error on <stdout> (No space left on device)\n' |
+    AU_LOG_FILE="$work/uk.log" AU_TMP="$work" alpine_diskless_output 0
+assert_eq "update-kernel output: no room seen" yes "$([ -e "$work/update-kernel.nospace" ] && echo yes || echo no)"
+
+# Room for the build: eight times the set, or what the last build took
+# (in the info file of the set on the media) and a fifth
+mkdir -p "$work/stg/media/usb/boot" "$work/stg/proc" "$work/stg/etc"
+dd if=/dev/zero of="$work/stg/media/usb/boot/modloop-lts" bs=1024 count=100 2>/dev/null
+stg() {
+    (
+        AU_ROOT="$work/stg"
+        AU_ALPINE_MEDIA=usb
+        AU_BACKEND=alpine-diskless
+        # shellcheck disable=SC2317,SC2329
+        alpine_flavor() { echo lts; }
+        "$@"
+    )
+}
+stg_set=$(stg alpine_kernel_set_kb)
+assert_eq "staging room: eight times the set" "$((stg_set * 8))" "$(stg alpine_diskless_staging_kb)"
+printf 'release=6.12.1-0-lts\nverified=yes\nstaging_kb=2000000\n' >"$work/stg/media/usb/boot/autoupgrade-set.info"
+assert_eq "staging room: what the last build took" 2400000 "$(stg alpine_diskless_staging_kb)"
+# The boot media: vfat has no symbolic links
+printf 'tmpfs / tmpfs rw 0 0\n/dev/sdb1 /media/usb vfat ro 0 0\n' >"$work/stg/proc/mounts"
+assert_eq "staging: a vfat media cannot hold the build" yes "$(stg alpine_diskless_media_plain && echo yes || echo no)"
+printf 'tmpfs / tmpfs rw 0 0\n/dev/sdb1 /media/usb ext4 ro 0 0\n' >"$work/stg/proc/mounts"
+assert_eq "staging: an ext4 media can" no "$(stg alpine_diskless_media_plain && echo yes || echo no)"
+# auto: RAM when it has room, the media only when it can hold the build
+stg_auto() {
+    stg_ram=$1 stg_media=$2 stg eval '
+        DISKLESS_STAGING=auto
+        alpine_diskless_ram_free_kb() { echo "$stg_ram"; }
+        space_free_kb() { echo "$stg_media"; }
+        alpine_diskless_staging_base'
+}
+assert_eq "staging auto: RAM with room" "${TMPDIR:-/tmp}" "$(stg_auto 9999999 0)"
+assert_eq "staging auto: the media when RAM is short" /media/usb "$(stg_auto 10 9999999)"
+assert_eq "staging auto: RAM when the media is short too" "${TMPDIR:-/tmp}" "$(stg_auto 10 2400100)"
+printf 'tmpfs / tmpfs rw 0 0\n/dev/sdb1 /media/usb vfat ro 0 0\n' >"$work/stg/proc/mounts"
+assert_eq "staging auto: never a vfat media" "${TMPDIR:-/tmp}" "$(stg_auto 10 9999999)"
+# A directory of fstab that is not mounted is mounted for the build
+printf 'UUID=5F2C-AE8F /media/usb vfat noauto,ro 0 0\n/dev/vg_usb/lv_build /kernel_build ext4 noauto,noatime 0 0\n' >"$work/stg/etc/fstab"
+assert_eq "staging on demand: in fstab, not mounted" yes "$(stg alpine_diskless_staging_ondemand /kernel_build && echo yes || echo no)"
+assert_eq "staging on demand: not what fstab does not know" no "$(stg alpine_diskless_staging_ondemand /srv/build && echo yes || echo no)"
+assert_eq "staging on demand: never the media" no "$(stg alpine_diskless_staging_ondemand /media/usb && echo yes || echo no)"
+assert_contains "check: staging mounted for the build" "$(stg eval 'DISKLESS_KERNEL=yes; DISKLESS_STAGING=/kernel_build; AU_LOG_FILE=""; check_diskless_staging')" \
+    "kernel set builds in /kernel_build (DISKLESS_STAGING=/kernel_build): not mounted now, it is mounted for the build (as fstab says); about "
+assert_contains "check: staging on a vfat media" "$(stg eval 'DISKLESS_KERNEL=yes; DISKLESS_STAGING=media; AU_LOG_FILE=""; check_diskless_staging')" \
+    "the boot media is vfat, which has no symbolic links"
+printf '/dev/mapper/vg_usb-lv_build /kernel_build ext4 rw 0 0\n' >>"$work/stg/proc/mounts"
+assert_eq "staging on demand: not when it is mounted" no "$(stg alpine_diskless_staging_ondemand /kernel_build && echo yes || echo no)"
 
 # A failed simulation names the world entries no repository has
 printf 'ERROR: unable to select packages:\n  lvm2-dmeventd (no such package):\n    required by: world[lvm2-dmeventd]\n  foo-1.0:\n    breaks: world[foo<1]\n' >"$AU_TMP/plan-error"
@@ -7160,6 +7228,7 @@ case "$cmds" in
 *) assert_eq "diskless dirty lbu not committed" no no ;;
 esac
 assert_contains "diskless dirty lbu warning" "$out" "lbu had uncommitted changes before the upgrade"
+assert_contains "diskless dirty lbu: who commits" "$out" "so nothing was committed: you have to run lbu commit yourself"
 
 # The modloop gets the packages of loaded out-of-tree modules also when
 # they are not installed
@@ -7316,6 +7385,71 @@ if have cpio; then
     rc=$?
     assert_contains "diskless staging not mounted" "$out" "DISKLESS_STAGING /data is not on a mounted disk (it would fill RAM): is its filesystem mounted?"
     assert_eq "diskless staging not mounted media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+
+    # The same directory with a line in fstab (noauto): made, mounted for
+    # the build and unmounted after it
+    rmdir "$dl/data"
+    printf '/dev/vg_usb/lv_build /data ext4 noauto,noatime 0 0\n' >"$dl/etc/fstab"
+    cat >"$work/mnt-stub" <<STUB
+#!/bin/sh
+# mount and umount of the staging directory: /proc/mounts follows
+printf '%s %s\\n' "\${0##*/}" "\$*" >>"$work/cmd.log"
+
+case "\${0##*/} \$*" in
+"mnt-stub /data") printf '/dev/mapper/vg_usb-lv_build /data ext4 rw 0 0\\n' >>"$dl/proc/mounts" ;;
+"umnt-stub /data") cp "$work/mounts.keep" "$dl/proc/mounts" ;;
+esac
+STUB
+    chmod +x "$work/mnt-stub"
+    ln -sf mnt-stub "$work/umnt-stub"
+    : >"$work/cmd.log"
+    diskless_ondemand_run() {
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.48-0-lts \
+            AU_TEST_MODLOOP_DIR="$work/modloop" \
+            PATH="${1:+$1:}$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+            AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$work/mnt-stub" AU_UMOUNT_CMD="$work/umnt-stub" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs" AU_LOG_DIR="$work/rs/log" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/run-staging.conf" 2>&1
+    }
+    out=$(diskless_ondemand_run)
+    rc=$?
+    assert_rc "diskless staging on demand exit" 20
+    assert_contains "diskless staging on demand: mounted" "$out" "[info] /data mounted for the build (as fstab says), unmounted after it"
+    assert_contains "diskless staging on demand: built there" "$out" "building the new kernel set in /data ("
+    assert_contains "diskless staging on demand: the room is said" "$out" "MB needed); this takes minutes"
+    assert_contains "diskless staging on demand: mount by fstab" "$(cat "$work/cmd.log")" "mnt-stub /data"
+    assert_contains "diskless staging on demand: unmounted" "$(cat "$work/cmd.log")" "umnt-stub /data"
+    assert_eq "diskless staging on demand: new kernel" "kernel new" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+    assert_eq "diskless staging on demand: cleaned" "" "$(ls -A "$dl/data")"
+
+    # update-kernel that runs out of room says so, the media is unchanged
+    mkdir -p "$work/ukfull"
+    cat >"$work/ukfull/update-kernel" <<'STUB'
+#!/bin/sh
+case "$1" in
+-h) exit 1 ;;
+esac
+
+echo "==> initramfs: creating /tmp/x/boot/initramfs-lts for 6.12.52-0-lts"
+echo "pigz: abort: write error on <stdout> (No space left on device)"
+exit 1
+STUB
+    chmod +x "$work/ukfull/update-kernel"
+    echo "kernel old" >"$dl/media/usb/boot/vmlinuz-lts"
+    rm -f "$dl/media/usb/boot/autoupgrade-set.info"
+    out=$(diskless_ondemand_run "$work/ukfull")
+    rc=$?
+    assert_contains "diskless no room: said" "$out" "[FAIL] update-kernel ran out of room in /data ("
+    assert_contains "diskless no room: what to do" "$out" "the boot media is unchanged. Give the build more room (DISKLESS_STAGING: a directory on a disk"
+    assert_eq "diskless no room: media unchanged" "kernel old" "$(cat "$dl/media/usb/boot/vmlinuz-lts")"
+    assert_contains "diskless no room: result" "$out" "new kernel set not installed"
+    # Another failure: its last words are shown
+    sed -i 's/^echo "pigz.*/echo "mkinitfs: cannot find the modules"/' "$work/ukfull/update-kernel"
+    out=$(diskless_ondemand_run "$work/ukfull")
+    assert_contains "diskless build failed: its last words" "$out" "         | mkinitfs: cannot find the modules"
+    assert_contains "diskless build failed: said" "$out" "[FAIL] update-kernel failed, see"
+    rm -f "$dl/etc/fstab"
 else
     echo "(cpio not installed, diskless kernel set tests skipped)"
 fi

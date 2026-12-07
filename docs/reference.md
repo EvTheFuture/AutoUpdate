@@ -109,7 +109,8 @@ done
 | REBOOT PENDING every day | `REBOOT=notify`, or the run is scheduled outside `REBOOT_WINDOW` |
 | "another autoupgrade run holds the lock" | a run is in progress; `--status` shows it |
 | notifications not arriving | `autoupgrade --test-notify`; `--check` shows spooled ones |
-| diskless: "lbu had uncommitted changes" | your own changes were not committed by autoupgrade; review and run `lbu commit` |
+| diskless: "lbu had uncommitted changes" | changes of your own were there before the upgrade, so autoupgrade committed nothing, the upgrade included; review them (`lbu status`) and run `lbu commit` yourself before the next reboot |
+| diskless: "update-kernel ran out of room" | the staging place was too small for the build, the boot media is unchanged; set `DISKLESS_STAGING` to a directory on a disk (an LV with a `noauto` line in fstab does) and run again: the run builds the set that is still pending |
 
 Every run writes its full log to `/var/log/autoupgrade/`; `--status` shows
 the latest one.

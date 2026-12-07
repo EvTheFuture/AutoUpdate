@@ -281,6 +281,9 @@ check_diskless_staging() {
         _cds_where="kernel set builds in RAM (DISKLESS_STAGING=$DISKLESS_STAGING)"
         _cds_free=$(alpine_diskless_ram_free_kb)
         _cds_free=$((${_cds_free:-0} / 1024))
+    elif alpine_diskless_staging_ondemand "$_cds_base"; then
+        check_item ok "$_cds_where: not mounted now, it is mounted for the build (as fstab says); about $_cds_need MB needed"
+        return 0
     elif [ ! -d "$AU_ROOT$_cds_base" ]; then
         check_item warn "$_cds_where: the directory does not exist, a kernel update would stop"
         return 0
@@ -290,6 +293,11 @@ check_diskless_staging() {
     else
         _cds_free=$(space_free_mb "$_cds_base")
         _cds_free=${_cds_free:-0}
+    fi
+
+    if [ "$_cds_base" = "/media/$AU_ALPINE_MEDIA" ] && alpine_diskless_media_plain; then
+        check_item warn "$_cds_where: the boot media is $(mount_fstype "$_cds_base"), which has no symbolic links, and update-kernel unpacks packages that have them: the build may fail there; set DISKLESS_STAGING to a directory on a disk"
+        return 0
     fi
 
     if [ "$_cds_free" -ge "$_cds_need" ]; then

@@ -25,12 +25,34 @@ alpine_diskless_media() {
     printf '%s/media/%s\n' "$AU_ROOT" "$AU_ALPINE_MEDIA"
 }
 
-# Space for building a kernel set in KiB, an estimate: update-kernel unpacks
-# the kernel, modules and firmware (about three times the compressed
-# modloop), then writes the new set next to it
+# Space for building a kernel set in KiB. update-kernel downloads the
+# kernel, the module packages and all of linux-firmware into the staging
+# place, unpacks them there, copies the modules and the firmware they name
+# for the modloop and writes the new set next to it. What the last build
+# took is in the info file of the set on the media (staging_kb), a fifth
+# goes on top; without it an estimate, eight times the current set (seen:
+# 2.2 GB for a set of 270 MB)
 alpine_diskless_staging_kb() {
+    _dsk_was=$(sed -n 's/^staging_kb=\([0-9][0-9]*\)$/\1/p' \
+        "$(alpine_diskless_set_info "$(alpine_diskless_media)/boot")" 2>/dev/null | head -n 1)
+
+    if [ "${_dsk_was:-0}" -gt 0 ]; then
+        printf '%s\n' "$((_dsk_was * 6 / 5))"
+        return 0
+    fi
+
     _dsk_set=$(alpine_kernel_set_kb)
-    printf '%s\n' "$((${_dsk_set:-0} * 5))"
+    printf '%s\n' "$((${_dsk_set:-0} * 8))"
+}
+
+# True when the boot media has no symbolic links (vfat and its kin):
+# update-kernel unpacks packages that have them, so it cannot work there
+alpine_diskless_media_plain() {
+    case "$(mount_fstype "/media/$AU_ALPINE_MEDIA")" in
+    vfat | msdos | fat | exfat) return 0 ;;
+    esac
+
+    return 1
 }
 
 # Free RAM for staging in KiB: the filesystem of the run's temporary
@@ -40,7 +62,9 @@ alpine_diskless_ram_free_kb() {
 }
 
 # Where the kernel set is built, as a path inside AU_ROOT: DISKLESS_STAGING
-# as configured, or for auto RAM when it has room, else the boot media
+# as configured, or for auto RAM when it has room, else the boot media when
+# that has room and can hold it (not vfat), else RAM all the same: the
+# space check of the run then says that it is short
 alpine_diskless_staging_base() {
     case "$DISKLESS_STAGING" in
     ram)
@@ -56,12 +80,15 @@ alpine_diskless_staging_base() {
         _dsb_need=$(alpine_diskless_staging_kb)
         _dsb_ram=$(alpine_diskless_ram_free_kb)
         _dsb_media=$(space_free_kb "/media/$AU_ALPINE_MEDIA")
+        _dsb_set=$(alpine_kernel_set_kb)
 
         # The media also needs room for the new set and the fallback copy
-        if [ "${_dsb_ram:-0}" -ge "$_dsb_need" ] || [ "${_dsb_media:-0}" -lt "$((_dsb_need * 2))" ]; then
+        if [ "${_dsb_ram:-0}" -ge "$_dsb_need" ]; then
             printf '%s\n' "${TMPDIR:-/tmp}"
-        else
+        elif ! alpine_diskless_media_plain && [ "${_dsb_media:-0}" -ge "$((_dsb_need + ${_dsb_set:-0} * 3))" ]; then
             printf '/media/%s\n' "$AU_ALPINE_MEDIA"
+        else
+            printf '%s\n' "${TMPDIR:-/tmp}"
         fi
         ;;
     esac
@@ -94,6 +121,34 @@ alpine_diskless_staging_unmounted() {
     esac
 
     [ "$(mount_point_of "$1")" = / ] && [ "$(mount_fstype /)" = tmpfs ]
+}
+
+# alpine_diskless_staging_ondemand BASE - true when a staging directory on
+# a disk is not mounted now and fstab has a line for it (noauto): it is
+# mounted for the build and unmounted after it
+alpine_diskless_staging_ondemand() {
+    case "$1" in
+    "${TMPDIR:-/tmp}" | "/media/$AU_ALPINE_MEDIA") return 1 ;;
+    esac
+
+    if [ "$(mount_point_of "$1")" = "$1" ]; then
+        return 1
+    fi
+
+    awk -v m="$1" '$1 !~ /^#/ && $2 == m { found = 1 } END { exit !found }' "$AU_ROOT/etc/fstab" 2>/dev/null
+}
+
+# alpine_diskless_staging_mount BASE - the mount point made (the root of a
+# diskless host is RAM, a reboot takes the directory with it) and the
+# filesystem mounted as fstab says; unmounted again when the run ends
+alpine_diskless_staging_mount() {
+    mkdir -p "$AU_ROOT$1" || return 1
+
+    if ! $(alpine_mount_cmd) "$1" >>"$AU_LOG_FILE" 2>&1; then
+        return 1
+    fi
+
+    cleanup_add "sync; $(alpine_umount_cmd) '$1' >>'$AU_LOG_FILE' 2>&1 || true"
 }
 
 # The kernel that boots next: the current set on the media
@@ -272,6 +327,11 @@ alpine_diskless_output() {
     tr '\r' '\n' | while IFS= read -r _do_line; do
         printf '%s\n' "$_do_line" >>"$AU_LOG_FILE"
 
+        # What the failure is then called
+        case "$_do_line" in
+        *"No space left on device"*) : >"$AU_TMP/update-kernel.nospace" 2>/dev/null || true ;;
+        esac
+
         if [ "$1" != 1 ]; then
             continue
         fi
@@ -302,18 +362,38 @@ alpine_diskless_step() {
     fi
 }
 
-# alpine_diskless_watch SHOW - every few seconds the step update-kernel is
-# in: logged when it changes, shown with the time taken on a terminal
-# (SHOW=1) when it changes and every minute. Runs until killed
+# alpine_diskless_free_kb DIR - free room of the filesystem of DIR in KiB
+alpine_diskless_free_kb() {
+    df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+# alpine_diskless_watch SHOW [DIR] - every few seconds the step
+# update-kernel is in: logged when it changes, shown with the time taken
+# when it changes and every minute, with the room left in the staging
+# place DIR (between update-kernel's own lines with SHOW=1, as a line of
+# its own otherwise: a build takes minutes and says nothing by itself). The
+# least room seen goes into kernel-staging-low. Runs until killed
 alpine_diskless_watch() {
     _dw_step_s=${AU_TEST_WATCH_STEP:-5}
     _dw_start=$(date +%s)
     _dw_last=""
     _dw_next=60
+    _dw_low=""
 
-    while sleep "$_dw_step_s"; do
+    # The sleep outlives this when it is ended: not with the output of the run
+    while sleep "$_dw_step_s" >/dev/null 2>&1; do
         _dw_now=$(alpine_diskless_step)
         _dw_took=$(($(date +%s) - _dw_start))
+        _dw_free=""
+
+        if [ -n "${2:-}" ]; then
+            _dw_free=$(alpine_diskless_free_kb "$2")
+        fi
+
+        if [ -n "$_dw_free" ] && { [ -z "$_dw_low" ] || [ "$_dw_free" -lt "$_dw_low" ]; }; then
+            _dw_low=$_dw_free
+            printf '%s\n' "$_dw_low" 2>/dev/null >"$AU_TMP/kernel-staging-low" || true
+        fi
 
         if [ "$_dw_now" = "$_dw_last" ] && [ "$_dw_took" -lt "$_dw_next" ]; then
             continue
@@ -322,11 +402,17 @@ alpine_diskless_watch() {
         _dw_msg=$(printf 'kernel set: %s, %dm%02ds' "$_dw_now" $((_dw_took / 60)) $((_dw_took % 60)))
 
         if [ "$_dw_now" != "$_dw_last" ]; then
-            log INFO "$_dw_msg"
+            log INFO "$_dw_msg${_dw_free:+, $((_dw_free / 1024)) MB free}"
+        fi
+
+        if [ -n "$_dw_free" ]; then
+            _dw_msg="$_dw_msg, $((_dw_free / 1024)) MB free"
         fi
 
         if [ "$1" = 1 ]; then
             printf '         %s\n' "$_dw_msg"
+        else
+            printf '  [info] %s\n' "$_dw_msg"
         fi
 
         _dw_last=$_dw_now
@@ -365,9 +451,18 @@ alpine_diskless_build() {
     fi
 
     log INFO "update-kernel $* $_dk_dir (scratch in $_dk_work)"
+    rm -f -- "$AU_TMP/update-kernel.nospace" "$AU_TMP/kernel-staging-low"
+    AU_DISKLESS_STAGING_USED=""
+    _dk_free0=$(alpine_diskless_free_kb "$_dk_work")
+    _dk_ready="$AU_TMP/kernel-watch.$$"
+    rm -f -- "$_dk_ready"
 
     # The step that runs, every minute and when it changes; stopped below
-    alpine_diskless_watch "$_dk_show" &
+    (
+        trap - EXIT HUP INT TERM PIPE
+        : >"$_dk_ready"
+        alpine_diskless_watch "$_dk_show" "$_dk_work"
+    ) &
     _dk_watch=$!
 
     # Also when the run is stopped meanwhile
@@ -382,12 +477,25 @@ alpine_diskless_build() {
         echo $? >"$AU_TMP/update-kernel.rc"
     } | alpine_diskless_output "$_dk_show"
 
-    kill "$_dk_watch" 2>/dev/null
-    wait "$_dk_watch" 2>/dev/null
+    bg_stop "$_dk_watch" "$_dk_ready"
 
     if [ "$(cat "$AU_TMP/update-kernel.rc")" != 0 ]; then
         rm -rf -- "${_dk_work:?}"
         return 1
+    fi
+
+    # What the build took of the staging place, for the next one: the room
+    # at the start less the least seen, now included (all is still there)
+    _dk_low=$(cat "$AU_TMP/kernel-staging-low" 2>/dev/null)
+    _dk_free1=$(alpine_diskless_free_kb "$_dk_work")
+
+    if [ -n "$_dk_free1" ] && { [ -z "$_dk_low" ] || [ "$_dk_free1" -lt "$_dk_low" ]; }; then
+        _dk_low=$_dk_free1
+    fi
+
+    if [ -n "$_dk_free0" ] && [ -n "$_dk_low" ] && [ "$_dk_free0" -gt "$_dk_low" ]; then
+        AU_DISKLESS_STAGING_USED=$((_dk_free0 - _dk_low))
+        log INFO "kernel set: the build took $((AU_DISKLESS_STAGING_USED / 1024)) MB of the staging place"
     fi
 
     rm -rf -- "${_dk_work:?}"
@@ -780,6 +888,12 @@ alpine_diskless_install_set() {
 
     rmdir -- "$_di_new" 2>/dev/null
     printf 'release=%s\nverified=yes\nbuilt=%s\n' "$2" "$(date '+%Y-%m-%d %H:%M')" >"$_di_boot/autoupgrade-set.info"
+
+    # For the space check of the next build
+    if [ "${AU_DISKLESS_STAGING_USED:-0}" -ge 1024 ]; then
+        printf 'staging_kb=%s\n' "$AU_DISKLESS_STAGING_USED" >>"$_di_boot/autoupgrade-set.info"
+    fi
+
     sync
 
     alpine_diskless_prune "$_di_boot"
@@ -913,6 +1027,17 @@ alpine_diskless_kernel_update() {
     # there
     alpine_diskless_media_rw || return 1
 
+    # A directory that fstab knows and that is not mounted (noauto)
+    if alpine_diskless_staging_ondemand "$_du_base"; then
+
+        if ! alpine_diskless_staging_mount "$_du_base"; then
+            check_item fail "DISKLESS_STAGING $_du_base is in fstab but cannot be mounted, see $AU_LOG_FILE"
+            return 1
+        fi
+
+        check_item info "$_du_base mounted for the build (as fstab says), unmounted after it"
+    fi
+
     # RAM: inside the run's own temporary directory
     if [ "$_du_base" = "${TMPDIR:-/tmp}" ]; then
         _du_top="$AU_TMP/kernel"
@@ -931,10 +1056,35 @@ alpine_diskless_kernel_update() {
     fi
 
     _du_staging="$_du_top/set"
-    check_item info "building the new kernel set in $_du_base"
+    _du_free=$(alpine_diskless_free_kb "$_du_top")
+    _du_free=$((${_du_free:-0} / 1024))
+    _du_need=$(($(alpine_diskless_staging_kb) / 1024))
+    _du_from=$(wc -l <"$AU_LOG_FILE" 2>/dev/null | tr -d ' ')
+
+    if [ "$_du_free" -lt "$_du_need" ]; then
+        check_item warn "building the new kernel set in $_du_base: $_du_free MB free, about $_du_need MB needed, it may not fit"
+    else
+        check_item info "building the new kernel set in $_du_base ($_du_free MB free, about $_du_need MB needed); this takes minutes"
+    fi
 
     if ! alpine_diskless_build "$_du_staging"; then
-        check_item fail "update-kernel failed, see $AU_LOG_FILE"
+
+        if [ -e "$AU_TMP/update-kernel.nospace" ]; then
+            rm -f -- "$AU_TMP/update-kernel.nospace"
+            check_item fail "update-kernel ran out of room in $_du_base ($_du_free MB were free, the estimate was $_du_need MB): the boot media is unchanged. Give the build more room (DISKLESS_STAGING: a directory on a disk, more than $((_du_free * 5 / 4)) MB) and run again; see $AU_LOG_FILE"
+        else
+            # Its last words, where they were not shown as they came
+            if [ ! -t 1 ] && [ "$AU_VERBOSE" != 1 ]; then
+                tail -n "+$((${_du_from:-0} + 1))" "$AU_LOG_FILE" 2>/dev/null |
+                    grep -v -e '^[0-9-]* [0-9:]* \[' -e '^$' -e '^\[.*%$' | tail -n 3 |
+                    while IFS= read -r _du_line; do
+                        printf '         | %s\n' "$_du_line"
+                    done
+            fi
+
+            check_item fail "update-kernel failed, see $AU_LOG_FILE"
+        fi
+
         return 1
     fi
 

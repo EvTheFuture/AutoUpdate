@@ -182,8 +182,10 @@ space_plan() {
     alpine-diskless)
         space_need "/media/$AU_ALPINE_MEDIA" "$((_sp_new + _sp_set))" "new kernel set + fallback copy"
 
-        if [ "$DISKLESS_KERNEL" = yes ]; then
-            space_need "$(alpine_diskless_staging_base)" "$(alpine_diskless_staging_kb)" "building the kernel set (DISKLESS_STAGING)"
+        # A staging directory that is mounted for the build only is looked
+        # at then: now it would be counted on the RAM root
+        if [ "$DISKLESS_KERNEL" = yes ] && ! alpine_diskless_staging_ondemand "$(alpine_diskless_staging_base)"; then
+            space_need "$(alpine_diskless_staging_base)" "$(alpine_diskless_staging_kb)" "building the kernel set (DISKLESS_STAGING: a directory on a disk gives it room)"
         fi
         ;;
     alpine-sys | pikvm)

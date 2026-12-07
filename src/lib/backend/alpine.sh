@@ -806,6 +806,11 @@ alpine_mount_cmd() {
     printf '%s\n' "${AU_MOUNT_CMD:-mount}"
 }
 
+# The same for unmounting
+alpine_umount_cmd() {
+    printf '%s\n' "${AU_UMOUNT_CMD:-umount}"
+}
+
 # Remount the boot media read-write for the rest of the run
 alpine_diskless_media_rw() {
     _am_mp="/media/$AU_ALPINE_MEDIA"
@@ -862,7 +867,7 @@ alpine_diskless_upgrade() {
     auto)
 
         if [ "$_ad_dirty" = 1 ]; then
-            AU_RUN_NOTES="${AU_RUN_NOTES:-}lbu had uncommitted changes before the upgrade, not committed: run lbu commit
+            AU_RUN_NOTES="${AU_RUN_NOTES:-}lbu had uncommitted changes before the upgrade, so nothing was committed: you have to run lbu commit yourself (lbu status shows what is not saved)
 "
             return 0
         fi

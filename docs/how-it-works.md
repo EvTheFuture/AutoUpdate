@@ -192,7 +192,10 @@ kernel packages changed:
 
 1. `update-kernel -f <flavor> -p <installed *-<flavor> packages>` builds a
    new set in `DISKLESS_STAGING` (RAM when it has room, else the media, or
-   a directory on a disk), with update-kernel's scratch files there too;
+   a directory on a disk, mounted for the build when fstab has it as
+   `noauto`), with update-kernel's scratch files and the packages it
+   downloads there too; a line per step and per minute says where it is
+   and how much room is left, and a build that runs out of room says so;
    `xen.gz` is copied from the installed xen-hypervisor package when the
    media boots Xen.
 2. The new modloop is mounted and checked: every loaded module and every
