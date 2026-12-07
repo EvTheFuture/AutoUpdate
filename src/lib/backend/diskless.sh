@@ -193,12 +193,92 @@ alpine_kernel_pkgver() {
     printf '%s\n' "$1" | sed -e "s/-$(alpine_flavor)\$//" -e 's/-\([0-9][0-9]*\)$/-r\1/'
 }
 
+# The module packages the set on the media was built with, as autoupgrade
+# recorded them; false for a set without that record (built before
+# 0.9.117, or not by autoupgrade)
+alpine_diskless_set_modules() {
+    _sm_info=$(alpine_diskless_set_info "$(alpine_diskless_media)/boot")
+
+    if ! grep -q '^modules=' "$_sm_info" 2>/dev/null; then
+        return 1
+    fi
+
+    sed -n 's/^modules=//p' "$_sm_info" | head -n 1
+}
+
+# The module a package of out-of-tree modules brings, where it is known
+alpine_diskless_pkg_module() {
+    case "$1" in
+    zfs-*) echo zfs ;;
+    xtables-addons-*) echo compat_xtables ;;
+    *) return 1 ;;
+    esac
+}
+
+# alpine_diskless_set_has_module KVER MODULE - true when the set on the
+# media (of KVER) has MODULE: the modules of the running kernel when KVER
+# runs, else the list of its modloop (unsquashfs). True when neither can
+# be looked at: no build for what cannot be told
+alpine_diskless_set_has_module() {
+    if [ "$1" = "$(kernel_running)" ] && _hm_dir=$(kmod_dir "$1"); then
+        [ -n "$(find "$_hm_dir/" -name "$2.ko*" 2>/dev/null | head -n 1)" ]
+        return
+    fi
+
+    _hm_loop="$(alpine_diskless_media)/boot/modloop-$(alpine_flavor)"
+
+    if have unsquashfs && [ -f "$_hm_loop" ]; then
+        unsquashfs -l "$_hm_loop" 2>/dev/null | grep -q "/$2\.ko"
+        return
+    fi
+
+    return 0
+}
+
+# alpine_diskless_modules_missing KVER - the packages of DISKLESS_MODULE_PKGS
+# that the set on the media (of KVER) was built without, on one line. A
+# set with a record goes by it; one without by the module of a package
+# where that is known, and else counts as without (one build records it).
+# A package that no repository has is left out (kernel-modules-unknown)
+alpine_diskless_modules_missing() {
+    _mm_rec=0
+
+    if _mm_have=$(alpine_diskless_set_modules); then
+        _mm_rec=1
+    fi
+
+    # shellcheck disable=SC2086
+    for _mm_pkg in $DISKLESS_MODULE_PKGS; do
+
+        if [ "$_mm_rec" = 1 ]; then
+
+            case " $_mm_have " in
+            *" $_mm_pkg "*) continue ;;
+            esac
+        elif _mm_mod=$(alpine_diskless_pkg_module "$_mm_pkg") && alpine_diskless_set_has_module "$1" "$_mm_mod"; then
+            continue
+        fi
+
+        if [ -z "$(alpine_pkg_available "$_mm_pkg")" ]; then
+            log WARN "DISKLESS_MODULE_PKGS: no repository has $_mm_pkg"
+            printf '%s\n' "$_mm_pkg" >>"$AU_TMP/kernel-modules-unknown"
+            continue
+        fi
+
+        printf '%s\n' "$_mm_pkg"
+    done | words_line
+}
+
 # alpine_diskless_kernel_pending PLANFILE - a plan line "kernel" when the
 # repositories have a newer linux-<flavor> than the set on the boot media.
 # A diskless host boots its kernel from the media and usually has no
 # kernel package installed, so apk upgrade never mentions it; update-kernel
-# fetches the package itself. Nothing when the plan already has the package
+# fetches the package itself. Nothing when the plan already has the package.
+# With the same kernel, a "kernel" line from the version to itself when the
+# set lacks a package of DISKLESS_MODULE_PKGS (kernel-modules-missing)
 alpine_diskless_kernel_pending() {
+    rm -f -- "$AU_TMP/kernel-modules-missing" "$AU_TMP/kernel-modules-unknown"
+
     if [ "$DISKLESS_KERNEL" != yes ]; then
         return 0
     fi
@@ -223,6 +303,21 @@ alpine_diskless_kernel_pending() {
 
     if [ "$_kp_cmp" = "<" ]; then
         printf 'kernel\t%s\t%s\t%s\n' "$_kp_pkg" "$_kp_have" "$_kp_avail"
+        return 0
+    fi
+
+    # The same kernel as the repositories (a newer one on the media would be
+    # built back to the older)
+    if [ "$_kp_cmp" != "=" ]; then
+        return 0
+    fi
+
+    _kp_miss=$(alpine_diskless_modules_missing "$_kp_rel")
+
+    if [ -n "$_kp_miss" ]; then
+        log INFO "kernel set on the boot media without $_kp_miss (DISKLESS_MODULE_PKGS): it is built again"
+        printf '%s\n' "$_kp_miss" >"$AU_TMP/kernel-modules-missing"
+        printf 'kernel\t%s\t%s\t%s\n' "$_kp_pkg" "$_kp_have" "$_kp_have"
     fi
 }
 
@@ -424,9 +519,13 @@ alpine_diskless_watch() {
 # alpine_diskless_build DIR - update-kernel into DIR
 alpine_diskless_build() {
     _dk_flavor=$(alpine_flavor)
+    _dk_pkgs=$(alpine_diskless_module_pkgs "$_dk_flavor" | awk 'NF && !seen[$0]++')
+
+    # Recorded with the set (modules=): what it was built with
+    AU_DISKLESS_SET_PKGS=$(printf '%s\n' "$_dk_pkgs" | words_line)
     set -- "$1" -f "$_dk_flavor"
 
-    for _dk_pkg in $(alpine_diskless_module_pkgs "$_dk_flavor" | awk 'NF && !seen[$0]++'); do
+    for _dk_pkg in $_dk_pkgs; do
         set -- "$@" -p "$_dk_pkg"
     done
 
@@ -960,6 +1059,11 @@ alpine_diskless_install_set() {
 
     rmdir -- "$_di_new" 2>/dev/null
     printf 'release=%s\nverified=yes\nbuilt=%s\n' "$2" "$(date '+%Y-%m-%d %H:%M')" >"$_di_boot/autoupgrade-set.info"
+
+    # The module packages it was built with (alpine_diskless_modules_missing)
+    if [ "${AU_DISKLESS_SET_PKGS+set}" = set ]; then
+        printf 'modules=%s\n' "$AU_DISKLESS_SET_PKGS" >>"$_di_boot/autoupgrade-set.info"
+    fi
 
     # For the space check of the next build
     if [ "${AU_DISKLESS_STAGING_USED:-0}" -ge 1024 ]; then

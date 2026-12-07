@@ -364,7 +364,9 @@ DISKLESS_STAGING="auto"
 
 # Extra packages for the modloop besides the installed *-<flavor> ones and
 # those of loaded out-of-tree modules (zfs-<flavor> when ZFS is loaded,
-# xtables-addons-<flavor> for xtables-addons), e.g. "rtl8821ce-lts"
+# xtables-addons-<flavor> for xtables-addons), e.g. "rtl8821ce-lts".
+# A set on the boot media built without one of these is built again by
+# the next run, also with the newest kernel (reboot needed)
 DISKLESS_MODULE_PKGS=""
 
 # Xen dom0: xen.gz on the boot media is renewed from the xen-hypervisor

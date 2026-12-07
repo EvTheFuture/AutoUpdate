@@ -535,7 +535,13 @@ plan_report() {
         check_item warn "the upgrade would remove $_pr_removes package(s)"
     fi
 
-    if [ "$AU_PLAN_KERNEL" = 1 ] && grep -q "^kernel$AU_TAB" "$AU_TMP/plan" 2>/dev/null; then
+    if [ -s "$AU_TMP/kernel-modules-unknown" ]; then
+        check_item warn "DISKLESS_MODULE_PKGS names $(words_line <"$AU_TMP/kernel-modules-unknown"), which no repository has: left out of the kernel set"
+    fi
+
+    if [ "$AU_PLAN_KERNEL" = 1 ] && [ -s "$AU_TMP/kernel-modules-missing" ]; then
+        check_item info "the kernel set on the boot media was built without $(words_line <"$AU_TMP/kernel-modules-missing") (DISKLESS_MODULE_PKGS): a run builds it again with the same kernel (reboot needed)"
+    elif [ "$AU_PLAN_KERNEL" = 1 ] && grep -q "^kernel$AU_TAB" "$AU_TMP/plan" 2>/dev/null; then
         check_item info "a newer kernel is available: a run builds a new kernel set for the boot media with update-kernel (reboot needed):$AU_PLAN_KERNEL_PKGS"
     elif [ "$AU_PLAN_KERNEL" = 1 ]; then
         check_item info "kernel set would change (reboot needed):$AU_PLAN_KERNEL_PKGS"

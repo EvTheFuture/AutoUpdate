@@ -753,6 +753,8 @@ run_main() {
 
         if [ -n "$AU_DISKLESS_NEW_KVER" ] && [ "$AU_DISKLESS_NEW_KVER" != "$(kernel_running)" ]; then
             _rm_reboot="new kernel set $AU_DISKLESS_NEW_KVER on the boot media"
+        elif [ -s "$AU_TMP/kernel-modules-missing" ]; then
+            _rm_reboot="kernel set built again with $(words_line <"$AU_TMP/kernel-modules-missing"): its modules come with the next boot"
         fi
     fi
 

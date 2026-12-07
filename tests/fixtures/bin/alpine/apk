@@ -13,7 +13,7 @@ upgrade)
             exit 1
         fi
 
-        cat "$AU_FIXTURES/output/apk-simulate.txt"
+        cat "${APK_SIMULATE:-$AU_FIXTURES/output/apk-simulate.txt}"
         ;;
     *)
         printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
@@ -27,6 +27,28 @@ upgrade)
     esac
     ;;
 cache) printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
+# The versions the repositories have: $AU_TEST_POLICY for every package but
+# nosuch-lts (none without it)
+policy)
+
+    if [ -n "${AU_TEST_POLICY:-}" ] && [ "$2" != nosuch-lts ]; then
+        cat "$AU_TEST_POLICY"
+    fi
+    ;;
+version)
+
+    if [ "$2" = -t ]; then
+        awk -v a="$3" -v b="$4" 'BEGIN {
+            na = split(a, x, /[.-]r?/)
+            nb = split(b, y, /[.-]r?/)
+            for (i = 1; i <= (na > nb ? na : nb); i++) {
+                if (x[i] + 0 < y[i] + 0) { print "<"; exit }
+                if (x[i] + 0 > y[i] + 0) { print ">"; exit }
+            }
+            print "="
+        }'
+    fi
+    ;;
 fix)
     printf 'apk %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
 

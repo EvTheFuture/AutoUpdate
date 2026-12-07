@@ -79,7 +79,14 @@ newest `linux-<flavor>` in the untagged repositories (`apk policy`). A
 newer one appears in the report as a line `kernel linux-lts 6.18.63-r0 ->
 6.18.64-r0`; a run then builds a new kernel set with `update-kernel`, which
 fetches the kernel package itself, verifies the set and installs it on the
-media. `DISKLESS_KERNEL="no"` turns this off. Building the set takes a while on
+media. With the newest kernel, a set built without a package that
+`DISKLESS_MODULE_PKGS` names (`zfs-lts` for ZFS on a dom0, say) is built
+again: the line is then `kernel linux-lts 6.18.64-r0 -> 6.18.64-r0`, and the
+host needs a reboot for the modules. A set records the module packages it
+was built with (`modules=` in `boot/autoupgrade-set.info`); for an older set
+without that record the modules of the running kernel tell for ZFS and
+xtables-addons, other packages count as missing once. `DISKLESS_KERNEL="no"`
+turns this off. Building the set takes a while on
 slow media: on a terminal (or with `--verbose`) update-kernel's output is
 shown as it comes, and every minute and at each change the step it is in
 (packages, modules, modloop, initramfs) with the time taken; the log gets

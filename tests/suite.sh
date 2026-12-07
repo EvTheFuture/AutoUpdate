@@ -911,7 +911,12 @@ cat >"$work/kpbin/apk" <<'APKEOF'
 #!/bin/sh
 # Test stub for apk: policy from $AU_TEST_POLICY, version -t compares
 case "$1" in
-policy) cat "$AU_TEST_POLICY" ;;
+policy)
+
+    if [ "$2" != nosuch-lts ]; then
+        cat "$AU_TEST_POLICY"
+    fi
+    ;;
 version)
     awk -v a="$3" -v b="$4" 'BEGIN {
         na = split(a, x, /[.-]r?/)
@@ -947,6 +952,7 @@ kpending() {
         AU_TEST_UNAME_R=6.18.63-0-lts
         AU_LOG_FILE=/dev/null
         DISKLESS_KERNEL=${KP_KERNEL:-yes}
+        DISKLESS_MODULE_PKGS=${KP_MODS:-}
         PATH="$work/kpbin:$PATH"
         export AU_TEST_POLICY
         printf '%b' "${KP_PLAN:-}" >"$AU_TMP/kp-plan"
@@ -965,7 +971,37 @@ assert_eq "diskless kernel already a package change" "" \
 # A set written by autoupgrade: its release counts, not the running kernel
 printf 'release=6.18.64-0-lts\nverified=yes\n' >"$kproot/media/sda1/boot/autoupgrade-set.info"
 assert_eq "diskless kernel set already newer" "" "$(AU_TEST_POLICY="$work/policy-newer" kpending)"
+# A set newer than the repositories is not built back to the older one
+assert_eq "diskless modules: never back to an older kernel" "" "$(KP_MODS=zfs-lts AU_TEST_POLICY="$work/policy-same" kpending)"
 rm -f "$kproot/media/sda1/boot/autoupgrade-set.info"
+
+# The same kernel: a set built without a package of DISKLESS_MODULE_PKGS is
+# built again. A set records what it was built with
+kp_same="kernel${AU_TAB}linux-lts${AU_TAB}6.18.63-r0${AU_TAB}6.18.63-r0"
+kp_info="$kproot/media/sda1/boot/autoupgrade-set.info"
+printf 'release=6.18.63-0-lts\nverified=yes\nmodules=xtables-addons-lts\n' >"$kp_info"
+assert_eq "diskless modules: a set without zfs-lts" "$kp_same" "$(KP_MODS=zfs-lts AU_TEST_POLICY="$work/policy-same" kpending)"
+assert_eq "diskless modules: what it lacks" "zfs-lts" "$(cat "$AU_TMP/kernel-modules-missing")"
+assert_eq "diskless modules: none asked for" "" "$(AU_TEST_POLICY="$work/policy-same" kpending)"
+assert_eq "diskless modules: the missing list goes with it" no "$([ -e "$AU_TMP/kernel-modules-missing" ] && echo yes || echo no)"
+printf 'release=6.18.63-0-lts\nverified=yes\nmodules=xtables-addons-lts zfs-lts\n' >"$kp_info"
+assert_eq "diskless modules: a set with it" "" "$(KP_MODS=zfs-lts AU_TEST_POLICY="$work/policy-same" kpending)"
+# Without a record: the module of a known package in the running kernel
+rm -f "$kp_info"
+assert_eq "diskless modules: no record, no zfs module" "$kp_same" "$(KP_MODS=zfs-lts AU_TEST_POLICY="$work/policy-same" kpending)"
+mkdir -p "$kproot/lib/modules/6.18.63-0-lts/extra/zfs"
+: >"$kproot/lib/modules/6.18.63-0-lts/extra/zfs/zfs.ko.gz"
+assert_eq "diskless modules: no record, the zfs module there" "" "$(KP_MODS=zfs-lts AU_TEST_POLICY="$work/policy-same" kpending)"
+# An unknown package without a record: one build records it
+assert_eq "diskless modules: no record, an unknown package" "$kp_same" "$(KP_MODS="zfs-lts rtl8821ce-lts" AU_TEST_POLICY="$work/policy-same" kpending)"
+assert_eq "diskless modules: only what lacks" "rtl8821ce-lts" "$(cat "$AU_TMP/kernel-modules-missing")"
+# A package no repository has: left out and said, no build for it
+assert_eq "diskless modules: a package no repository has" "" "$(KP_MODS=nosuch-lts AU_TEST_POLICY="$work/policy-same" kpending)"
+assert_eq "diskless modules: noted" "nosuch-lts" "$(cat "$AU_TMP/kernel-modules-unknown")"
+# A newer kernel: the usual line (the build takes the packages anyway)
+rm -rf "$kproot/lib/modules/6.18.63-0-lts/extra"
+assert_eq "diskless modules: with a newer kernel, the newer line" "kernel${AU_TAB}linux-lts${AU_TAB}6.18.63-r0${AU_TAB}6.18.64-r0" \
+    "$(KP_MODS=zfs-lts AU_TEST_POLICY="$work/policy-newer" kpending)"
 
 # The line makes it a kernel change, and is no package for apk upgrade
 printf 'kernel\tlinux-lts\t6.18.63-r0\t6.18.64-r0\n' >"$AU_TMP/plan"
@@ -7480,6 +7516,45 @@ if have cpio; then
     assert_contains "diskless boot target verified" "$out" "6.12.52-0-lts: kernel set on the boot media was verified when it was built"
     assert_contains "diskless reboot pending" "$out" "Result: REBOOT PENDING"
     assert_contains "diskless update-kernel scratch in staging" "$(cat "$work/cmd.log")" "/kernel/work"
+    assert_contains "diskless set: what it was built with" "$(cat "$dl/media/usb/boot/autoupgrade-set.info")" "modules=zfs-lts"
+
+    # After the reboot into it: the newest kernel, nothing to upgrade, and
+    # DISKLESS_MODULE_PKGS names a package the set was built without. The
+    # set is built again with the same kernel, and the host needs a reboot
+    printf 'OK: 912 MiB in 301 packages\n' >"$work/apk-nothing.txt"
+    printf 'linux-lts policy:\n  6.12.52-r0:\n    http://dl-cdn.alpinelinux.org/alpine/v3.22/main\n' >"$work/policy-52"
+    cp "$work/run.conf" "$work/run-mods.conf"
+    printf 'DISKLESS_MODULE_PKGS="rtl8821ce-lts"\n' >>"$work/run-mods.conf"
+    # The modules of the kernel that runs then
+    mkdir -p "$dl/lib/modules"
+    cp -R "$work/modloop/modules/6.12.52-0-lts" "$dl/lib/modules/"
+    # dlm_run - a run after the reboot into the new set
+    dlm_run() {
+        : >"$work/cmd.log"
+        rm -rf "$work/rs2"
+        out=$(
+            AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$dl" AU_TEST_UNAME_R=6.12.52-0-lts \
+                AU_TEST_MODLOOP_DIR="$work/modloop" APK_SIMULATE="$work/apk-nothing.txt" AU_TEST_POLICY="$work/policy-52" \
+                PATH="$AU_FIXTURES/bin/alpine:$AU_FIXTURES/bin/notify:$PATH" \
+                AU_CMD_LOG="$work/cmd.log" AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" \
+                AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/rs2" AU_LOG_DIR="$work/rs2/log" \
+                AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" AU_SECRETS="$work/no-secrets" \
+                $AU_TEST_SHELL "$AU_BIN" --config "$work/run-mods.conf" 2>&1
+        )
+        rc=$?
+    }
+    dlm_run
+    assert_contains "diskless modules: said" "$out" "the kernel set on the boot media was built without rtl8821ce-lts (DISKLESS_MODULE_PKGS): a run builds it again with the same kernel (reboot needed)"
+    assert_contains "diskless modules: built with it" "$(cat "$work/cmd.log")" "update-kernel -f lts -p zfs-lts -p rtl8821ce-lts"
+    assert_contains "diskless modules: installed" "$out" "[ok]   kernel set 6.12.52-0-lts installed on the boot media"
+    assert_contains "diskless modules: recorded" "$(cat "$dl/media/usb/boot/autoupgrade-set.info")" "modules=zfs-lts rtl8821ce-lts"
+    assert_contains "diskless modules: the reboot" "$out" "kernel set built again with rtl8821ce-lts: its modules come with the next boot"
+    assert_contains "diskless modules: pending" "$out" "Result: REBOOT PENDING"
+    # Once built with it, nothing more
+    dlm_run
+    assert_contains "diskless modules: then nothing" "$out" "Result: OK - nothing to upgrade"
+    assert_not_contains "diskless modules: then no build" "$(cat "$work/cmd.log")" "update-kernel"
+    rm -rf "$dl/lib/modules"
 
     # A modloop without zfs while zfs is loaded must stop before the media
     printf 'zfs 1 0 - Live\n' >"$dl/proc/modules"
