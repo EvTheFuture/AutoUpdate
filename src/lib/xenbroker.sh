@@ -511,7 +511,7 @@ xen_broker_handle() {
     AU_CHECK_WARNS=0
     AU_REPORT="$AU_TMP/xb-report"
     : >"$AU_REPORT"
-    report_line "autoupgrade $AU_VERSION on $(uname -n), $(date '+%Y-%m-%d %H:%M'): reboot of the Xen driver domain $_xb_name"
+    report_line "autoupgrade $AU_VERSION on $(host_ident), $(date '+%Y-%m-%d %H:%M'): reboot of the Xen driver domain $_xb_name"
     report_line ""
     report_line "Guests on its disks"
 

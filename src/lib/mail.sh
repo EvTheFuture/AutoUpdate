@@ -43,7 +43,7 @@ mail_helo() {
 
 # mail_build STATUS SUMMARY BODYFILE - RFC 5322 message on stdout
 mail_build() {
-    _mb_host=$(uname -n)
+    _mb_host=$(host_ident)
     _mb_from=${MAIL_FROM:-$(mail_from_addr)}
     _mb_to=$(printf '%s\n' "$MAIL_TO" | awk '{ $1 = $1; gsub(/ /, ", "); print }')
     _mb_subject="[autoupgrade] $_mb_host $1: $2"

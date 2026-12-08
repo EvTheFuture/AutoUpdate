@@ -459,11 +459,11 @@ run_main() {
     : >"$AU_TMP/start"
 
     if [ -n "${AU_RELEASE_TARGET:-}" ]; then
-        report_line "autoupgrade $AU_VERSION RELEASE UPGRADE to $AU_RELEASE_TARGET on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+        report_line "autoupgrade $AU_VERSION RELEASE UPGRADE to $AU_RELEASE_TARGET on $(host_ident), $(date '+%Y-%m-%d %H:%M')"
     elif [ "$AU_DRY_RUN" = 1 ]; then
-        report_line "autoupgrade $AU_VERSION DRY RUN on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+        report_line "autoupgrade $AU_VERSION DRY RUN on $(host_ident), $(date '+%Y-%m-%d %H:%M')"
     else
-        report_line "autoupgrade $AU_VERSION run on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+        report_line "autoupgrade $AU_VERSION run on $(host_ident), $(date '+%Y-%m-%d %H:%M')"
         notify_flush_spool
     fi
 

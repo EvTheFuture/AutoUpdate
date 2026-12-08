@@ -224,6 +224,7 @@ config_defaults() {
     SNAPSHOT_KEEP=3
     SNAPSHOT_KEEP_DAYS=7
     FIREWALL_KEEP="yes"
+    REPORT_ADDRESS="auto"
     SNAPSHOT_EXCLUDE="*swap*"
     WG_WATCH="no"
     WG_WATCH_INTERFACES=""
@@ -645,6 +646,53 @@ state_clear() {
 # words_line - join stdin lines with single spaces, no trailing space
 words_line() {
     tr '\n' ' ' | sed 's/ *$//'
+}
+
+# The address a host is told apart by in its reports, after its name (hosts
+# of the same name: guests on several dom0s, several sites): REPORT_ADDRESS,
+# or for auto the source address of the default route (IPv4, else IPv6),
+# else the first address that is not loopback or link-local. Nothing for no,
+# or where none is found. Only what an address or a name has (it goes into
+# the subject of a mail)
+host_address() {
+    case "${REPORT_ADDRESS:-auto}" in
+    no) return 0 ;;
+    auto) ;;
+    *)
+        printf '%s\n' "$REPORT_ADDRESS" | tr -cd 'A-Za-z0-9._:-'
+        echo
+        return 0
+        ;;
+    esac
+
+    # The tests say what the host has
+    if [ -n "${AU_TEST_ADDRESS+set}" ]; then
+        printf '%s\n' "$AU_TEST_ADDRESS"
+        return 0
+    fi
+
+    if ! have ip; then
+        return 0
+    fi
+
+    _ha=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+
+    if [ -z "$_ha" ]; then
+        _ha=$(ip -6 route get 2001:db8::1 2>/dev/null | sed -n 's/.* src \([0-9a-fA-F:]*\).*/\1/p' | head -n 1)
+    fi
+
+    if [ -z "$_ha" ]; then
+        _ha=$(ip -o addr show 2>/dev/null |
+            awk '($3 == "inet" && $4 !~ /^127\./) || ($3 == "inet6" && $4 !~ /^(::1\/|fe80)/) { sub(/\/.*/, "", $4); print $4; exit }')
+    fi
+
+    printf '%s\n' "$_ha"
+}
+
+# The host in a report: its name, with its address in brackets
+host_ident() {
+    _hi_addr=$(host_address)
+    printf '%s%s\n' "$(uname -n)" "${_hi_addr:+ ($_hi_addr)}"
 }
 
 # pkg_in_list NAME LIST - true if NAME matches one of the shell patterns in

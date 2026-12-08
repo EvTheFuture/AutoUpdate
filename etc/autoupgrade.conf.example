@@ -38,6 +38,11 @@ MAIL_FROM=""
 # Minimum level for email
 MAIL_LEVEL="info"
 
+# The address after the host's name in the subject and the report, for
+# hosts of the same name: auto (the source address of the default route),
+# no, or what to show instead (e.g. "10.0.1.5" or "st101")
+REPORT_ADDRESS="auto"
+
 # How mail leaves the host:
 #   auto        submission when SMTP_PASSWORD is set in the secrets file,
 #               otherwise mx

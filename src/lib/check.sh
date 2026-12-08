@@ -646,7 +646,7 @@ check_run() {
     AU_CHECK_FAILS=0
     AU_CHECK_WARNS=0
 
-    report_line "autoupgrade $AU_VERSION check on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    report_line "autoupgrade $AU_VERSION check on $(host_ident), $(date '+%Y-%m-%d %H:%M')"
     report_line "Platform: $AU_BACKEND - $(be release)"
     report_line "Kernel:   $(kernel_running) (running)"
     report_line ""
@@ -703,7 +703,7 @@ check_run() {
 # The --status report: read-only, takes no lock and writes nothing
 status_report() {
     printf 'autoupgrade %s (%s)\n' "$AU_VERSION" "$AU_GITREV"
-    printf 'Host:          %s\n' "$(uname -n)"
+    printf 'Host:          %s\n' "$(host_ident)"
     printf 'Platform:      %s - %s\n' "$AU_BACKEND" "$(be release)"
     printf 'Kernel:        %s (running)\n' "$(kernel_running)"
 

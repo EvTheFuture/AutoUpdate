@@ -5,6 +5,7 @@
 webhook_build() {
     printf '{'
     printf '"host":%s,' "$(uname -n | json_string)"
+    printf '"address":%s,' "$(host_address | json_string)"
     printf '"status":%s,' "$(printf '%s' "$1" | json_string)"
     printf '"level":%s,' "$(printf '%s' "$2" | json_string)"
     printf '"summary":%s,' "$(printf '%s' "$3" | json_string)"

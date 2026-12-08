@@ -182,7 +182,7 @@ reboot_now_main() {
     AU_REPORT="$AU_TMP/report"
     : >"$AU_REPORT"
     : >"$AU_TMP/start"
-    report_line "autoupgrade $AU_VERSION reboot on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    report_line "autoupgrade $AU_VERSION reboot on $(host_ident), $(date '+%Y-%m-%d %H:%M')"
     report_line "Platform: $AU_BACKEND - $(be release)"
     report_line "Kernel:   $(kernel_running) (running)"
     AU_REBOOT_OVERRIDE=force
@@ -453,7 +453,7 @@ postboot_main() {
         return "$AU_EXIT_OK"
     fi
 
-    report_line "autoupgrade $AU_VERSION post-boot report on $(uname -n), $(date '+%Y-%m-%d %H:%M')"
+    report_line "autoupgrade $AU_VERSION post-boot report on $(host_ident), $(date '+%Y-%m-%d %H:%M')"
     report_line "Platform: $AU_BACKEND - $(be release)"
     report_line ""
     report_line "Boot"

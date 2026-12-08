@@ -30,7 +30,7 @@ install -m 600 /etc/autoupgrade/secrets.example /etc/autoupgrade/secrets
 ### Notifications
 
 `MAIL_TO`, `MAIL_FROM`, `MAIL_LEVEL`, `MAIL_TRANSPORT`, `WEBHOOK_URL`,
-`WEBHOOK_LEVEL`. See [notifications.md](notifications.md).
+`WEBHOOK_LEVEL`, `REPORT_ADDRESS`. See [notifications.md](notifications.md).
 
 ### Reboots
 

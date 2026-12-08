@@ -23,8 +23,15 @@ send, `--no-notify` suppresses a run's notification.
 ## Email
 
 ```
-Subject: [autoupgrade] minibomb REBOOT PENDING: 4 pkgs, kernel change
+Subject: [autoupgrade] minibomb (10.0.1.5) REBOOT PENDING: 4 pkgs, kernel change
 ```
+
+The address after the name tells hosts of the same name apart (guests on
+several dom0s, several sites), in the subject and at the top of the report.
+`REPORT_ADDRESS` decides it: `auto` (default) takes the source address of
+the default route (IPv4, else IPv6), else the first address that is not
+loopback or link-local; `no` leaves it out; anything else is shown as it is
+(`REPORT_ADDRESS="st101"` for a guest whose dom0 says more than its address).
 
 The body is the run report: platform, packages old -> new, disk space, boot
 verification, fallback, restarts, reboot decision, log path.
@@ -73,6 +80,7 @@ A JSON POST to `WEBHOOK_URL`, extra headers from `WEBHOOK_HEADERS`:
 ```json
 {
   "host": "minibomb",
+  "address": "10.0.1.5",
   "status": "REBOOT PENDING",
   "level": "notice",
   "summary": "4 pkgs, kernel change",

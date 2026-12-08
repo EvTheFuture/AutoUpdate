@@ -11,6 +11,10 @@ top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 AU_FIXTURES="$top/tests/fixtures"
 AU_BIN="$top/dist/autoupgrade"
 export AU_FIXTURES
+# No address after a host's name in its reports, unless a test gives one:
+# the machine's own would make every report differ from machine to machine
+AU_TEST_ADDRESS=""
+export AU_TEST_ADDRESS
 
 # AU_TEST_WORK and AU_TEST_KEEP=1 keep the files of a run for debugging
 work=${AU_TEST_WORK:-$(mktemp -d)}
@@ -303,6 +307,36 @@ MAIL_TO="admin@example.com ops@example.org"
 MAIL_FROM="autoupgrade@host.example.com"
 msg=$(mail_build "REBOOT PENDING" "3 pkgs" "$work/body")
 assert_contains "mail subject" "$msg" "Subject: [autoupgrade] $(uname -n) REBOOT PENDING: 3 pkgs"
+# The address after the name: hosts of the same name are told apart
+msg=$(AU_TEST_ADDRESS=10.0.1.5 mail_build "REBOOT PENDING" "3 pkgs" "$work/body")
+assert_contains "mail subject with the address" "$msg" "Subject: [autoupgrade] $(uname -n) (10.0.1.5) REBOOT PENDING: 3 pkgs"
+assert_eq "report address: no" "$(uname -n)" "$(REPORT_ADDRESS=no AU_TEST_ADDRESS=10.0.1.5 host_ident)"
+assert_eq "report address: given" "$(uname -n) (st101)" "$(REPORT_ADDRESS=st101 host_ident)"
+assert_eq "report address: only what a name has" "$(uname -n) (st101x)" "$(REPORT_ADDRESS='st101
+x' host_ident)"
+assert_eq "report address: none found" "$(uname -n)" "$(AU_TEST_ADDRESS= host_ident)"
+# auto, from ip: the source address of the default route, else the first
+# address that is not loopback or link-local
+mkdir -p "$work/ipbin"
+cat >"$work/ipbin/ip" <<'IPEOF'
+#!/bin/sh
+case "$*" in
+"-4 route get 192.0.2.1") [ -n "${IP_ROUTE4:-}" ] && printf '192.0.2.1 via 10.0.1.1 dev eth0 src %s\n' "$IP_ROUTE4" ;;
+"-6 route get 2001:db8::1") [ -n "${IP_ROUTE6:-}" ] && printf '2001:db8::1 from :: via fe80::1 dev eth0 src %s metric 1024\n' "$IP_ROUTE6" ;;
+"-o addr show") printf '1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet6 fe80::5/64 scope link\n3: br0    inet 10.0.2.7/24 brd 10.0.2.255 scope global br0\n' ;;
+esac
+IPEOF
+chmod +x "$work/ipbin/ip"
+ha_ip() {
+    (
+        unset AU_TEST_ADDRESS
+        PATH="$work/ipbin:$PATH"
+        host_address
+    )
+}
+assert_eq "report address: the default route" 10.0.1.5 "$(IP_ROUTE4=10.0.1.5 IP_ROUTE6=2001:db8::5 ha_ip)"
+assert_eq "report address: IPv6 without IPv4" 2001:db8::5 "$(IP_ROUTE6=2001:db8::5 ha_ip)"
+assert_eq "report address: no default route" 10.0.2.7 "$(ha_ip)"
 assert_contains "mail to" "$msg" "To: admin@example.com, ops@example.org"
 assert_contains "mail message id domain" "$msg" "@host.example.com>"
 assert_contains "mail body after blank line" "$msg" "X-Autoupgrade-Status: REBOOT PENDING
