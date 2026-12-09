@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# xen-pci-wait - hold the boot of a Xen PV guest until the PCI devices
+# dom0 gives it are there (TIMEOUT in /etc/conf.d/xen-pci-wait, default
+# 120 seconds; installed by autoupgrade's tools/xen-net-setup.sh)
+
+description="Wait for the PCI devices this Xen guest is given"
+
+depend() {
+    after hwdrivers modloop dev
+    before networking lvm zfs-import
+}
+
+start() {
+    ebegin "Waiting for the PCI devices of this guest"
+    /usr/local/sbin/xen-pci-wait --timeout "${TIMEOUT:-120}"
+    eend $?
+}

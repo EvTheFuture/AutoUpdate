@@ -314,7 +314,7 @@ assert_eq "report address: no" "$(uname -n)" "$(REPORT_ADDRESS=no AU_TEST_ADDRES
 assert_eq "report address: given" "$(uname -n) (st101)" "$(REPORT_ADDRESS=st101 host_ident)"
 assert_eq "report address: only what a name has" "$(uname -n) (st101x)" "$(REPORT_ADDRESS='st101
 x' host_ident)"
-assert_eq "report address: none found" "$(uname -n)" "$(AU_TEST_ADDRESS= host_ident)"
+assert_eq "report address: none found" "$(uname -n)" "$(AU_TEST_ADDRESS="" host_ident)"
 # auto, from ip: the source address of the default route, else the first
 # address that is not loopback or link-local
 mkdir -p "$work/ipbin"
@@ -2091,6 +2091,287 @@ dout=$(DEPLOY_LOG="$work/xn-deploy.log" DEPLOY_STATUS="$work/xn-status" DEPLOY_H
     SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_REMOTE_ROOT="$xb" DESTDIR="$work/xn-dest" INIT=openrc \
     $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check --no-xen-net root@guest 2>&1)
 assert_not_contains "deploy no-xen-net" "$dout" "Xen network"
+
+# ---- Xen: PCI devices a PV guest lost at boot, vifs without their bridge ----
+
+# Stand-ins: xl answers from files and logs its calls, xenstore is a
+# directory ("/local/..." under xs, a guest's own paths under xs/self)
+xp="$work/xp"
+rm -rf "$xp"
+mkdir -p "$xp/bin" "$xp/cfg"
+cat >"$xp/bin/xl" <<'XL'
+#!/bin/sh
+case "$1" in
+list) cat "$XT/list" ;;
+uptime)
+    echo "Name ID Uptime"
+    echo "$2 1 $(cat "$XT/uptime-$2" 2>/dev/null || echo 0:10:00)"
+    ;;
+network-list) cat "$XT/nics-$2" 2>/dev/null ;;
+pci-detach)
+    echo "xl $*" >>"$XT/calls"
+    echo "libxl: error: Backend not ready" >&2
+    exit 1
+    ;;
+pci-attach)
+    echo "xl $*" >>"$XT/calls"
+
+    # The guest connects when the test says so
+    if [ -f "$XT/pci-connects" ]; then
+        id=$(awk -v n="$2" '$1 == n { print $2 }' "$XT/list")
+        mkdir -p "$XT/xs/local/domain/0/backend/pci/$id/0"
+        echo 4 >"$XT/xs/local/domain/0/backend/pci/$id/0/state"
+    fi
+    ;;
+network-*) echo "xl $*" >>"$XT/calls" ;;
+esac
+
+exit 0
+XL
+cat >"$xp/bin/xenstore-read" <<'XR'
+#!/bin/sh
+case "$1" in
+/*) cat "$XT/xs$1" 2>/dev/null ;;
+*) cat "$XT/xs/self/$1" 2>/dev/null ;;
+esac
+XR
+cat >"$xp/bin/xenstore-rm" <<'XM'
+#!/bin/sh
+echo "xenstore-rm $*" >>"$XT/calls"
+rm -rf "$XT/xs$1"
+XM
+printf '#!/bin/sh\nexit 0\n' >"$xp/bin/logger"
+chmod 755 "$xp/bin/xl" "$xp/bin/xenstore-read" "$xp/bin/xenstore-rm" "$xp/bin/logger"
+cat >"$xp/cfg/fw.cfg" <<'CFG'
+name = "fw"
+driver_domain = 1
+pci = [ '06:00.0,permissive=1',   # the network card
+        'bdf=07:00.1' ]
+CFG
+cat >"$xp/cfg/vpn.cfg" <<'CFG'
+name = "vpn"
+vif = [ 'mac=00:16:3e:00:00:01,bridge=br0,backend=fw',
+        'mac=00:16:3e:00:00:02,bridge=usbip' ]
+CFG
+printf 'name = "win"\ntype = "hvm"\npci = [ "08:00.0" ]\n' >"$xp/cfg/win.cfg"
+
+# xp_reset - the usual state: fw is domain 7 with its PCI devices
+# connected, vpn domain 8 with its vif on fw and on its bridge, win an HVM
+# guest whose PCI backend never connects (it has no frontend)
+xp_reset() {
+    rm -rf "$xp/xs" "$xp/calls" "$xp/pci-connects" "$xp"/uptime-*
+    mkdir -p "$xp/xs/local/domain/0/backend/pci/7/0" "$xp/xs/local/domain/7/device/pci/0" \
+        "$xp/xs/local/domain/0/backend/pci/9/0" "$xp/xs/local/domain/7/backend/vif/8/0"
+    echo 4 >"$xp/xs/local/domain/0/backend/pci/7/0/state"
+    echo 4 >"$xp/xs/local/domain/7/device/pci/0/state"
+    echo 2 >"$xp/xs/local/domain/0/backend/pci/9/0/state"
+    echo 4 >"$xp/xs/local/domain/7/backend/vif/8/0/state"
+    printf 'Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 4 r----- 100.0\nfw 7 512 2 -b---- 10.0\nvpn 8 512 2 -b---- 10.0\nwin 9 512 2 -b---- 10.0\n' >"$xp/list"
+    printf 'Idx BE Mac\n0 7 00:16:3e:00:00:01\n1 0 00:16:3e:00:00:02\n' >"$xp/nics-vpn"
+    : >"$xp/calls"
+}
+
+# xp_lost - fw's PCI frontend failed at boot
+xp_lost() {
+    echo 6 >"$xp/xs/local/domain/0/backend/pci/7/0/state"
+    echo "${1:-6}" >"$xp/xs/local/domain/7/device/pci/0/state"
+}
+
+# xvr OPTION... - xen-vif-reattach on that state
+xvr() {
+    XT="$xp" CFG_DIRS="$xp/cfg" XVR_RECHECK=0 PATH="$xp/bin:$PATH" \
+        $AU_TEST_SHELL "$top/extras/xen-net/xen-vif-reattach" "$@" 2>&1
+}
+
+# xvr_bg OPTION... - the same as the process itself, for a run in the
+# background that the test ends with TERM
+xvr_bg() {
+    XT="$xp" CFG_DIRS="$xp/cfg" XVR_RECHECK=0 PATH="$xp/bin:$PATH" \
+        exec $AU_TEST_SHELL "$top/extras/xen-net/xen-vif-reattach" "$@" 2>&1
+}
+
+xp_reset
+assert_eq "pci heal: all connected, nothing done" "|" "$(xvr --once)|$(cat "$xp/calls")"
+xp_lost
+xout=$(xvr --once)
+assert_contains "pci heal: said" "$xout" "fw: its PCI backend is not connected 600s after its start (backend state 6, frontend state 6): giving it its PCI devices again (try 1 of 3)"
+assert_eq "pci heal: taken away, both ends removed, given again as in the config" \
+    "xl pci-detach fw 06:00.0|xl pci-detach fw 07:00.1|xenstore-rm /local/domain/0/backend/pci/7|xenstore-rm /local/domain/7/device/pci|xl pci-attach fw 06:00.0,permissive=1|xl pci-attach fw bdf=07:00.1" \
+    "$(paste -s -d '|' "$xp/calls")"
+assert_not_contains "pci heal: what the detach said is not shown" "$xout" "Backend not ready"
+assert_not_contains "pci heal: an HVM guest is left alone" "$(cat "$xp/calls")" "win"
+# While fw is without its network card, the vifs on it are left alone
+assert_not_contains "pci heal: no vif attached to a backend without its card" "$(cat "$xp/calls")" "network-attach"
+xp_reset
+xp_lost
+xout=$(xvr --once --dry-run)
+assert_contains "pci heal: dry run" "$xout" "dry run: xl pci-attach fw 06:00.0,permissive=1"
+assert_eq "pci heal: dry run does nothing" "" "$(cat "$xp/calls")"
+assert_eq "pci heal: --pci-settle 0 turns it off" "" "$(xvr --once --pci-settle 0 | grep PCI)$(cat "$xp/calls")"
+# A guest that just started, a paused one
+echo "0:00:10" >"$xp/uptime-fw"
+assert_eq "pci heal: not in the first 20 seconds" "" "$(xvr --once)$(cat "$xp/calls")"
+rm -f "$xp/uptime-fw"
+sed -i 's/^fw 7 512 2 -b----/fw 7 512 2 --p---/' "$xp/list"
+assert_eq "pci heal: not a paused guest" "" "$(xvr --once)$(cat "$xp/calls")"
+# A frontend that has not started at all (state 1) is a slow boot: three
+# times as long
+xp_reset
+xp_lost 1
+echo "0:00:30" >"$xp/uptime-fw"
+assert_eq "pci heal: a frontend not started yet gets a minute" "" "$(xvr --once)$(cat "$xp/calls")"
+echo "0:01:05" >"$xp/uptime-fw"
+assert_contains "pci heal: after that minute" "$(xvr --once)" "(backend state 6, frontend state 1): giving it its PCI devices again"
+# The loop: it connects at the first try, and that is said once
+xp_reset
+xp_lost
+touch "$xp/pci-connects"
+xvr_bg --interval 1 --pci-settle 1 >"$xp/out" &
+xp_pid=$!
+sleep 4
+kill -TERM "$xp_pid"
+wait "$xp_pid"
+assert_eq "pci heal: one try when it connects" "2 1" \
+    "$(grep -c 'pci-attach' "$xp/calls") $(grep -c 'fw: its PCI devices are connected again (try 1)' "$xp/out")"
+# It never connects: three tries, then given up, said once
+xp_reset
+xp_lost
+xvr_bg --interval 1 --pci-settle 1 >"$xp/out" &
+xp_pid=$!
+sleep 8
+kill -TERM "$xp_pid"
+wait "$xp_pid"
+assert_eq "pci heal: three tries, then given up" "6 1" \
+    "$(grep -c 'pci-attach' "$xp/calls") $(grep -c 'fw: its PCI backend is still not connected after 3 tries: given up until fw starts again' "$xp/out")"
+
+# A vif on the right backend that the backend never put on its bridge
+xp_reset
+echo 2 >"$xp/xs/local/domain/7/backend/vif/8/0/state"
+echo connected >"$xp/xs/local/domain/7/backend/vif/8/0/hotplug-status"
+assert_eq "vif: on its bridge, the guest's side not up yet: left alone" "" "$(xvr --once)$(cat "$xp/calls")"
+echo error >"$xp/xs/local/domain/7/backend/vif/8/0/hotplug-status"
+xout=$(xvr --once)
+assert_contains "vif: not on its bridge" "$xout" "vpn: vif 0 is on fw (domain 7) but was not put on its bridge there (hotplug-status: error): attaching it again (try 1 of 3)"
+assert_eq "vif: detached and attached at its position" \
+    "xl network-detach vpn 0|xl network-attach vpn mac=00:16:3e:00:00:01 bridge=br0 backend=fw devid=0" "$(paste -s -d '|' "$xp/calls")"
+# The loop takes it at the second sighting, three times, then gives up
+: >"$xp/calls"
+rm -f "$xp/xs/local/domain/7/backend/vif/8/0/hotplug-status"
+xvr_bg --interval 1 >"$xp/out" &
+xp_pid=$!
+sleep 14
+kill -TERM "$xp_pid"
+wait "$xp_pid"
+assert_eq "vif: three tries, then given up" "3 1" \
+    "$(grep -c 'network-attach' "$xp/calls") $(grep -c 'vpn: vif 0 is still not on its bridge in fw after 3 tries: given up' "$xp/out")"
+assert_contains "vif: without a status" "$(cat "$xp/out")" "(hotplug-status: none)"
+# What it did before: a vif on the old ID of the backend, a missing vif
+xp_reset
+printf 'Idx BE Mac\n0 3 00:16:3e:00:00:01\n1 0 00:16:3e:00:00:02\n' >"$xp/nics-vpn"
+assert_contains "vif: old backend" "$(xvr --once)" "vpn: vif 0 points to old backend domain 3, fw is now 7: attaching it again"
+assert_eq "vif: old backend, detached and attached" "xl network-detach vpn 0|xl network-attach vpn mac=00:16:3e:00:00:01 bridge=br0 backend=fw devid=0" \
+    "$(paste -s -d '|' "$xp/calls")"
+: >"$xp/calls"
+printf 'Idx BE Mac\n1 0 00:16:3e:00:00:02\n' >"$xp/nics-vpn"
+assert_contains "vif: missing" "$(xvr --once)" "vpn: vif 0 (fw) is missing: attaching it"
+assert_eq "vif: missing, attached only" "xl network-attach vpn mac=00:16:3e:00:00:01 bridge=br0 backend=fw devid=0" "$(cat "$xp/calls")"
+
+# xen-pci-wait in the guest
+# xpw OPTION... - on the test's /sys; XP_XS=1 with the xenstore tools
+xpw() {
+    if [ "${XP_XS:-0}" = 1 ]; then
+        XT="$xp" SYS="$xp/sys" PATH="$xp/bin:$PATH" $AU_TEST_SHELL "$top/extras/xen-net/xen-pci-wait" "$@" 2>&1
+    else
+        XT="$xp" SYS="$xp/sys" PATH="$xp/nobin:$PATH" $AU_TEST_SHELL "$top/extras/xen-net/xen-pci-wait" "$@" 2>&1
+    fi
+
+    echo "rc=$?"
+}
+
+rm -rf "$xp/sys" "$xp/xs"
+mkdir -p "$xp/sys/hypervisor" "$xp/sys/bus/pci/devices" "$xp/nobin" "$xp/xs/self/device/pci/0" "$xp/xs/be"
+echo HVM >"$xp/sys/hypervisor/guest_type"
+assert_eq "pci wait: not a PV guest" "rc=0" "$(xpw --timeout 1)"
+echo PV >"$xp/sys/hypervisor/guest_type"
+xout=$(xpw --timeout 2)
+assert_contains "pci wait: waits" "$xout" "xen-pci-wait: 0 of 1 PCI device(s) here, waiting up to 2s for dom0 to give them again"
+assert_contains "pci wait: not there in time" "$xout" "still 0 of 1 PCI device(s) after 2s: going on without"
+assert_contains "pci wait: not there in time, status" "$xout" "rc=1"
+(
+    sleep 1
+    mkdir -p "$xp/sys/bus/pci/devices/0000:00:00.0"
+) &
+xout=$(xpw --timeout 10)
+wait
+assert_contains "pci wait: the device came" "$xout" "1 PCI device(s) here after"
+assert_contains "pci wait: the device came, status" "$xout" "rc=0"
+assert_eq "pci wait: there from the start, nothing said" "rc=0" "$(xpw --timeout 10)"
+# A network card needs its interface too
+echo 0x020000 >"$xp/sys/bus/pci/devices/0000:00:00.0/class"
+assert_contains "pci wait: a network card without its interface" "$(xpw --timeout 1)" "no interface yet for the network card(s) 0000:00:00.0: going on"
+mkdir -p "$xp/sys/bus/pci/devices/0000:00:00.0/net/eth0"
+assert_eq "pci wait: the interface is there" "rc=0" "$(xpw --timeout 1)"
+# With the xenstore tools: as many devices as the backend has, none when
+# the guest is given none
+echo 7 >"$xp/xs/self/domid"
+echo /be >"$xp/xs/self/device/pci/0/backend"
+echo 2 >"$xp/xs/be/num_devs"
+assert_contains "pci wait: as many as xenstore says" "$(XP_XS=1 xpw --timeout 1)" "1 of 2 PCI device(s) here"
+rm -rf "$xp/xs/self/device" "$xp/sys/bus/pci/devices/0000:00:00.0"
+assert_eq "pci wait: no PCI device given to this guest" "rc=0" "$(XP_XS=1 xpw --timeout 5)"
+
+# The setup: a PV guest with a PCI frontend gets xen-pci-wait in the boot
+# runlevel, kept by lbu on diskless
+xg="$work/xn-pci"
+rm -rf "$xg"
+mkdir -p "$xg/proc/xen" "$xg/etc" "$xg/sys/hypervisor" "$xg/sys/bus/xen/devices/pci-0"
+echo "3.25.0" >"$xg/etc/alpine-release"
+echo "tmpfs / tmpfs rw 0 0" >"$xg/proc/mounts"
+echo PV >"$xg/sys/hypervisor/guest_type"
+xout=$(xn "$xg")
+assert_contains "xen-net pci guest" "$xout" "[ok]   guest: xen-pci-wait installed: this guest is given PCI devices, its boot waits for them before networking"
+assert_eq "xen-net pci guest: script and service" "yes yes" \
+    "$([ -x "$xg/usr/local/sbin/xen-pci-wait" ] && echo yes) $([ -x "$xg/etc/init.d/xen-pci-wait" ] && echo yes)"
+assert_contains "xen-net pci guest: boot runlevel" "$(cat "$work/xn.log")" "rc-update add xen-pci-wait boot"
+assert_not_contains "xen-net pci guest: not started now" "$(cat "$work/xn.log")" "rc-service xen-pci-wait"
+assert_contains "xen-net pci guest: lbu, the script" "$(cat "$work/xn.log")" "lbu include /usr/local/sbin/xen-pci-wait"
+assert_contains "xen-net pci guest: lbu, the service" "$(cat "$work/xn.log")" "lbu include /etc/init.d/xen-pci-wait"
+xout=$(xn "$xg" --remove)
+assert_contains "xen-net pci guest: removed" "$xout" "[ok]   xen-pci-wait removed"
+assert_eq "xen-net pci guest: gone" "no no" \
+    "$([ -e "$xg/usr/local/sbin/xen-pci-wait" ] && echo yes || echo no) $([ -e "$xg/etc/init.d/xen-pci-wait" ] && echo yes || echo no)"
+assert_contains "xen-net pci guest: out of the runlevel" "$(cat "$work/xn.log")" "rc-update del xen-pci-wait boot"
+# A driver domain with the device, on systemd
+mkdir -p "$xg/etc/init.d"
+touch "$xg/etc/init.d/xendriverdomain"
+xout=$(XN_INIT=systemd xn "$xg")
+assert_contains "xen-net pci driver domain" "$xout" "[ok]   driver domain: xen-pci-wait installed"
+assert_eq "xen-net pci driver domain: unit" yes "$([ -f "$xg/etc/systemd/system/xen-pci-wait.service" ] && echo yes || echo no)"
+assert_contains "xen-net pci driver domain: enabled" "$(cat "$work/xn.log")" "systemctl enable xen-pci-wait"
+# Not in an HVM guest, which has PCI devices of its own, nor in a guest
+# without any
+rm -rf "${xg:?}/usr" "$xg/etc/init.d" "$xg/etc/systemd" "$xg/sys/bus/xen"
+mkdir -p "$xg/sys/bus/pci/devices/0000:00:01.0"
+echo HVM >"$xg/sys/hypervisor/guest_type"
+assert_not_contains "xen-net pci: not an HVM guest" "$(xn "$xg")" "xen-pci-wait"
+echo PV >"$xg/sys/hypervisor/guest_type"
+assert_contains "xen-net pci: a PV guest with a PCI device" "$(xn "$xg")" "xen-pci-wait installed"
+rm -rf "$xg/sys/bus/pci" "${xg:?}/usr"
+assert_not_contains "xen-net pci: a guest without" "$(xn "$xg")" "xen-pci-wait"
+# dom0: a PV guest with PCI devices is reason enough for xen-vif-reattach
+xd="$work/xn-dom0-pci"
+rm -rf "$xd"
+mkdir -p "$xd/proc/xen" "$xd/etc/xen/auto"
+echo "control_d" >"$xd/proc/xen/capabilities"
+cp "$xp/cfg/win.cfg" "$xd/etc/xen/auto/win.cfg"
+assert_contains "xen-net dom0: an HVM guest with PCI devices is none" "$(xn "$xd")" "[info] dom0: no guest has a vif on a network driver domain and no PV guest has PCI devices"
+cp "$xp/cfg/fw.cfg" "$xd/etc/xen/auto/fw.cfg"
+printf 'name = "st"\npci = [\n    "09:00.0" ]\n' >"$xd/etc/xen/auto/st.cfg"
+printf 'name = "none"\npci = [ ]\n' >"$xd/etc/xen/auto/none.cfg"
+assert_contains "xen-net dom0: PV guests with PCI devices" "$(xn "$xd")" "[ok]   dom0: xen-vif-reattach installed and running, for the PCI devices of fw, st"
+cp "$xp/cfg/vpn.cfg" "$xd/etc/xen/auto/vpn.cfg"
+assert_contains "xen-net dom0: vifs and PCI devices" "$(xn "$xd")" "[ok]   dom0: xen-vif-reattach installed and running, for the vifs on fw and the PCI devices of fw, st"
+assert_contains "xen-net dom0: the service gets the PCI setting" "$(cat "$xd/etc/init.d/xen-vif-reattach")" "--pci-settle \${PCI_SETTLE:-20}"
 
 # ---- what the notifications need (--install-deps) ----
 

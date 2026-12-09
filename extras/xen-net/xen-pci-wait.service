@@ -1,0 +1,15 @@
+# xen-pci-wait - hold the boot of a Xen PV guest until the PCI devices
+# dom0 gives it are there
+[Unit]
+Description=Wait for the PCI devices this Xen guest is given
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/xen-pci-wait
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

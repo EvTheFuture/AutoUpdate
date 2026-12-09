@@ -7,6 +7,11 @@ they are detached and attached again, and the guests then have to bring
 their interface up again. `tools/deploy.sh` sets up what each host needs
 for that to happen by itself; `--no-xen-net` leaves it out.
 
+The same setup covers a PV guest that is given PCI devices (the network
+card of a network driver domain, the controller of a storage one) and
+boots without them: see
+[A guest that boots without its PCI devices](#a-guest-that-boots-without-its-pci-devices).
+
 ## What each host gets
 
 `tools/xen-net-setup.sh` runs on every host during a deploy (after the
@@ -16,13 +21,17 @@ is. On a host without Xen it does nothing and prints nothing.
 | Host | How it is recognised | What it gets |
 |---|---|---|
 | dom0 | `control_d` in `/proc/xen/capabilities`, and a guest cfg in `/etc/xen/auto` or `/etc/xen` with `backend=` in a vif line | `/usr/local/sbin/xen-vif-reattach` and its service (OpenRC `/etc/init.d/xen-vif-reattach` with `/etc/conf.d/xen-vif-reattach`, or systemd `xen-vif-reattach.service` with `/etc/default/xen-vif-reattach`), started now and at boot; on diskless Alpine the script is added to lbu |
+| dom0 | a cfg of a PV guest (no `type =`, or `type = "pv"`) with `pci = [ ... ]` | the same `xen-vif-reattach`, here for the PCI devices of those guests |
 | dom0 | a guest cfg with `backend=` in a disk line, and autoupgrade installed | the `autoupgrade-xen` service (OpenRC `/etc/init.d/autoupgrade-xen` or systemd `autoupgrade-xen.service`), `autoupgrade --xen-watch`: see [Reboot of a storage driver domain](#reboot-of-a-storage-driver-domain) |
 | network driver domain | a guest with the `xendriverdomain` service | the service in the boot runlevel (moved there from default), a warning unless exactly one `xl devd` runs |
+| PV guest with PCI devices, a driver domain or not | `/sys/hypervisor/guest_type` is not HVM or PVH, and the guest has a PCI frontend (`/sys/bus/xen/devices/pci-0`), PCI devices, or `device/pci/0` in xenstore | `/usr/local/sbin/xen-pci-wait` and its service: OpenRC `/etc/init.d/xen-pci-wait` in the boot runlevel, before `networking` (not started by the deploy), or systemd `xen-pci-wait.service` before `network-pre.target`; on diskless Alpine both files are added to lbu |
 | Alpine guest | any other Alpine guest | `/etc/network/vif-reup` and the rule that runs it when a vif comes back: line 1 of `/etc/mdev.conf` with mdev, `/etc/udev/rules.d/90-xen-vif-reup.rules` with eudev |
 | Debian guest | any other guest that is not Alpine | `/etc/network/vif-reup` and `/etc/udev/rules.d/90-xen-vif-reup.rules`, which runs it when a vif comes back (through `systemd-run` with systemd) |
 
 Settings in `/etc/conf.d/xen-vif-reattach` or `/etc/default/xen-vif-reattach`
-are kept when the deploy installs a new version. Warnings appear in the
+(`INTERVAL`, `SETTLE`, `PCI_SETTLE`, `CFG_DIRS`) are kept when the deploy
+installs a new version; a setting such a file does not have keeps its
+default. Warnings appear in the
 deploy's output and in its list of problems (`host: Xen network: 1
 warning(s)`).
 
@@ -72,10 +81,80 @@ settings files stay).
    (systemd-networkd brings an interface back by itself). Its lines are
    in the journal: `journalctl -t vif-reup`.
 
+`xen-vif-reattach` also finds a vif that points at the right domain but
+was never put on its bridge there, because the bridge was not up yet when
+the vif came (the driver domain's log `/var/log/xen/xldevd.log` then has
+"Could not find bridge device"): the vif's backend in xenstore is not
+connected and its `hotplug-status` is not `connected`. Seen in two checks
+in a row, the vif is detached and attached again, at most three times;
+after that the log says "given up" until the guest or the driver domain
+starts again. A vif that is on its bridge and only waits for the guest's
+side is left alone.
+
 A guest's config is the file in `/etc/xen/auto` or `/etc/xen` whose
 `name =` is the guest's name (the first one found, `/etc/xen/auto` first).
 The driver domain's own cfg needs `driver_domain = 1`; the setup warns when
 it is missing (it takes effect the next time the domain is created).
+
+## A guest that boots without its PCI devices
+
+The PCI frontend of a PV guest can fail to connect at boot. The guest's
+kernel log then has
+
+```
+pcifront pci-0: xenbus: state reset occurred (xenstore state 1, local state 3, ...), reconnecting
+pcifront pci-0: 22 freeing event channel 17
+```
+
+and no PCI device after it: `lspci` in the guest is empty, while
+`xl pci-list GUEST` in dom0 still names the device. A network driver
+domain is then up without its network card ("Cannot find device eth0",
+every bridge on it fails), and its guests have no network. It is a race
+in the guest's kernel (seen since Linux's change "xen/xenbus: better
+handle backend crash"), so it happens at some boots and not at others. Two parts put it right without a hand:
+
+1. In dom0, `xen-vif-reattach` looks at each running PV guest whose cfg
+   has `pci = [ ... ]`. When the guest's PCI backend
+   (`/local/domain/0/backend/pci/ID/0/state`) is not connected (4) 20
+   seconds (`PCI_SETTLE`) after the guest started, it takes the devices
+   away (`xl pci-detach`, which fails in this state), removes what is left
+   of the two ends in xenstore (`/local/domain/0/backend/pci/ID` and
+   `/local/domain/ID/device/pci`) and gives the devices again with the
+   entries of the cfg (`xl pci-attach`). While the frontend is still in
+   state 1 (it has not started: a slow boot) it waits 60 seconds instead.
+   At most three tries per start of the guest, each in the log, then
+   "given up". `PCI_SETTLE=0` turns it off. An HVM guest is left alone: it
+   gets its devices through its device model.
+2. In the guest, `xen-pci-wait` runs before `networking` and holds the
+   boot until the guest has as many PCI devices as xenstore says it is
+   given (`num_devs` of its PCI backend; one, where the guest has no
+   `xenstore-read`), and then up to 15 seconds more until every network
+   card among them has its interface. It waits 120 seconds at most
+   (`TIMEOUT=` in `/etc/conf.d/xen-pci-wait`, or `--timeout` in a drop-in
+   of the systemd unit), then the boot goes on and the service counts as
+   failed. Its lines are in the kernel log: `dmesg | grep xen-pci-wait`.
+   A guest that is given no PCI device any more (xenstore has no
+   `device/pci/0` for it) does not wait.
+
+A boot at which it happens takes about half a minute longer: dom0 acts 20
+to 35 seconds after the guest started. While a driver domain is without
+its PCI devices, and for `SETTLE` seconds after it got them back, the vifs
+on it are left alone.
+
+The same by hand, `fw` with the card 06:00.0 as the example:
+
+```sh
+# dom0
+id=$(xl domid fw)
+xl pci-detach fw 06:00.0          # "Backend ... not ready" is expected
+xenstore-rm /local/domain/0/backend/pci/$id
+xenstore-rm /local/domain/$id/device/pci
+xl pci-attach fw '06:00.0,permissive=1'
+# guest
+rc-service networking restart
+# dom0: the vifs of the other guests
+xen-vif-reattach --once
+```
 
 ## By hand
 
@@ -118,7 +197,9 @@ xl network-list vpn    # BE is the driver domain's new ID
 | "attaching ... failed, trying again later" | `xl list` (is the driver domain up?); `pgrep -a xl` in the driver domain | it retries every 15 s; raise `SETTLE` if the driver domain needs longer for its bridges |
 | `BE` is right but the guest has no network | in the guest: `ip -br addr`, `grep vif-reup /var/log/messages` | no vif-reup line: check that its rule is line 1 of `/etc/mdev.conf`; run `/etc/network/vif-reup eth0` by hand meanwhile |
 | the interface came back as `eth1` | `ip -br link` in the guest | the old `eth0` was not removed; reboot the guest once |
-| a vif is not on its bridge | in the driver domain: `rc-service xendriverdomain stop; xl -vvv devd -F` | shows each hotplug call and why it fails; Ctrl-C, then start the service again |
+| a guest with a PCI device boots without it ("state reset occurred" in its `dmesg`) | dom0: `grep xen-vif-reattach /var/log/messages`; guest: `dmesg \| grep xen-pci-wait` | see [A guest that boots without its PCI devices](#a-guest-that-boots-without-its-pci-devices); no line in dom0: the guest's cfg needs `name =` and `pci = [ ... ]` in `/etc/xen/auto` or `/etc/xen`, and dom0 the xenstore tools (`xenstore-read`, `xenstore-rm`) |
+| "its PCI backend is still not connected after 3 tries: given up" | `xl pci-list GUEST`, `dmesg` in dom0 (pciback) and in the guest (pcifront) | the guest has no PCI frontend driver (`xen-pcifront`), or the device is not assignable (`xl pci-assignable-list`) |
+| a vif is not on its bridge | dom0: `grep 'not put on its bridge' /var/log/messages`; in the driver domain: `rc-service xendriverdomain stop; xl -vvv devd -F` | dom0 attaches it again by itself, three times; the second command shows each hotplug call and why it fails; Ctrl-C, then start the service again |
 
 A storage driver domain is another matter: a guest's disks cannot be
 pulled away while it runs, so its guests are shut down first. The next

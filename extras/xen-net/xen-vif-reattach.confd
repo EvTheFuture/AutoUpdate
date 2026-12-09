@@ -4,5 +4,9 @@ INTERVAL=15
 # Seconds a restarted driver domain must be up before vifs are attached to it
 SETTLE=30
 
+# Seconds a PV guest with pci = [ ... ] must be up before its PCI devices
+# are given again when its PCI backend did not connect (0: never)
+PCI_SETTLE=20
+
 # Where guest configs are found (the first file with name = "<guest>" wins)
 export CFG_DIRS="/etc/xen/auto /etc/xen"

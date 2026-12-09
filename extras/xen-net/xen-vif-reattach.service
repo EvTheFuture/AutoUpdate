@@ -6,9 +6,9 @@ After=xenstored.service xendomains.service
 Requires=xenstored.service
 
 [Service]
-Environment=INTERVAL=15 SETTLE=30
+Environment=INTERVAL=15 SETTLE=30 PCI_SETTLE=20
 EnvironmentFile=-/etc/default/xen-vif-reattach
-ExecStart=/usr/local/sbin/xen-vif-reattach --interval ${INTERVAL} --settle ${SETTLE}
+ExecStart=/usr/local/sbin/xen-vif-reattach --interval ${INTERVAL} --settle ${SETTLE} --pci-settle ${PCI_SETTLE}
 Restart=on-failure
 
 [Install]

@@ -1,0 +1,161 @@
+#!/bin/sh
+# xen-pci-wait - in a Xen PV guest that is given PCI devices: wait at boot
+# until they are there
+#
+# The PCI frontend of a PV guest can fail to connect at boot (kernel line
+# "pcifront pci-0: xenbus: state reset occurred ... reconnecting", and no
+# PCI device after it). dom0's xen-vif-reattach sees that and gives the
+# devices again, but that is half a minute after the guest started: too
+# late for a network driver domain, whose networking has long failed for
+# lack of its network card. This script, run by its service before
+# networking, holds the boot until the devices are there.
+#
+# Usage: xen-pci-wait [--timeout SEC]
+#   --timeout  seconds to wait at most (default 120)
+#
+# It ends at once in a guest that is not PV, and where xenstore says that
+# the guest is given no PCI device. How many devices to wait for is the
+# num_devs of the PCI backend in xenstore; without the xenstore tools
+# (xenstore-read) it waits for one. After the devices it waits up to 15
+# seconds more for the interface of every network card among them.
+# Exit status: 0 the devices are there (or none is expected), 1 not there
+# when the time was over.
+# SYS replaces /sys (tests).
+
+SYS=${SYS:-/sys}
+timeout=120
+
+while [ $# -gt 0 ]; do
+
+    case "$1" in
+    --timeout)
+        timeout=$2
+        shift
+        ;;
+    -h | --help)
+        awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"
+        exit 0
+        ;;
+    *)
+        echo "xen-pci-wait: unknown option $1" >&2
+        exit 2
+        ;;
+    esac
+
+    shift
+done
+
+# say MESSAGE - to the console and to the kernel log, which is there
+# before syslog runs and ends up in it (dmesg | grep xen-pci-wait); to
+# syslog itself where the kernel log cannot be written
+say() {
+    echo "xen-pci-wait: $*"
+
+    if [ "$SYS" != /sys ]; then
+        return 0
+    fi
+
+    if ! { [ -w /dev/kmsg ] && echo "xen-pci-wait: $*" >/dev/kmsg; } 2>/dev/null; then
+        logger -t xen-pci-wait "$*" 2>/dev/null
+    fi
+}
+
+# wanted - how many PCI devices this guest is given: 0 when xenstore can
+# be read and has no PCI frontend for it
+wanted() {
+    # The domain's own ID is readable wherever the tools work
+    if ! command -v xenstore-read >/dev/null 2>&1 || ! xenstore-read domid >/dev/null 2>&1; then
+        echo 1
+        return 0
+    fi
+
+    if ! _w_back=$(xenstore-read device/pci/0/backend 2>/dev/null); then
+        echo 0
+        return 0
+    fi
+
+    _w_n=$(xenstore-read "$_w_back/num_devs" 2>/dev/null)
+
+    case "$_w_n" in
+    "" | *[!0-9]*) echo 1 ;;
+    *) echo "$_w_n" ;;
+    esac
+}
+
+# present - how many PCI devices the guest has
+present() {
+    _p_n=0
+
+    for _p_dev in "$SYS"/bus/pci/devices/*; do
+
+        if [ -e "$_p_dev" ]; then
+            _p_n=$((_p_n + 1))
+        fi
+    done
+
+    echo "$_p_n"
+}
+
+# nics_missing - the network cards among the PCI devices that have no
+# interface yet (their driver is not loaded or not done)
+nics_missing() {
+    for _nm_dev in "$SYS"/bus/pci/devices/*; do
+        [ -e "$_nm_dev" ] || continue
+
+        case "$(cat "$_nm_dev/class" 2>/dev/null)" in
+        0x02*)
+
+            if [ -z "$(ls "$_nm_dev/net" 2>/dev/null)" ]; then
+                printf '%s ' "${_nm_dev##*/}"
+            fi
+            ;;
+        esac
+    done
+}
+
+type=$(cat "$SYS/hypervisor/guest_type" 2>/dev/null)
+
+# HVM and PVH guests get their devices another way
+if [ -n "$type" ] && [ "$type" != PV ]; then
+    exit 0
+fi
+
+want=$(wanted)
+
+if [ "$want" = 0 ]; then
+    exit 0
+fi
+
+waited=0
+
+if [ "$(present)" -lt "$want" ]; then
+    say "$(present) of $want PCI device(s) here, waiting up to ${timeout}s for dom0 to give them again"
+
+    while [ "$(present)" -lt "$want" ]; do
+
+        if [ "$waited" -ge "$timeout" ]; then
+            say "still $(present) of $want PCI device(s) after ${timeout}s: going on without (in dom0: xen-vif-reattach --once, grep xen-vif-reattach /var/log/messages)"
+            exit 1
+        fi
+
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    say "$want PCI device(s) here after ${waited}s"
+fi
+
+# A network card is of use once its driver has made the interface
+nic_waited=0
+
+while [ -n "$(nics_missing)" ] && [ "$nic_waited" -lt 15 ] && [ "$waited" -lt "$timeout" ]; do
+    sleep 1
+    nic_waited=$((nic_waited + 1))
+    waited=$((waited + 1))
+done
+
+if [ -n "$(nics_missing)" ]; then
+    say "no interface yet for the network card(s) $(nics_missing | sed 's/ $//'): going on"
+fi
+
+exit 0

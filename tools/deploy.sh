@@ -24,8 +24,11 @@
 #                          Xen host gets what its role needs so guests get
 #                          their network back after a network driver domain
 #                          restarts: dom0 xen-vif-reattach, a driver domain
-#                          its xl devd service, an Alpine guest vif-reup
-#                          (tools/xen-net-setup.sh, docs/xen-network.md)
+#                          its xl devd service, an Alpine guest vif-reup;
+#                          and a PV guest that is given PCI devices
+#                          xen-pci-wait, for a boot at which they did not
+#                          connect (tools/xen-net-setup.sh,
+#                          docs/xen-network.md)
 #   --test-notify          send a test notification from the host after the
 #                          install (autoupgrade --test-notify): checks
 #                          MAIL_TO, the SMTP settings and the webhook

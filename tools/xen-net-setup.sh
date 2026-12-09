@@ -11,7 +11,9 @@
 #       line of a cfg in /etc/xen/auto or /etc/xen): xen-vif-reattach in
 #       /usr/local/sbin and its service (OpenRC or systemd), started now
 #       and at boot; diskless Alpine keeps the script with lbu. Driver
-#       domains whose cfg lacks "driver_domain = 1" are reported.
+#       domains whose cfg lacks "driver_domain = 1" are reported. The same
+#       with a PV guest that has pci = [ ... ]: xen-vif-reattach gives it
+#       its PCI devices again when they did not connect at its boot.
 #       With guests whose disks are on a driver domain (backend= in a disk
 #       line): the autoupgrade-xen service, autoupgrade --xen-watch, which
 #       stops and starts them around that driver domain's reboot
@@ -20,6 +22,10 @@
 #   other guests: /etc/network/vif-reup and what runs it when a vif
 #       comes back: on Alpine the mdev rule (or the udev rule with
 #       eudev), on Debian a udev rule (through systemd-run)
+#   a PV guest that is given PCI devices (a driver domain or not):
+#       xen-pci-wait in /usr/local/sbin and its service in the boot
+#       runlevel (systemd: enabled), which holds the boot until the devices
+#       are there; diskless Alpine keeps both with lbu
 #   no Xen: nothing, and no output
 # The output is a report section ("Xen network" and [ok]/[warn]/[info]
 # items). ROOT prefixes every path (tests).
@@ -162,6 +168,40 @@ cfg_backends() {
     ' "$1"
 }
 
+# cfg_pv_pci FILE - true for the config of a PV guest with PCI devices
+cfg_pv_pci() {
+    _cpp_type=$(cfg_value "$1" type)
+
+    if [ -z "$_cpp_type" ]; then
+        _cpp_type=$(cfg_value "$1" builder)
+    fi
+
+    case "$_cpp_type" in
+    "" | pv | generic | linux) ;;
+    *) return 1 ;;
+    esac
+
+    # A list with at least one entry (it may span lines)
+    awk '
+        { sub(/#.*/, "") }
+        !on && /^[ \t]*pci[ \t]*=/ { on = 1 }
+
+        on {
+            buf = buf " " $0
+
+            if (index($0, "]"))
+                exit
+        }
+
+        END { exit !(buf ~ /["\047]/) }
+    ' "$1"
+}
+
+# names LINES - "a b" as "a, b"
+names() {
+    printf '%s\n' "$1" | paste -s -d ' ' - | sed 's/ /, /g'
+}
+
 # cfg_value FILE KEY - a plain setting of a config ("name", "driver_domain")
 cfg_value() {
     awk -v k="$2" '
@@ -239,10 +279,26 @@ setup_dom0_reboot() {
 # setup_dom0 - xen-vif-reattach when guests have vifs on driver domains
 setup_dom0() {
     _sd_backends=$(cfg_files | while IFS= read -r _sd_f; do cfg_vif_backends "$_sd_f"; done | sort -u)
+    _sd_pci=$(cfg_files | while IFS= read -r _sd_f; do
+        if cfg_pv_pci "$_sd_f"; then
+            cfg_value "$_sd_f" name
+        fi
+    done | sort -u)
 
-    if [ -z "$_sd_backends" ]; then
-        item info "dom0: no guest has a vif on a network driver domain, xen-vif-reattach is not needed"
+    if [ -z "$_sd_backends" ] && [ -z "$_sd_pci" ]; then
+        item info "dom0: no guest has a vif on a network driver domain and no PV guest has PCI devices, xen-vif-reattach is not needed"
         return 0
+    fi
+
+    # What it is there for
+    _sd_for=
+
+    if [ -n "$_sd_backends" ]; then
+        _sd_for="the vifs on $(names "$_sd_backends")"
+    fi
+
+    if [ -n "$_sd_pci" ]; then
+        _sd_for="${_sd_for:+$_sd_for and }the PCI devices of $(names "$_sd_pci")"
     fi
 
     mkdir -p "$ROOT/usr/local/sbin"
@@ -271,7 +327,7 @@ setup_dom0() {
     lbu_keep /usr/local/sbin/xen-vif-reattach /etc/init.d/xen-vif-reattach
 
     if svc_enable xen-vif-reattach default; then
-        item ok "dom0: xen-vif-reattach installed and running, for the vifs on $(printf '%s\n' "$_sd_backends" | paste -s -d ' ' | sed 's/ /, /g')"
+        item ok "dom0: xen-vif-reattach installed and running, for $_sd_for"
     else
         item warn "dom0: xen-vif-reattach installed, but its service did not start"
     fi
@@ -333,6 +389,100 @@ setup_driver() {
     0) item warn "driver domain: no xl devd running, start it: rc-service xendriverdomain start" ;;
     *) item warn "driver domain: $_sv_devd xl devd running, stop the one without --pidfile (pgrep -a xl)" ;;
     esac
+}
+
+# pci_guest - true in a PV guest that is given PCI devices: it has a PCI
+# frontend, or PCI devices (which a PV guest has from dom0 only), or
+# xenstore names the frontend (after a boot at which it did not connect
+# neither of the first two is there)
+pci_guest() {
+    _pg_type=$(cat "$ROOT/sys/hypervisor/guest_type" 2>/dev/null)
+
+    if [ -n "$_pg_type" ] && [ "$_pg_type" != PV ]; then
+        return 1
+    fi
+
+    for _pg in "$ROOT"/sys/bus/xen/devices/pci-*; do
+
+        if [ -e "$_pg" ]; then
+            return 0
+        fi
+    done
+
+    if [ "$_pg_type" = PV ]; then
+
+        for _pg in "$ROOT"/sys/bus/pci/devices/*; do
+
+            if [ -e "$_pg" ]; then
+                return 0
+            fi
+        done
+    fi
+
+    xenstore-read device/pci/0/backend >/dev/null 2>&1
+}
+
+# setup_pci_wait LABEL - xen-pci-wait and its service in a PV guest that
+# is given PCI devices: the boot waits for them. Not started now: it is
+# of use at boot only
+setup_pci_wait() {
+    if ! pci_guest; then
+        return 0
+    fi
+
+    mkdir -p "$ROOT/usr/local/sbin"
+    cp "$src/xen-pci-wait" "$ROOT/usr/local/sbin/xen-pci-wait"
+    chmod 755 "$ROOT/usr/local/sbin/xen-pci-wait"
+    _sp_ok=0
+
+    if [ "$(init_system)" = systemd ]; then
+        mkdir -p "$ROOT/etc/systemd/system"
+        cp "$src/xen-pci-wait.service" "$ROOT/etc/systemd/system/xen-pci-wait.service"
+        systemctl daemon-reload
+
+        if systemctl enable xen-pci-wait >/dev/null 2>&1; then
+            _sp_ok=1
+        fi
+    else
+        mkdir -p "$ROOT/etc/init.d"
+        cp "$src/xen-pci-wait.initd" "$ROOT/etc/init.d/xen-pci-wait"
+        chmod 755 "$ROOT/etc/init.d/xen-pci-wait"
+
+        if [ -e "$ROOT/etc/runlevels/boot/xen-pci-wait" ] || rc-update add xen-pci-wait boot >/dev/null; then
+            _sp_ok=1
+        fi
+    fi
+
+    lbu_keep /usr/local/sbin/xen-pci-wait /etc/init.d/xen-pci-wait
+
+    if [ "$_sp_ok" = 1 ]; then
+        item ok "$1: xen-pci-wait installed: this guest is given PCI devices, its boot waits for them before networking (up to 120 s) when they did not connect"
+    else
+        item warn "$1: xen-pci-wait installed, but its service could not be set to start at boot"
+    fi
+}
+
+# remove_pci_wait - what setup_pci_wait installed
+remove_pci_wait() {
+    if [ ! -f "$ROOT/usr/local/sbin/xen-pci-wait" ]; then
+        return 0
+    fi
+
+    if [ "$(init_system)" = systemd ]; then
+        systemctl disable xen-pci-wait >/dev/null 2>&1
+    else
+        rc-update del xen-pci-wait boot >/dev/null 2>&1
+    fi
+
+    rm -f "$ROOT/usr/local/sbin/xen-pci-wait" "$ROOT/etc/init.d/xen-pci-wait" \
+        "$ROOT/etc/systemd/system/xen-pci-wait.service"
+
+    if diskless; then
+        lbu include -r /usr/local/sbin/xen-pci-wait >/dev/null 2>&1
+        lbu include -r /etc/init.d/xen-pci-wait >/dev/null 2>&1
+    fi
+
+    item ok "xen-pci-wait removed"
 }
 
 # setup_guest - vif-reup and the rule that runs it when a vif comes back
@@ -452,7 +602,10 @@ remove_all() {
 
             item ok "guest: vif-reup and its rule removed"
         fi
+
+        remove_pci_wait
         ;;
+    driver) remove_pci_wait ;;
     esac
 }
 
@@ -466,8 +619,14 @@ dom0)
     setup_dom0_reboot
     setup_dom0
     ;;
-driver) setup_driver ;;
-guest) setup_guest ;;
+driver)
+    setup_driver
+    setup_pci_wait "driver domain"
+    ;;
+guest)
+    setup_guest
+    setup_pci_wait guest
+    ;;
 esac
 
 exit 0

@@ -13,12 +13,32 @@
 # entry of "vif = [ ... ]" is vif 0 and so on, as xl creates them. Vifs
 # without backend= (served by dom0) are left alone.
 #
+# Two more things are put right, both seen after a boot of a driver domain:
+#
+# A vif that points at the right domain but was never put on its bridge
+# there (the bridge was not up yet when the vif came): its backend is not
+# connected and its hotplug-status is not "connected". Seen in two checks
+# in a row it is detached and attached again, at most three times.
+#
+# A PV guest that lost its PCI devices at boot: the guest's PCI frontend
+# can fail to connect (kernel line "pcifront pci-0: xenbus: state reset
+# occurred ... reconnecting", and no PCI device after it), so a network
+# driver domain boots without its network card. When the PCI backend of a
+# guest with pci = [ ... ] is not connected --pci-settle seconds after the
+# guest started, the devices are taken from it, what is left of the two
+# ends in xenstore is removed, and the devices are given again as in the
+# config: at most three tries per start of the guest. While the frontend
+# has not started at all (a slow boot) it waits three times as long.
+#
 # Usage: xen-vif-reattach [--once] [--dry-run] [--interval SEC] [--settle SEC]
+#                         [--pci-settle SEC]
 #   --once        check once and exit (default: check every --interval)
 #   --dry-run     only report what would be done
 #   --interval    seconds between checks (default 15)
 #   --settle      seconds a backend domain must be up before vifs are
 #                 attached to it (default 30)
+#   --pci-settle  seconds a guest must be up before its PCI devices are
+#                 given again (default 20; 0: never)
 #
 # Every running guest is checked: its config is the file whose name = line
 # is the guest's name, searched in CFG_DIRS (environment, default
@@ -28,6 +48,7 @@
 CFG_DIRS=${CFG_DIRS:-/etc/xen/auto /etc/xen}
 interval=15
 settle=30
+pci_settle=20
 once=0
 dry=0
 
@@ -42,6 +63,10 @@ while [ $# -gt 0 ]; do
         ;;
     --settle)
         settle=$2
+        shift
+        ;;
+    --pci-settle)
+        pci_settle=$2
         shift
         ;;
     -h | --help)
@@ -68,9 +93,28 @@ log() {
     echo "xen-vif-reattach: $*" >&2
 }
 
-# The running domains except dom0: "name id" lines
+# The xenstore tools: without them only vifs on an old or no backend are
+# found
+have_xs=1
+
+if ! command -v xenstore-read >/dev/null 2>&1 || ! command -v xenstore-rm >/dev/null 2>&1; then
+    have_xs=0
+    log "no xenstore-read and xenstore-rm here: PCI devices and vifs without their bridge are not checked"
+fi
+
+# The running domains except dom0: "name id state" lines
 running_domains() {
-    xl list 2>/dev/null | awk 'NR > 1 && $2 != 0 { print $1, $2 }'
+    xl list 2>/dev/null | awk 'NR > 1 && $2 != 0 { print $1, $2, $5 }'
+}
+
+# xs_read PATH - a value of xenstore, empty when it is not there
+xs_read() {
+    xenstore-read "$1" 2>/dev/null
+}
+
+# now - seconds since the epoch
+now() {
+    date +%s
 }
 
 # domain_id NAME - the current ID of a running domain, empty when it is not
@@ -120,12 +164,13 @@ domain_cfg() {
     return 1
 }
 
-# cfg_vifs FILE - the vif specs of a config, one per line, in order (the
-# list may span lines; comments, whole lines or after a value, are ignored)
-cfg_vifs() {
-    awk '
+# cfg_list FILE KEY - the entries of a list of a config ("vif", "pci"), one
+# per line, in order (the list may span lines; comments, whole lines or
+# after a value, are ignored)
+cfg_list() {
+    awk -v key="$2" '
         { sub(/#.*/, "") }
-        !on && /^[ \t]*vif[ \t]*=/ { on = 1 }
+        !on && $0 ~ "^[ \t]*" key "[ \t]*=" { on = 1 }
 
         on {
             buf = buf " " $0
@@ -147,6 +192,63 @@ cfg_vifs() {
     ' "$1"
 }
 
+# cfg_vifs FILE - the vif specs of a config
+cfg_vifs() {
+    cfg_list "$1" vif
+}
+
+# cfg_value FILE KEY - a plain setting of a config ("type", "builder")
+cfg_value() {
+    awk -v k="$2" '
+        { sub(/#.*/, "") }
+        $0 ~ "^[ \t]*" k "[ \t]*=" {
+            v = $0
+            sub(/^[^=]*=[ \t]*/, "", v)
+            gsub(/["\047 \t]/, "", v)
+            print v
+            exit
+        }
+    ' "$1"
+}
+
+# cfg_pv_pci FILE - true for a PV guest with PCI devices: writes them to
+# $tmp/pcis. An HVM guest gets its devices through its device model and
+# has no PCI frontend that could fail this way
+cfg_pv_pci() {
+    _cpp_type=$(cfg_value "$1" type)
+
+    if [ -z "$_cpp_type" ]; then
+        _cpp_type=$(cfg_value "$1" builder)
+    fi
+
+    case "$_cpp_type" in
+    "" | pv | generic | linux) ;;
+    *) return 1 ;;
+    esac
+
+    cfg_list "$1" pci >"$tmp/pcis"
+    [ -s "$tmp/pcis" ]
+}
+
+# pci_bdf SPEC - the address of a PCI spec ("06:00.0,permissive=1",
+# "bdf=06:00.0,seize=1", "06:00.0@1f")
+pci_bdf() {
+    printf '%s\n' "$1" | awk -F, '{
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^[ \t]*bdf=/) {
+                sub(/^[ \t]*bdf=/, "", $i)
+                print $i
+                exit
+            }
+        }
+
+        v = $1
+        sub(/@.*/, "", v)
+        gsub(/[ \t]/, "", v)
+        print v
+    }'
+}
+
 # spec_get SPEC KEY - a value of a vif spec ("mac=..,bridge=..,backend=..")
 spec_get() {
     printf '%s\n' "$1" | tr ',' '\n' | sed -n "s/^[[:space:]]*$2=//p" | head -n 1
@@ -162,6 +264,17 @@ run() {
     "$@"
 }
 
+# run_quiet COMMAND... - the same without the command's output: for a
+# step that is expected to fail
+run_quiet() {
+    if [ "$dry" = 1 ]; then
+        log "dry run: $*"
+        return 0
+    fi
+
+    "$@" >/dev/null 2>&1
+}
+
 # check_guest NAME - attach again the vifs of a guest whose backend domain
 # was restarted (or that are missing)
 check_guest() {
@@ -170,7 +283,13 @@ check_guest() {
     fi
 
     cfg_vifs "$_cg_cfg" >"$tmp/vifs"
+
+    if [ ! -s "$tmp/vifs" ]; then
+        return 0
+    fi
+
     xl network-list "$1" 2>/dev/null >"$tmp/nics"
+    _cg_id=$(domain_id "$1")
     _cg_idx=0
 
     while IFS= read -r _cg_spec; do
@@ -191,34 +310,73 @@ check_guest() {
         fi
 
         _cg_now=$(awk -v i="$_cg_this" 'NR > 1 && $1 == i { print $2 }' "$tmp/nics")
+        _cg_mark="$tmp/vif-$_cg_id-$_cg_this-$_cg_beid"
+        _cg_dead=0
 
         if [ "$_cg_now" = "$_cg_beid" ]; then
-            continue
-        fi
 
-        # A fresh backend needs a moment (its xl devd, its bridges)
-        _cg_up=$(domain_uptime "$_cg_be")
-
-        if [ "${_cg_up:-0}" -lt "$settle" ]; then
-            continue
-        fi
-
-        if [ -n "$_cg_now" ]; then
-            log "$1: vif $_cg_this points to old backend domain $_cg_now, $_cg_be is now $_cg_beid: attaching it again"
-
-            if ! run xl network-detach "$1" "$_cg_this"; then
-                log "$1: detaching vif $_cg_this failed, trying again later"
+            if vif_served "$_cg_id" "$_cg_this" "$_cg_beid"; then
+                rm -f "$_cg_mark"
                 continue
             fi
+
+            _cg_dead=1
+        fi
+
+        # A fresh backend needs a moment (its xl devd, its bridges), and
+        # one that waits for its own network card serves nothing yet
+        _cg_up=$(domain_uptime "$_cg_be")
+
+        if [ "${_cg_up:-0}" -lt "$settle" ] || ! backend_pci_ok "$_cg_be" "$_cg_beid"; then
+            continue
+        fi
+
+        if [ "$_cg_dead" = 1 ]; then
+            _cg_seen=0
+            _cg_acts=0
+
+            if [ -f "$_cg_mark" ]; then
+                read -r _cg_seen _cg_acts <"$_cg_mark"
+            fi
+
+            _cg_seen=$((_cg_seen + 1))
+
+            # Once is not enough: a vif that was just attached is like this
+            # for a moment (a check by hand, --once, takes it as it is)
+            if [ "$_cg_seen" -lt 2 ] && [ "$once" = 0 ]; then
+                echo "$_cg_seen $_cg_acts" >"$_cg_mark"
+                continue
+            fi
+
+            if [ "$_cg_acts" -ge 3 ]; then
+
+                if [ "$_cg_acts" = 3 ]; then
+                    log "$1: vif $_cg_this is still not on its bridge in $_cg_be after 3 tries: given up until $1 or $_cg_be starts again (in $_cg_be: is the bridge of the vif line there, does xl devd run?)"
+                    echo "$_cg_seen 4" >"$_cg_mark"
+                fi
+
+                continue
+            fi
+
+            _cg_status=$(xs_read "/local/domain/$_cg_beid/backend/vif/$_cg_id/$_cg_this/hotplug-status")
+            log "$1: vif $_cg_this is on $_cg_be (domain $_cg_beid) but was not put on its bridge there (hotplug-status: ${_cg_status:-none}): attaching it again (try $((_cg_acts + 1)) of 3)"
+            echo "0 $((_cg_acts + 1))" >"$_cg_mark"
+        elif [ -n "$_cg_now" ]; then
+            log "$1: vif $_cg_this points to old backend domain $_cg_now, $_cg_be is now $_cg_beid: attaching it again"
         else
             log "$1: vif $_cg_this ($_cg_be) is missing: attaching it"
+        fi
+
+        if [ -n "$_cg_now" ] && ! run xl network-detach "$1" "$_cg_this" </dev/null; then
+            log "$1: detaching vif $_cg_this failed, trying again later"
+            continue
         fi
 
         # The spec as separate key=value arguments, at its own position:
         # without devid= xl takes the number after the highest in use, so a
         # guest with more vifs would get this one back in another slot
         # shellcheck disable=SC2046
-        if run xl network-attach "$1" $(printf '%s\n' "$_cg_spec" | tr ',' ' ') "devid=$_cg_this"; then
+        if run xl network-attach "$1" $(printf '%s\n' "$_cg_spec" | tr ',' ' ') "devid=$_cg_this" </dev/null; then
             log "$1: vif $_cg_this attached to $_cg_be"
         else
             log "$1: attaching vif $_cg_this to $_cg_be failed, trying again later"
@@ -226,13 +384,174 @@ check_guest() {
     done <"$tmp/vifs"
 }
 
+# vif_served GUESTID INDEX BACKENDID - true when the backend domain has the
+# vif on its bridge: the backend is connected, or its hotplug script said
+# so (the backend then only waits for the guest's side). Without the
+# xenstore tools every vif counts as served
+vif_served() {
+    if [ "$have_xs" = 0 ]; then
+        return 0
+    fi
+
+    _vs_path="/local/domain/$3/backend/vif/$1/$2"
+
+    [ "$(xs_read "$_vs_path/state")" = 4 ] || [ "$(xs_read "$_vs_path/hotplug-status")" = connected ]
+}
+
+# backend_pci_ok NAME ID - false while a driver domain with PCI devices of
+# its own does not have them, or got them back less than --settle seconds
+# ago: its bridges are not there yet
+backend_pci_ok() {
+    if [ "$pci_settle" = 0 ] || [ "$have_xs" = 0 ]; then
+        return 0
+    fi
+
+    if ! _bp_cfg=$(domain_cfg "$1") || ! cfg_pv_pci "$_bp_cfg"; then
+        return 0
+    fi
+
+    if [ "$(xs_read "/local/domain/0/backend/pci/$2/0/state")" != 4 ]; then
+        return 1
+    fi
+
+    if [ -f "$tmp/pci-$2" ]; then
+        read -r _bp_tries _bp_last <"$tmp/pci-$2"
+
+        if [ "$(($(now) - _bp_last))" -lt "$settle" ]; then
+            return 1
+        fi
+    fi
+
+    return 0
+}
+
+# check_pci NAME ID STATE - give a PV guest its PCI devices again when its
+# PCI backend did not connect
+check_pci() {
+    if [ "$pci_settle" = 0 ] || [ "$have_xs" = 0 ]; then
+        return 0
+    fi
+
+    if ! _cp_cfg=$(domain_cfg "$1") || ! cfg_pv_pci "$_cp_cfg"; then
+        return 0
+    fi
+
+    _cp_mark="$tmp/pci-$2"
+    _cp_be="/local/domain/0/backend/pci/$2"
+    _cp_fe="/local/domain/$2/device/pci"
+    _cp_tries=0
+    _cp_last=0
+    _cp_said=
+
+    # The mark of this start of the guest: tries, time of the last one,
+    # and what was said about how it ended
+    if [ -f "$_cp_mark" ]; then
+        read -r _cp_tries _cp_last _cp_said <"$_cp_mark"
+    fi
+
+    if [ "$(xs_read "$_cp_be/0/state")" = 4 ]; then
+
+        if [ "$_cp_tries" -gt 0 ] && [ "$_cp_said" != ok ]; then
+            log "$1: its PCI devices are connected again (try $_cp_tries)"
+            echo "$_cp_tries $_cp_last ok" >"$_cp_mark"
+        fi
+
+        return 0
+    fi
+
+    # Paused, or on its way down
+    case "$3" in
+    *p* | *s* | *c* | *d*) return 0 ;;
+    esac
+
+    # Each try gets the time a start gets
+    if [ "$_cp_tries" -gt 0 ] && [ "$(($(now) - _cp_last))" -lt "$pci_settle" ]; then
+        return 0
+    fi
+
+    if [ "$_cp_tries" -ge 3 ]; then
+
+        if [ "$_cp_said" != given-up ]; then
+            log "$1: its PCI backend is still not connected after 3 tries: given up until $1 starts again (xl pci-list $1; dmesg in $1 and here)"
+            echo "$_cp_tries $_cp_last given-up" >"$_cp_mark"
+        fi
+
+        return 0
+    fi
+
+    # A frontend in state 1 has not started: a guest that boots slowly,
+    # or one without the driver. That gets three times as long
+    _cp_front=$(xs_read "$_cp_fe/0/state")
+    _cp_wait=$pci_settle
+
+    if [ "$_cp_front" = 1 ]; then
+        _cp_wait=$((pci_settle * 3))
+    fi
+
+    _cp_up=$(domain_uptime "$1")
+
+    if [ "${_cp_up:-0}" -lt "$_cp_wait" ]; then
+        return 0
+    fi
+
+    # Not in the moment the two ends connect
+    sleep "${XVR_RECHECK:-2}"
+    _cp_back=$(xs_read "$_cp_be/0/state")
+
+    if [ "$_cp_back" = 4 ]; then
+        return 0
+    fi
+
+    _cp_tries=$((_cp_tries + 1))
+    log "$1: its PCI backend is not connected ${_cp_up}s after its start (backend state ${_cp_back:-none}, frontend state ${_cp_front:-none}): giving it its PCI devices again (try $_cp_tries of 3)"
+    echo "$_cp_tries $(now)" >"$_cp_mark"
+
+    # Taken away the regular way first; that fails where the backend is
+    # not connected, which is why the two ends are removed after it
+    while IFS= read -r _cp_spec; do
+        run_quiet xl pci-detach "$1" "$(pci_bdf "$_cp_spec")" </dev/null
+    done <"$tmp/pcis"
+
+    run xenstore-rm "$_cp_be"
+    run xenstore-rm "$_cp_fe"
+
+    while IFS= read -r _cp_spec; do
+
+        if [ "$dry" = 1 ]; then
+            log "dry run: xl pci-attach $1 $_cp_spec"
+        elif xl pci-attach "$1" "$_cp_spec" </dev/null; then
+            log "$1: PCI device $(pci_bdf "$_cp_spec") given again"
+        else
+            log "$1: giving PCI device $(pci_bdf "$_cp_spec") again failed"
+        fi
+    done <"$tmp/pcis"
+}
+
 # check_all - every running guest
 check_all() {
     running_domains >"$tmp/domains"
 
-    while read -r _ca_name _ca_id; do
+    # The PCI devices first: a network driver domain serves no vif
+    # without its network card
+    while read -r _ca_name _ca_id _ca_state; do
+        check_pci "$_ca_name" "$_ca_id" "$_ca_state"
+    done <"$tmp/domains"
+
+    while read -r _ca_name _ca_id _ca_state; do
         check_guest "$_ca_name"
     done <"$tmp/domains"
+
+    # Marks of domains that are gone
+    for _ca_mark in "$tmp"/pci-* "$tmp"/vif-*; do
+        [ -f "$_ca_mark" ] || continue
+        _ca_id=${_ca_mark##*/}
+        _ca_id=${_ca_id#*-}
+        _ca_id=${_ca_id%%-*}
+
+        if ! awk -v i="$_ca_id" '$2 == i { found = 1 } END { exit !found }' "$tmp/domains"; then
+            rm -f "$_ca_mark"
+        fi
+    done
 }
 
 while :; do
