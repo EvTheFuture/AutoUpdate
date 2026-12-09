@@ -379,9 +379,15 @@ if [ -d "$DESTDIR/etc/kernel/postinst.d" ] || { [ -z "$DESTDIR" ] && [ -f /etc/d
     fi
 fi
 
-# Diskless Alpine: keep the script in the apkovl (/etc is kept already)
+# Diskless Alpine: keep the script in the apkovl. /etc is kept already, but
+# of /etc/init.d only symbolic links: the service of the report after a
+# boot is named too, or the next boot has its runlevel link and no script
 if [ "$diskless" = 1 ]; then
     lbu include "$PREFIX/sbin/autoupgrade"
+
+    if [ -f /etc/init.d/autoupgrade-postboot ]; then
+        lbu include /etc/init.d/autoupgrade-postboot
+    fi
 
     for gate_file in $gate_files; do
 

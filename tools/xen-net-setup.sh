@@ -82,6 +82,26 @@ diskless() {
         command -v lbu >/dev/null 2>&1
 }
 
+# lbu_keep PATH... - on diskless Alpine: files that lbu does not save by
+# itself are named to it. That is /usr/local, and every file put into
+# /etc/init.d: of that directory lbu saves symbolic links only, so a
+# service installed there was gone after the next boot, with its runlevel
+# link left pointing at nothing
+lbu_keep() {
+    if ! diskless; then
+        return 0
+    fi
+
+    _lk_have=$(lbu include -l 2>/dev/null)
+
+    for _lk_path in "$@"; do
+
+        if [ -f "$ROOT$_lk_path" ] && ! printf '%s\n' "$_lk_have" | grep -qxF "${_lk_path#/}"; then
+            lbu include "$_lk_path" >/dev/null
+        fi
+    done
+}
+
 # cfg_files - the guest configs dom0 knows
 cfg_files() {
     for _cf in "$ROOT"/etc/xen/auto/*.cfg "$ROOT"/etc/xen/*.cfg; do
@@ -206,6 +226,7 @@ setup_dom0_reboot() {
         mkdir -p "$ROOT/etc/init.d"
         cp "$src/autoupgrade-xen.initd" "$ROOT/etc/init.d/autoupgrade-xen"
         chmod 755 "$ROOT/etc/init.d/autoupgrade-xen"
+        lbu_keep /etc/init.d/autoupgrade-xen
     fi
 
     if svc_enable autoupgrade-xen default; then
@@ -246,10 +267,8 @@ setup_dom0() {
         fi
     fi
 
-    # /usr/local is not in lbu's default paths
-    if diskless && ! lbu include -l 2>/dev/null | grep -qx 'usr/local/sbin/xen-vif-reattach'; then
-        lbu include /usr/local/sbin/xen-vif-reattach
-    fi
+    # Neither /usr/local nor a file of /etc/init.d is kept by lbu itself
+    lbu_keep /usr/local/sbin/xen-vif-reattach /etc/init.d/xen-vif-reattach
 
     if svc_enable xen-vif-reattach default; then
         item ok "dom0: xen-vif-reattach installed and running, for the vifs on $(printf '%s\n' "$_sd_backends" | paste -s -d ' ' | sed 's/ /, /g')"
@@ -399,6 +418,11 @@ remove_all() {
         if [ -f "$ROOT/etc/init.d/autoupgrade-xen" ] || [ -f "$ROOT/etc/systemd/system/autoupgrade-xen.service" ]; then
             svc_disable autoupgrade-xen
             rm -f "$ROOT/etc/init.d/autoupgrade-xen" "$ROOT/etc/systemd/system/autoupgrade-xen.service"
+
+            if diskless; then
+                lbu include -r /etc/init.d/autoupgrade-xen >/dev/null 2>&1
+            fi
+
             item ok "dom0: autoupgrade-xen removed"
         fi
 
@@ -409,6 +433,7 @@ remove_all() {
 
             if diskless; then
                 lbu include -r /usr/local/sbin/xen-vif-reattach >/dev/null 2>&1
+                lbu include -r /etc/init.d/xen-vif-reattach >/dev/null 2>&1
             fi
 
             item ok "dom0: xen-vif-reattach removed (its settings are kept)"

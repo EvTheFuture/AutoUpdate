@@ -307,9 +307,50 @@ check_diskless_staging() {
     fi
 }
 
+# check_diskless_services - the services of the runlevels and what lbu
+# saves of them: of /etc/init.d only symbolic links, so a script put there
+# by hand (not by a package, which the boot installs again) has to be named
+# to it (lbu include), or the next boot has the runlevel link and no
+# script. Said for both sides: the scripts the next boot would lose, and
+# the links that point at nothing already
+check_diskless_services() {
+    _ks_inc=$(lbu include -l 2>/dev/null)
+    _ks_pkg=$(awk '/^F:/ { d = substr($0, 3) } /^R:/ && d == "etc/init.d" { print substr($0, 3) }' \
+        "$AU_ROOT/lib/apk/db/installed" 2>/dev/null)
+    _ks_gone=""
+    _ks_lose=""
+
+    for _ks_name in $(for _ks_link in "$AU_ROOT"/etc/runlevels/*/*; do
+
+        if [ -L "$_ks_link" ]; then
+            printf '%s\n' "${_ks_link##*/}"
+        fi
+    done | sort -u); do
+        _ks_file="$AU_ROOT/etc/init.d/$_ks_name"
+
+        if [ ! -e "$_ks_file" ] && [ ! -L "$_ks_file" ]; then
+            _ks_gone="$_ks_gone $_ks_name"
+        elif [ -f "$_ks_file" ] && [ ! -L "$_ks_file" ] &&
+            ! printf '%s\n' "$_ks_pkg" | grep -qxF "$_ks_name" &&
+            ! printf '%s\n' "$_ks_inc" | grep -qxF "etc/init.d/$_ks_name"; then
+            _ks_lose="$_ks_lose $_ks_name"
+        fi
+    done
+
+    if [ -n "$_ks_gone" ]; then
+        check_item warn "services of a runlevel without their script in /etc/init.d:$_ks_gone: they did not start at this boot. lbu saves no file put into /etc/init.d by hand: install them again (a deploy does it for autoupgrade's own), then lbu include /etc/init.d/NAME and lbu commit"
+    fi
+
+    if [ -n "$_ks_lose" ]; then
+        check_item warn "services the next boot will not have:$_ks_lose: their scripts in /etc/init.d come from no package and are not named to lbu, which saves only symbolic links there. lbu include /etc/init.d/NAME for each, then lbu commit"
+    fi
+}
+
 # Diskless Alpine boots from the apkovl (the last lbu commit) and installs
 # its world from the apk cache on the media: what runs now must be there
 check_diskless_next_boot() {
+    check_diskless_services
+
     if lbu status 2>/dev/null | grep -q 'etc/apk/world$'; then
         check_item warn "/etc/apk/world has uncommitted changes: the next boot installs the packages of the last lbu commit (run lbu commit)"
     fi

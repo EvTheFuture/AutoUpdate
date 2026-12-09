@@ -260,8 +260,9 @@
 #   --publish DEST         --sign, then copy the signed build to the builds
 #                          directory of the control center DEST
 #                          ([user@]host over ssh, or a directory); its
-#                          public key is kept as GATE_PUBKEY in
-#                          deploy.conf here when none is set
+#                          public key for the gate joins the keys of the
+#                          gate here (gate_clients), and it gets the key
+#                          builds are checked against (SIGN_PUBKEY)
 #   --reboot-now           the reboot autoupgrade waits to do on the hosts
 #                          named, now instead of after REBOOT_DELAY_MIN
 #                          (autoupgrade --reboot-now over ssh)

@@ -20,5 +20,13 @@ commit)
         cp "$AU_ROOT/etc/apk/repositories" "$AU_LBU_COMMITTED/repositories"
     fi
     ;;
+include)
+    printf 'lbu %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}"
+
+    # What was named to lbu so far: $AU_LBU_INCLUDED, a path a line
+    if [ "${2:-}" = -l ]; then
+        printf '%s' "${AU_LBU_INCLUDED:-}"
+    fi
+    ;;
 *) printf 'lbu %s\n' "$*" >>"${AU_CMD_LOG:-/dev/null}" ;;
 esac

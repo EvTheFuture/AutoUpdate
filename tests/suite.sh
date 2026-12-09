@@ -913,6 +913,36 @@ nboot() {
 nout=$(AU_LBU_STATUS="U etc/apk/world
 " nboot)
 assert_contains "next boot world uncommitted" "$nout" "[warn] /etc/apk/world has uncommitted changes"
+
+# The services of the runlevels: lbu saves only symbolic links of
+# /etc/init.d. A script put there by hand has to be named to it, or the
+# next boot has the runlevel link and no script (st001 lost
+# xen-vif-reattach and autoupgrade-xen that way)
+assert_not_contains "next boot services: nothing to say without runlevels" "$nout" "services"
+mkdir -p "$nroot/etc/runlevels/default" "$nroot/etc/runlevels/boot" "$nroot/etc/init.d" "$nroot/lib/apk/db"
+
+for nb_svc in sshd byhand kept linked gone; do
+    ln -sf "/etc/init.d/$nb_svc" "$nroot/etc/runlevels/default/$nb_svc"
+done
+
+ln -sf /etc/init.d/gone "$nroot/etc/runlevels/boot/gone"
+printf '#!/sbin/openrc-run\n' >"$nroot/etc/init.d/sshd"
+printf '#!/sbin/openrc-run\n' >"$nroot/etc/init.d/byhand"
+printf '#!/sbin/openrc-run\n' >"$nroot/etc/init.d/kept"
+ln -sf /usr/local/share/linked.initd "$nroot/etc/init.d/linked"
+cp "$nroot/lib/apk/db/installed" "$work/nb-installed.keep"
+printf 'P:openssh-server-common-openrc\nV:10.3\nF:etc/init.d\nR:sshd\nZ:Q1x=\nF:etc/conf.d\nR:byhand\n\n' >>"$nroot/lib/apk/db/installed"
+nsvc=$(AU_LBU_INCLUDED="usr/local/sbin/x
+etc/init.d/kept
+" nboot)
+assert_contains "next boot services: a script the next boot loses" "$nsvc" "[warn] services the next boot will not have: byhand: their scripts in /etc/init.d come from no package and are not named to lbu"
+assert_contains "next boot services: what to do" "$nsvc" "lbu include /etc/init.d/NAME for each, then lbu commit"
+assert_contains "next boot services: a link that points at nothing, once" "$nsvc" "[warn] services of a runlevel without their script in /etc/init.d: gone: they did not start at this boot"
+assert_not_contains "next boot services: a package's script comes back by itself" "$nsvc" "sshd"
+assert_not_contains "next boot services: one named to lbu is saved" "$(printf '%s\n' "$nsvc" | grep 'will not have')" "kept"
+assert_not_contains "next boot services: a symbolic link is saved" "$nsvc" "linked"
+rm -rf "$nroot/etc/runlevels" "$nroot/etc/init.d"
+cp "$work/nb-installed.keep" "$nroot/lib/apk/db/installed"
 assert_contains "next boot lvm2 missing" "$nout" "[FAIL] 1 LVM volume(s) active but lvm2 is not installed"
 assert_contains "next boot package missing" "$nout" "[warn] 1 installed package(s) the next boot cannot install offline (not in the apk cache, not in a repository on the boot media): lvm2-2.03.30-r0"
 assert_not_contains "next boot metapackage needs no file" "$nout" "alpine-base"
@@ -1862,6 +1892,10 @@ assert_eq "xen-net dom0 initd" yes "$([ -x "$xd/etc/init.d/xen-vif-reattach" ] &
 assert_contains "xen-net dom0 service" "$(cat "$work/xn.log")" "rc-update add xen-vif-reattach default"
 assert_contains "xen-net dom0 started" "$(cat "$work/xn.log")" "rc-service xen-vif-reattach restart"
 assert_contains "xen-net dom0 lbu" "$(cat "$work/xn.log")" "lbu include /usr/local/sbin/xen-vif-reattach"
+# lbu saves only symbolic links of /etc/init.d: the scripts are named too,
+# or the services are gone after the next boot of a diskless dom0
+assert_contains "xen-net dom0 lbu: the reattach service" "$(cat "$work/xn.log")" "lbu include /etc/init.d/xen-vif-reattach"
+assert_contains "xen-net dom0 lbu: the reboot service" "$(cat "$work/xn.log")" "lbu include /etc/init.d/autoupgrade-xen"
 echo "INTERVAL=5" >"$xd/etc/conf.d/xen-vif-reattach"
 sed -i '/driver_domain/d' "$xd/etc/xen/auto/fw.cfg"
 xout=$(xn "$xd")

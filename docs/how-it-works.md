@@ -134,7 +134,11 @@ So packages that are not in the cache are normal on a host that still boots
 with the `apks/` of its install image. Only a package that is in none of
 the three places is reported; a run then calls `apk cache download` first.
 The check also warns when `/etc/apk/world` has uncommitted changes and
-fails when LVM volumes are active but `lvm2` is not installed.
+fails when LVM volumes are active but `lvm2` is not installed. It warns of
+services the next boot would lose: lbu saves only symbolic links of
+`/etc/init.d`, so a script put there by hand (from no package) and not
+named with `lbu include` is gone after a reboot, and of runlevel links
+whose script is gone already.
 
 A diskless host boots into its last `lbu commit`. So while lbu has changes
 that are not saved, a run never reboots it, and with `LBU_COMMIT=auto` a
