@@ -2194,7 +2194,7 @@ xp_reset
 assert_eq "pci heal: all connected, nothing done" "|" "$(xvr --once)|$(cat "$xp/calls")"
 xp_lost
 xout=$(xvr --once)
-assert_contains "pci heal: said" "$xout" "fw: its PCI backend is not connected 600s after its start (backend state 6, frontend state 6): giving it its PCI devices again (try 1 of 3)"
+assert_contains "pci heal: said" "$xout" "fw: its PCI devices are not connected 600s after its start (backend state 6, frontend state 6): giving it its PCI devices again (try 1 of 3)"
 assert_eq "pci heal: taken away, both ends removed, given again as in the config" \
     "xl pci-detach fw 06:00.0|xl pci-detach fw 07:00.1|xenstore-rm /local/domain/0/backend/pci/7|xenstore-rm /local/domain/7/device/pci|xl pci-attach fw 06:00.0,permissive=1|xl pci-attach fw bdf=07:00.1" \
     "$(paste -s -d '|' "$xp/calls")"
@@ -2208,6 +2208,19 @@ xout=$(xvr --once --dry-run)
 assert_contains "pci heal: dry run" "$xout" "dry run: xl pci-attach fw 06:00.0,permissive=1"
 assert_eq "pci heal: dry run does nothing" "" "$(cat "$xp/calls")"
 assert_eq "pci heal: --pci-settle 0 turns it off" "" "$(xvr --once --pci-settle 0 | grep PCI)$(cat "$xp/calls")"
+# The guest's kernel leaves the frontend at state 3 when it drops the
+# device; the backend may be connected all the same
+xp_reset
+echo 3 >"$xp/xs/local/domain/7/device/pci/0/state"
+assert_contains "pci heal: frontend left at 3, backend connected" "$(xvr --once)" \
+    "fw: its PCI devices are not connected 600s after its start (backend state 4, frontend state 3): giving it its PCI devices again (try 1 of 3)"
+assert_not_contains "pci heal: frontend left at 3, no vif attached meanwhile" "$(cat "$xp/calls")" "network-attach"
+# A device added or removed while the guest runs passes through 7 and 8
+xp_reset
+echo 7 >"$xp/xs/local/domain/7/device/pci/0/state"
+assert_eq "pci heal: a frontend that reconfigures is left alone" "" "$(xvr --once)$(cat "$xp/calls")"
+xp_reset
+xp_lost
 # A guest that just started, a paused one
 echo "0:00:10" >"$xp/uptime-fw"
 assert_eq "pci heal: not in the first 20 seconds" "" "$(xvr --once)$(cat "$xp/calls")"
@@ -2242,7 +2255,7 @@ sleep 8
 kill -TERM "$xp_pid"
 wait "$xp_pid"
 assert_eq "pci heal: three tries, then given up" "6 1" \
-    "$(grep -c 'pci-attach' "$xp/calls") $(grep -c 'fw: its PCI backend is still not connected after 3 tries: given up until fw starts again' "$xp/out")"
+    "$(grep -c 'pci-attach' "$xp/calls") $(grep -c 'fw: its PCI devices are still not connected after 3 tries: given up until fw starts again' "$xp/out")"
 
 # A vif on the right backend that the backend never put on its bridge
 xp_reset

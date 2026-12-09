@@ -25,7 +25,8 @@
 # occurred ... reconnecting", and no PCI device after it), so a network
 # driver domain boots without its network card. When the PCI backend of a
 # guest with pci = [ ... ] is not connected --pci-settle seconds after the
-# guest started, the devices are taken from it, what is left of the two
+# guest started, or its frontend is left at state 3 (where the kernel
+# leaves it when it drops the device), the devices are taken from it, what is left of the two
 # ends in xenstore is removed, and the devices are given again as in the
 # config: at most three tries per start of the guest. While the frontend
 # has not started at all (a slow boot) it waits three times as long.
@@ -398,6 +399,16 @@ vif_served() {
     [ "$(xs_read "$_vs_path/state")" = 4 ] || [ "$(xs_read "$_vs_path/hotplug-status")" = connected ]
 }
 
+# pci_connected ID - true when a guest has its PCI devices: the backend is
+# connected and the frontend did not stop at state 3. There it stays when
+# the guest's kernel dropped the device right after the driver announced
+# it ("state reset occurred"): nothing writes that state again, while the
+# backend may have gone on to connected on its own
+pci_connected() {
+    [ "$(xs_read "/local/domain/0/backend/pci/$1/0/state")" = 4 ] &&
+        [ "$(xs_read "/local/domain/$1/device/pci/0/state")" != 3 ]
+}
+
 # backend_pci_ok NAME ID - false while a driver domain with PCI devices of
 # its own does not have them, or got them back less than --settle seconds
 # ago: its bridges are not there yet
@@ -410,7 +421,7 @@ backend_pci_ok() {
         return 0
     fi
 
-    if [ "$(xs_read "/local/domain/0/backend/pci/$2/0/state")" != 4 ]; then
+    if ! pci_connected "$2"; then
         return 1
     fi
 
@@ -449,7 +460,7 @@ check_pci() {
         read -r _cp_tries _cp_last _cp_said <"$_cp_mark"
     fi
 
-    if [ "$(xs_read "$_cp_be/0/state")" = 4 ]; then
+    if pci_connected "$2"; then
 
         if [ "$_cp_tries" -gt 0 ] && [ "$_cp_said" != ok ]; then
             log "$1: its PCI devices are connected again (try $_cp_tries)"
@@ -472,7 +483,7 @@ check_pci() {
     if [ "$_cp_tries" -ge 3 ]; then
 
         if [ "$_cp_said" != given-up ]; then
-            log "$1: its PCI backend is still not connected after 3 tries: given up until $1 starts again (xl pci-list $1; dmesg in $1 and here)"
+            log "$1: its PCI devices are still not connected after 3 tries: given up until $1 starts again (xl pci-list $1; dmesg in $1 and here)"
             echo "$_cp_tries $_cp_last given-up" >"$_cp_mark"
         fi
 
@@ -496,14 +507,16 @@ check_pci() {
 
     # Not in the moment the two ends connect
     sleep "${XVR_RECHECK:-2}"
-    _cp_back=$(xs_read "$_cp_be/0/state")
 
-    if [ "$_cp_back" = 4 ]; then
+    if pci_connected "$2"; then
         return 0
     fi
 
+    _cp_back=$(xs_read "$_cp_be/0/state")
+    _cp_front=$(xs_read "$_cp_fe/0/state")
+
     _cp_tries=$((_cp_tries + 1))
-    log "$1: its PCI backend is not connected ${_cp_up}s after its start (backend state ${_cp_back:-none}, frontend state ${_cp_front:-none}): giving it its PCI devices again (try $_cp_tries of 3)"
+    log "$1: its PCI devices are not connected ${_cp_up}s after its start (backend state ${_cp_back:-none}, frontend state ${_cp_front:-none}): giving it its PCI devices again (try $_cp_tries of 3)"
     echo "$_cp_tries $(now)" >"$_cp_mark"
 
     # Taken away the regular way first; that fails where the backend is

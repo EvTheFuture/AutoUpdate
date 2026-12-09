@@ -116,7 +116,9 @@ handle backend crash"), so it happens at some boots and not at others. Two parts
 1. In dom0, `xen-vif-reattach` looks at each running PV guest whose cfg
    has `pci = [ ... ]`. When the guest's PCI backend
    (`/local/domain/0/backend/pci/ID/0/state`) is not connected (4) 20
-   seconds (`PCI_SETTLE`) after the guest started, it takes the devices
+   seconds (`PCI_SETTLE`) after the guest started, or its frontend
+   (`/local/domain/ID/device/pci/0/state`) is left at 3, where the guest's
+   kernel leaves it when it drops the device, it takes the devices
    away (`xl pci-detach`, which fails in this state), removes what is left
    of the two ends in xenstore (`/local/domain/0/backend/pci/ID` and
    `/local/domain/ID/device/pci`) and gives the devices again with the
@@ -198,7 +200,7 @@ xl network-list vpn    # BE is the driver domain's new ID
 | `BE` is right but the guest has no network | in the guest: `ip -br addr`, `grep vif-reup /var/log/messages` | no vif-reup line: check that its rule is line 1 of `/etc/mdev.conf`; run `/etc/network/vif-reup eth0` by hand meanwhile |
 | the interface came back as `eth1` | `ip -br link` in the guest | the old `eth0` was not removed; reboot the guest once |
 | a guest with a PCI device boots without it ("state reset occurred" in its `dmesg`) | dom0: `grep xen-vif-reattach /var/log/messages`; guest: `dmesg \| grep xen-pci-wait` | see [A guest that boots without its PCI devices](#a-guest-that-boots-without-its-pci-devices); no line in dom0: the guest's cfg needs `name =` and `pci = [ ... ]` in `/etc/xen/auto` or `/etc/xen`, and dom0 the xenstore tools (`xenstore-read`, `xenstore-rm`) |
-| "its PCI backend is still not connected after 3 tries: given up" | `xl pci-list GUEST`, `dmesg` in dom0 (pciback) and in the guest (pcifront) | the guest has no PCI frontend driver (`xen-pcifront`), or the device is not assignable (`xl pci-assignable-list`) |
+| "its PCI devices are still not connected after 3 tries: given up" | `xl pci-list GUEST`, `dmesg` in dom0 (pciback) and in the guest (pcifront) | the guest has no PCI frontend driver (`xen-pcifront`), or the device is not assignable (`xl pci-assignable-list`) |
 | a vif is not on its bridge | dom0: `grep 'not put on its bridge' /var/log/messages`; in the driver domain: `rc-service xendriverdomain stop; xl -vvv devd -F` | dom0 attaches it again by itself, three times; the second command shows each hotplug call and why it fails; Ctrl-C, then start the service again |
 
 A storage driver domain is another matter: a guest's disks cannot be
