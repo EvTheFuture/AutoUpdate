@@ -2246,6 +2246,24 @@ kill -TERM "$xp_pid"
 wait "$xp_pid"
 assert_eq "pci heal: one try when it connects" "2 1" \
     "$(grep -c 'pci-attach' "$xp/calls") $(grep -c 'fw: its PCI devices are connected again (try 1)' "$xp/out")"
+# The whole of a boot at which it happens: fw is new (the vif of vpn
+# still points at its old ID 3) and lost its card. The card is given
+# again, and once fw had its time the vif is attached; the script goes on
+# after it (it stopped right after the heal, at the mark it had written)
+xp_reset
+xp_lost 3
+touch "$xp/pci-connects"
+printf 'Idx BE Mac\n0 3 00:16:3e:00:00:01\n1 0 00:16:3e:00:00:02\n' >"$xp/nics-vpn"
+xvr_bg --interval 1 --pci-settle 1 --settle 2 >"$xp/out" &
+xp_pid=$!
+sleep 6
+assert_eq "pci heal: the script still runs after a heal" yes "$(kill -0 "$xp_pid" 2>/dev/null && echo yes || echo no)"
+kill -TERM "$xp_pid" 2>/dev/null
+wait "$xp_pid"
+assert_contains "pci heal: then the vifs on it" "$(cat "$xp/out")" "vpn: vif 0 points to old backend domain 3, fw is now 7: attaching it again"
+assert_eq "pci heal: the card first, the vif after" "pci-attach pci-attach network-detach network-attach" \
+    "$(awk '$2 ~ /attach|network-detach/ && $2 != "pci-detach" { print $2 }' "$xp/calls" | sed -n '1,4p' | paste -s -d ' ' -)"
+assert_not_contains "pci heal: no error of the shell" "$(cat "$xp/out")" "Illegal number"
 # It never connects: three tries, then given up, said once
 xp_reset
 xp_lost

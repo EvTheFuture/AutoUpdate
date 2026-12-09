@@ -338,6 +338,13 @@ check_guest() {
 
             if [ -f "$_cg_mark" ]; then
                 read -r _cg_seen _cg_acts <"$_cg_mark"
+
+                case "$_cg_seen$_cg_acts" in
+                "" | *[!0-9]*)
+                    _cg_seen=0
+                    _cg_acts=0
+                    ;;
+                esac
             fi
 
             _cg_seen=$((_cg_seen + 1))
@@ -425,8 +432,15 @@ backend_pci_ok() {
         return 1
     fi
 
+    # The mark of check_pci: tries, time of the last one, how it ended
+    # (the third name takes that word: left with the time, it stopped the
+    # script at the subtraction, right after a heal)
     if [ -f "$tmp/pci-$2" ]; then
-        read -r _bp_tries _bp_last <"$tmp/pci-$2"
+        read -r _bp_tries _bp_last _bp_said <"$tmp/pci-$2"
+
+        case "$_bp_last" in
+        "" | *[!0-9]*) _bp_last=0 ;;
+        esac
 
         if [ "$(($(now) - _bp_last))" -lt "$settle" ]; then
             return 1
@@ -458,6 +472,13 @@ check_pci() {
     # and what was said about how it ended
     if [ -f "$_cp_mark" ]; then
         read -r _cp_tries _cp_last _cp_said <"$_cp_mark"
+
+        case "$_cp_tries$_cp_last" in
+        "" | *[!0-9]*)
+            _cp_tries=0
+            _cp_last=0
+            ;;
+        esac
     fi
 
     if pci_connected "$2"; then
