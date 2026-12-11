@@ -647,6 +647,9 @@ run_main() {
     # that the next boot loads it too
     firewall_before
 
+    # The containers that run now: an upgrade of Docker stops them all
+    docker_before
+
     # How far it is, now and then, while it runs
     upgrade_progress_start "$AU_PLAN_COUNT"
     be upgrade "$_rm_held" "$AU_TMP/plan" && _rm_up=0 || _rm_up=1
@@ -778,6 +781,9 @@ run_main() {
         if [ -z "$_rm_reboot" ] && [ -n "$AU_RESTART_REBOOT" ]; then
             _rm_reboot=$AU_RESTART_REBOOT
         fi
+
+        # Docker restarted by the upgrade: what ran before runs again
+        docker_restore
     fi
 
     docker_phase

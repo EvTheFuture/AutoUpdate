@@ -346,3 +346,219 @@ docker_check() {
         check_item info "container updates run inside the $REBOOT_WINDOW window"
     fi
 }
+
+# --- The containers after an upgrade that restarted the Docker daemon ---
+#
+# An upgrade of Docker (docker-ce, containerd.io, docker.io) restarts the
+# daemon, and that stops every container. The ones with a restart policy
+# come back, the others stay down: of a Home Assistant Supervised
+# installation that is Home Assistant itself and its add-ons. So the
+# running containers are noted before the upgrade and looked at after it.
+
+# docker_running - the containers that run now, as "name|started at"
+# lines, the one started first on top
+docker_running() {
+    _dn_ids=$(docker ps -q 2>/dev/null 9>&-)
+
+    if [ -z "$_dn_ids" ]; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    docker inspect -f '{{.Name}}|{{.State.StartedAt}}' $_dn_ids 2>/dev/null 9>&- |
+        sed 's|^/||' | sort -t '|' -k 2
+}
+
+# docker_daemon_pid - the process of the daemon, empty when it does not run
+docker_daemon_pid() {
+    if have pidof; then
+        pidof dockerd 2>/dev/null | awk '{ print $1 }'
+    fi
+}
+
+# docker_before - before the packages are upgraded: note the daemon and
+# the containers that run
+docker_before() {
+    rm -f "$AU_TMP/docker-before" "$AU_TMP/docker-pid"
+
+    if [ "$DOCKER_RESTORE" = no ] || ! have docker || ! docker info >/dev/null 2>&1 9>&-; then
+        return 0
+    fi
+
+    docker_running >"$AU_TMP/docker-before"
+    docker_daemon_pid >"$AU_TMP/docker-pid"
+}
+
+# docker_state NAME - running, stopped, or gone (no such container)
+docker_state() {
+    case "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null 9>&-)" in
+    true) echo running ;;
+    false) echo stopped ;;
+    *) echo gone ;;
+    esac
+}
+
+# docker_down - the noted containers that do not run now, in the order
+# they were started: "name|stopped" or "name|gone" lines
+docker_down() {
+    while IFS='|' read -r _dd_name _dd_at; do
+        _dd_state=$(docker_state "$_dd_name")
+
+        if [ "$_dd_state" != running ]; then
+            printf '%s|%s\n' "$_dd_name" "$_dd_state"
+        fi
+    done <"$AU_TMP/docker-before"
+}
+
+# docker_wait_all SECONDS - wait until every noted container that is
+# still there runs again; false when the time is over. What does not run
+# is in docker-down (one that is gone is not waited for)
+docker_wait_all() {
+    _da_waited=0
+
+    while :; do
+        docker_down >"$AU_TMP/docker-down"
+
+        if ! grep -q '|stopped$' "$AU_TMP/docker-down"; then
+            return 0
+        fi
+
+        if [ "$_da_waited" -ge "$1" ]; then
+            return 1
+        fi
+
+        sleep "${AU_DOCKER_POLL:-5}"
+        _da_waited=$((_da_waited + ${AU_DOCKER_POLL:-5}))
+    done
+}
+
+# docker_daemon_wait SECONDS - wait until the daemon answers
+docker_daemon_wait() {
+    _dy_waited=0
+
+    while ! docker info >/dev/null 2>&1 9>&-; do
+
+        if [ "$_dy_waited" -ge "$1" ]; then
+            return 1
+        fi
+
+        sleep "${AU_DOCKER_POLL:-5}"
+        _dy_waited=$((_dy_waited + ${AU_DOCKER_POLL:-5}))
+    done
+}
+
+# docker_restarted - true when the daemon was restarted since the note
+# (or does not answer). Its process says so; where that is not known, the
+# containers do: a restart of the daemon starts every one of them anew,
+# so none runs since the same moment as before. A container that
+# restarted on its own while the daemon stayed is not this
+docker_restarted() {
+    if ! docker info >/dev/null 2>&1 9>&-; then
+        return 0
+    fi
+
+    _dt_was=$(cat "$AU_TMP/docker-pid" 2>/dev/null)
+    _dt_now=$(docker_daemon_pid)
+
+    if [ -n "$_dt_was" ] && [ -n "$_dt_now" ]; then
+        [ "$_dt_was" != "$_dt_now" ]
+        return
+    fi
+
+    docker_running >"$AU_TMP/docker-now"
+
+    # A line that is in both: that container was not restarted
+    ! grep -qxF -f "$AU_TMP/docker-before" "$AU_TMP/docker-now"
+}
+
+# docker_restore - after the upgrade: when the daemon was restarted, see
+# that every container that ran before runs again. They get the time of
+# DOCKER_HEALTH_TIMEOUT to come back by themselves (restart policies, the
+# Home Assistant Supervisor); what is still down then is started, in the
+# order it was started before (DOCKER_RESTORE=report only names it)
+docker_restore() {
+    if [ ! -s "$AU_TMP/docker-before" ]; then
+        return 0
+    fi
+
+    _do_total=$(grep -c . "$AU_TMP/docker-before")
+
+    if ! docker_restarted; then
+        return 0
+    fi
+
+    report_line ""
+    report_line "Containers after the upgrade"
+
+    # An upgrade of containerd alone can leave the daemon stopped
+    if ! docker_daemon_wait "${AU_DOCKER_DAEMON_WAIT:-60}"; then
+        log INFO "the Docker daemon does not answer, starting it"
+
+        if [ -d "$AU_ROOT/run/systemd/system" ] && have systemctl; then
+            systemctl start docker >>"$AU_LOG_FILE" 2>&1 9>&-
+        elif have rc-service; then
+            rc-service docker start >>"$AU_LOG_FILE" 2>&1 9>&-
+        elif have service; then
+            service docker start >>"$AU_LOG_FILE" 2>&1 9>&-
+        fi
+
+        if ! docker_daemon_wait "${AU_DOCKER_DAEMON_WAIT:-60}"; then
+            check_item fail "the Docker daemon does not answer after the upgrade, and starting it did not help: the $_do_total container(s) that ran before are down ($(cut -d '|' -f 1 "$AU_TMP/docker-before" | words_line))"
+            return 0
+        fi
+
+        check_item warn "the Docker daemon was not running after the upgrade: started it"
+    fi
+
+    _do_back=0
+    docker_wait_all "$DOCKER_HEALTH_TIMEOUT" && _do_back=1
+    _do_gone=$(awk -F '|' '$2 == "gone" { printf " %s", $1 }' "$AU_TMP/docker-down")
+    _do_down=$(awk -F '|' '$2 == "stopped" { printf " %s", $1 }' "$AU_TMP/docker-down")
+
+    if [ -n "$_do_gone" ]; then
+        check_item warn "no longer there after the restart of Docker (started with --rm?):$_do_gone"
+    fi
+
+    if [ "$_do_back" = 1 ]; then
+        check_item ok "Docker was restarted by the upgrade: all $((_do_total - $(printf '%s\n' "$_do_gone" | wc -w))) container(s) that ran before${_do_gone:+ and are still there} run again"
+        return 0
+    fi
+
+    if [ "$DOCKER_RESTORE" = report ]; then
+        check_item warn "Docker was restarted by the upgrade, not running since:$_do_down (DOCKER_RESTORE=report: docker start NAME brings one back)"
+        return 0
+    fi
+
+    _do_started=""
+    _do_failed=""
+
+    for _do_name in $_do_down; do
+
+        if docker start "$_do_name" >>"$AU_LOG_FILE" 2>&1 9>&-; then
+            _do_started="$_do_started $_do_name"
+        else
+            _do_failed="$_do_failed $_do_name"
+        fi
+    done
+
+    # One that starts and ends at once is not back
+    sleep "$DOCKER_SETTLE"
+    _do_ok=""
+
+    for _do_name in $_do_started; do
+
+        if [ "$(docker_state "$_do_name")" = running ]; then
+            _do_ok="$_do_ok $_do_name"
+        else
+            _do_failed="$_do_failed $_do_name"
+        fi
+    done
+
+    if [ -n "$_do_ok" ]; then
+        check_item warn "Docker was restarted by the upgrade and these did not come back by themselves within $DOCKER_HEALTH_TIMEOUT s: started them again:$_do_ok"
+    fi
+
+    if [ -n "$_do_failed" ]; then
+        check_item fail "not running after the restart of Docker, and docker start did not bring them back:$_do_failed (docker logs NAME says why)"
+    fi
+}

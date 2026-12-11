@@ -213,6 +213,7 @@ config_defaults() {
     DOCKER_HEALTH_TIMEOUT=120
     DOCKER_SETTLE=10
     DOCKER_PRUNE="yes"
+    DOCKER_RESTORE="yes"
     THIRD_PARTY_REPOS="disable"
     PIKVM_CONFLICTS="ask"
     PIKVM_UPDATER="auto"
@@ -355,6 +356,7 @@ config_validate() {
     config_check_enum XEN_GUEST_KERNEL "$XEN_GUEST_KERNEL" auto decompress keep
     config_check_enum DOCKER_IN_WINDOW "$DOCKER_IN_WINDOW" yes no
     config_check_enum DOCKER_PRUNE "$DOCKER_PRUNE" yes no
+    config_check_enum DOCKER_RESTORE "$DOCKER_RESTORE" yes report no
     config_check_enum AUTOREMOVE "$AUTOREMOVE" no yes purge
     config_check_enum THIRD_PARTY_REPOS "$THIRD_PARTY_REPOS" disable keep
     config_check_enum SNAPSHOT "$SNAPSHOT" no release

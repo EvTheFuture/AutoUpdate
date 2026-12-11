@@ -422,6 +422,46 @@ already and unpacks those the guest needs unpacked.
 
 ## Docker containers
 
+### After an upgrade of Docker itself
+
+An upgrade of `docker-ce`, `containerd.io` or `docker.io` restarts the
+Docker daemon, and that stops every container. The ones with a restart
+policy come back; the others stay down until somebody starts them. Of a
+Home Assistant Supervised installation that is often Home Assistant itself
+and its add-ons: the supervisor runs, the web page and every automation
+are gone. Docker is a disruptive package, so this happens inside
+`REBOOT_WINDOW` only, but it happens.
+
+So a run notes the containers that run before it upgrades, in the order
+they were started, and looks again after the upgrade (not when the run
+reboots right away, and not in a dry run):
+
+1. Docker was not restarted (the same daemon process; where that is not
+   known: a container still runs since the same moment): nothing is done
+   or said. A container that ended on its own meanwhile is not touched.
+2. The daemon does not answer: it is waited for (60 s), then started by
+   its service. An upgrade of containerd alone can leave it stopped.
+3. The containers get `DOCKER_HEALTH_TIMEOUT` seconds (120) to come back
+   by themselves, which is the time restart policies and the Home
+   Assistant Supervisor need. All back: one `[ok]` line.
+4. What is still down is started with `docker start`, in the order it was
+   started before (`DOCKER_RESTORE=report`: only named). A `[warn]` names
+   what was started, a `[fail]` what did not stay up (`docker logs NAME`),
+   and a container that no longer exists (started with `--rm`) is named
+   too.
+
+It restores what ran, nothing else: no image is pulled and no container is
+recreated. When a new Docker release does not work with what runs on it
+(it has happened with Home Assistant Supervised), the `[fail]` line is how
+you learn of it; `apt-mark hold docker-ce docker-ce-cli containerd.io`
+keeps the old one until that is sorted out.
+
+A host that should rather start clean after every upgrade of Docker gets
+`REBOOT="auto"` and Docker among the packages that need a reboot:
+`REBOOT_IF_UPGRADED="musl libc6 glibc systemd docker-ce containerd.io"`.
+
+### Container images
+
 Container images are updated only for what is opted in:
 
 - the Compose projects in `DOCKER_COMPOSE_DIRS`

@@ -295,6 +295,15 @@ DOCKER_HEALTH_TIMEOUT=120
 # Remove dangling images after updates (the kept previous image stays)
 DOCKER_PRUNE="yes"
 
+# An upgrade of Docker itself (docker-ce, containerd.io) restarts its
+# daemon, which stops every container; only the ones with a restart policy
+# come back (of Home Assistant Supervised, Home Assistant and its add-ons
+# often do not). yes: the containers that ran before the upgrade and are
+# still down DOCKER_HEALTH_TIMEOUT seconds after it are started again, in
+# the order they were started before; report: they are only named;
+# no: not looked at. Needs none of the settings above
+DOCKER_RESTORE="yes"
+
 # ===========================================================================
 # Kernel and boot safety
 # ===========================================================================

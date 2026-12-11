@@ -3092,6 +3092,167 @@ dout=$(
 assert_contains "docker waits for the window" "$dout" "container images are updated inside the 03:00-05:00 window"
 assert_contains "docker nothing done outside window" "$dout" "updated=0 failed=0"
 
+# ---- the containers after an upgrade that restarted Docker ----
+
+# A Docker of files: c/NAME holds "running|STARTED" or "stopped|STARTED",
+# no file is no such container; daemon is there while the daemon answers,
+# pid holds its process. DR_BROKEN: names docker start fails for,
+# DR_DIES: names that start and end at once
+dr="$work/dr"
+# shellcheck disable=SC2317
+dr_run() {
+    (
+        AU_TMP="$dr/tmp"
+        AU_ROOT="$dr/root"
+        AU_LOG_FILE=/dev/null
+        AU_DOCKER_POLL=1
+        AU_DOCKER_DAEMON_WAIT=1
+        DOCKER_HEALTH_TIMEOUT=1
+        DOCKER_SETTLE=0
+        DOCKER_RESTORE=${DR_MODE:-yes}
+        report_line() { :; }
+        log() { :; }
+        check_item() { echo "[$1] $2"; }
+        pidof() { cat "$dr/pid" 2>/dev/null; }
+        systemctl() {
+            echo "systemctl $*" >>"$dr/calls"
+
+            if [ -f "$dr/startable" ]; then
+                touch "$dr/daemon"
+                echo 222 >"$dr/pid"
+            fi
+        }
+        docker() {
+            case "$1" in
+            info) [ -f "$dr/daemon" ] ;;
+            ps)
+                [ -f "$dr/daemon" ] || return 1
+                grep -l '^running' "$dr"/c/* 2>/dev/null | sed 's|.*/||'
+                ;;
+            inspect)
+                [ -f "$dr/daemon" ] || return 1
+                _dk_fmt=$3
+                shift 3
+
+                for _dk_c in "$@"; do
+                    [ -f "$dr/c/$_dk_c" ] || return 1
+
+                    case "$_dk_fmt" in
+                    *Running*) grep -q '^running' "$dr/c/$_dk_c" && echo true || echo false ;;
+                    *) printf '/%s|%s\n' "$_dk_c" "$(cut -d '|' -f 2 "$dr/c/$_dk_c")" ;;
+                    esac
+                done
+                ;;
+            start)
+                echo "docker start $2" >>"$dr/calls"
+
+                case " ${DR_BROKEN:-} " in
+                *" $2 "*) return 1 ;;
+                esac
+
+                case " ${DR_DIES:-} " in
+                *" $2 "*) return 0 ;;
+                esac
+
+                echo "running|2026-12-11T02:00:09Z" >"$dr/c/$2"
+                ;;
+            esac
+        }
+        "$@"
+    )
+}
+
+# dr_reset - Home Assistant Supervised as it runs: the supervisor first
+dr_reset() {
+    rm -rf "$dr"
+    mkdir -p "$dr/c" "$dr/tmp" "$dr/root/run/systemd/system"
+    echo "running|2026-12-01T10:00:01Z" >"$dr/c/hassio_supervisor"
+    echo "running|2026-12-01T10:00:20Z" >"$dr/c/homeassistant"
+    echo "running|2026-12-01T10:00:40Z" >"$dr/c/addon_mosquitto"
+    touch "$dr/daemon" "$dr/calls"
+    echo 111 >"$dr/pid"
+    dr_run docker_before
+}
+
+# dr_restarted NAME... - the upgrade restarted the daemon: everything
+# stopped, and only the containers named came back by themselves
+dr_restarted() {
+    sed -i 's/^running/stopped/' "$dr"/c/*
+    echo 222 >"$dr/pid"
+
+    for dr_c in "$@"; do
+        echo "running|2026-12-11T02:00:05Z" >"$dr/c/$dr_c"
+    done
+}
+
+dr_reset
+assert_eq "docker restore: noted in the order they were started" "hassio_supervisor homeassistant addon_mosquitto" \
+    "$(cut -d '|' -f 1 "$dr/tmp/docker-before" | paste -s -d ' ' -)"
+assert_eq "docker restore: Docker not touched by the upgrade, nothing said" "" "$(dr_run docker_restore)$(cat "$dr/calls")"
+dr_restarted hassio_supervisor homeassistant addon_mosquitto
+assert_eq "docker restore: restarted and all back" "[ok] Docker was restarted by the upgrade: all 3 container(s) that ran before run again" "$(dr_run docker_restore)"
+assert_eq "docker restore: all back, nothing started" "" "$(cat "$dr/calls")"
+# Without the process of the daemon (no pidof, another name) the
+# containers say it: one that runs since before means no restart
+dr_reset
+rm -f "$dr/pid" "$dr/tmp/docker-pid"
+sed -i 's/^running/stopped/' "$dr/c/addon_mosquitto"
+assert_eq "docker restore: one container ended, the daemon stayed" "" "$(dr_run docker_restore)$(cat "$dr/calls")"
+dr_restarted hassio_supervisor homeassistant addon_mosquitto
+rm -f "$dr/pid"
+assert_contains "docker restore: all started anew is a restart of the daemon" "$(dr_run docker_restore)" "[ok] Docker was restarted by the upgrade: all 3 container(s)"
+# Home Assistant and its add-on stay down, as they do
+dr_reset
+dr_restarted hassio_supervisor
+out=$(dr_run docker_restore)
+assert_eq "docker restore: the ones that stayed down are started" \
+    "[warn] Docker was restarted by the upgrade and these did not come back by themselves within 1 s: started them again: homeassistant addon_mosquitto" "$out"
+assert_eq "docker restore: in the order they were started before" "docker start homeassistant|docker start addon_mosquitto" "$(paste -s -d '|' "$dr/calls")"
+assert_eq "docker restore: they run" "running running" "$(cut -d '|' -f 1 "$dr/c/homeassistant") $(cut -d '|' -f 1 "$dr/c/addon_mosquitto")"
+# Only said
+dr_reset
+dr_restarted hassio_supervisor
+assert_eq "docker restore: report names them" \
+    "[warn] Docker was restarted by the upgrade, not running since: homeassistant addon_mosquitto (DOCKER_RESTORE=report: docker start NAME brings one back)" \
+    "$(DR_MODE=report dr_run docker_restore)"
+assert_eq "docker restore: report starts nothing" "" "$(cat "$dr/calls")"
+# Turned off: nothing noted, nothing done
+dr_reset
+rm -f "$dr/tmp/docker-before"
+DR_MODE=no dr_run docker_before
+dr_restarted
+assert_eq "docker restore: off" "no " "$([ -f "$dr/tmp/docker-before" ] && echo yes || echo no) $(DR_MODE=no dr_run docker_restore)$(cat "$dr/calls")"
+# One that cannot be started, one that ends at once
+dr_reset
+dr_restarted hassio_supervisor
+out=$(DR_BROKEN=homeassistant DR_DIES=addon_mosquitto dr_run docker_restore)
+assert_eq "docker restore: not brought back" \
+    "[fail] not running after the restart of Docker, and docker start did not bring them back: homeassistant addon_mosquitto (docker logs NAME says why)" "$out"
+# A container started with --rm ends with the daemon and is gone
+dr_reset
+dr_restarted hassio_supervisor homeassistant
+rm -f "$dr/c/addon_mosquitto"
+out=$(dr_run docker_restore)
+assert_contains "docker restore: one that is gone" "$out" "[warn] no longer there after the restart of Docker (started with --rm?): addon_mosquitto"
+assert_contains "docker restore: the others are back" "$out" "[ok] Docker was restarted by the upgrade: all 2 container(s) that ran before and are still there run again"
+assert_eq "docker restore: one that is gone is not started" "" "$(cat "$dr/calls")"
+# The daemon itself stayed down (an upgrade of containerd alone): started
+dr_reset
+dr_restarted
+rm -f "$dr/daemon" "$dr/pid"
+touch "$dr/startable"
+out=$(dr_run docker_restore)
+assert_contains "docker restore: the daemon is started" "$out" "[warn] the Docker daemon was not running after the upgrade: started it"
+assert_contains "docker restore: and then the containers" "$out" "started them again: hassio_supervisor homeassistant addon_mosquitto"
+assert_contains "docker restore: by its service" "$(cat "$dr/calls")" "systemctl start docker"
+dr_reset
+dr_restarted
+rm -f "$dr/daemon" "$dr/pid"
+assert_contains "docker restore: a daemon that does not come" "$(dr_run docker_restore)" \
+    "[fail] the Docker daemon does not answer after the upgrade, and starting it did not help: the 3 container(s) that ran before are down (hassio_supervisor homeassistant addon_mosquitto)"
+assert_contains "docker restore: the setting is checked" "$( (DOCKER_RESTORE=maybe && config_validate) 2>&1)" \
+    "DOCKER_RESTORE must be one of: yes report no, got 'maybe'"
+
 # ---- time window ----
 window() {
     time_in_window "$1" "$2"

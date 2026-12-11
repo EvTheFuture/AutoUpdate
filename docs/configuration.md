@@ -84,6 +84,7 @@ entry run at 03:15), otherwise `REBOOT=auto` never finds the window open.
 | `DOCKER_IN_WINDOW` | `yes` | recreate only inside `REBOOT_WINDOW` |
 | `DOCKER_SETTLE` / `DOCKER_HEALTH_TIMEOUT` | `10` / `120` | seconds before / limit for running and healthy |
 | `DOCKER_PRUNE` | `yes` | remove dangling images after updates |
+| `DOCKER_RESTORE` | `yes` | after an upgrade that restarted the Docker daemon: `yes` starts the containers that ran before and are still down after `DOCKER_HEALTH_TIMEOUT` seconds, `report` only names them, `no` does not look. Works without the settings above; see [how it works](how-it-works.md#after-an-upgrade-of-docker-itself) |
 
 In a compose file:
 
@@ -220,6 +221,9 @@ MAIL_TO="admin@example.com"
 WEBHOOK_URL="http://homeassistant.lan:8123/api/webhook/autoupgrade-xyz"
 DISRUPTIVE_PKGS="auto"
 REBOOT="notify"
+# An upgrade of Docker itself stops every container: the ones that do not
+# come back by themselves are started again (the default)
+DOCKER_RESTORE="yes"
 # Your own Compose stacks; a Home Assistant Supervised installation keeps
 # updating its own containers and is never touched
 DOCKER_COMPOSE_DIRS="/opt/stacks/monitoring /opt/stacks/mqtt"
