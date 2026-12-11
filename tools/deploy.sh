@@ -324,7 +324,12 @@
 #                          a log's name (20261124-181636-19888.log), any
 #                          file by its full path, or "list" (the 20 newest
 #                          with time and size). One host goes through PAGER
-#                          (less) on a terminal
+#                          (less) on a terminal. "listing": every file of
+#                          the log directory as data ("#logs DIR", then
+#                          "EPOCH BYTES NAME" lines, the newest first).
+#                          Through the gate (ACCESS=gate): the files of
+#                          autoupgrade's log directory only, "list" all of
+#                          them; no path, no "follow"
 #
 # Backup:
 #   --backup               fetch a backup from the hosts named (all of
@@ -9303,6 +9308,24 @@ list)
 
     exit 0
     ;;
+listing)
+    # Every file of the directory as data, the newest first
+    echo "#logs $d"
+
+    for f in "$d"/*; do
+        n=${f##*/}
+
+        case "$n" in
+        '' | .* | *[!A-Za-z0-9._-]*) continue ;;
+        esac
+
+        if [ -f "$f" ] && [ ! -L "$f" ]; then
+            printf '%s %s\n' "$(stat -c '%Y %s' "$f" 2>/dev/null || echo '0 0')" "$n"
+        fi
+    done | sort -k 1,1nr -k 3,3r
+
+    exit 0
+    ;;
 follow)
     # The newest log as it grows, until the run lets go of its lock (or
     # says it finished)
@@ -9433,6 +9456,7 @@ log_show() {
             echo "==> $h_name: run logs in ${_lsh_head#\#list }, newest first (--log=N or --log=NAME shows one)"
             sed 1d "$stage/log.out"
             ;;
+        "#logs "*) cat "$stage/log.out" ;;
         "#nolog "*)
             echo "==> $h_name: ${o_red}${_lsh_head#\#nolog }${o_off}"
             _lsh_rc=1
@@ -9449,6 +9473,126 @@ log_show() {
     done
 
     return "$_lsh_rc"
+}
+
+# log_gate_list - the files of the host's log directory from its gate:
+# "#logs DIR", then "EPOCH BYTES NAME" lines, the newest first, in
+# $stage/log.out. False with the reason in $stage/log.err
+# shellcheck disable=SC2086
+log_gate_list() {
+    limited $ssh_cmd $h_opts "$h_target" "log list" >"$stage/log.out" 2>>"$stage/log.err" </dev/null &&
+        head -n 1 "$stage/log.out" | grep -q '^#logs '
+}
+
+# log_gate_why - why the gate gave no log, from what it said
+log_gate_why() {
+    if grep -q 'unknown request' "$stage/log.err" 2>/dev/null; then
+        echo "its gate has no logs yet: a deploy brings them (0.9.125)"
+        return 0
+    fi
+
+    tr -d '\r' <"$stage/log.err" 2>/dev/null | sed 's/^ *//; s/^gate: //' | grep -v '^$\|^deploy.sh:\|^tunnel via ' | tail -n 1
+}
+
+# log_show_gate NAME... - --log through the gate: the files of
+# autoupgrade's log directory and nothing else of the host. "list" all of
+# them with time and size, "listing" the same as data, a name that file,
+# N or nothing the Nth newest or the newest run log
+# shellcheck disable=SC2086
+log_show_gate() {
+    case "$log_which" in
+    follow) fail "--log=follow is not possible through the gate yet (ACCESS=gate in $deploy_conf): the log is there once the run has ended" ;;
+    */*) fail "--log through the gate takes a name of the host's log directory, no path (ACCESS=gate in $deploy_conf)" ;;
+    esac
+
+    _lg_pager="cat"
+
+    if [ $# = 1 ] && [ -t 1 ]; then
+        _lg_pager=${PAGER:-less}
+
+        if ! command -v "${_lg_pager%% *}" >/dev/null 2>&1; then
+            _lg_pager="cat"
+        fi
+    fi
+
+    _lg_rc=0
+
+    for _lg_name in "$@"; do
+        host_resolve "$_lg_name"
+        : >"$stage/log.err"
+        _lg_file=""
+
+        if ! host_connect 2>"$stage/log.err"; then
+            tunnel_report 2>>"$stage/log.err"
+            echo "==> $h_name: ${o_red}no log${o_off} ($(log_gate_why))"
+            _lg_rc=1
+            tunnel_close "$h_name"
+            continue
+        fi
+
+        _lg_nth=1
+
+        case "$log_which" in
+        '' | *[!0-9]*) ;;
+        *) _lg_nth=$log_which ;;
+        esac
+
+        case "$log_which" in
+        list | listing)
+            if ! log_gate_list; then
+                echo "==> $h_name: ${o_red}no log${o_off} ($(log_gate_why))"
+                _lg_rc=1
+            elif [ "$log_which" = listing ]; then
+                cat "$stage/log.out"
+            else
+                echo "==> $h_name: logs in $(sed -n '1s/^#logs //p' "$stage/log.out"), newest first (--log=N or --log=NAME shows one)"
+
+                sed 1d "$stage/log.out" | while read -r _lg_at _lg_size _lg_n; do
+                    printf '%s  %9s  %s\n' "$(date -d "@$_lg_at" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$_lg_at")" "$_lg_size" "$_lg_n"
+                done
+            fi
+
+            tunnel_close "$h_name"
+            continue
+            ;;
+        '' | *[!0-9]*) _lg_file=$log_which ;;
+        esac
+
+        # The newest run log, or the Nth: by their names, which start
+        # with the time
+        if [ -z "$_lg_file" ]; then
+
+            if ! log_gate_list; then
+                echo "==> $h_name: ${o_red}no log${o_off} ($(log_gate_why))"
+                _lg_rc=1
+                tunnel_close "$h_name"
+                continue
+            fi
+
+            _lg_file=$(sed 1d "$stage/log.out" | awk '$3 ~ /^[0-9]+-[0-9]+-[0-9]+\.log$/ { print $3 }' | sort -r | sed -n "${_lg_nth}p")
+
+            if [ -z "$_lg_file" ]; then
+                echo "==> $h_name: ${o_red}no such run log in $(sed -n '1s/^#logs //p' "$stage/log.out")${o_off}"
+                _lg_rc=1
+                tunnel_close "$h_name"
+                continue
+            fi
+        fi
+
+        if limited $ssh_cmd $h_opts "$h_target" "log get $_lg_file" >"$stage/log.out" 2>>"$stage/log.err" </dev/null; then
+            {
+                echo "==> $h_name: $_lg_file"
+                cat "$stage/log.out"
+            } | $_lg_pager
+        else
+            echo "==> $h_name: ${o_red}no log${o_off} ($(log_gate_why))"
+            _lg_rc=1
+        fi
+
+        tunnel_close "$h_name"
+    done
+
+    return "$_lg_rc"
 }
 
 # refresh_run NAME... - ask every host in parallel, then keep the answers
@@ -22395,7 +22539,13 @@ if [ "$log_mode" = 1 ]; then
         fail "--log needs the hosts by name"
     fi
 
-    gate_only_root "reading a host's log"
+    # Through the gate: the files of autoupgrade's log directory only
+    if [ "$access" = gate ]; then
+        # shellcheck disable=SC2086
+        log_show_gate $hosts
+        exit $?
+    fi
+
     # shellcheck disable=SC2086
     log_show $hosts
     exit $?

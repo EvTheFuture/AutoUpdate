@@ -5823,6 +5823,8 @@ assert_not_contains "log only one" "$dout" "older run"
 assert_contains "log second newest" "$(deploy_par --log=2 pa)" "older run"
 assert_contains "log by name" "$(deploy_par --log=20261123-031500-11.log pa)" "older run"
 assert_contains "log full path" "$(deploy_par --log=/etc/xen/x.cfg pa)" "name = x"
+assert_eq "log listing: the files as data" "#logs $hroot/var/log/autoupgrade" "$(deploy_par --log=listing pa | sed -n '1p')"
+assert_contains "log listing: epoch, size, name" "$(deploy_par --log=listing pa | sed '1d; s/^[0-9]* //')" " 20261123-031500-11.log"
 dout=$(deploy_par --log=list pa pb)
 assert_contains "log list" "$dout" "==> pb: run logs in $hroot/var/log/autoupgrade, newest first"
 assert_eq "log list newest first" "20261124-031500-22.log 20261123-031500-11.log" "$(printf '%s\n' "$dout" | sed -n '/==> pa/,/==> pb/p' | awk '/\.log$/ { printf "%s ", $NF }' | sed 's/ $//')"
@@ -10003,7 +10005,7 @@ assert_contains "gate setup needs the key" "$(DEPLOY_CONF="$ghome/conf/half.conf
 # The gate itself: a few words from a list, nothing else
 gate_ask caps
 assert_rc "gate caps exit" 0
-assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch,backup,wg" "$out"
+assert_eq "gate caps" "gate=1 caps=caps,info,au,install,snapshot,watch,backup,wg,log" "$out"
 gate_ask info
 assert_rc "gate info exit" 0
 assert_contains "gate info installed" "$out" "#installed $AU_VERSION"
@@ -10118,7 +10120,7 @@ assert_contains "gate cancel reboot failure said" "$gout" "--> FAILED (exit 7)"
 # For one call: --access, whatever deploy.conf says
 printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/both.conf"
 assert_contains "gate for one call" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --cancel-reboot gw)" "stub autoupgrade --cancel-reboot env=none"
-assert_contains "gate for one call said" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --log gw)" "is not possible through the gate"
+assert_contains "gate for one call said" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --restore gw)" "is not possible through the gate"
 assert_contains "access takes two words" "$(gate_server --access maybe --refresh gw)" "--access takes root or gate"
 assert_contains "no installing through the gate" "$(gate_server --backup-tools gw)" "--backup-tools is not possible through the gate"
 # Backups through the gate: the control center without root asks for the
@@ -10178,10 +10180,74 @@ assert_contains "gate with a jump host" "$(printf 'gw 10.0.0.7 via=root@10.0.0.1
     "stub autoupgrade --cancel-reboot env=none"
 
 # What the gate cannot do says so before anything is tried
-for gmode in "--log gw" "--restore gw" "--configure gw" "--uninstall gw" "--config-from gw gw" "--gate gw"; do
+for gmode in "--restore gw" "--configure gw" "--uninstall gw" "--config-from gw gw" "--gate gw"; do
     # shellcheck disable=SC2086
     assert_contains "gate cannot: $gmode" "$(gate_server $gmode)" "is not possible through the gate"
 done
+
+# The logs through the gate: the files of autoupgrade's log directory,
+# the newest first, and one of them by its name. Nothing else of the host
+glog="$groot/var/log/autoupgrade"
+mkdir -p "$glog/sub"
+printf 'first run\n' >"$glog/20261210-010000-11.log"
+printf 'second run\nResult: OK - nothing to do\n' >"$glog/20261211-013000-22.log"
+printf 'the watcher\n' >"$glog/xen-watch.txt"
+printf 'x\n' >"$glog/a name.log"
+printf 'x\n' >"$glog/.hidden"
+printf 'x\n' >"$glog/sub/inside.log"
+ln -s /etc/passwd "$glog/link.log"
+touch -d '2026-12-10 01:00:00' "$glog/20261210-010000-11.log"
+touch -d '2026-12-11 01:30:00' "$glog/20261211-013000-22.log"
+touch -d '2026-12-11 02:00:00' "$glog/xen-watch.txt"
+gate_ask "log list"
+assert_rc "gate log list exit" 0
+assert_eq "gate log list: plain files with plain names, the newest first" \
+    "#logs /var/log/autoupgrade|12 xen-watch.txt|38 20261211-013000-22.log|10 20261210-010000-11.log" \
+    "$(printf '%s\n' "$out" | sed '1!s/^[0-9]* //' | paste -s -d '|' -)"
+assert_eq "gate log list: with the time" "$(date -d '2026-12-11 02:00:00' +%s)" "$(printf '%s\n' "$out" | sed -n '2s/ .*//p')"
+gate_ask "log get 20261211-013000-22.log"
+assert_rc "gate log get exit" 0
+assert_eq "gate log get" "second run|Result: OK - nothing to do" "$(printf '%s\n' "$out" | paste -s -d '|' -)"
+gate_ask "log get xen-watch.txt"
+assert_eq "gate log get: any file of the directory" "the watcher" "$out"
+gate_ask "log get link.log"
+assert_rc "gate log get: a link exit" 3
+assert_eq "gate log get: a link is not followed" "gate: no log link.log in /var/log/autoupgrade" "$out"
+gate_ask "log get sub"
+assert_rc "gate log get: a directory" 3
+gate_ask "log get nosuch.log"
+assert_rc "gate log get: no such file" 3
+
+for gbad in "log get ../../etc/passwd" "log get /etc/passwd" "log get sub/inside.log" "log get .hidden"; do
+    gate_ask "$gbad"
+    assert_rc "gate refuses: $gbad" 64
+    assert_contains "gate refuses: $gbad, says why" "$out" "gate: refused: log get takes a name of the log directory, no path"
+done
+
+gate_ask "log"
+assert_contains "gate log alone" "$out" "gate: refused: log takes list, or get and a name"
+gate_ask "log list more"
+assert_contains "gate log list with more" "$out" "gate: refused: log list takes nothing else"
+gate_ask "log get a b"
+assert_contains "gate log get two names" "$out" "gate: refused: log get takes the name of one log"
+# The control center without root
+gout=$(gate_server --log=list gw)
+assert_contains "log through the gate: list" "$gout" "==> gw: logs in /var/log/autoupgrade, newest first (--log=N or --log=NAME shows one)"
+assert_contains "log through the gate: list, time, size and name" "$gout" "2026-12-11 01:30         38  20261211-013000-22.log"
+assert_contains "log through the gate: list has every file" "$gout" "xen-watch.txt"
+assert_not_contains "log through the gate: list has no link" "$gout" "link.log"
+gout=$(gate_server --log gw)
+assert_eq "log through the gate: the newest run log" "==> gw: 20261211-013000-22.log|second run|Result: OK - nothing to do" "$(printf '%s\n' "$gout" | paste -s -d '|' -)"
+assert_contains "log through the gate: the second newest" "$(gate_server --log=2 gw)" "first run"
+assert_contains "log through the gate: by name" "$(gate_server --log=xen-watch.txt gw)" "the watcher"
+assert_eq "log through the gate: the list as data" "#logs /var/log/autoupgrade|38 20261211-013000-22.log" \
+    "$(gate_server --log=listing gw | sed -n '1p; /22\.log$/s/^[0-9]* //p' | paste -s -d '|' -)"
+assert_contains "log through the gate: no such log" "$(gate_server --log=nosuch.log gw)" "==> gw: no log (no log nosuch.log in /var/log/autoupgrade)"
+assert_contains "log through the gate: no ninth run log" "$(gate_server --log=9 gw)" "==> gw: no such run log in /var/log/autoupgrade"
+assert_contains "log through the gate: no path" "$(gate_server --log=/etc/passwd gw)" "--log through the gate takes a name of the host's log directory, no path"
+assert_contains "log through the gate: not live" "$(gate_server --log=follow gw)" "--log=follow is not possible through the gate yet"
+assert_not_contains "log through the gate: nothing but the gate was asked" "$(grep 'log ' "$work/gate-ssh.log" 2>/dev/null)" "sh -s"
+rm -rf "$glog/sub" "$glog/link.log" "$glog/a name.log" "$glog/.hidden"
 
 # A deploy through the gate needs a signed build: none here yet
 assert_contains "gate deploy without a build" "$(gate_server --no-check gw)" "no signed build in $ghome/data/autoupgrade/builds"

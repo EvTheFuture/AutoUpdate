@@ -25,6 +25,14 @@
 #                   snapshot. They are files of the build
 #                   (autoupgrade-host-backup-*), nothing of the request
 #                   is run
+#   log list        the files of autoupgrade's log directory
+#                   (/var/log/autoupgrade; /run/autoupgrade/log where the
+#                   logs are kept there): "#logs DIR", then a line
+#                   "EPOCH BYTES NAME" each, the newest first. Plain files
+#                   only, with names of letters, digits and . _ -
+#   log get NAME    one of them on stdout. NAME is such a name; a path, a
+#                   link or a file elsewhere is refused. Nothing else of
+#                   the host can be read this way
 #   install WORD... stdin is a tar with build.tar, build.tar.sig and
 #                   settings. build.tar is unpacked only when its
 #                   signature verifies against
@@ -88,6 +96,57 @@ if [ $# -gt 0 ]; then
 fi
 
 case "$verb" in
+log)
+    logdir="$GATE_ROOT/var/log/autoupgrade"
+
+    # Where /var/log cannot be written the logs are in /run
+    if ! ls "$logdir"/*.log >/dev/null 2>&1 && ls "$GATE_ROOT"/run/autoupgrade/log/*.log >/dev/null 2>&1; then
+        logdir="$GATE_ROOT/run/autoupgrade/log"
+    fi
+
+    case "${1:-}" in
+    list)
+        if [ $# != 1 ]; then
+            refuse "log list takes nothing else"
+        fi
+
+        echo "#logs ${logdir#"$GATE_ROOT"}"
+
+        # Plain files with plain names: no directory, nothing a link
+        # points to
+        for file in "$logdir"/*; do
+            name=${file##*/}
+
+            case "$name" in
+            '' | .* | *[!A-Za-z0-9._-]*) continue ;;
+            esac
+
+            if [ -f "$file" ] && [ ! -L "$file" ]; then
+                printf '%s %s\n' "$(stat -c '%Y %s' "$file" 2>/dev/null || echo '0 0')" "$name"
+            fi
+        done | sort -k 1,1nr -k 3,3r
+
+        exit 0
+        ;;
+    get)
+        if [ $# != 2 ]; then
+            refuse "log get takes the name of one log"
+        fi
+
+        case "$2" in
+        .* | *[!A-Za-z0-9._-]*) refuse "log get takes a name of the log directory, no path" ;;
+        esac
+
+        if [ ! -f "$logdir/$2" ] || [ -L "$logdir/$2" ]; then
+            echo "gate: no log $2 in ${logdir#"$GATE_ROOT"}" >&2
+            exit 3
+        fi
+
+        clean cat "$logdir/$2"
+        ;;
+    *) refuse "log takes list, or get and a name" ;;
+    esac
+    ;;
 info)
     if [ $# != 0 ]; then
         refuse "info takes nothing"

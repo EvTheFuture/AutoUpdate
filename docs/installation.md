@@ -465,10 +465,18 @@ tools/deploy.sh --log=list daburk                 # the 20 newest, with time and
 tools/deploy.sh --log=2 daburk                    # the second newest
 tools/deploy.sh --log=20261124-181636-19888.log daburk
 tools/deploy.sh --log=/var/log/messages daburk    # any file
+tools/deploy.sh --log=listing daburk              # every file of the log directory, as data
 ```
 
 One host goes through `PAGER` (`less`) on a terminal; several are shown
 one after the other. A deploy that found problems ends with this hint.
+
+Through the gate (`ACCESS=gate`) a control center reads the files of
+autoupgrade's own log directory and nothing else of a host: `--log`,
+`--log=N` and `--log=NAME` as above, `--log=list` every file of the
+directory (also `xen-watch.txt`) with time and size, the newest first.
+A full path and `--log=follow` are refused there. A host whose gate is
+older says "its gate has no logs yet": a deploy brings the new one.
 
 `via=` reaches a host through a jump host: deploy first opens a local port
 forward (`ssh -f -N -L 127.0.0.1:PORT:ADDRESS:22 JUMP`, on a free port, as

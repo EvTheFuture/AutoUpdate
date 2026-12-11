@@ -15,6 +15,10 @@
 #   au MODE                one mode of autoupgrade from a list
 #   install WORD...        a signed build on stdin, installed when its
 #                          signature verifies
+#   log list | log get NAME
+#                          the files of autoupgrade's own log directory
+#                          with time and size, or one of them; NAME is a
+#                          name in that directory, never a path
 #   backup WHAT WORD...    a backup of this host on stdout: its settings,
 #                          its boot medium, one LVM volume of its boot
 #                          device, a path its BACKUP_EXTRA names (the
@@ -33,7 +37,7 @@ export LC_ALL PATH
 # root here
 GATE_ROOT=""
 GATE_VERSION=1
-GATE_CAPS="caps,info,au,install,snapshot,watch,backup,wg"
+GATE_CAPS="caps,info,au,install,snapshot,watch,backup,wg,log"
 root_half="$GATE_ROOT/usr/local/libexec/autoupgrade-gate-root"
 request=${SSH_ORIGINAL_COMMAND:-}
 
@@ -94,7 +98,7 @@ wg)
 
     exec env "ROOT=$GATE_ROOT" "$GATE_ROOT/usr/local/libexec/autoupgrade-host-watch" wg
     ;;
-info | au | install | backup) ;;
+info | au | install | backup | log) ;;
 *) refuse "unknown request" ;;
 esac
 
