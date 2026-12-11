@@ -75,6 +75,10 @@ DEST_RE = re.compile(r"^[A-Za-z0-9._@:\[\]-]{1,200}$")
 OPT_RE = re.compile(r"^[A-Za-z0-9._:/@,+\[\]-]{1,300}$")
 BUILD_RE = re.compile(r"^autoupgrade-[A-Za-z0-9._-]{1,100}\.tar$")
 RUN_RE = re.compile(r"^\d{8}-\d{6}-\d+$")
+# A file of a host's log directory: a name, never a path
+LOG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# What the page shows of one log; the download has all of it
+LOG_VIEW_MAX = 2 * 1024 * 1024
 
 # Words of the overview's notes that name a key of the terminal
 HINTS = re.compile(
@@ -1468,6 +1472,16 @@ class Fleet:
         self.stamp = None
         return done.returncode, done.stdout, done.stderr
 
+    def read(self, args, timeout=60):
+        """deploy.sh with these arguments, for something that is only
+        read: its exit code and what it printed, as bytes (a log may hold
+        anything). The overview is not asked again for it."""
+        done = subprocess.run(
+            self.command(*args), capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, DEPLOY_BATCH="1"), check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
     def log_file(self, run_id):
         """The log of a run, or None when there is no such run."""
         runs_dir = self.state["meta"].get("runs_dir", "")
@@ -1836,6 +1850,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.metrics()
         elif path == "/api/backups/get":
             self.backup_get(session)
+        elif path == "/api/logs/get":
+            self.log_get(session)
         elif len(part) == 5 and part[2] == "runs" and part[4] == "stream":
             self.follow(part[3])
         else:
@@ -2087,6 +2103,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.guest_ignore(session, data)
         elif path == "/api/wg":
             self.wg_peers(session, data)
+        elif path == "/api/logs":
+            self.logs(session, data)
+        elif path == "/api/log":
+            self.log_show(session, data)
         elif path == "/api/backups":
             self.backups(session, data)
         elif path == "/api/backups/names":
@@ -2294,6 +2314,125 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         self.say(200, wg_shape(out))
+
+    # --- the logs of a host --------------------------------------------------
+
+    def logs(self, session, data):
+        """The files of a host's autoupgrade log directory, the newest
+        first. It changes nothing on the host."""
+        host = self.known_host(data)
+
+        if host is None:
+            return
+
+        try:
+            code, out, err = self.app.fleet.read(["--log=listing", host], timeout=45)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return
+
+        lines = out.decode("utf-8", "replace").splitlines()
+
+        if code != 0 or not lines or not lines[0].startswith("#logs "):
+            self.refuse(409, log_why(err, out) or "the host gave no list of its logs")
+            return
+
+        files = []
+
+        for line in lines[1:]:
+            part = line.split(" ", 2)
+
+            # Only what is well formed is passed on
+            if len(part) == 3 and part[0].isdigit() and part[1].isdigit() and LOG_NAME_RE.match(part[2]):
+                files.append({"name": part[2], "at": int(part[0]), "size": int(part[1])})
+
+        self.say(200, {"dir": re.sub(r"[^A-Za-z0-9._/-]", "", lines[0][6:])[:200], "files": files[:2000]})
+
+    def log_fetch(self, session, host, name, how):
+        """One file of a host's log directory, or None after the error
+        was sent. The name was checked by the caller; every read is in the
+        audit log."""
+        try:
+            code, out, err = self.app.fleet.read([f"--log={name}", host], timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.refuse(500, str(error))
+            return None
+
+        head, _, body = out.partition(b"\n")
+
+        # deploy.sh says which host and log it is in a first line
+        if code != 0 or not head.startswith(b"==> ") or b": no log" in head or b"no such run log" in head:
+            self.refuse(409, log_why(err, out) or "the host gave no such log")
+            return None
+
+        self.app.audit(session["user"], self.client_address[0], f"log {how} {host} {name}")
+        return body
+
+    def log_show(self, session, data):
+        """One log of a host for the page: its text, the end of it when
+        it is longer than the page shows."""
+        host = self.known_host(data)
+
+        if host is None:
+            return
+
+        name = data.get("name")
+
+        if not isinstance(name, str) or not LOG_NAME_RE.match(name):
+            self.refuse(400, "a log is named by its name in the host's log directory")
+            return
+
+        body = self.log_fetch(session, host, name, "read")
+
+        if body is None:
+            return
+
+        cut = len(body) > LOG_VIEW_MAX
+        text = body[-LOG_VIEW_MAX:].decode("utf-8", "replace")
+
+        # From the first whole line
+        if cut and "\n" in text:
+            text = text.split("\n", 1)[1]
+
+        self.say(200, {"name": name, "size": len(body), "cut": cut, "text": text})
+
+    def log_get(self, session):
+        """One log of a host to the browser, as a file."""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        host = query.get("host", [""])[0]
+        name = query.get("name", [""])[0]
+
+        if not HOST_RE.match(host) or host not in self.app.fleet.hosts():
+            self.refuse(400, "a host that is not in the overview")
+            return
+
+        if not LOG_NAME_RE.match(name):
+            self.refuse(400, "a log is named by its name in the host's log directory")
+            return
+
+        body = self.log_fetch(session, host, name, "download")
+
+        if body is None:
+            return
+
+        file_name = re.sub(r"[^A-Za-z0-9._-]", "-", f"{host}-{name}")
+
+        if "." not in name:
+            file_name += ".txt"
+
+        self.send_response(200)
+
+        for key, value in HEADERS.items():
+            self.send_header(key, value)
+
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{file_name}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     # --- the backups kept here ----------------------------------------------
 
@@ -3049,6 +3188,18 @@ def parse_check(output):
             by_name[part[1]]["keys"].append({"type": part[2], "fingerprint": part[3], "where": part[4]})
 
     return hosts
+
+
+def log_why(err, out):
+    """Why deploy.sh gave no log: what it said in brackets after "no
+    log", else its last line."""
+    said = out.decode("utf-8", "replace")
+    found = re.search(r": no log \((.*)\)\s*$", said, re.M) or re.search(r": (no such run log .*)$", said, re.M)
+
+    if found:
+        return found.group(1)[:300]
+
+    return last_words(err.decode("utf-8", "replace"), said)[:300]
 
 
 def last_words(*texts):

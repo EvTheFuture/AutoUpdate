@@ -11246,6 +11246,8 @@ assert_contains "center hosts: where its backups are" "$out" "dir www dabomb/vm/
 cen_ask "to www info"
 assert_contains "center passes a request on" "$out" "#installed 0.9.95 abc1234"
 assert_eq "center: the host's gate got the request alone" "info" "$(tail -n 1 "$work/cen/hostgate.log")"
+cen_ask "to www log get 20261211-013000-22.log"
+assert_eq "center: a log of a host is asked of its gate" "log get 20261211-013000-22.log" "$(tail -n 1 "$work/cen/hostgate.log")"
 cen_ask "to nohost info"
 assert_contains "center: only its own hosts" "$out" "center: refused: no host nohost here"
 cen_ask "to www rm -rf"

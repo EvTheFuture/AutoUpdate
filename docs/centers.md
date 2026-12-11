@@ -61,7 +61,7 @@ touched and keeps its shell.
 
 | Right | What the client may ask |
 |---|---|
-| `view` | who the center is, its hosts, the output of a run, and of a host: its state (a refresh), its live measurements, its WireGuard peers |
+| `view` | who the center is, its hosts, the output of a run, and of a host: its state (a refresh), its live measurements, its WireGuard peers, the files of its autoupgrade log directory |
 | `backup` | a backup of a host, fetched through the center (the client keeps it); a backup run of the center |
 | `act` | everything else a host's gate does (a signed build, a run, a reboot), and runs of the center: deploy, upgrade, release upgrade, settings |
 | `all` | all of these |

@@ -85,6 +85,7 @@
             [["*"], "open every row"],
             [["Enter", "i"], "the details of the host"],
             [["x"], "the menu of the host: a few facts and what can be done (also a right click, or a long press)"],
+            [["l"], "the logs of the host: every file of autoupgrade's log directory, to read, copy and download"],
             [["Esc"], "close the details, leave the search"],
         ]],
         ["Showing", [
@@ -1317,6 +1318,10 @@
             if (changed) {
                 renderBackups(panel.key);
             }
+        } else if (panel.type === "logs") {
+            if (changed) {
+                renderLogs(panel.key, panel.name || "");
+            }
         } else if (panel.type === "runs") {
             renderRuns();
         } else if (changed) {
@@ -1418,6 +1423,12 @@
         fact(facts, "Xen loader", xenLoader(row.info));
         fact(facts, "WireGuard watchdog", wgWatch(row.info));
         fact(facts, "Logs", logsFact(row.info));
+        const logs = el("button", "btn quiet", "Browse, copy and download");
+        logs.type = "button";
+        logs.dataset.logs = key;
+        const logsAt = el("dd", "");
+        logsAt.appendChild(logs);
+        facts.append(el("dt", "", "Logs of autoupgrade"), logsAt);
 
         // Snapshots, as the terminal's details say them: the setting, the
         // latest ones, the way back
@@ -2962,6 +2973,118 @@
         acts.appendChild(get);
         line.appendChild(acts);
         return line;
+    }
+
+    // A size in bytes, as short as it can be read
+    function bytesText(bytes) {
+        return bytes < 1024 ? `${bytes} B` : sizeText(bytes / 1024);
+    }
+
+    // Text to the clipboard: the way of today, and the older one where
+    // that is not allowed (a page that is not served over TLS)
+    async function copyText(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (error) {
+            const area = el("textarea", "offscreen");
+            area.value = text;
+            area.setAttribute("readonly", "");
+            document.body.appendChild(area);
+            area.select();
+            let done = false;
+
+            try {
+                done = document.execCommand("copy");
+            } catch (again) {
+                done = false;
+            }
+
+            area.remove();
+            return done;
+        }
+    }
+
+    // The logs of a host: every file of autoupgrade's log directory, the
+    // newest first, with its time and size; and one of them (name), to
+    // read, to copy and to download. The host is asked each time
+    async function renderLogs(key, name) {
+        const row = rowOf(key);
+        const body = $("panel-body");
+        const title = row ? row.name : key;
+        $("panel-title").textContent = name ? `${title}: ${name}` : `${title}: logs`;
+        body.replaceChildren(el("p", "dim", name ? "Reading the log from the host..." : "Asking the host for its logs..."));
+        const answer = name ? await api("/api/log", { host: key, name }) : await api("/api/logs", { host: key });
+        const now = state.panel;
+
+        if (!now || now.type !== "logs" || now.key !== key || (now.name || "") !== name) {
+            return;
+        }
+
+        const part = el("section", "backups logs");
+        const tools = el("div", "log-tools");
+        const back = el("button", "btn quiet", name ? "All logs" : "The host");
+        back.type = "button";
+
+        if (name) {
+            back.dataset.logs = key;
+        } else {
+            back.dataset.openHost = key;
+        }
+
+        tools.appendChild(back);
+        part.appendChild(tools);
+        state.logText = "";
+
+        if (!answer.ok) {
+            if (answer.status !== 401) {
+                part.appendChild(el("p", "t-2", answer.data.error || "the host could not be asked"));
+                body.replaceChildren(part);
+            }
+
+            return;
+        }
+
+        const data = answer.data;
+
+        if (!name) {
+            part.appendChild(el("p", "dim", `Every file of autoupgrade's log directory on the host (${data.dir}), the newest first. `
+                + "Reading or downloading one is written to the audit log."));
+
+            if (!data.files.length) {
+                part.appendChild(el("p", "dim", "No log there yet."));
+            }
+
+            for (const file of data.files) {
+                const line = el("button", "log-row");
+                line.type = "button";
+                line.dataset.logs = key;
+                line.dataset.logName = file.name;
+                line.appendChild(el("span", "log-when", file.at ? stamp(file.at) : ""));
+                line.appendChild(el("span", "log-size dim", bytesText(file.size)));
+                line.appendChild(el("span", "mono log-name", file.name));
+                part.appendChild(line);
+            }
+
+            body.replaceChildren(part);
+            return;
+        }
+
+        state.logText = data.text;
+        const copy = el("button", "btn quiet", "Copy");
+        copy.type = "button";
+        copy.dataset.logCopy = "1";
+        tools.appendChild(copy);
+        const get = el("a", "btn quiet", "Download");
+        get.href = `/api/logs/get?host=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`;
+        get.setAttribute("download", "");
+        tools.appendChild(get);
+        part.appendChild(el("p", "dim", bytesText(data.size)
+            + (data.cut ? ". The end of it is shown and copied; the download has all of it." : "")));
+        const pre = el("pre", "log");
+        part.appendChild(pre);
+        logPainter(pre)(data.text);
+        body.replaceChildren(part);
     }
 
     // The backups this control center keeps of a host: its settings, its
@@ -4603,6 +4726,19 @@
                 return;
             }
 
+            // The logs of a host, or one of them
+            const logs = event.target.closest("[data-logs]");
+
+            if (logs) {
+                openPanel({ type: "logs", key: logs.dataset.logs, name: logs.dataset.logName || "" });
+                return;
+            }
+
+            if (event.target.closest("[data-log-copy]")) {
+                copyText(state.logText || "").then((done) => toast(done ? "The log is on the clipboard" : "The browser did not allow the copy: select the text, or download it", !done));
+                return;
+            }
+
             const toHost = event.target.closest("[data-open-host]");
 
             if (toHost) {
@@ -4980,6 +5116,7 @@
         if (!several) {
             list.appendChild(menuItem("Edit its line of the hosts file", "menu", "edit", "e"));
             list.appendChild(menuItem("Backups kept", "menu", "backups", ""));
+            list.appendChild(menuItem("Logs", "menu", "logs", "l"));
         }
 
         list.appendChild(menuItem(state.picked.has(key) ? `Unpick ${several ? row.name : "it"}` : "Pick it", "menu", "pick", "Space"));
@@ -5058,6 +5195,8 @@
             }
         } else if (what === "backups") {
             openPanel({ type: "backups", key });
+        } else if (what === "logs") {
+            openPanel({ type: "logs", key });
         } else if (what === "pick") {
             if (state.picked.has(key)) {
                 state.picked.delete(key);
@@ -5290,6 +5429,12 @@
 
             if (host) {
                 openPanel({ type: "host", key: host });
+            }
+        } else if (key === "l") {
+            const host = cursorHost();
+
+            if (host) {
+                openPanel({ type: "logs", key: host });
             }
         } else if (key === " " && rowWithFocus()) {
             const host = cursorHost();

@@ -131,6 +131,22 @@ case "$1" in
 --ignore | --unignore)
     echo "$*" >>"$AU_T/started"
     ;;
+--log=listing)
+    if [ "$2" = db ]; then echo "==> db: no log (its gate has no logs yet: a deploy brings them (0.9.125))"; exit 1; fi
+    echo "#logs /var/log/autoupgrade"
+    echo "1796000300 12 xen-watch.txt"
+    echo "1796000200 38 20261211-013000-22.log"
+    echo "1796000100 10 ../../etc/passwd"
+    echo "1796000000 x bad.log"
+    echo "not a line of it"
+    ;;
+--log=*)
+    n=${1#--log=}
+    if [ "$n" = nosuch.log ]; then echo "==> $2: no log (no log nosuch.log in /var/log/autoupgrade)"; exit 1; fi
+    echo "==> $2: $n"
+    printf 'second run\n<b>not markup</b>\nResult: OK - nothing to do\n'
+    if [ "$n" = big.log ]; then head -c 3000000 /dev/zero | tr '\000' 'a'; printf '\nthe end\n'; fi
+    ;;
 --wg-peers)
     if [ "$2" = db ]; then echo "deploy.sh: the gate of db shows no peers yet: deploy 0.9.57 or newer to it" >&2; exit 1; fi
     k1=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
@@ -1233,6 +1249,73 @@ class WebTest(unittest.TestCase):
 
         with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
             self.assertIn("guest guest:web:g1 ignored", handle.read())
+
+    def test_logs(self):
+        """The logs of a host: the files of its log directory, one of
+        them to read and to download. Hosts of the overview and plain
+        names only; every read is in the audit log."""
+        session = self.login()
+        self.assertEqual(self.ask("POST", "/api/logs", {"host": "web"})[0], 401)
+        self.assertEqual(self.ask("POST", "/api/logs", {"host": "nosuch"}, session)[0], 400)
+        status, _, data = self.ask("POST", "/api/logs", {"host": "web"}, session)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {"dir": "/var/log/autoupgrade", "files": [
+            {"name": "xen-watch.txt", "at": 1796000300, "size": 12},
+            {"name": "20261211-013000-22.log", "at": 1796000200, "size": 38},
+        ]})
+        status, _, data = self.ask("POST", "/api/logs", {"host": "db"}, session)
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"], "its gate has no logs yet: a deploy brings them (0.9.125)")
+
+        # One log
+        self.assertEqual(self.ask("POST", "/api/log", {"host": "web", "name": "x.log"})[0], 401)
+
+        for name in ("../x.log", "a/b.log", "/etc/passwd", ".hidden", "", 7, "a b.log"):
+            self.assertEqual(self.ask("POST", "/api/log", {"host": "web", "name": name}, session)[0], 400, name)
+
+        self.assertEqual(self.ask("POST", "/api/log", {"host": "nosuch", "name": "x.log"}, session)[0], 400)
+        status, _, data = self.ask("POST", "/api/log", {"host": "web", "name": "20261211-013000-22.log"}, session)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {"name": "20261211-013000-22.log", "size": 56, "cut": False,
+                                "text": "second run\n<b>not markup</b>\nResult: OK - nothing to do\n"})
+        status, _, data = self.ask("POST", "/api/log", {"host": "web", "name": "nosuch.log"}, session)
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"], "no log nosuch.log in /var/log/autoupgrade")
+
+        # A long one: the end of it, from a whole line
+        status, _, data = self.ask("POST", "/api/log", {"host": "web", "name": "big.log"}, session)
+        self.assertEqual((status, data["cut"], data["size"]), (200, True, 3000065))
+        self.assertEqual(data["text"], "the end\n")
+
+        # As a file
+        self.assertEqual(self.ask("GET", "/api/logs/get?host=web&name=x.log")[0], 401)
+        cookie = {"Cookie": session["Cookie"]}
+        self.assertEqual(self.ask("GET", "/api/logs/get?host=web&name=..%2Fx.log", headers=cookie)[0], 400)
+        self.assertEqual(self.ask("GET", "/api/logs/get?host=nosuch&name=x.log", headers=cookie)[0], 400)
+        self.assertEqual(self.ask("GET", "/api/logs/get?host=web&name=nosuch.log", headers=cookie)[0], 409)
+        status, heads, data = self.ask("GET", "/api/logs/get?host=web&name=big.log", headers=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(heads["Content-Disposition"], 'attachment; filename="web-big.log"')
+        self.assertEqual(heads["Content-Type"], "text/plain; charset=utf-8")
+        self.assertEqual(heads["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(len(data), 3000065)
+        self.assertTrue(data.startswith(b"second run\n"))
+        status, heads, _ = self.ask("GET", "/api/logs/get?host=web&name=xen-watch", headers=cookie)
+        self.assertEqual(heads["Content-Disposition"], 'attachment; filename="web-xen-watch.txt"')
+
+        with open(os.path.join(self.dir, "state", "autoupgrade", "web-audit.log"), encoding="utf-8") as handle:
+            audit = handle.read()
+
+        self.assertIn("log read web 20261211-013000-22.log", audit)
+        self.assertIn("log download web big.log", audit)
+        self.assertNotIn("nosuch.log", audit)
+
+        # The page has it: in the menu of a host, by a key, with copy
+        script = self.ask("GET", "/app.js")[2]
+        self.assertIn(b'menuItem("Logs", "menu", "logs", "l")', script)
+        self.assertIn(b'api("/api/log", { host: key, name })', script)
+        self.assertIn(b"navigator.clipboard.writeText", script)
+        self.assertIn(b".log-row {", self.ask("GET", "/app.css")[2])
 
     def test_wg_peers(self):
         """The peers of a host's WireGuard interfaces: hosts of the

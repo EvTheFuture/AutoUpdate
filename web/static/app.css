@@ -1940,6 +1940,59 @@ input[type="file"]::file-selector-button {
     width: auto;
 }
 
+.log-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.log-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 0.9rem;
+    padding: 0.45rem 0.2rem;
+    border: 0;
+    border-top: 1px solid var(--seam);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.9rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.log-row:hover,
+.log-row:focus-visible {
+    background: var(--seam);
+}
+
+.log-when {
+    flex: none;
+    width: 10.5rem;
+}
+
+.log-size {
+    flex: none;
+    width: 4.5rem;
+    text-align: right;
+}
+
+.log-name {
+    flex: 1 1 12rem;
+    overflow-wrap: anywhere;
+}
+
+.logs .log {
+    max-width: 100%;
+}
+
+.offscreen {
+    position: fixed;
+    left: -200vw;
+    top: 0;
+}
+
 .bk-line {
     display: flex;
     flex-wrap: wrap;

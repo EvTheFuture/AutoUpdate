@@ -4942,7 +4942,7 @@ center_serve() {
     _cs_name=$2
 
     case "$3" in
-    caps | info | watch | wg) _cs_need=view ;;
+    caps | info | watch | wg | log) _cs_need=view ;;
     backup) _cs_need=backup ;;
     au | install) _cs_need=act ;;
     *) center_refuse "unknown request for a host" ;;

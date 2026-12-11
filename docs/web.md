@@ -195,6 +195,21 @@ The machine with the page does not need root on the hosts:
   `LOG_GROWTH_WARN_MB` (500) a day over the week and a red one when the
   file system the logs are on would be full within a week at that rate,
   or within a day at the rate of now.
+- The logs of autoupgrade on a host: "Logs" in the menu of a host, `l`,
+  or "Browse, copy and download" in its panel. The host is asked for
+  every file of its log directory (`/var/log/autoupgrade`: the run logs,
+  also of the nightly runs nobody started from here, and
+  `xen-watch.txt`), the newest first, with time and size. One press opens
+  a log: Copy puts it on the clipboard, Download saves it as
+  `HOST-NAME`. Of a log over 2 MB the page shows and copies the end; the
+  download has all of it. Only files of that directory can be read, by
+  their name: the page sends a name, the daemon and the gate of the host
+  each refuse anything that is not a plain name. Reading and downloading
+  a log is in the audit log; it needs no password again, as it changes
+  nothing. A host whose gate is older says "its gate has no logs yet"
+  until a deploy reached it. Hosts of another control center are read
+  through that center (it needs 0.9.126 and gives it to a client that
+  may `view`).
 - Live measurements. The details of a host have a part Live: CPU and
   memory as lines of the last five minutes that move on every
   `WATCH_STEP` seconds (2), the load, how full the disks are (with what
@@ -346,8 +361,8 @@ The machine with the page does not need root on the hosts:
 
 What changes a host is asked about first, with the hosts named, and wants
 the password again; for two minutes after it was given it is not asked
-again. Through the gate, what the gate cannot do yet (a log, say) ends
-with what `deploy.sh` says in the log of the run.
+again. Through the gate, what the gate cannot do (`--configure`,
+`--restore`) ends with what `deploy.sh` says in the log of the run.
 
 In the list of hosts a group has a box: it picks every host of the
 group, folded or not, or none when all are picked. The guests of a dom0

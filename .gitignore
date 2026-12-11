@@ -2,3 +2,5 @@
 *.tmp
 # Per-host configuration and secrets for tools/deploy.sh
 /hosts/
+# Python byte code of the web daemon and its test
+__pycache__/
