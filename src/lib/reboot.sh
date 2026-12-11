@@ -190,12 +190,32 @@ reboot_now_main() {
     AU_REBOOT_OVERRIDE=force
     _rn_why="asked for by hand (--reboot)"
 
+    if [ "${AU_REBOOT_FORCED:-0}" = 1 ]; then
+        _rn_why="forced by hand (--reboot=force)"
+        report_line "Forced:   what would stop this reboot only warns"
+    fi
+
     # A reboot that was pending keeps its reason
     if _rn_pending=$(state_get pending_reboot 2>/dev/null) && [ "$(state_get pending_reboot_boot_id 2>/dev/null)" = "$(boot_id)" ]; then
         _rn_why=$_rn_pending
     fi
 
+    if [ "${AU_REBOOT_FORCED:-0}" = 1 ]; then
+        reboot_phase "$_rn_why" "reboot forced by hand"
+        return
+    fi
+
     reboot_phase "$_rn_why" "reboot asked for by hand"
+}
+
+# reboot_forced TEXT - true for a forced reboot (--reboot=force), after
+# saying what it goes past; false for every other reboot, which stops there
+reboot_forced() {
+    if [ "${AU_REBOOT_FORCED:-0}" != 1 ]; then
+        return 1
+    fi
+
+    check_item warn "forced, so going on all the same: $1"
 }
 
 # ZFS pools imported now, to compare after the reboot
@@ -213,7 +233,7 @@ reboot_phase() {
     report_line ""
     report_line "Boot target"
 
-    if ! kernel_section 1; then
+    if ! kernel_section 1 && ! reboot_forced "the boot target did not pass its verification (above): this system may not come up"; then
         state_set boot_blocked "$AU_RUN_ID: $(be kernel_target 2>/dev/null)"
         run_finish "ACTION NEEDED" "$_rb_summary, new kernel failed boot verification, not rebooting" "$AU_EXIT_ACTION"
         return
@@ -222,7 +242,7 @@ reboot_phase() {
     # What else must be right before this system boots again (PiKVM: the
     # KVMD configuration)
     # The reboot stays needed: it is recorded as pending
-    if be_has reboot_veto && _rb_veto=$(be reboot_veto); then
+    if be_has reboot_veto && _rb_veto=$(be reboot_veto) && ! reboot_forced "$_rb_veto"; then
         check_item fail "$_rb_veto"
         state_set pending_reboot "$AU_RUN_ID: $_rb_why"
         state_set pending_reboot_boot_id "$(boot_id)"
@@ -232,7 +252,7 @@ reboot_phase() {
 
     # The packet filter would not be loaded after this boot (firewall_after
     # said why)
-    if [ -n "${AU_FIREWALL_VETO:-}" ]; then
+    if [ -n "${AU_FIREWALL_VETO:-}" ] && ! reboot_forced "$AU_FIREWALL_VETO"; then
         state_set pending_reboot "$AU_RUN_ID: $_rb_why"
         state_set pending_reboot_boot_id "$(boot_id)"
         run_finish "ACTION NEEDED" "$_rb_summary, not rebooting: $AU_FIREWALL_VETO" "$AU_EXIT_ACTION"
@@ -266,7 +286,13 @@ reboot_phase() {
         # Tried in this very boot: that reboot has not happened yet. It
         # waits for its delay (a second run in that time is no failed
         # boot), or it was stopped by hand and is scheduled again
-        if [ "$(state_get reboot_tried_boot_id 2>/dev/null)" = "$(boot_id)" ]; then
+        if [ "${AU_REBOOT_FORCED:-0}" = 1 ]; then
+            # Forced: tried before or not, and waiting or not, it is done
+            # (again) now
+            if [ "$(state_get reboot_tried_boot_id 2>/dev/null)" != "$(boot_id)" ]; then
+                reboot_forced "booting $AU_KERNEL_TARGET was tried before and the system came back on $(kernel_running)"
+            fi
+        elif [ "$(state_get reboot_tried_boot_id 2>/dev/null)" = "$(boot_id)" ]; then
             _rb_due=$(state_get reboot_due 2>/dev/null) || _rb_due=0
 
             case "$_rb_due" in
@@ -334,7 +360,7 @@ reboot_phase() {
     if [ "$(xen_role)" = domU ] && [ "$XEN_BACKEND_REBOOT" != self ] && xen_serves_disks; then
 
         if [ "$XEN_BACKEND_REBOOT" = never ]; then
-            check_item warn "not rebooting: this host serves disks to other Xen guests (XEN_BACKEND_REBOOT=never); reboot by hand with them stopped"
+            check_item warn "not rebooting${AU_REBOOT_FORCED:+, forced or not}: this host serves disks to other Xen guests (XEN_BACKEND_REBOOT=never); reboot by hand with them stopped"
             run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
             return
         fi
@@ -342,7 +368,7 @@ reboot_phase() {
         _rb_backend=1
     fi
 
-    if ! hooks_run pre-reboot; then
+    if ! hooks_run pre-reboot && ! reboot_forced "a pre-reboot hook failed, which cancels a reboot"; then
         run_finish "ACTION NEEDED" "$_rb_summary, a pre-reboot hook cancelled the reboot" "$AU_EXIT_ACTION"
         return
     fi

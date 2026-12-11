@@ -12,6 +12,7 @@ autoupgrade --release-upgrade       one release step, then a run (by hand only)
 autoupgrade --test-notify           send a test email/webhook, show each step
 autoupgrade --event TEXT            tell TEXT through the channels of the reports (the WireGuard watchdog does)
 autoupgrade --reboot                reboot now, the way a run does it
+autoupgrade --reboot=force          the same, past what would stop it (see how-it-works.md, "A forced reboot")
 autoupgrade --cancel-reboot         stop a reboot that waits for its delay
 autoupgrade --reboot-now            that reboot now instead of after the delay
 autoupgrade --snapshot [WHAT]...    a ZFS snapshot now (SNAPSHOT)

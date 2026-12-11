@@ -316,6 +316,7 @@ class WebTest(unittest.TestCase):
         # A key of the terminal is no part of a note here
         self.assertEqual(web["notes"], [{"sev": 1, "text": "reboot due"}, {"sev": 0, "text": "running now"}])
         self.assertIn("run_reboot", state["actions"])
+        self.assertIn("reboot_force", state["actions"])
 
     def test_changing_requests_are_guarded(self):
         session = self.login()
@@ -337,6 +338,9 @@ class WebTest(unittest.TestCase):
         self.assertEqual(post({"action": "refresh", "hosts": ["--all"]})[0], 400)
         self.assertEqual(post({"action": "run", "hosts": []})[0], 400)
         self.assertEqual(post({"action": "reboot", "hosts": ["web", "db"]})[0], 400)
+        self.assertEqual(post({"action": "reboot_force", "hosts": ["web", "db"]})[0], 400)
+        self.assertEqual((post({"action": "reboot_force", "hosts": ["web"]})[0],
+                          post({"action": "reboot_force", "hosts": ["web"]})[2].get("stepup")), (403, True))
 
         # What changes a host asks for the password again
         status, _, data = post({"action": "run", "hosts": ["web"]})

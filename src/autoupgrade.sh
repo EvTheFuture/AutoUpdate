@@ -75,7 +75,7 @@ Usage:
   autoupgrade --event TEXT
   autoupgrade --install-deps
   autoupgrade --cancel-reboot | --reboot-now
-  autoupgrade --reboot
+  autoupgrade --reboot[=force]
   autoupgrade --xen-watch | --xen-start-waiting
   autoupgrade --snapshot [DATASET | DEVICE | GUEST]...
   autoupgrade --fallback-entry
@@ -99,6 +99,14 @@ Options:
                   verified, the hooks, the delay): a Xen dom0 shuts its
                   guests down first, a guest that serves disks to others
                   has its dom0 stop and start them (XEN_BACKEND_REBOOT)
+  --reboot=force  the same, but what would stop that reboot only warns:
+                  a boot target that failed its verification, a kernel
+                  that was tried and did not come up, changes that are
+                  not saved (diskless: lbu) or a configuration that does
+                  not fit (PiKVM), a packet filter the next boot would
+                  not load, a pre-reboot hook that fails. Guests are
+                  stopped first all the same, and a reboot that cannot
+                  stop them is not done
   --xen-watch     Xen dom0, run by the autoupgrade-xen service: answer the
                   reboot requests of guests that serve disks to others
   --xen-start-waiting
@@ -155,6 +163,10 @@ parse_args() {
         --cancel-reboot) AU_MODE="cancel-reboot" ;;
         --reboot-now) AU_MODE="reboot-soon" ;;
         --reboot) AU_MODE="reboot" ;;
+        --reboot=force)
+            AU_MODE="reboot"
+            AU_REBOOT_FORCED=1
+            ;;
         --xen-watch) AU_MODE="xen-watch" ;;
         --xen-start-waiting) AU_MODE="xen-start-waiting" ;;
         --snapshot)

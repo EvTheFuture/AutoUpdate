@@ -295,6 +295,13 @@
 #                          down first; a guest that serves disks to other
 #                          guests has its dom0 stop those first and start
 #                          them again when it is back
+#   --reboot=force         the same, but what would stop the reboot on
+#                          the host only warns (autoupgrade
+#                          --reboot=force): a boot target that failed its
+#                          verification, a kernel that was tried and did
+#                          not come up, changes not saved (diskless), a
+#                          pre-reboot hook that fails. Guests are stopped
+#                          first all the same. Asked about on a terminal
 #   --start-waiting        on the Xen dom0s named: start the guests that
 #                          were stopped for a driver domain's reboot and
 #                          could not be started again, for example
@@ -614,6 +621,7 @@ conf_sets=""
 hosts_arg=""
 host_key_fp=""
 reboot_now=0
+reboot_force=0
 start_waiting=0
 backup_mode=0
 # The volumes a backup takes: auto, all, none, or a list of VG/LV and
@@ -15274,11 +15282,13 @@ center_reboot_down() {
         }' "$stage/c.tree" "$stage/c.rows"
 }
 
-# center_reboot NAME - reboot it now, once what goes down with it was
-# named and confirmed; the answers as a run of its own (v)
+# center_reboot NAME [force] - reboot it now, once what goes down with it
+# was named and confirmed; the answers as a run of its own (v). force:
+# what would stop the reboot on the host only warns
 center_reboot() {
     center_backup_guard "$1" || return 0
     _crb_host=$1
+    _crb_force=${2:-}
     _crb=$(center_reboot_down "$1")
     _crb_names=$(printf '%s\n' "$_crb" | cut -f 2 | fold -s -w 56 | sed 's/^/  /; s/ *$//')
 
@@ -15307,6 +15317,14 @@ center_reboot() {
 
         printf '%s\n' "" "As after a run: REBOOT_DELAY_MIN first (C cancels it)," \
             "with guests to stop right when they are down."
+
+        if [ -n "$_crb_force" ]; then
+            printf '%s\n' "" "${S_WARN}Forced: what would stop this reboot only warns:$S_OFF" \
+                "a boot target that failed its verification, a kernel" \
+                "that did not come up before, changes that are not" \
+                "saved (diskless), a pre-reboot hook that fails." \
+                "The host may not come back by itself."
+        fi
     } >"$stage/c.rbtext"
 
     set --
@@ -15315,9 +15333,9 @@ center_reboot() {
         set -- "$@" "$_crb_l"
     done <"$stage/c.rbtext"
 
-    if ui_modal_confirm "Reboot" "$@"; then
+    if ui_modal_confirm "Reboot${_crb_force:+, forced}" "$@"; then
         : >"$stage/c.reboots"
-        center_bg "$top/tools/deploy.sh" --reboot "$_crb_host"
+        center_bg "$top/tools/deploy.sh" "--reboot${_crb_force:+=force}" "$_crb_host"
     fi
 }
 
@@ -15547,6 +15565,7 @@ center_menu() {
     if [ $# = 1 ]; then
         printf '%s\n' "-		" \
             "reboot	Reboot now	(O) names what goes down with it first" \
+            "rebootf	Reboot now, forced	also when its checks say no" \
             "conf	Configure	(e) its settings" \
             "addr	Address	change it in the hosts file" \
             "ren	Rename	(n) here, not on the host" >>"$stage/items"
@@ -15602,6 +15621,7 @@ center_menu() {
     snap) center_snapshot ;;
     wgw) center_wg_watch ;;
     reboot) center_reboot "$1" ;;
+    rebootf) center_reboot "$1" force ;;
     startw) center_start_waiting ;;
     esac
 }
@@ -21520,6 +21540,10 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     --reboot) reboot_now=1 ;;
+    --reboot=force)
+        reboot_now=1
+        reboot_force=1
+        ;;
     --start-waiting) start_waiting=1 ;;
     --backup) backup_mode=1 ;;
     --backup-due) backup_due=1 ;;
@@ -22400,6 +22424,15 @@ if [ "$reboot_now" = 1 ]; then
         done
     fi
 
+    _rn_mode="--reboot"
+
+    # Forced: always asked about, with what it goes past
+    if [ "$reboot_force" = 1 ]; then
+        _rn_mode="--reboot=force"
+        _rn_more=1
+        echo "Forced: what would stop a reboot on the host only warns (a boot target that failed its verification, a kernel that did not come up before, changes that are not saved, a hook that fails). The host may not come back by itself."
+    fi
+
     if [ "$_rn_more" = 1 ] && [ "${DEPLOY_BATCH:-}" != 1 ] && [ -t 0 ] && [ -t 1 ]; then
         printf 'Reboot %s now? [y/N] ' "$hosts"
         read -r _rn_answer || _rn_answer=""
@@ -22416,7 +22449,7 @@ if [ "$reboot_now" = 1 ]; then
     # shellcheck disable=SC2086
     for _rn_h in $hosts; do
         _rn_r=0
-        remote_au "$_rn_h" --reboot || _rn_r=$?
+        remote_au "$_rn_h" "$_rn_mode" || _rn_r=$?
 
         if [ "$_rn_r" != 20 ] || ! grep -q '^Result: REBOOTING' "$stage/ra.out"; then
             _rn_rc=1
@@ -22434,6 +22467,10 @@ if [ "$reboot_now" = 1 ]; then
 
     if [ -n "$_rn_not" ]; then
         echo "Not rebooting:$_rn_not"
+
+        if [ "$reboot_force" = 1 ]; then
+            echo "(a forced reboot needs autoupgrade 0.9.127 on the host: a deploy brings it)"
+        fi
     fi
 
     # The overview counts down to the ones that wait

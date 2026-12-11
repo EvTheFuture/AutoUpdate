@@ -36,6 +36,7 @@
         run: "Run now",
         run_reboot: "Run, reboot if needed",
         reboot: "Reboot",
+        reboot_force: "Reboot, forced",
         cancel_reboot: "Cancel reboot",
         reboot_now: "Reboot now",
         start_waiting: "Start waiting guests",
@@ -55,6 +56,7 @@
         run: () => "Deploy and run autoupgrade now on",
         run_reboot: () => "Deploy, run autoupgrade now and reboot when needed on",
         reboot: () => "Reboot now",
+        reboot_force: () => "Force a reboot now of",
         cancel_reboot: () => "Cancel the reboot autoupgrade waits to do on",
         reboot_now: () => "Do not wait: reboot now",
         start_waiting: () => "Start the guests that wait on",
@@ -1356,7 +1358,7 @@
             offer.push(row.info.wgw.startsWith("on") ? "wg_watch_off" : "wg_watch_on");
         }
 
-        offer.push("reboot");
+        offer.push("reboot", "reboot_force");
         return offer;
     }
 
@@ -1386,7 +1388,7 @@
         const actions = el("div", "panel-actions");
 
         for (const name of offersFor(row)) {
-            const button = el("button", "btn" + (name === "reboot" ? " danger" : ""), LABELS[name]);
+            const button = el("button", "btn" + (name === "reboot" || name === "reboot_force" ? " danger" : ""), LABELS[name]);
             button.type = "button";
             button.dataset.action = name;
             button.dataset.host = row.key;
@@ -4217,9 +4219,15 @@
         const version = (state.data.meta.version || "").split(" ")[0];
         let note = "";
 
-        if (action === "reboot") {
+        if (action === "reboot" || action === "reboot_force") {
             const under = hosts().filter((r) => r.path.includes(keys[0])).map((r) => r.name);
             note = under.length ? `It takes down what runs on it: ${under.join(", ")}.` : "";
+
+            if (action === "reboot_force") {
+                note = "Forced: what would stop this reboot only warns (a boot target that failed its verification, a kernel that did not "
+                    + "come up before, changes that are not saved on a diskless host, a pre-reboot hook that fails). "
+                    + `The host may not come back by itself. Guests are stopped first all the same.${note ? " " + note : ""}`;
+            }
         } else if (action === "run_reboot") {
             note = "A host that needs a reboot after its run goes down right away, with what runs on it.";
         } else if (state.data.meta.access === "gate" && action !== "cancel_reboot" && action !== "start_waiting") {
@@ -4959,7 +4967,7 @@
 
     function keyAction(action) {
         const one = cursorHost();
-        let keys = action === "reboot" ? [one] : (state.picked.size ? [...state.picked] : [one]);
+        let keys = action === "reboot" || action === "reboot_force" ? [one] : (state.picked.size ? [...state.picked] : [one]);
         keys = keys.filter(Boolean);
 
         if (!keys.length) {
@@ -5138,7 +5146,7 @@
                 list.appendChild(el("hr", "menu-rule"));
             }
 
-            list.appendChild(menuItem(LABELS[name], "act", name, ACTION_KEYS[name] || "", name === "reboot" ? "danger" : ""));
+            list.appendChild(menuItem(LABELS[name], "act", name, ACTION_KEYS[name] || "", name === "reboot" || name === "reboot_force" ? "danger" : ""));
         }
 
         node.appendChild(list);
@@ -5182,7 +5190,7 @@
         closeMenu(!action && what === "pick");
 
         if (action) {
-            doAction(action, action === "reboot" ? [key] : keys);
+            doAction(action, action === "reboot" || action === "reboot_force" ? [key] : keys);
         } else if (what === "details") {
             openPanel({ type: "host", key });
         } else if (what === "edit") {

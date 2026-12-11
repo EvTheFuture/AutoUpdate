@@ -196,7 +196,7 @@ au)
 
     case "$1" in
     --check | --status | --test-notify | --install-deps | --fallback-entry) ;;
-    --reboot | --cancel-reboot | --reboot-now | --xen-start-waiting) ;;
+    --reboot | --reboot=force | --cancel-reboot | --reboot-now | --xen-start-waiting) ;;
     *) refuse "not a mode the gate runs" ;;
     esac
 

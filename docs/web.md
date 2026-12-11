@@ -344,6 +344,7 @@ The machine with the page does not need root on the hosts:
 | Run now | `--run` | yes |
 | Run, reboot if needed | `--run=reboot-if-needed` | yes |
 | Reboot (one host) | `--reboot` | yes |
+| Reboot, forced (one host): what would stop the reboot on the host only warns; the question says so | `--reboot=force` | yes |
 | Cancel reboot | `--cancel-reboot` | no |
 | Start waiting guests | `--start-waiting` | yes |
 | Back up (settings; of a diskless host the whole boot medium too) | `--backup` | no |

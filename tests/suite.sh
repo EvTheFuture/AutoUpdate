@@ -8613,17 +8613,20 @@ rp_run() {
         AU_REBOOT_OVERRIDE=force
         REBOOT_DELAY_MIN=2
         TRIAL_BOOT=never
-        kernel_section() { return 0; }
-        be_has() { return 1; }
+        AU_REBOOT_FORCED=${RP_FORCED:-}
+        kernel_section() { [ -z "${RP_KERNEL_BAD:-}" ]; }
+        be_has() { [ "$1" = reboot_veto ] && [ -n "${RP_VETO:-}" ]; }
         be() {
             if [ "$1" = kernel_target ]; then
                 echo "7.0.14-33-pve"
+            elif [ "$1" = reboot_veto ]; then
+                echo "$RP_VETO"
             fi
         }
         kernel_running() { echo "7.0.14-31-pve"; }
         boot_id() { echo "${RP_BOOT:-boot-a}"; }
         xen_role() { echo none; }
-        hooks_run() { return 0; }
+        hooks_run() { [ -z "${RP_HOOK_BAD:-}" ]; }
         report_line() { :; }
         log() { :; }
         notify() { :; }
@@ -8665,6 +8668,55 @@ assert_eq "loop guard: a boot that failed, no reboot" "2" "$(grep -c scheduled "
 # State of a version that noted no boot: as before
 rm -f "$work/rp/state/reboot_tried_boot_id"
 assert_contains "loop guard: state without the boot" "$(rp_run)" "was tried and the system came back on"
+
+# A forced reboot (--reboot=force): what stops a reboot only warns. Each
+# of them alone stops the reboot that is not forced
+# rp_fresh - no state, nothing scheduled
+rp_fresh() {
+    rm -rf "$work/rp"
+    mkdir -p "$work/rp/state"
+    : >"$work/rp/calls"
+}
+rp_fresh
+out=$(RP_KERNEL_BAD=1 rp_run)
+assert_contains "reboot: a boot target that fails stops it" "$out" "Result: ACTION NEEDED - nothing new, new kernel failed boot verification, not rebooting"
+assert_eq "reboot: a boot target that fails, nothing scheduled" "" "$(cat "$work/rp/calls")"
+out=$(RP_KERNEL_BAD=1 RP_FORCED=1 rp_run)
+assert_contains "forced reboot: past a boot target that fails" "$out" "[warn] forced, so going on all the same: the boot target did not pass its verification (above): this system may not come up"
+assert_contains "forced reboot: past a boot target that fails, result" "$out" "Result: REBOOTING"
+assert_eq "forced reboot: scheduled" "scheduled 2" "$(cat "$work/rp/calls")"
+assert_eq "forced reboot: no block noted" no "$([ -f "$work/rp/state/boot_blocked" ] && echo yes || echo no)"
+rp_fresh
+out=$(RP_VETO="lbu has changes that are not saved" rp_run)
+assert_contains "reboot: a veto stops it" "$out" "[fail] lbu has changes that are not saved"
+assert_eq "reboot: a veto, nothing scheduled" "" "$(cat "$work/rp/calls")"
+out=$(RP_VETO="lbu has changes that are not saved" RP_FORCED=1 rp_run)
+assert_contains "forced reboot: past a veto" "$out" "[warn] forced, so going on all the same: lbu has changes that are not saved"
+assert_not_contains "forced reboot: a veto is no failure then" "$out" "[fail]"
+assert_eq "forced reboot: past a veto, scheduled" "scheduled 2" "$(cat "$work/rp/calls")"
+rp_fresh
+assert_contains "reboot: a hook that fails stops it" "$(RP_HOOK_BAD=1 rp_run)" "a pre-reboot hook cancelled the reboot"
+out=$(RP_HOOK_BAD=1 RP_FORCED=1 rp_run)
+assert_contains "forced reboot: past a hook that fails" "$out" "[warn] forced, so going on all the same: a pre-reboot hook failed, which cancels a reboot"
+assert_eq "forced reboot: past a hook, scheduled" "scheduled 2" "$(cat "$work/rp/calls")"
+# The kernel that did not come up before is tried again
+rp_fresh
+rp_run >/dev/null
+out=$(RP_BOOT=boot-b RP_FORCED=1 rp_run)
+assert_contains "forced reboot: a kernel that failed before" "$out" "[warn] forced, so going on all the same: booting 7.0.14-33-pve was tried before and the system came back on 7.0.14-31-pve"
+assert_eq "forced reboot: a kernel that failed before, scheduled" "2" "$(grep -c scheduled "$work/rp/calls")"
+assert_eq "forced reboot: the boot it is tried in now" "boot-b" "$(cat "$work/rp/state/reboot_tried_boot_id")"
+# One that waits for its delay already: forced, it is scheduled anew
+rp_fresh
+rp_run >/dev/null
+out=$(RP_FORCED=1 rp_run)
+assert_not_contains "forced reboot: not put off by the one that waits" "$out" "is scheduled already"
+assert_eq "forced reboot: scheduled again" "2" "$(grep -c scheduled "$work/rp/calls")"
+# Nothing in the way: a forced reboot is a reboot
+rp_fresh
+out=$(RP_FORCED=1 rp_run)
+assert_not_contains "forced reboot: nothing to go past, nothing said" "$out" "forced, so going on"
+assert_contains "forced reboot: nothing to go past, result" "$out" "Result: REBOOTING"
 
 # --cancel-reboot stops it and forgets that the reboot was expected
 cancel_run() {
@@ -8719,6 +8771,13 @@ assert_rc "reboot now exit" 20
 assert_contains "reboot now result" "$out" "Result: REBOOTING - reboot asked for by hand"
 assert_contains "reboot now scheduled" "$cmds" "reboot-stub 2"
 assert_contains "reboot now why" "$out" "reboot needed: asked for by hand (--reboot)"
+assert_not_contains "reboot now is not forced" "$out" "Forced:"
+run_e2e debian debian "$work/run.conf" --reboot=force
+assert_rc "forced reboot exit" 20
+assert_contains "forced reboot says so at the top" "$out" "Forced:   what would stop this reboot only warns"
+assert_contains "forced reboot result" "$out" "Result: REBOOTING - reboot forced by hand"
+assert_contains "forced reboot why" "$out" "reboot needed: forced by hand (--reboot=force)"
+assert_contains "forced reboot scheduled" "$cmds" "reboot-stub 2"
 # A Xen guest that serves disks to other guests asks its dom0 first
 cp -R "$AU_FIXTURES/roots/debian" "$work/xbguestroot"
 mkdir -p "$work/xbguestroot/proc/xen" "$work/xbguestroot/sys/bus/xen-backend/devices/vbd-5-51712"
@@ -10117,6 +10176,13 @@ assert_contains "gate key remove unknown" "$(GATE_CONF="$ghome/conf/keys.conf" g
 gout=$(gate_server --cancel-reboot gw)
 assert_contains "gate cancel reboot reaches autoupgrade" "$gout" "stub autoupgrade --cancel-reboot env=none"
 assert_contains "gate cancel reboot failure said" "$gout" "--> FAILED (exit 7)"
+# A forced reboot is a mode the gate runs; the control center says what
+# it goes past
+gout=$(gate_server --reboot=force gw)
+assert_contains "gate forced reboot reaches autoupgrade" "$gout" "stub autoupgrade --reboot=force env=none"
+assert_contains "forced reboot: the control center says what it is" "$gout" "Forced: what would stop a reboot on the host only warns"
+gate_ask "au --reboot=now"
+assert_contains "gate: no other word after --reboot" "$out" "gate: refused: not a mode the gate runs"
 # For one call: --access, whatever deploy.conf says
 printf 'GATE_KEY="%s"\n' "$ghome/conf/gate_key" >"$ghome/conf/both.conf"
 assert_contains "gate for one call" "$(GATE_CONF="$ghome/conf/both.conf" gate_server --access gate --cancel-reboot gw)" "stub autoupgrade --cancel-reboot env=none"

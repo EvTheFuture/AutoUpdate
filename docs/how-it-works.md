@@ -271,6 +271,30 @@ is not that: the system has not been down yet. It ends REBOOT PENDING with
 alone. A reboot that is more than five minutes late in the same boot was
 stopped by hand (`shutdown -c`); the run says so and schedules it again.
 
+**A forced reboot** (`autoupgrade --reboot=force`; from a control center
+`--reboot=force NAME`, "Reboot now, forced" in the menu of a host, "Reboot,
+forced" in the web page) is `--reboot` with one difference: what would
+stop the reboot only warns, and the report names each thing it went past
+(`[warn] forced, so going on all the same: ...`). These are:
+
+- a boot target that did not pass its verification;
+- the loop guard: a kernel that was tried and did not come up;
+- what the platform holds against a reboot: changes that are not saved on
+  a diskless Alpine (they are lost with it), a KVMD configuration that
+  does not fit on PiKVM;
+- a packet filter the next boot would not load;
+- a pre-reboot hook that fails;
+- a reboot that waits for its delay already: it is scheduled anew.
+
+Not passed, forced or not: guests are stopped first. A dom0 whose guest
+does not shut down (`XEN_SHUTDOWN_FAIL=abort`), a storage driver domain
+whose dom0 does not stop the guests on its disks, and
+`XEN_BACKEND_REBOOT=never` still end without a reboot, because those
+protect other machines' disks. `REBOOT_DELAY_MIN` applies as always, so
+`--cancel-reboot` can still stop it. It is for a host you have looked at
+and want down and up again anyway; after a boot target that failed its
+verification the host may not come back by itself.
+
 **Trial boot** (Proxmox VE): the running kernel is pinned as default and the
 new one pinned for one boot (`proxmox-boot-tool kernel pin <new>
 --next-boot`). BOOT OK unpins, so the newest kernel is the default again. A
