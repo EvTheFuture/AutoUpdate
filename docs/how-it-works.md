@@ -265,6 +265,11 @@ kernel's files were already overwritten before autoupgrade could save them
 **Loop guard**: when the system comes back on another kernel than the one it
 rebooted into, that kernel is not tried again automatically. Remove
 `/var/lib/autoupgrade/state/reboot_tried` to allow another attempt.
+A run that comes while the reboot still waits for its `REBOOT_DELAY_MIN`
+is not that: the system has not been down yet. It ends REBOOT PENDING with
+"the reboot into ... is scheduled already" and leaves the waiting reboot
+alone. A reboot that is more than five minutes late in the same boot was
+stopped by hand (`shutdown -c`); the run says so and schedules it again.
 
 **Trial boot** (Proxmox VE): the running kernel is pinned as default and the
 new one pinned for one boot (`proxmox-boot-tool kernel pin <new>

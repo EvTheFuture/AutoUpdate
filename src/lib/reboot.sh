@@ -4,7 +4,9 @@
 # REBOOT=auto reboots inside REBOOT_WINDOW (or with --reboot-if-needed) after
 # the boot target passed verification; notify and never only report.
 # State across the reboot: reboot_expected (kernel), reboot_tried (loop
-# guard), reboot_zpools. --post-boot compares, reports and clears it.
+# guard, with reboot_tried_boot_id and reboot_due: a run in the same boot
+# finds the reboot waiting, not failed), reboot_zpools. --post-boot
+# compares, reports and clears it.
 
 # hooks_run NAME - run the executables in $AU_HOOKS_DIR/NAME.d in name
 # order. Returns 1 if one failed or is not trusted.
@@ -260,9 +262,39 @@ reboot_phase() {
 
     if [ -n "$AU_KERNEL_TARGET" ] && [ "$_rb_tried" = "$AU_KERNEL_TARGET" ] &&
         [ "$(kernel_running)" != "$AU_KERNEL_TARGET" ]; then
-        check_item fail "booting $AU_KERNEL_TARGET was tried and the system came back on $(kernel_running); not trying again (remove $AU_STATE_DIR/state/reboot_tried to retry)"
-        run_finish "ACTION NEEDED" "$_rb_summary, earlier boot into $AU_KERNEL_TARGET failed" "$AU_EXIT_ACTION"
-        return
+
+        # Tried in this very boot: that reboot has not happened yet. It
+        # waits for its delay (a second run in that time is no failed
+        # boot), or it was stopped by hand and is scheduled again
+        if [ "$(state_get reboot_tried_boot_id 2>/dev/null)" = "$(boot_id)" ]; then
+            _rb_due=$(state_get reboot_due 2>/dev/null) || _rb_due=0
+
+            case "$_rb_due" in
+            "" | *[!0-9]*) _rb_due=0 ;;
+            esac
+
+            # Five minutes more: a system on its way down takes its time
+            if [ "$(date +%s)" -le "$((_rb_due + 300))" ]; then
+                _rb_by=$(state_get reboot_run_id 2>/dev/null) || _rb_by=""
+                _rb_at=$(date -d "@$_rb_due" '+%H:%M' 2>/dev/null) || _rb_at="soon"
+                check_item info "the reboot into $AU_KERNEL_TARGET is scheduled already${_rb_by:+, by run $_rb_by}: at $_rb_at (autoupgrade --reboot-now does it now, --cancel-reboot stops it)"
+                run_finish "REBOOT PENDING" "$_rb_summary, the reboot into $AU_KERNEL_TARGET is scheduled already" "$AU_EXIT_REBOOT"
+                return
+            fi
+
+            _rb_was="earlier"
+
+            if [ "$_rb_due" -gt 0 ]; then
+                _rb_was=$(date -d "@$_rb_due" '+%H:%M' 2>/dev/null) || _rb_was="earlier"
+                _rb_was="for $_rb_was"
+            fi
+
+            check_item warn "a reboot into $AU_KERNEL_TARGET was scheduled $_rb_was and did not happen (stopped by hand?): scheduling it again"
+        else
+            check_item fail "booting $AU_KERNEL_TARGET was tried and the system came back on $(kernel_running); not trying again (remove $AU_STATE_DIR/state/reboot_tried to retry)"
+            run_finish "ACTION NEEDED" "$_rb_summary, earlier boot into $AU_KERNEL_TARGET failed" "$AU_EXIT_ACTION"
+            return
+        fi
     fi
 
     _rb_mode=$REBOOT
@@ -317,6 +349,7 @@ reboot_phase() {
 
     state_set reboot_expected "${AU_KERNEL_TARGET:-$(kernel_running)}"
     state_set reboot_tried "${AU_KERNEL_TARGET:-$(kernel_running)}"
+    state_set reboot_tried_boot_id "$(boot_id)"
     state_set reboot_run_id "$AU_RUN_ID"
     state_set reboot_at "$(date +%s)"
     state_set reboot_zpools "$(reboot_zpools)"
@@ -401,6 +434,8 @@ reboot_phase() {
         be state_save
     fi
 
+    # When it is due: a run before that finds the reboot waiting
+    state_set reboot_due "$(($(date +%s) + REBOOT_DELAY_MIN * 60))"
     log INFO "scheduling reboot in $REBOOT_DELAY_MIN minute(s)"
     reboot_schedule
 

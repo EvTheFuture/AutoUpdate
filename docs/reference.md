@@ -67,6 +67,7 @@ for `--check`; `--status` finds them there.
 | `pending_reboot`, `pending_reboot_boot_id` | a reboot is needed; cleared when the boot id changes |
 | `reboot_expected` | kernel the reboot should bring up; read by `--post-boot` |
 | `reboot_tried` | loop guard: kernel already tried; remove the file to allow a retry |
+| `reboot_tried_boot_id`, `reboot_due` | the boot in which it was tried and when the reboot is due: a run in that same boot finds the reboot waiting, not a boot that failed |
 | `reboot_trial` | a trial boot was armed |
 | `reboot_zpools` | ZFS pools imported before the reboot |
 | `boot_blocked` | the boot target failed verification |

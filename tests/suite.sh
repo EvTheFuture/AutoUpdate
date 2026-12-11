@@ -8437,6 +8437,72 @@ assert_contains "auto reboot scheduled" "$cmds" "reboot-stub 2"
 assert_eq "auto reboot expected kernel recorded" yes "$([ -f "$work/rs/state/reboot_expected" ] && echo yes || echo no)"
 assert_contains "auto reboot cancel hint" "$out" "To cancel the reboot: autoupgrade --cancel-reboot"
 
+# The loop guard and a reboot that waits for its delay. reboot_phase with
+# a boot target of its own (the Debian fixture has none) on a state of
+# its own; RP_BOOT is the boot it runs in
+# shellcheck disable=SC2317
+rp_run() {
+    (
+        AU_STATE_DIR="$work/rp"
+        AU_REPORT="$work/rp/report"
+        AU_LOG_FILE=/dev/null
+        AU_RUN_ID="20261211-015450-1"
+        AU_REBOOT_OVERRIDE=force
+        REBOOT_DELAY_MIN=2
+        TRIAL_BOOT=never
+        kernel_section() { return 0; }
+        be_has() { return 1; }
+        be() {
+            if [ "$1" = kernel_target ]; then
+                echo "7.0.14-33-pve"
+            fi
+        }
+        kernel_running() { echo "7.0.14-31-pve"; }
+        boot_id() { echo "${RP_BOOT:-boot-a}"; }
+        xen_role() { echo none; }
+        hooks_run() { return 0; }
+        report_line() { :; }
+        log() { :; }
+        notify() { :; }
+        check_item() { echo "[$1] $2"; }
+        reboot_schedule() { echo "scheduled $REBOOT_DELAY_MIN" >>"$work/rp/calls"; }
+        run_finish() {
+            echo "Result: $1 - $2"
+            return "$3"
+        }
+        reboot_phase "kernel set changed: proxmox-kernel-7.0" "nothing new"
+    )
+}
+rm -rf "$work/rp"
+mkdir -p "$work/rp/state"
+out=$(rp_run)
+assert_contains "loop guard: first run reboots" "$out" "Result: REBOOTING"
+assert_eq "loop guard: scheduled once" "scheduled 2" "$(cat "$work/rp/calls")"
+assert_eq "loop guard: boot and time noted" "boot-a yes" \
+    "$(cat "$work/rp/state/reboot_tried_boot_id") $([ "$(cat "$work/rp/state/reboot_due")" -gt "$(date +%s)" ] && echo yes)"
+# A second run while that reboot waits: it has not happened yet, so no
+# boot failed (seen on a Proxmox host: "was tried and the system came back")
+out=$(rp_run)
+assert_contains "loop guard: run during the delay" "$out" "[info] the reboot into 7.0.14-33-pve is scheduled already, by run 20261211-015450-1: at "
+assert_contains "loop guard: run during the delay, the ways out" "$out" "(autoupgrade --reboot-now does it now, --cancel-reboot stops it)"
+assert_contains "loop guard: run during the delay result" "$out" "Result: REBOOT PENDING - nothing new, the reboot into 7.0.14-33-pve is scheduled already"
+assert_not_contains "loop guard: run during the delay, no failed boot" "$out" "was tried and the system came back"
+assert_eq "loop guard: not scheduled twice" "scheduled 2" "$(cat "$work/rp/calls")"
+# Long past its time in the same boot: stopped by hand, so once more
+echo 1000 >"$work/rp/state/reboot_due"
+out=$(rp_run)
+assert_contains "loop guard: a reboot that did not happen" "$out" "[warn] a reboot into 7.0.14-33-pve was scheduled for "
+assert_contains "loop guard: a reboot that did not happen, again" "$out" "and did not happen (stopped by hand?): scheduling it again"
+assert_eq "loop guard: scheduled again" "2" "$(grep -c scheduled "$work/rp/calls")"
+# Tried in another boot and back on the old kernel: that boot failed
+out=$(RP_BOOT=boot-b rp_run)
+assert_contains "loop guard: a boot that failed" "$out" "[fail] booting 7.0.14-33-pve was tried and the system came back on 7.0.14-31-pve; not trying again"
+assert_contains "loop guard: a boot that failed result" "$out" "Result: ACTION NEEDED - nothing new, earlier boot into 7.0.14-33-pve failed"
+assert_eq "loop guard: a boot that failed, no reboot" "2" "$(grep -c scheduled "$work/rp/calls")"
+# State of a version that noted no boot: as before
+rm -f "$work/rp/state/reboot_tried_boot_id"
+assert_contains "loop guard: state without the boot" "$(rp_run)" "was tried and the system came back on"
+
 # --cancel-reboot stops it and forgets that the reboot was expected
 cancel_run() {
     out=$(
