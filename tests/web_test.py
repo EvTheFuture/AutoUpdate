@@ -653,6 +653,49 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
             self.assertIn("reboots-check\n", handle.read())
 
+    def test_change_during_a_look(self):
+        # A file of deploy.sh that changes while a look at them goes on:
+        # the next look asks anew (it was taken for seen, and showed half
+        # a minute late)
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        name = os.path.join(self.dir, "look-status")
+
+        with open(name, "w", encoding="utf-8") as handle:
+            handle.write("one\n")
+
+        fleet = web.Fleet("/nonexistent")
+        asked = []
+
+        def export():
+            asked.append(1)
+            return {"meta": {"status_file": name}, "rows": [], "rebooting": [], "error": ""}
+
+        def runs(_where):
+            # In the middle of the second look the file changes
+            if len(looks) == 2:
+                os.utime(name, ns=(2 * 10 ** 9, 2 * 10 ** 9))
+
+            return []
+
+        looks = []
+        fleet.export = export
+        fleet.runs = runs
+        fleet.reboots_ask = lambda rebooting, now: None
+        fleet.refresh_by_itself = lambda data, now: None
+        fleet.auto_backup = lambda meta, now: None
+        fleet.meters.tend = lambda now, meta: None
+
+        # The first look asks. The second has nothing new when it begins,
+        # and the file changes while it goes on: the third asks anew.
+        # Then nothing changes any more
+        for _ in range(5):
+            looks.append(1)
+            fleet.poll()
+
+        self.assertEqual(len(asked), 2)
+
     def test_refresh_by_itself(self):
         # The rule alone, with a fleet that only notes what it would start
         loader = importlib.machinery.SourceFileLoader("auweb", WEB)

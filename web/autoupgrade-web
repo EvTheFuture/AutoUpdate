@@ -1107,6 +1107,11 @@ def page_id():
     return PAGE_SEEN["id"]
 
 
+# The files of deploy.sh (as its answer names them) that a change of the
+# overview shows in
+WATCHED_FILES = ("hosts_file", "status_file", "rebooting_file", "conf", "ignored_file")
+
+
 class Fleet:
     """The hosts as deploy.sh --export says, and the background runs."""
 
@@ -1257,7 +1262,7 @@ class Fleet:
         meta = self.state["meta"]
         stamp = []
 
-        for name in ("hosts_file", "status_file", "rebooting_file", "conf", "ignored_file"):
+        for name in WATCHED_FILES:
             try:
                 stamp.append(os.stat(meta.get(name, "")).st_mtime_ns)
             except OSError:
@@ -1338,6 +1343,7 @@ class Fleet:
         passed, and say so to who waits when the answer is another one."""
         now = time.time()
         stamp = self.watch()
+        files = [self.state["meta"].get(name, "") for name in WATCHED_FILES]
 
         if stamp != self.stamp or now - self.asked >= 30:
             data = self.export()
@@ -1380,7 +1386,18 @@ class Fleet:
                 self.gen += 1
                 self.changed.notify_all()
 
-        self.stamp = None if self.again else self.watch()
+        # The files as they were when this look began: what changes while
+        # it goes on is another stamp at the next look, which asks anew
+        # then (a stamp taken here would take that change for seen, and
+        # it showed half a minute late). Only when the answer names other
+        # files are those looked at now
+        if self.again:
+            self.stamp = None
+        elif files != [data["meta"].get(name, "") for name in WATCHED_FILES]:
+            self.stamp = self.watch()
+        else:
+            self.stamp = stamp
+
         self.again = False
 
     def loop(self):
