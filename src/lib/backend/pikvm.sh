@@ -172,6 +172,17 @@ pikvm_kept_instead() {
         }' "$1"
 }
 
+# pikvm_holds_nothing - the run that upgrades the held packages too, in
+# the words of a message
+pikvm_holds_nothing() {
+    if window_closed; then
+        printf 'a run with --reboot-if-needed holds nothing (REBOOT_WINDOW is closed)'
+        return 0
+    fi
+
+    printf 'the run in the %s window, or one with --reboot-if-needed, holds nothing' "${REBOOT_WINDOW:-reboot}"
+}
+
 # pikvm_upgrade HELD PLANFILE - the root filesystem is read-only, so it is
 # remounted with rw for the upgrade and back with ro afterwards (also on
 # errors through the exit cleanup)
@@ -343,7 +354,7 @@ pikvm_upgrade() {
         } >"$AU_TMP/upgrade-why"
 
         if [ -n "$1" ] && [ "$_pu_how" = pacman ]; then
-            echo "held back in this run: $1. Should it fail again with a dependency of these: the run in the ${REBOOT_WINDOW:-reboot} window, or one with --reboot-if-needed, holds nothing" >>"$AU_TMP/upgrade-why"
+            echo "held back in this run: $1. Should it fail again with a dependency of these: $(pikvm_holds_nothing)" >>"$AU_TMP/upgrade-why"
         fi
     fi
 
@@ -357,7 +368,7 @@ pikvm_upgrade() {
         fi
 
         if grep -q -e 'breaks dependency' -e 'unable to satisfy dependency' "$AU_TMP/pacman.out" && [ -n "$1" ] && [ "$_pu_how" = pacman ]; then
-            echo "held back in this run: $1. pacman does not upgrade around a package that is held when another one depends on it: the run in the ${REBOOT_WINDOW:-reboot} window, or one with --reboot-if-needed, holds nothing" >>"$AU_TMP/upgrade-why"
+            echo "held back in this run: $1. pacman does not upgrade around a package that is held when another one depends on it: $(pikvm_holds_nothing)" >>"$AU_TMP/upgrade-why"
         fi
 
         if grep -q -e 'PGP signature' -e 'unknown trust' "$AU_TMP/pacman.out"; then

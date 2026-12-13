@@ -292,6 +292,11 @@ docker_phase() {
         return 0
     fi
 
+    if [ "$DOCKER_IN_WINDOW" = yes ] && [ "$AU_REBOOT_OVERRIDE" != force ] && window_closed; then
+        check_item info "container images are updated by $(window_until)"
+        return 0
+    fi
+
     if [ "$DOCKER_IN_WINDOW" = yes ] && [ "$AU_REBOOT_OVERRIDE" != force ] && ! time_in_window "$REBOOT_WINDOW"; then
         check_item info "container images are updated inside the $REBOOT_WINDOW window"
         return 0
@@ -342,7 +347,9 @@ docker_check() {
         check_item info "plain containers only checked for new images: $_dk_plain"
     fi
 
-    if [ "$DOCKER_IN_WINDOW" = yes ]; then
+    if [ "$DOCKER_IN_WINDOW" = yes ] && window_closed; then
+        check_item info "container updates are done by $(window_until)"
+    elif [ "$DOCKER_IN_WINDOW" = yes ]; then
         check_item info "container updates run inside the $REBOOT_WINDOW window"
     fi
 }

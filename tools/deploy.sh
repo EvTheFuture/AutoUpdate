@@ -3562,6 +3562,7 @@ password_set() {
 in_window() {
     case "$2" in
     "" | always) return 0 ;;
+    closed | off) return 1 ;;
     esac
 
     awk -v t="$1" -v w="$2" '
@@ -3572,7 +3573,10 @@ in_window() {
             s = min(r[1])
             e = min(r[2])
 
-            if (s == e || (s == 0 && e == 1440))
+            # The same start and end: never open, as on the host
+            if (s == e)
+                exit 1
+            if (s == 0 && e == 1440)
                 exit 0
             if (s < e)
                 exit !(now >= s && now < e)
@@ -3638,7 +3642,9 @@ status_rows() {
 
     case "$_st_reboot" in
     auto)
-        if ! in_window "$schedule_new" "$_st_win"; then
+        if [ "$_st_win" = closed ] || [ "$_st_win" = off ]; then
+            status_row warn "$_st_s$_st_at, REBOOT_WINDOW is closed, so it never reboots by itself"
+        elif ! in_window "$schedule_new" "$_st_win"; then
             status_row warn "$_st_s$_st_at, outside REBOOT_WINDOW $(hv "$_st_win"), so it never reboots"
         elif [ -z "$_st_win" ] || [ "$_st_win" = always ]; then
             status_row good "$_st_s$_st_at, reboots automatically at any time"
@@ -4098,9 +4104,11 @@ need_arg() {
     fi
 }
 
-# window_norm WINDOW - H:MM-H:MM as HH:MM-HH:MM; "always" and empty stay
+# window_norm WINDOW - H:MM-H:MM as HH:MM-HH:MM, off as closed; "always",
+# "closed" and empty stay
 window_norm() {
     case "$1" in
+    off) printf 'closed' ;;
     *-*)
         _wn_start=${1%%-*}
         _wn_end=${1#*-}

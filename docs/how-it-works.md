@@ -242,7 +242,7 @@ Any failure leaves the media as it was.
 | `REBOOT` | Behaviour |
 |---|---|
 | `notify` (default) | REBOOT PENDING is reported, you reboot |
-| `auto` | inside `REBOOT_WINDOW` (or with `--reboot-if-needed`): REBOOTING is sent, `pre-reboot.d` hooks run (a failure cancels), the reboot follows after `REBOOT_DELAY_MIN` minutes. Outside the window the next run inside it reboots, also when nothing new is pending. |
+| `auto` | inside `REBOOT_WINDOW` (or with `--reboot-if-needed`): REBOOTING is sent, `pre-reboot.d` hooks run (a failure cancels), the reboot follows after `REBOOT_DELAY_MIN` minutes. Outside the window the next run inside it reboots, also when nothing new is pending. With `REBOOT_WINDOW="closed"` the window never opens: only a run with `--reboot-if-needed` reboots. |
 | `never` | the pending reboot is only recorded |
 
 `--no-reboot` turns a run into `never`. `--reboot-if-needed` turns it into

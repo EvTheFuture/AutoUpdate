@@ -598,12 +598,14 @@ plan_report() {
         return 0
     fi
 
-    if time_in_window "$REBOOT_WINDOW"; then
+    if [ "$AU_REBOOT_OVERRIDE" = force ]; then
+        check_item info "disruptive (restart services), upgraded now (--reboot-if-needed):$AU_PLAN_DISRUPTIVE_PKGS"
+    elif time_in_window "$REBOOT_WINDOW"; then
         check_item info "disruptive (restart services), upgraded now as the window is open:$AU_PLAN_DISRUPTIVE_PKGS"
     elif be_has upgrade_whole && be upgrade_whole; then
         check_item info "disruptive (restart services), upgraded with the rest (this system's updater upgrades everything or nothing):$AU_PLAN_DISRUPTIVE_PKGS"
     else
-        check_item info "disruptive (restart services), held until the $REBOOT_WINDOW window:$AU_PLAN_DISRUPTIVE_PKGS"
+        check_item info "disruptive (restart services), held until $(window_until):$AU_PLAN_DISRUPTIVE_PKGS"
     fi
 }
 
@@ -768,6 +770,8 @@ status_report() {
 
     if [ -z "$REBOOT_WINDOW" ]; then
         printf 'Reboot window: any time\n'
+    elif window_closed; then
+        printf 'Reboot window: closed (only a run with --reboot-if-needed reboots)\n'
     elif time_in_window "$REBOOT_WINDOW"; then
         printf 'Reboot window: %s (open now)\n' "$REBOOT_WINDOW"
     else

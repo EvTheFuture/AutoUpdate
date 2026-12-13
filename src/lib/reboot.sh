@@ -347,6 +347,12 @@ reboot_phase() {
         ;;
     esac
 
+    if [ "$AU_REBOOT_OVERRIDE" != force ] && window_closed; then
+        check_item info "REBOOT_WINDOW is closed: only a run with --reboot-if-needed reboots"
+        run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"
+        return
+    fi
+
     if [ "$AU_REBOOT_OVERRIDE" != force ] && ! time_in_window "$REBOOT_WINDOW"; then
         check_item info "outside the reboot window $REBOOT_WINDOW, the next run inside it reboots"
         run_finish "REBOOT PENDING" "$_rb_summary" "$AU_EXIT_REBOOT"

@@ -997,8 +997,9 @@ updated as settings are changed in the session:
   SMTP_PASSWORD), yellow when something is missing or mail goes straight
   to the MX servers because no password is set, red when MAIL_TO is empty
 - Schedule: green when it runs daily and reboots by itself inside
-  REBOOT_WINDOW, yellow when REBOOT is notify or never or the run time is
-  outside the window (it then never reboots), red when not scheduled
+  REBOOT_WINDOW, yellow when REBOOT is notify or never, the run time is
+  outside the window or the window is closed (it then never reboots by
+  itself), red when not scheduled
 
 `--configure` opens menus over the host's current settings (one host per
 run):

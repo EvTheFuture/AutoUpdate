@@ -306,7 +306,7 @@ config_validate() {
         time_in_window "$REBOOT_WINDOW" 0000
 
         if [ $? -eq 2 ]; then
-            die "REBOOT_WINDOW must look like HH:MM-HH:MM (or always), got '$REBOOT_WINDOW'"
+            die "REBOOT_WINDOW must look like HH:MM-HH:MM (or always, or closed), got '$REBOOT_WINDOW'"
         fi
     fi
 
@@ -764,6 +764,7 @@ time_in_window() {
 
     case "$1" in
     '' | always) return 0 ;;
+    closed | off) return 1 ;;
     *-*) ;;
     *) return 2 ;;
     esac
@@ -792,4 +793,26 @@ time_in_window() {
     fi
 
     return 1
+}
+
+# window_closed - true when REBOOT_WINDOW says the window is never open
+# (closed; off means the same): what waits for the window is then done by
+# a run with --reboot-if-needed only
+window_closed() {
+    case "$REBOOT_WINDOW" in
+    closed | off) return 0 ;;
+    esac
+
+    return 1
+}
+
+# window_until - what a package or a reboot that waits for the reboot
+# window waits for, in the words of a message
+window_until() {
+    if window_closed; then
+        printf 'a run with --reboot-if-needed (REBOOT_WINDOW is closed)'
+        return 0
+    fi
+
+    printf 'the %s window' "$REBOOT_WINDOW"
 }

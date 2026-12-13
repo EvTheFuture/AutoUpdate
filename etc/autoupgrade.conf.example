@@ -124,7 +124,9 @@ REBOOT="notify"
 
 # Reboots, disruptive packages and container updates only inside this
 # window, e.g. "3:00-5:00" or "22:00-02:00" (wraps around midnight).
-# "always" (or 00:00-24:00, or empty): any time.
+# "always" (or 00:00-24:00, or empty): any time. "closed": never, so all
+# of that waits for a run with --reboot-if-needed (b in the control
+# center); "off" means the same.
 REBOOT_WINDOW="03:00-05:00"
 
 # Minutes between the REBOOTING notification and the reboot; meanwhile

@@ -59,7 +59,8 @@ REBOOT="notify"
 
 `SCHEDULE` is the time of the daily run. With `REBOOT="notify"` a host
 tells you a reboot is due and waits; `auto` reboots by itself inside
-`REBOOT_WINDOW`. Every setting is in
+`REBOOT_WINDOW` (`always` is any time, `closed` never: then only `b` in
+the control center reboots). Every setting is in
 [etc/autoupgrade.conf.example](etc/autoupgrade.conf.example).
 
 **4. Deploy to one host and read its first report**, then to all:

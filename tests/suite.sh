@@ -3091,6 +3091,14 @@ dout=$(
 )
 assert_contains "docker waits for the window" "$dout" "container images are updated inside the 03:00-05:00 window"
 assert_contains "docker nothing done outside window" "$dout" "updated=0 failed=0"
+# A closed window: at no time, and the words say what does it instead
+docker_reset
+dout=$(
+    AU_NOW_HHMM=0330
+    docker_env eval 'DOCKER_IN_WINDOW=yes; REBOOT_WINDOW="closed"; docker_phase'
+)
+assert_contains "docker waits with a closed window" "$dout" "container images are updated by a run with --reboot-if-needed (REBOOT_WINDOW is closed)"
+assert_contains "docker nothing done with a closed window" "$dout" "updated=0 failed=0"
 
 # ---- the containers after an upgrade that restarted Docker ----
 
@@ -3272,6 +3280,13 @@ assert_eq "window bad hour" 2 "$(window 25:00-26:00 1200)"
 assert_eq "window single digit hours" 0 "$(window 0:00-9:00 0859)"
 assert_eq "window single digit end exclusive" 1 "$(window 0:00-9:00 0900)"
 assert_eq "window always" 0 "$(window always 1234)"
+assert_eq "window closed is never open" "1 1 1" "$(window closed 0000) $(window closed 0300) $(window closed 2359)"
+assert_eq "window off means closed" 1 "$(window off 0300)"
+assert_eq "window closed is a valid setting" "" "$( (REBOOT_WINDOW=closed && config_validate) 2>&1)"
+assert_contains "window: another word is refused, and the words are named" "$( (REBOOT_WINDOW=never && config_validate) 2>&1)" \
+    "REBOOT_WINDOW must look like HH:MM-HH:MM (or always, or closed), got 'never'"
+assert_eq "window closed: what waits, in words" "a run with --reboot-if-needed (REBOOT_WINDOW is closed)" "$(REBOOT_WINDOW=closed && window_until)"
+assert_eq "window: what waits, in words" "the 03:00-05:00 window" "$(REBOOT_WINDOW=03:00-05:00 && window_until)"
 assert_eq "window whole day" 0 "$(window 00:00-24:00 2359)"
 assert_eq "window whole day midnight" 0 "$(window 00:00-24:00 0000)"
 assert_eq "window 24:00 only as end" 2 "$(window 24:00-05:00 1200)"
@@ -5037,6 +5052,21 @@ printf 'REBOOT\nauto\nREBOOT_WINDOW\n5:00-6:00\nq\n' >"$work/answers"
 dout=$(deploy_configure)
 assert_contains "configure status auto reboot" "$dout" \
     "Schedule:  daily at 05:30, reboots automatically within 05:00-06:00"
+# A window that is closed: said, and off is kept as closed
+printf 'REBOOT\nauto\nREBOOT_WINDOW\noff\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status closed window" "$dout" \
+    "Schedule:  daily at 05:30, REBOOT_WINDOW is closed, so it never reboots by itself"
+eval "$(sed -n '/^window_norm() {/,/^}/p; /^in_window() {/,/^}/p' "$top/tools/deploy.sh")"
+assert_eq "configure: off is kept as closed" "closed 03:00-05:00 always" "$(window_norm off) $(window_norm 3:00-5:00) $(window_norm always)"
+assert_eq "configure: a closed window holds no time" "1 1 0 1" \
+    "$(in_window 03:15 closed; printf '%s ' $?; in_window 03:15 off; printf '%s ' $?; in_window 03:15 always; printf '%s ' $?; in_window 03:15 03:15-03:15; printf '%s' $?)"
+assert_not_contains "configure: closed is a valid value" "$dout" "must look like"
+# The same start and end is never open on the host: the status says so too
+printf 'REBOOT\nauto\nREBOOT_WINDOW\n05:30-05:30\nq\n' >"$work/answers"
+dout=$(deploy_configure)
+assert_contains "configure status window of no length" "$dout" \
+    "Schedule:  daily at 05:30, outside REBOOT_WINDOW 05:30-05:30, so it never reboots"
 printf 'SMTP_PASSWORD\n-\nq\n' >"$work/answers"
 dout=$(deploy_configure)
 assert_contains "configure status mx" "$dout" "Email:     to old@example.org straight to the MX servers, no SMTP_PASSWORD set"
@@ -8945,6 +8975,25 @@ esac
 
 run_e2e debian debian "$work/run-auto.conf" --reboot-if-needed
 assert_contains "force reboot outside window" "$cmds" "reboot-stub 2"
+
+# A closed window: no reboot and held packages at any time of day, said in
+# its own words; a run with --reboot-if-needed does both
+cp "$work/run-auto.conf" "$work/run-closed.conf"
+printf 'REBOOT_WINDOW=closed\n' >>"$work/run-closed.conf"
+RUN_NOW=0330 run_e2e debian debian "$work/run-closed.conf"
+assert_rc "closed window exit" 20
+assert_contains "closed window: no reboot, and why" "$out" "REBOOT_WINDOW is closed: only a run with --reboot-if-needed reboots"
+assert_contains "closed window: held, and until what" "$out" "held until a run with --reboot-if-needed (REBOOT_WINDOW is closed): docker-ce"
+assert_contains "closed window: the result" "$out" "Result: REBOOT PENDING"
+case "$cmds" in
+*reboot-stub*) assert_eq "no reboot with a closed window" no yes ;;
+*) assert_eq "no reboot with a closed window" no no ;;
+esac
+
+RUN_NOW=0330 run_e2e debian debian "$work/run-closed.conf" --reboot-if-needed
+assert_contains "closed window: a run with --reboot-if-needed reboots" "$cmds" "reboot-stub 2"
+assert_not_contains "closed window: that run holds nothing" "$out" "held until"
+assert_contains "closed window: that run says it upgrades them" "$out" "disruptive (restart services), upgraded now (--reboot-if-needed): docker-ce"
 
 RUN_NOW=0330 run_e2e debian debian "$work/run-auto.conf" --no-reboot
 assert_contains "no-reboot overrides" "$out" "Result: REBOOT PENDING"

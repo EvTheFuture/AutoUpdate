@@ -585,7 +585,13 @@ run_main() {
 
     # An updater that upgrades everything or nothing holds no package
     if [ -n "$_rm_held" ] && be_has upgrade_whole && be upgrade_whole; then
-        check_item info "not held, though the $REBOOT_WINDOW window is closed: this system's updater upgrades everything or nothing: $_rm_held"
+        _rm_win="the $REBOOT_WINDOW window"
+
+        if window_closed; then
+            _rm_win="REBOOT_WINDOW"
+        fi
+
+        check_item info "not held, though $_rm_win is closed: this system's updater upgrades everything or nothing: $_rm_held"
         _rm_held=""
     fi
 
@@ -694,7 +700,7 @@ run_main() {
 
     cleanup_run
     state_set last_upgrade "$(date +%s) $AU_PLAN_COUNT" 2>/dev/null || true
-    check_item ok "upgraded${_rm_held:+, held until the $REBOOT_WINDOW window: $_rm_held}"
+    check_item ok "upgraded${_rm_held:+, held until $(window_until): $_rm_held}"
     autoremove_phase
 
     # What the new release asks to be done before the system boots again
