@@ -4250,7 +4250,7 @@
                     text = "no snapshot: the signed build here is from before 0.9.28";
                     good = false;
                 } else if (row.snap === "on" && row.ssev === 1) {
-                    text = "no snapshot: it is on, but no host is known that holds its disks; it stops";
+                    text = "snapshot on, but no host is known that holds its disks: they are asked again first";
                     good = false;
                 } else if (row.snap === "off") {
                     text = "no snapshot: it is off there";

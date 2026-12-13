@@ -7438,8 +7438,8 @@ echo "Result: OK - stub"
 STUB
 chmod +x "$work/s-snap" "$work/s-run"
 deploy_snap() {
-    DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/s-status.cache" DEPLOY_LOG="$work/s.log" DEPLOY_ROUTES="$work/s-routes" \
-        SSH="$AU_FIXTURES/bin/tools/fakessh" DEPLOY_RUN_CMD="$work/s-run" DEPLOY_SNAPSHOT_CMD="${SNAP_CMD:-$work/s-snap}" \
+    DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="${SNAP_STATUS:-$work/s-status.cache}" DEPLOY_LOG="$work/s.log" DEPLOY_ROUTES="$work/s-routes" \
+        SSH="${SNAP_SSH:-$AU_FIXTURES/bin/tools/fakessh}" DEPLOY_RUN_CMD="$work/s-run" DEPLOY_SNAPSHOT_CMD="${SNAP_CMD:-$work/s-snap}" \
         DEPLOY_REMOTE_ROOT="$sroot" DESTDIR="$sroot" INIT=openrc $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check "$@" 2>&1
 }
 rm -f "$work/s-snap.log"
@@ -7567,7 +7567,7 @@ assert_eq "plan: yes for a guest of a host here and for own datasets, no where i
     "Snapshot first:|  <w>no   </>szfs: it is off there (z turns it on)|  <g>yes  </>sd0, its own datasets|  <g>yes  </>sweb, on the host that holds its disks" \
     "$(snap_plan sd0 szfs sweb)"
 assert_eq "plan: snap= on its line" "Snapshot first:|  <g>yes  </>sapp, on the host that holds its disks" "$(snap_plan sapp)"
-assert_eq "plan: on, but nobody to take it" "Snapshot first:|  <w>no   </>salone: on, but no host is known that holds its disks; it stops" "$(snap_plan salone)"
+assert_eq "plan: on, but nobody to take it" "Snapshot first:|  <w>?    </>salone: on, but no host is known that holds its disks: asked again first" "$(snap_plan salone)"
 assert_eq "plan: a host that has not said" "Snapshot first:|  <w>?    </>sold: the host has not said (r asks)" "$(snap_plan sold)"
 assert_eq "plan: through the gate with a signed build from before" "Snapshot first:|  <w>no   </>sweb: the signed build here is from before 0.9.28" \
     "$(PLAN_ACCESS=gate PLAN_BUILD='0.9.23 (cdc2424)' snap_plan sweb)"
@@ -7597,11 +7597,98 @@ rm -f "$work/s-snap.log"
 dout=$(deploy_snap --run=release-upgrade sapp)
 assert_contains "snapshot by snap=" "$dout" "  tank/vm/app-data@autoupgrade-1 (on szfs)"
 assert_eq "snapshot by snap= asked" "tank/vm/app tank/vm/app-data" "$(cat "$work/s-snap.log")"
-# No host known that holds its disks: said, the host decides
-dout=$(deploy_snap --run=release-upgrade salone)
+# No host known that holds its disks: the hosts that can hold guests are
+# asked again first (a guest that was down when its host last answered is
+# not in what that one said); still nobody: said, the host decides. The
+# dom0 answers as this stub says, the others as the test root does
+cat >"$work/s-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+*root@10.2.0.1*"#installed"*)
+    echo "\$*" | grep -c . >>"$work/s-ssh.asked"
+    cat "$work/s-ssh.reply"
+    exit 0
+    ;;
+esac
+
+exec "$AU_FIXTURES/bin/tools/fakessh" "\$@"
+STUB
+chmod +x "$work/s-ssh"
+# A cache line of a host: NAME KIND INFO
+s_row() {
+    printf '%s\t2026-11-27 01:00 UTC\tok\t0.5.3 (abc)\t%s\tdaily 03:15 +07\t%s\n' "$1" "$2" "$3"
+}
+# What the dom0 says now: GUESTS
+s_reply() {
+    printf '#installed 0.5.3 abc\n#host os=alpine mode=sys xen=dom0 guest= name=Alpine\n#info next=- domus=%s deps=sweb:szfs\n' "$1" >"$work/s-ssh.reply"
+}
+{
+    s_row sd0 "Alpine, Xen dom0" "next=- domus=szfs deps=-"
+    s_row szfs "Alpine, Xen guest (PV)" "next=- domus=-"
+    s_row sweb "Alpine, Xen guest (PV)" "next=- domus=- snap=release snapown=0"
+    s_row sapp "Alpine, Xen guest (PV)" "next=- domus=-"
+    s_row salone "Alpine" "next=- domus=- snap=release snapown=0"
+} >"$work/sa-status.cache"
+cp "$work/sa-status.cache" "$work/sa1.cache"
+s_reply szfs,sweb
+rm -f "$work/s-snap.log" "$work/s-ssh.asked"
+dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa1.cache" deploy_snap --run=release-upgrade sweb)
+assert_contains "guest not known: said, and its host asked again" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again, for the snapshot:"
+assert_contains "guest not known: the dom0 answered" "$dout" "==> sd0: "
+assert_eq "guest not known: only the host that can hold guests was asked" 1 "$(grep -c . "$work/s-ssh.asked")"
+assert_contains "guest not known: the snapshot is taken after the answer" "$dout" "  tank/vm/sweb@autoupgrade-1 (on szfs)"
+assert_not_contains "guest not known: no failure about it" "$dout" "is not known as a guest of a host of"
+assert_contains "guest not known: the answer is kept" "$(grep '^sd0	' "$work/sa1.cache")" "domus=szfs,sweb"
+# Known by now: nobody is asked
+rm -f "$work/s-ssh.asked"
+dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa1.cache" deploy_snap --run=release-upgrade sweb)
+assert_not_contains "guest known: nobody asked" "$dout" "Asking the hosts that can hold guests"
+assert_eq "guest known: no question to the dom0" no "$([ -f "$work/s-ssh.asked" ] && echo yes || echo no)"
+# Not a guest of anyone: asked, and the message says who was
+cp "$work/sa-status.cache" "$work/sa2.cache"
+s_reply szfs
+dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa2.cache" deploy_snap --run=release-upgrade salone)
 assert_contains "snapshot nowhere" "$dout" "salone is not known as a guest of a host"
+assert_contains "snapshot nowhere: after asking, and whom" "$dout" "also after asking sd0 again just now"
 assert_contains "snapshot nowhere warns" "$dout" "no snapshot was taken: SNAPSHOT_REQUIRED on salone decides"
 assert_eq "snapshot nowhere no note" 1 "$(printf '%s\n' "$dout" | grep -c '^note: *$')"
+# The snapshot turned on with a deploy (z), and a host that is new here:
+# the hosts that can hold guests are asked after it, once
+cp "$work/sa-status.cache" "$work/sa3.cache"
+s_reply szfs,sweb
+rm -f "$work/s-ssh.asked"
+dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa3.cache" deploy_snap --set SNAPSHOT=release sweb)
+assert_contains "z: its host is asked after the deploy" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again:"
+assert_eq "z: one question to the dom0" 1 "$(grep -c . "$work/s-ssh.asked")"
+assert_contains "z: what its host said is kept" "$(grep '^sd0	' "$work/sa3.cache")" "domus=szfs,sweb"
+grep -v '^sweb	' "$work/sa-status.cache" >"$work/sa4.cache"
+rm -f "$work/s-ssh.asked"
+dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa4.cache" deploy_snap sweb)
+assert_contains "new host: the hosts that can hold guests are asked" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again:"
+assert_contains "new host: what its host said is kept" "$(grep '^sd0	' "$work/sa4.cache")" "domus=szfs,sweb"
+rm -f "$work/s-ssh.asked"
+dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa4.cache" deploy_snap sweb)
+assert_not_contains "known host, no snapshot setting: nobody asked" "$dout" "Asking the hosts that can hold guests"
+# Which hosts can hold guests: a dom0, a Proxmox VE host, one that named
+# guests; one never asked only before a release upgrade; none of those left out
+eval "$(sed -n '/^guests_holders() {/,/^}/p' "$top/tools/deploy.sh")"
+# shellcheck disable=SC2317
+gh_run() (
+    stage="$work/gh-stage"
+    mkdir -p "$stage"
+    status_file() { printf '%s' "$work/gh.cache"; }
+    hosts_own() { printf 'd0 a\npve1 b\nplain c\nnamed d\nfresh e\n'; }
+    guests_holders "$@" | paste -s -d ' ' -
+)
+{
+    s_row d0 "Alpine, Xen dom0" "next=- domus=-"
+    s_row pve1 "Debian" "next=- domus=- pve=8.2.4"
+    s_row plain "Debian" "next=- domus=- pve=-"
+    s_row named "Debian" "next=- domus=vm1"
+} >"$work/gh.cache"
+assert_eq "holders: the ones that can, as the cache has them" "d0 pve1 named" "$(gh_run 0)"
+assert_eq "holders: with the ones never asked" "d0 pve1 named fresh" "$(gh_run 1)"
+assert_eq "holders: none of those left out" "pve1 fresh" "$(gh_run 1 d0 named)"
 # Not for a plain run, and not for a host with datasets of its own
 assert_not_contains "snapshot only for a release upgrade" "$(deploy_snap --run sweb)" "Snapshot before"
 assert_not_contains "snapshot own datasets" "$(deploy_snap --run=release-upgrade --set SNAPSHOT_DATASETS=rpool/ROOT sweb)" "Snapshot before"

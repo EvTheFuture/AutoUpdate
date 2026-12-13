@@ -828,8 +828,28 @@ settings.
 web   root@10.0.0.20   snap=zfshost:tank/vm/web,tank/vm/web-data
 ```
 
-Which host a guest is on is what the overview shows (`--refresh` asks the
-hosts). The snapshots are named `autoupgrade-YYYYMMDD-HHMMSS` (UTC), the
+Which host a guest is on is what the overview shows, from what each host
+said when it was last asked (`--refresh`, `r`): the guests running there
+at that moment. A guest that was down then, or was made since, is not
+known as its guest. So `deploy.sh` asks the hosts that can hold guests (a
+Xen dom0, a Proxmox VE host, a host that named guests) again by itself
+when it matters and a host of the run is not known as a guest of any:
+
+- before a release upgrade of a host that wants a snapshot it does not
+  take itself (here also the hosts that were never asked yet);
+- after a deploy that turns the snapshot on (`z`);
+- after the first deploy to a host that is new here.
+
+The output says so ("Not known as a guest of a host: NAME. Asking the
+hosts that can hold guests again"). A guest is found by its name: the
+host is named like the guest there, like `GUEST-HOST`, or has the guest's
+name as the first label of its address. One that is called something
+else there is still not found, and the message names who was asked:
+`snap=NAME:GUEST` on its line then names the host and what the guest is
+called there. `on=-` on a line says the host is no guest of a host here,
+and nobody is asked for it.
+
+The snapshots are named `autoupgrade-YYYYMMDD-HHMMSS` (UTC), the
 newest `SNAPSHOT_KEEP` (3) of each dataset or guest stay, and every one
 younger than `SNAPSHOT_KEEP_DAYS` (7) however many there are (several
 release upgrades in a day each make one, and a fault found after the

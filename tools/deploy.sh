@@ -7416,6 +7416,11 @@ snapshot_elsewhere() {
     else
         _se_up=$(awk -F '\t' -v h="$1" '$1 == "host" && $3 == h { print $7 }' "$stage/snap.tree" 2>/dev/null)
 
+        if [ -z "$_se_up" ] && [ -s "$stage/snap.asked" ]; then
+            echo "$1 is not known as a guest of a host of the hosts file, also after asking $(sed 's/ /, /g' "$stage/snap.asked") again just now (is it called something else there? snap=NAME:GUEST on its line names the host and what it is called there, or snap=NAME:DATASET its disks)"
+            return 1
+        fi
+
         if [ -z "$_se_up" ]; then
             echo "$1 is not known as a guest of a host of the hosts file (--refresh asks them; or snap=NAME:DATASET on its line says where its disks are)"
             return 1
@@ -7466,6 +7471,165 @@ snapshot_elsewhere() {
 
     rm -f "$_se_tmp"
     [ "$_se_made" = 1 ] && [ "$_se_bad" = 0 ]
+}
+
+# guests_unknown NAME... - of these hosts, the ones no host is known to
+# hold: not a guest that a host of the hosts file reported (hosts_tree),
+# and nothing on their line that says where they are (snap=, on=-)
+guests_unknown() {
+    # shellcheck disable=SC2046
+    hosts_tree $(all_targets) >"$stage/gu.tree" 2>/dev/null || : >"$stage/gu.tree"
+    hosts_lines >"$stage/gu.hosts"
+    printf '%s\n' "$@" >"$stage/gu.names"
+    awk -v tf="$stage/gu.tree" -v hf="$stage/gu.hosts" '
+        FILENAME == tf {
+            split($0, f, "\t")
+
+            if (f[1] == "host" && f[7] != "")
+                held[f[3]] = 1
+
+            next
+        }
+
+        FILENAME == hf {
+            for (i = 3; i <= NF; i++)
+                if ($i ~ /^snap=/ || $i == "on=-")
+                    held[$1] = 1
+
+            next
+        }
+
+        $1 != "" && !($1 in held) { print $1 }' "$stage/gu.tree" "$stage/gu.hosts" "$stage/gu.names"
+}
+
+# snapshot_unknown NAME... - of these hosts, the ones that want a
+# snapshot before a release upgrade which nobody is known to take: no
+# host is known to hold them (guests_unknown), they name no datasets of
+# their own, and they said SNAPSHOT=release, were never asked, or get
+# that setting with this deploy
+snapshot_unknown() {
+    _su_set=$(snapshot_setting SNAPSHOT "")
+
+    # Datasets of its own with this deploy: the host takes it itself
+    if [ -n "$(snapshot_setting SNAPSHOT_DATASETS "")" ]; then
+        return 0
+    fi
+    : >"$stage/su.cache"
+
+    if [ -f "$(status_file)" ]; then
+        cp "$(status_file)" "$stage/su.cache"
+    fi
+
+    guests_unknown "$@" >"$stage/su.names"
+    awk -v cf="$stage/su.cache" -v set="$_su_set" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+
+            return ""
+        }
+
+        FILENAME == cf {
+            split($0, f, "\t")
+            seen[f[1]] = 1
+
+            if (val(f[7], "snapown") + 0 > 0)
+                own[f[1]] = 1
+            else if (val(f[7], "snap") == "release")
+                want[f[1]] = 1
+
+            next
+        }
+
+        !($1 in own) && (set == "release" || !($1 in seen) || ($1 in want)) { print $1 }' "$stage/su.cache" "$stage/su.names"
+}
+
+# guests_holders ALL NAME... - the hosts of the hosts file here that can
+# hold guests, as the cache has them: a Xen dom0, a Proxmox VE host and
+# one that reported guests; with ALL 1 also one that was never asked.
+# None of NAME, and none of another control center (that one looks after
+# its own)
+guests_holders() {
+    _gh_all=$1
+    shift
+    printf '%s\n' "$@" >"$stage/gh.out"
+    hosts_own >"$stage/gh.hosts"
+    : >"$stage/gh.cache"
+
+    if [ -f "$(status_file)" ]; then
+        cp "$(status_file)" "$stage/gh.cache"
+    fi
+
+    awk -v of="$stage/gh.out" -v cf="$stage/gh.cache" -v all="$_gh_all" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+
+            return ""
+        }
+
+        FILENAME == of {
+            out[$1] = 1
+            next
+        }
+
+        FILENAME == cf {
+            split($0, f, "\t")
+            seen[f[1]] = 1
+            d = val(f[7], "domus")
+            p = val(f[7], "pve")
+
+            if (f[5] ~ /Xen dom0/ || (d != "" && d != "-") || (p != "" && p != "-"))
+                can[f[1]] = 1
+
+            next
+        }
+
+        $1 != "" && !($1 in out) && ((all == 1 && !($1 in seen)) || ($1 in can)) { print $1 }' "$stage/gh.out" "$stage/gh.cache" "$stage/gh.hosts"
+}
+
+# guests_ask ALL WHY NAME... - the hosts that can hold guests
+# (guests_holders ALL, without NAME) are asked again and their answers
+# kept in the cache, so a guest that was down, or not there yet, when its
+# host last answered is known as its guest. WHY is said first.
+# $stage/snap.asked: who was asked
+guests_ask() {
+    _ga_all=$1
+    _ga_why=$2
+    shift 2
+    : >"$stage/snap.asked"
+
+    # Nothing is kept without the cache
+    if ! status_used; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2046
+    set -- $(guests_holders "$_ga_all" "$@")
+
+    if [ $# = 0 ]; then
+        return 0
+    fi
+
+    echo "$_ga_why"
+    printf '%s' "$*" >"$stage/snap.asked"
+    _ga_limit=$job_limit
+    _ga_extra=$ssh_extra
+    _ga_progress=${DEPLOY_PROGRESS:-}
+
+    # What a watcher is shown stays that of the deploy
+    DEPLOY_PROGRESS=""
+    rm -rf "$stage/refresh"
+    refresh_run "$@"
+    job_limit=$_ga_limit
+    ssh_extra=$_ga_extra
+    DEPLOY_PROGRESS=$_ga_progress
 }
 
 # snapshots_file - what this control center had snapshotted for hosts
@@ -14208,7 +14372,7 @@ center_snap_plan() {
             else if (set == "release" && (($1 in guest) || index(so, " " $1 " ")))
                 yes[++y] = good "yes  " off $1 ", on the host that holds its disks"
             else if (set == "release")
-                no[++m] = warn "no   " off $1 ": on, but no host is known that holds its disks; it stops"
+                no[++m] = warn "?    " off $1 ": on, but no host is known that holds its disks: asked again first"
             else if (set == "no")
                 no[++m] = warn "no   " off $1 ": it is off there (z turns it on)"
             else
@@ -23201,9 +23365,32 @@ if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
     all_parallel=1
 fi
 
-# For the snapshot before a release upgrade: which host a guest is on
+# The hosts of this run that the cache does not know yet
+new_hosts=""
+
+if status_used; then
+    touch "$stage/new.cache"
+
+    if [ -f "$(status_file)" ]; then
+        cp "$(status_file)" "$stage/new.cache"
+    fi
+
+    new_hosts=$(printf '%s\n' "$@" | awk -F '\t' -v cf="$stage/new.cache" 'FILENAME == cf { seen[$1] = 1; next } $1 != "" && !($1 in seen) { printf "%s ", $1 }' "$stage/new.cache" -)
+fi
+
+# For the snapshot before a release upgrade: which host a guest is on. A
+# host that wants one and that no host is known to hold (it was down, or
+# not there yet, when its host last answered): the hosts that can hold
+# guests are asked again first
 case " $run_flags " in
 *" --release-upgrade "*)
+    _su_who=$(snapshot_unknown "$@" | tr '\n' ' ')
+
+    if [ -n "${_su_who% }" ]; then
+        # shellcheck disable=SC2086
+        guests_ask 1 "Not known as a guest of a host: ${_su_who% }. Asking the hosts that can hold guests again, for the snapshot:" $_su_who
+    fi
+
     # shellcheck disable=SC2046
     hosts_tree $(all_targets) >"$stage/snap.tree" 2>/dev/null || : >"$stage/snap.tree"
     ;;
@@ -23264,6 +23451,28 @@ if [ "$all_parallel" = 1 ]; then
 fi
 
 status_merge "$stage/deploy-jobs"
+
+# A host that is new here, or that got the snapshot before a release
+# upgrade turned on with this deploy (z), and that no host is known to
+# hold: the hosts that can hold guests are asked again, so it stands
+# under its host and it is known who takes its snapshot. The hosts of
+# this run have just answered
+if [ "$uninstall" != 1 ]; then
+    _dj_who=""
+
+    if [ -n "${new_hosts% }" ]; then
+        # shellcheck disable=SC2086
+        _dj_who=$(guests_unknown $new_hosts | tr '\n' ' ')
+    fi
+
+    if [ -z "${_dj_who% }" ] && [ "$(snapshot_setting SNAPSHOT "")" = release ]; then
+        _dj_who=$(snapshot_unknown "$@" | tr '\n' ' ')
+    fi
+
+    if [ -n "${_dj_who% }" ]; then
+        guests_ask 0 "Not known as a guest of a host: ${_dj_who% }. Asking the hosts that can hold guests again:" "$@"
+    fi
+fi
 
 # --gate: the hosts that have the gate now, for the control center
 if [ "$gate_setup" = 1 ] && cat "$stage"/deploy-jobs/*/activation >"$stage/activations" 2>/dev/null && [ -s "$stage/activations" ]; then

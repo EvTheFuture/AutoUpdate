@@ -165,7 +165,8 @@ The machine with the page does not need root on the hosts:
   Wait, which only puts the bar away.
 - Snapshots before a release upgrade: the Snap column says on, off or
   `-` (the host has not said yet; on is yellow when no host is known that
-  holds its disks). The panel of a host has Snapshot: turn on or off (`z`,
+  holds its disks: a release upgrade asks the hosts that can hold guests
+  again first, as does turning the snapshot on). The panel of a host has Snapshot: turn on or off (`z`,
   also for the picked hosts: off when all of them have it on, else on),
   and under Snapshots the setting, the latest ones with their time and
   the host they are on, and the command that goes back to one. Release
