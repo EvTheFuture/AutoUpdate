@@ -7125,6 +7125,48 @@ STUB
 chmod +x "$work/bbhead/head"
 echo kernel1b >"$broot/media/usb/boot/vmlinuz-lts"
 assert_contains "medium: no head -c on the stream" "$(PATH="$work/bbhead:$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium saved ("
+# The disk here is full while the medium comes: the reason is that, said
+# with where and how much room is left, not the exit code of the host
+# that was cut off by it (141). The writer of the medium fails as a full
+# disk makes it; every other cat is the real one
+mkdir -p "$work/bfull"
+cat >"$work/bfull/cat" <<'STUB'
+#!/bin/sh
+case "$(readlink "/proc/$$/fd/1" 2>/dev/null)" in
+*/medium/.incoming/medium.tar)
+    echo "cat: write error: No space left on device" >&2
+    exit 1
+    ;;
+esac
+PATH=${PATH#*:}
+exec cat "$@"
+STUB
+chmod +x "$work/bfull/cat"
+echo kernel1c >"$broot/media/usb/boot/vmlinuz-lts"
+bout=$(PATH="$work/bfull:$work/mbin:$PATH" deploy_backup --backup b2)
+assert_contains "medium, disk full here: the reason" "$bout" "==> b2: no backup of the boot medium: it could not be written here: No space left on device ($work/b-store/b2/self/state/medium, "
+assert_contains "medium, disk full here: the room left" "$bout" " MB free)"
+assert_not_contains "medium, disk full here: not an exit code" "$bout" "it ended with exit"
+assert_not_contains "medium, disk full here: nothing is called saved" "$bout" "boot medium saved"
+assert_eq "medium, disk full here: nothing half left behind" no "$([ -e "$work/b-store/b2/self/state/medium/.incoming" ] && echo yes || echo no)"
+# With room again it is taken
+assert_contains "medium, room again: taken" "$(PATH="$work/mbin:$PATH" deploy_backup --backup b2)" "==> b2: boot medium saved ("
+# What the writer said, in words: the name of the program is left out, a
+# writer that said nothing is still a failure, and one that wrote is none
+eval "$(sed -n '/^backup_write() {/,/^}/p; /^backup_write_why() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/bk"
+printf 'abc' | backup_write "$work/bk/out" "$work/bk/note"
+assert_eq "keep: written, and no failure" "abc " "$(cat "$work/bk/out") $(backup_write_why "$work/bk/note" "$work/bk")"
+printf 'abc' | backup_write "$work/bk/out.gz" "$work/bk/note" gzip -1
+assert_eq "keep: through a packer" abc "$(gzip -dc "$work/bk/out.gz")"
+printf 'abc' | backup_write "$work/bk/none/out" "$work/bk/note"
+assert_contains "keep: a place that is not there" "$(backup_write_why "$work/bk/note" "$work/bk")" "it could not be written here: "
+printf 'abc' | backup_write /dev/full "$work/bk/note"
+assert_contains "keep: a full disk" "$(backup_write_why "$work/bk/note" "$work/bk")" "it could not be written here: No space left on device ($work/bk, "
+printf 'abc' | backup_write "$work/bk/out" "$work/bk/note" false
+assert_contains "keep: a writer that failed without a word" "$(backup_write_why "$work/bk/note" "$work/bk")" "it could not be written here: the writing failed ($work/bk"
+printf 'abc' | backup_write "$work/bk/out" "$work/bk/note"
+assert_eq "keep: written again, the old failure is gone" "" "$(backup_write_why "$work/bk/note" "$work/bk")"
 # Which volumes: all, none, the named ones
 assert_contains "volumes: --volumes takes them now" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --volumes b2)" "==> b2: volume vg0/lv_images saved"
 assert_not_contains "volumes: --no-volumes" "$(PATH="$work/mbin:$PATH" deploy_backup --backup --no-volumes b2)" "volume vg0/lv_images saved"

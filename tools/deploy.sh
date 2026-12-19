@@ -18886,6 +18886,38 @@ $(if [ -s "$1/meta/volumes" ]; then
 README
 }
 
+# backup_write FILE NOTE [COMMAND...] - what comes on the input is written
+# to FILE, through COMMAND when one is given (a packer). When that cannot
+# be done (the disk here is full, say) NOTE.fail is there, and NOTE has
+# what the writer said
+# shellcheck disable=SC2317,SC2329
+backup_write() {
+    _bk_f=$1
+    _bk_n=$2
+    shift 2
+    rm -f "$_bk_n" "$_bk_n.fail"
+
+    if [ $# = 0 ]; then
+        set -- cat
+    fi
+
+    { "$@" >"$_bk_f"; } 2>"$_bk_n" || : >"$_bk_n.fail"
+}
+
+# backup_write_why NOTE DIR - why what came could not be kept in DIR, after
+# backup_write: what the writer said, and the room that is left there.
+# Nothing when it was kept
+# shellcheck disable=SC2317,SC2329
+backup_write_why() {
+    if [ ! -e "$1.fail" ]; then
+        return 0
+    fi
+
+    _bkw=$(tr -d '\r' <"$1" 2>/dev/null | grep -v '^$' | tail -n 1 | sed 's/^[A-Za-z0-9._/-]*: //; s/^write error: //; s/^stdout: //')
+    _bkw_free=$(df -Pk "$2" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')
+    printf 'it could not be written here: %s (%s%s)' "${_bkw:-the writing failed}" "$2" "${_bkw_free:+, $_bkw_free MB free}"
+}
+
 # backup_medium NAME DIR STORE - fetch the boot medium of a diskless host
 # into STORE/medium, a directory for each with restore-usb.sh in it; only
 # when it changed. Says how it went, and sets _bm_why when it gave none
@@ -18907,6 +18939,7 @@ backup_medium() {
     rm -rf "$_bm_store/.incoming"
     mkdir -p "$_bm_store/.incoming"
     : >"$_bm_dir/mhead"
+    rm -f "$_bm_dir/mkeep" "$_bm_dir/mkeep.fail"
     phase_set "$_bm_dir" "fetching the boot medium"
     echo "$_bm_store/.incoming/medium.tar" >"$_bm_dir/watch"
     echo medium >"$_bm_dir/cur"
@@ -18944,7 +18977,7 @@ $(remote_medium_script)")
             # tar after it would be gone
             "#meta "*) dd bs=1 count="$(printf '%s' "${_bm_line#\#meta }" | tr -cd '0-9')" 2>/dev/null >"$_bm_store/.incoming/meta.tar.gz" ;;
             "#data")
-                cat >"$_bm_store/.incoming/medium.tar"
+                backup_write "$_bm_store/.incoming/medium.tar" "$_bm_dir/mkeep"
                 break
                 ;;
             "#size "*)
@@ -18973,8 +19006,13 @@ $(remote_medium_script)")
     _bm_miss=$(sed -n 's/^#miss //p' "$_bm_dir/mhead" | head -n 1)
     _bm_err=$(sed -n 's/^#error //p' "$_bm_dir/mhead" | head -n 1)
 
+    _bm_kept=$(backup_write_why "$_bm_dir/mkeep" "$_bm_store")
+
     if [ -n "$_bm_err" ]; then
         _bm_why=$_bm_err
+    elif [ -n "$_bm_kept" ]; then
+        # Before the exit code: the host was only cut off by it
+        _bm_why=$_bm_kept
     elif [ "$_bm_rc" = 124 ]; then
         _bm_why="nothing came for $(conf_number BACKUP_STALL 900 60 86400)s (BACKUP_STALL), given up"
     elif [ "$_bm_rc" != 0 ] && [ "$_bm_rc" != 1 ]; then
@@ -19441,6 +19479,7 @@ backup_volume() {
     mkdir -p "$_bo_d" && chmod 700 "$_bo_d"
     rm -f "$_bo_d/.incoming"
     : >"$_bv_dir/vhead"
+    rm -f "$_bv_dir/vkeep" "$_bv_dir/vkeep.fail"
     phase_set "$_bv_dir" "fetching the volume $_bo_vol ($3)"
     echo "$_bo_d/.incoming" >"$_bv_dir/watch"
     echo "volume:$_bo_vol" >"$_bv_dir/cur"
@@ -19472,7 +19511,7 @@ $(remote_volume_script)")
 
             case "$_bo_line" in
             "#data")
-                "$_bo_zip" -1 >"$_bo_d/.incoming"
+                backup_write "$_bo_d/.incoming" "$_bv_dir/vkeep" "$_bo_zip" -1
                 break
                 ;;
             "#"*) printf '%s\n' "$_bo_line" >>"$_bv_dir/vhead" ;;
@@ -19485,8 +19524,12 @@ $(remote_volume_script)")
     _bo_note=$(sed -n 's/^#note //p' "$_bv_dir/vhead" | paste -s -d ';' - | sed 's/;/; /g')
     _bo_err=$(sed -n 's/^#error //p' "$_bv_dir/vhead" | head -n 1)
 
+    _bo_kept=$(backup_write_why "$_bv_dir/vkeep" "$_bo_d")
+
     if [ -n "$_bo_err" ]; then
         :
+    elif [ -n "$_bo_kept" ]; then
+        _bo_err=$_bo_kept
     elif [ "$_bo_rc" = 124 ]; then
         _bo_err="nothing came for $(conf_number BACKUP_STALL 900 60 86400)s (BACKUP_STALL), given up"
     elif [ "$_bo_rc" != 0 ]; then
@@ -19961,6 +20004,7 @@ backup_extra() {
     mkdir -p "$_bx_d" && chmod 700 "$_bx_d"
     rm -f "$_bx_d/.incoming"
     : >"$_bx_dir/xhead"
+    rm -f "$_bx_dir/xkeep" "$_bx_dir/xkeep.fail"
     _bx_f=$(backup_state "$_bx_d" file)
 
     # The sum only counts while the newest run has a copy
@@ -19985,7 +20029,7 @@ backup_extra() {
 
             case "$_bx_line" in
             "#data")
-                cat >"$_bx_d/.incoming"
+                backup_write "$_bx_d/.incoming" "$_bx_dir/xkeep"
                 break
                 ;;
             "#"*) printf '%s\n' "$_bx_line" >>"$_bx_dir/xhead" ;;
@@ -20001,8 +20045,12 @@ backup_extra() {
     _bx_err=$(sed -n 's/^#error //p' "$_bx_dir/xhead" | head -n 1)
     _bx_note=""
 
+    _bx_kept=$(backup_write_why "$_bx_dir/xkeep" "$_bx_d")
+
     if [ -n "$_bx_err" ]; then
         :
+    elif [ -n "$_bx_kept" ]; then
+        _bx_err=$_bx_kept
     elif [ "$_bx_rc" = 124 ]; then
         _bx_err="nothing came for $(conf_number BACKUP_STALL 900 60 86400)s (BACKUP_STALL), given up"
     elif [ "$_bx_rc" != 0 ] && [ "$_bx_rc" != 1 ]; then
@@ -20266,6 +20314,7 @@ backup_host() {
         for _bh_try in 1 2; do
             _bh_cmd=$(backup_remote_cmd "${_bh_skip:-$_bh_last}")
             : >"$_bh_dir/head"
+            rm -f "$_bh_dir/keep" "$_bh_dir/keep.fail"
             # shellcheck disable=SC2086
             {
                 limited $ssh_cmd $h_opts "$h_target" "$_bh_cmd" 2>"$_bh_dir/err" && _bh_rc=0 || _bh_rc=$?
@@ -20275,7 +20324,7 @@ backup_host() {
 
                     case "$_bh_line" in
                     "#data")
-                        cat >"$_bh_store/.incoming"
+                        backup_write "$_bh_store/.incoming" "$_bh_dir/keep"
                         break
                         ;;
                     "#"*) printf '%s\n' "$_bh_line" >>"$_bh_dir/head" ;;
@@ -20299,8 +20348,12 @@ backup_host() {
         _bh_note=$(sed -n 's/^#note //p' "$_bh_dir/head" | paste -s -d ';' - | sed 's/;/; /g')
         _bh_err=$(sed -n 's/^#error //p' "$_bh_dir/head" | head -n 1)
 
+        _bh_kept=$(backup_write_why "$_bh_dir/keep" "$_bh_store")
+
         if [ -n "$_bh_err" ]; then
             _bh_why=$_bh_err
+        elif [ -n "$_bh_kept" ]; then
+            _bh_why=$_bh_kept
         elif [ "$_bh_rc" = 124 ]; then
             _bh_why="no end within ${backup_limit}s"
         elif [ "$_bh_rc" != 0 ] && { [ "$_bh_kind" != tar ] || [ "$_bh_rc" != 1 ]; }; then
