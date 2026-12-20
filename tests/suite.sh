@@ -5781,7 +5781,7 @@ mkdir -p "$work/jl/wave-2/1" "$work/jl/wave-2/2" "$work/jl/wave-2/3"
 echo h1 >"$work/jl/wave-2/1/name"
 echo h2 >"$work/jl/wave-2/2/name"
 echo h3 >"$work/jl/wave-2/3/name"
-echo $(($(date +%s) - 75)) >"$work/jl/wave-2/1/start"
+echo "$(($(date +%s) - 75))" >"$work/jl/wave-2/1/start"
 echo "upgrading packages" >"$work/jl/wave-2/1/phase"
 date +%s >"$work/jl/wave-2/3/start"
 : >"$work/jl/wave-2/3/end"
@@ -5850,7 +5850,7 @@ cres() {
         }
         rm -f "$work/cres.over" "$work/cres.did"
         center_results r1
-        echo "over=$cr_over" >>"$work/cres.screen"
+        echo "over=${cr_over:-}" >>"$work/cres.screen"
     ) >/dev/null 2>&1
     cat "$work/cres.screen"
 }
