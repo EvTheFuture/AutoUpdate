@@ -9018,6 +9018,11 @@ jobs_run() {
             mv -f "$DEPLOY_PROGRESS.new" "$DEPLOY_PROGRESS" 2>/dev/null || true
         fi
 
+        # And who is at work on what, for its list of the hosts of a run
+        if [ -n "${DEPLOY_RESULTS:-}" ] && [ "${jobs_show:-}" = deploy_show ]; then
+            jobs_live "$_jr_root" "$_jr_total"
+        fi
+
         # Without a terminal: what the hosts that ended said, as it is
         if [ "$board_tty" != 1 ] && [ -n "$_jr_ended" ]; then
             cat "$stage/board.done"
@@ -9204,11 +9209,56 @@ deploy_show() {
     fi
 }
 
+# result_id DIR - in r_id what a host of a run is called in its results:
+# the directory of its job with the one it is in ("wave-2-1"), so the
+# hosts of two waves of one run do not share a number
+result_id() {
+    r_id=${1%/*}
+    r_id=${r_id##*/}-${1##*/}
+}
+
+# jobs_live ROOT TOTAL - for the overview's list of a run that goes on
+# (DEPLOY_RESULTS): the hosts of ROOT that have not ended, a line each in
+# "live": the ID their result will have, the name, run or wait, the step
+# it is at and the seconds it has been at work. Read without another
+# program: this is done at every look at the jobs
+jobs_live() {
+    _jl_now=$(date +%s)
+    _jl_i=1
+    mkdir -p "$DEPLOY_RESULTS"
+    : >"$DEPLOY_RESULTS/live.new"
+
+    while [ "$_jl_i" -le "$2" ]; do
+        _jl_d="$1/$_jl_i"
+        _jl_i=$((_jl_i + 1))
+
+        if [ -f "$_jl_d/end" ]; then
+            continue
+        fi
+
+        _jl_n=""
+        _jl_p=""
+        _jl_s=""
+        read -r _jl_n <"$_jl_d/name" || true
+        result_id "$_jl_d"
+
+        if [ -f "$_jl_d/start" ]; then
+            read -r _jl_s <"$_jl_d/start" || true
+            read -r _jl_p <"$_jl_d/phase" 2>/dev/null || true
+            printf '%s\t%s\trun\t%s\t%s\n' "$r_id" "$_jl_n" "$_jl_p" "$((_jl_now - ${_jl_s:-$_jl_now}))" >>"$DEPLOY_RESULTS/live.new"
+        else
+            printf '%s\t%s\twait\t\t0\n' "$r_id" "$_jl_n" >>"$DEPLOY_RESULTS/live.new"
+        fi
+    done
+
+    mv -f "$DEPLOY_RESULTS/live.new" "$DEPLOY_RESULTS/live" 2>/dev/null || true
+}
+
 # result_keep DIR SEVERITY LINE FILE - how a host of a run in the
 # background ended, for the overview's list of them (DEPLOY_RESULTS, set
-# by the overview): a line in "hosts" (number, name, 0 fine, 1 a warning,
+# by the overview): a line in "hosts" (its ID, name, 0 fine, 1 a warning,
 # 2 failed, what happened), what there is to say about it in a file by
-# its number, and everything it said in NUMBER.out
+# its ID, and everything it said in ID.out
 # shellcheck disable=SC2317,SC2329
 result_keep() {
     if [ -z "${DEPLOY_RESULTS:-}" ]; then
@@ -9216,7 +9266,8 @@ result_keep() {
     fi
 
     mkdir -p "$DEPLOY_RESULTS"
-    _rk_n=${1##*/}
+    result_id "$1"
+    _rk_n=$r_id
     printf '%s\t%s\t%s\t%s\n' "$_rk_n" "$(cat "$1/name")" "$2" "$3" >>"$DEPLOY_RESULTS/hosts"
     sed "s/$(printf '\033')\\[[0-9;]*m//g" "$1/out" 2>/dev/null | tr -d '\r' >"$DEPLOY_RESULTS/$_rk_n.out"
 
@@ -12392,27 +12443,55 @@ center_view_run() {
         return 0
     fi
 
+    # A run of several hosts that goes on: the list of them, which
+    # follows it
+    if [ -e "$_cvr_f.d/list" ]; then
+        center_run_list "$1"
+        return 0
+    fi
+
     _cvr_from=+1
 
     # Ctrl-C asks: back to the overview (the run goes on), abort it, or
     # Esc goes on watching (from its last lines)
     while :; do
         ui_term_restore
+        # No key is echoed into what it writes
+        stty -echo <&4 2>/dev/null || true
         printf '%s[2J%s[H' "$E" "$E" >&2
         printf '%s%s%s\n\n' "${S_WARN:-}" "$(cat "$_cvr_f.cmd" 2>/dev/null)  (Ctrl-C: back to the overview, or abort it)" "${S_OFF:-}" >&2
         tail -n "$_cvr_from" -f "$_cvr_f.log" >&2 &
         _cvr_t=$!
         _cvr_stop=0
         # Ctrl-C ends the watching in a shell of its own and is ignored here
-        # (no trap runs in this shell: see center_shell)
+        # (no trap runs in this shell: see center_shell). A run that turns
+        # out to be one of several hosts (it says so moments after its
+        # start) is shown as the list of them
         trap '' INT
         (
             trap 'exit 3' INT
 
             while center_run_alive "$1"; do
+
+                if [ -e "$_cvr_f.d/list" ]; then
+                    exit 4
+                fi
+
                 sleep 0.3 2>/dev/null || sleep 1
             done
-        ) || _cvr_stop=1
+        ) || _cvr_stop=$?
+
+        if [ "$_cvr_stop" = 4 ]; then
+            kill "$_cvr_t" 2>/dev/null || true
+            wait "$_cvr_t" 2>/dev/null || true
+            trap 'center_int' INT
+            center_run_list "$1"
+            return 0
+        fi
+
+        if [ "$_cvr_stop" != 0 ]; then
+            _cvr_stop=1
+        fi
 
         # What it wrote last, before the view goes
         sleep 0.5 2>/dev/null || sleep 1
@@ -12491,25 +12570,106 @@ center_view_run() {
     center_load
 }
 
-# center_results ID - how each host of a run that is over ended, a line
-# each, the ones that failed first, then those with warnings: a host with
-# something to say opens to it (Right, Enter) and closes again (Left), *
-# opens every one that has, l shows everything a host said
+# center_results_rows DIR LIVE - the hosts of a run for its list, a line
+# each: ID, name, 0 fine / 1 a warning / 2 failed / - not over, what
+# there is to say, and end, run or wait. The ones that failed first, then
+# those with warnings, then (LIVE 1, the run goes on) the ones at work
+# with their step and how long they have been at it and the ones that
+# wait, then the fine ones
+center_results_rows() {
+    : >>"$1/hosts"
+    : >"$stage/cr.live"
+    : >"$stage/cr.todo"
+
+    if [ "$2" = 1 ]; then
+        cat "$1/live" >"$stage/cr.live" 2>/dev/null || true
+        cat "$1/todo" >"$stage/cr.todo" 2>/dev/null || true
+    fi
+
+    awk -F '\t' -v OFS='\t' -v hf="$1/hosts" -v lf="$stage/cr.live" '
+        FILENAME == hf {
+            over[$1] = 1
+            print ($3 == 2 ? 0 : $3 == 1 ? 1 : 4), $2, $1, $2, $3, $4, "end"
+            next
+        }
+
+        # A host that ended since "live" was written has its line already
+        FILENAME == lf {
+            if ($1 in over)
+                next
+
+            if ($3 == "run")
+                print 2, sprintf("%06d", NR), $1, $2, "-", ($4 == "" || $4 == "queued" ? "at work" : $4) sprintf("  %d:%02d", $5 / 60, $5 % 60), "run"
+            else
+                print 3, sprintf("%06d", NR), $1, $2, "-", "waits", "wait"
+
+            next
+        }
+
+        $1 != "" { print 3, sprintf("9%06d", NR), "todo-" $1, $1, "-", ($2 == "" ? "waits" : "waits for wave " $2), "wait" }
+    ' "$1/hosts" "$stage/cr.live" "$stage/cr.todo" | sort -t '	' -k 1,1n -k 2,2 | cut -f 3-
+}
+
+# center_results ID - the hosts of a run, a line each (center_results_rows):
+# a host with something to say opens to it (Right, Enter) and closes again
+# (Left), * opens every one that has, l shows everything a host said.
+# While the run goes on the list follows it, every second, o shows what
+# the run writes as it comes and a aborts it (asked once more); cr_over
+# is 1 when it returns because a run that went on is over, else 0 (the
+# list was left)
 center_results() {
     _cr_d=$(center_runs_dir)/$1.d
-    sort -t '	' -k 3,3nr -k 2,2 "$_cr_d/hosts" >"$stage/cr.hosts"
-    _cr_n=$(wc -l <"$stage/cr.hosts" | tr -d ' ')
-    _cr_w=$(awk -F '\t' '{ if (length($2) > m) m = length($2) } END { print m + 0 }' "$stage/cr.hosts")
-    _cr_sum=$(awk -F '\t' '{ c[$3]++ } END { printf "%d host(s): %d failed, %d with warnings, %d fine", NR, c[2], c[1], c[0] }' "$stage/cr.hosts")
     _cr_at=1
     _cr_open=" "
     _cr_top=0
     _cr_msg=""
+    _cr_id=""
+    _cr_was=0
+    cr_over=0
     ui_term_raw
 
     while :; do
+        _cr_live=0
+
+        if center_run_alive "$1"; then
+            _cr_live=1
+            _cr_was=1
+        elif [ "$_cr_was" = 1 ]; then
+            cr_over=1
+            return 0
+        fi
+
+        center_results_rows "$_cr_d" "$_cr_live" >"$stage/cr.hosts"
+        _cr_n=$(wc -l <"$stage/cr.hosts" | tr -d ' ')
+        _cr_w=$(awk -F '\t' '{ if (length($2) > m) m = length($2) } END { print m + 0 }' "$stage/cr.hosts")
+
+        if [ "$_cr_live" = 1 ]; then
+            _cr_sum=$(awk -F '\t' '{ c[$5 == "end" ? $3 : $5]++ } END {
+                printf "%d host(s): %d at work, %d waiting, %d failed, %d with warnings, %d fine", NR, c["run"], c["wait"], c[2], c[1], c[0] }' "$stage/cr.hosts")
+        else
+            _cr_sum=$(awk -F '\t' '{ c[$3]++ } END { printf "%d host(s): %d failed, %d with warnings, %d fine", NR, c[2], c[1], c[0] }' "$stage/cr.hosts")
+        fi
+
+        # The cursor stays on its host when the lines change places
+        if [ -n "$_cr_id" ]; then
+            _cr_found=$(awk -F '\t' -v id="$_cr_id" '$1 == id { print NR; exit }' "$stage/cr.hosts")
+
+            if [ -n "$_cr_found" ]; then
+                _cr_at=$_cr_found
+            fi
+        fi
+
+        if [ "$_cr_at" -gt "$_cr_n" ]; then
+            _cr_at=$_cr_n
+        fi
+
+        if [ "$_cr_at" -lt 1 ]; then
+            _cr_at=1
+        fi
+
         ui_measure
         _cr_page=$((TERM_ROWS - 6))
+        echo 1 >"$stage/cr.cur"
 
         # Every host, and under an open one what there is to say; where
         # the line of the cursor is
@@ -12517,12 +12677,12 @@ center_results() {
             -v mw="$M_WARN" -v mg="$M_GOOD" -v mb="$M_BAD" -v cur="$stage/cr.cur" '
             {
                 f = dir "/" $1
-                has = ((getline probe < f) > 0)
+                has = ($5 == "end" && (getline probe < f) > 0)
                 close(f)
                 op = (index(open, " " $1 " ") > 0)
                 o++
                 fmt = "%s%s%s %-" w "s  %s\n"
-                printf fmt, ($3 == 2 ? mb : $3 == 1 ? mw : mg), (NR == at ? ">" : " "), (has ? (op ? "-" : "+") : " "), $2, $4
+                printf fmt, ($5 != "end" ? "" : $3 == 2 ? mb : $3 == 1 ? mw : mg), (NR == at ? ">" : " "), (has ? (op ? "-" : "+") : " "), $2, $4
 
                 if (NR == at)
                     print o >cur
@@ -12563,25 +12723,44 @@ EOF
         fi
 
         _cr_msg=""
-        ui_flush "How it went: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
-            "Up/Down move, Right/Enter open, Left close, * open all with something, c close all, l all it said, q back"
         _cr_id=$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 1)
+        _cr_kind=$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 5)
 
-        case "$(tui_key)" in
+        if [ "$_cr_live" = 1 ]; then
+            ui_flush "Run going on: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
+                "Enter open, l host output, o live output, a abort, Esc back (it goes on)"
+            _cr_key=$(tui_wait=10 tui_key)
+        else
+            ui_flush "How it went: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
+                "Up/Down move, Right/Enter open, Left close, * open all with something, c close all, l all it said, q back"
+            _cr_key=$(tui_key)
+        fi
+
+        case "$_cr_key" in
+        tick) ;;
         up | k)
             if [ "$_cr_at" -gt 1 ]; then
                 _cr_at=$((_cr_at - 1))
+                _cr_id=""
             fi
             ;;
         down | j)
             if [ "$_cr_at" -lt "$_cr_n" ]; then
                 _cr_at=$((_cr_at + 1))
+                _cr_id=""
             fi
             ;;
-        home) _cr_at=1 ;;
-        end) _cr_at=$_cr_n ;;
+        home)
+            _cr_at=1
+            _cr_id=""
+            ;;
+        end)
+            _cr_at=$_cr_n
+            _cr_id=""
+            ;;
         pgup)
             _cr_at=$((_cr_at - _cr_page))
+            _cr_id=""
 
             if [ "$_cr_at" -lt 1 ]; then
                 _cr_at=1
@@ -12589,6 +12768,7 @@ EOF
             ;;
         pgdn)
             _cr_at=$((_cr_at + _cr_page))
+            _cr_id=""
 
             if [ "$_cr_at" -gt "$_cr_n" ]; then
                 _cr_at=$_cr_n
@@ -12601,7 +12781,11 @@ EOF
                 _cr_open=$(printf '%s' "$_cr_open" | sed "s/ $_cr_id / /")
                 ;;
             *)
-                if [ -s "$_cr_d/$_cr_id" ]; then
+                if [ "$_cr_kind" = run ]; then
+                    _cr_msg="it is at work: o shows what the run writes as it comes"
+                elif [ "$_cr_kind" = wait ]; then
+                    _cr_msg="it waits for its turn"
+                elif [ -s "$_cr_d/$_cr_id" ]; then
                     _cr_open="$_cr_open$_cr_id "
                 else
                     _cr_msg="nothing more to say about this one; l shows all it said"
@@ -12621,15 +12805,104 @@ EOF
             ;;
         c) _cr_open=" " ;;
         l)
-            if [ -s "$_cr_d/$_cr_id.out" ]; then
+            if [ "$_cr_kind" != end ]; then
+                _cr_msg="it has not ended yet: o shows what the run writes as it comes"
+            elif [ -s "$_cr_d/$_cr_id.out" ]; then
                 ui_pager "$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 2)" "$_cr_d/$_cr_id.out"
             else
                 _cr_msg="it said nothing"
             fi
             ;;
+        o | O)
+            if [ "$_cr_live" = 1 ]; then
+                center_run_output "$1"
+                ui_term_raw
+                ui_invalidate
+            else
+                _cr_msg="the run is over: l shows all a host said"
+            fi
+            ;;
+        a | A)
+            if [ "$_cr_live" != 1 ]; then
+                _cr_msg="the run is over"
+            elif ui_modal_confirm "Abort the run" "Are you sure you want to abort this run?" "" \
+                "A host it is at work on is cut off where it is: an upgrade" "or a release upgrade can be left half done there."; then
+                center_run_stop "$1"
+                c_msg="the run was aborted; v shows what it said"
+                ui_invalidate
+            else
+                ui_invalidate
+            fi
+            ;;
         q | Q | esc | eof) return 0 ;;
         esac
     done
+}
+
+# center_run_output ID - what the run ID writes, as it comes, from its
+# start, until Ctrl-C or its end. No key is echoed into it: a line typed
+# there would move the status lines it writes over
+center_run_output() {
+    _cro_f=$(center_runs_dir)/$1
+    ui_term_restore
+    stty -echo <&4 2>/dev/null || true
+    printf '%s[2J%s[H' "$E" "$E" >&2
+    printf '%s%s%s\n\n' "${S_WARN:-}" "$(cat "$_cro_f.cmd" 2>/dev/null)  (Ctrl-C: back to the list of its hosts)" "${S_OFF:-}" >&2
+    tail -n +1 -f "$_cro_f.log" >&2 &
+    _cro_t=$!
+    # Ctrl-C ends the watching in a shell of its own and is ignored here
+    # (no trap runs in this shell: see center_shell)
+    trap '' INT
+    (
+        trap 'exit 3' INT
+
+        while center_run_alive "$1"; do
+            sleep 0.3 2>/dev/null || sleep 1
+        done
+    ) || true
+
+    # What it wrote last, before the view goes
+    sleep 0.5 2>/dev/null || sleep 1
+    kill "$_cro_t" 2>/dev/null || true
+    wait "$_cro_t" 2>/dev/null || true
+    trap 'center_int' INT
+}
+
+# center_run_list ID - the list of the hosts of the run ID
+# (center_results). When the run ends while it is shown: the reboots it
+# left are asked about as after any run, then the list again, of a run
+# that is over
+center_run_list() {
+    _crl_f=$(center_runs_dir)/$1
+
+    while :; do
+        center_results "$1"
+
+        if [ "$cr_over" != 1 ]; then
+            break
+        fi
+
+        : >"$_crl_f.seen"
+        cp "$_crl_f.reboots" "$stage/c.reboots" 2>/dev/null || : >"$stage/c.reboots"
+
+        if [ -s "$stage/c.reboots" ]; then
+            ui_term_restore
+            printf '%s[2J%s[H' "$E" "$E" >&2
+            center_reboot_ask || true
+        fi
+
+        : >"$stage/c.reboots"
+    done
+
+    if center_run_alive "$1"; then
+        c_msg="the run goes on in the background; the title says how far, v shows it again"
+    elif [ -f "$_crl_f.rc" ]; then
+        : >"$_crl_f.seen"
+    fi
+
+    ui_term_raw
+    ui_invalidate
+    center_load
 }
 
 # center_runs_note - a run that ended unseen in the background: say so
@@ -21403,8 +21676,9 @@ center_main() {
                 "u            deploy and run autoupgrade now" \
                 "b            the same, rebooting when needed" \
                 "t            a test notification" \
-                "v            the output of the run going on (or the last);" \
-                "             Ctrl-C there goes back, the run goes on" \
+                "v            the run going on (or the last): its hosts, a" \
+                "             line each with the step they are at; Esc goes" \
+                "             back, the run goes on" \
                 "p            fetch a backup, asks what to take" \
                 "P            from every host, the preset of each" \
                 "C            cancel the reboot autoupgrade waits to do" \
@@ -23377,7 +23651,10 @@ deploy_wave() {
     _dw_root=$1
     shift
 
-    if [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
+    # Side by side, also a wave of one host of a run that has a list of
+    # its hosts (run_listed): only so it is in that list, at work and with
+    # how it ended (a dom0 is often alone in the last wave)
+    if { [ $# -gt 1 ] || [ "${run_listed:-0}" = 1 ]; } && [ "$jobs" -gt 1 ]; then
         # In parallel nothing can ask for a password or a host key
         job_limit=${job_timeout:-900}
 
@@ -23459,6 +23736,19 @@ case " $run_flags " in
     ;;
 esac
 
+# For the overview's list of the hosts of a run in the background
+# (DEPLOY_RESULTS): "list" says there is one (several hosts, side by
+# side), "todo" has the hosts that no wave has taken yet, each with the
+# number of its wave once that is known
+run_listed=0
+
+if [ -n "${DEPLOY_RESULTS:-}" ] && [ $# -gt 1 ] && [ "$jobs" -gt 1 ]; then
+    run_listed=1
+    mkdir -p "$DEPLOY_RESULTS"
+    printf '%s\n' "$@" >"$DEPLOY_RESULTS/todo"
+    : >"$DEPLOY_RESULTS/list"
+fi
+
 # A run goes in waves: the hosts under another one (a dom0's guests) are
 # done, and back when they reboot, before that one runs and may reboot
 waves=1
@@ -23483,6 +23773,13 @@ if [ "$waves" -gt 1 ]; then
         fi
 
         echo "Wave $_dj_wave of $waves: $_dj_line"
+
+        # The hosts of the waves after this one still wait
+        if [ "$run_listed" = 1 ]; then
+            awk -v w="$_dj_wave" 'NR > w { for (i = 1; i <= NF; i++) print $i "\t" NR }' "$stage/waves" >"$DEPLOY_RESULTS/todo.new"
+            mv -f "$DEPLOY_RESULTS/todo.new" "$DEPLOY_RESULTS/todo"
+        fi
+
         # shellcheck disable=SC2086
         deploy_wave "$stage/wave-$_dj_wave" $_dj_line
         _dj_k=1
@@ -23499,7 +23796,16 @@ if [ "$waves" -gt 1 ]; then
 
     run_wait=$_dj_wait
 else
+    if [ "$run_listed" = 1 ]; then
+        rm -f "$DEPLOY_RESULTS/todo"
+    fi
+
     deploy_wave "$stage/deploy-jobs" "$@"
+fi
+
+# Nobody waits or is at work any more
+if [ "$run_listed" = 1 ]; then
+    rm -f "$DEPLOY_RESULTS/todo" "$DEPLOY_RESULTS/live"
 fi
 
 # With -v every output was shown: the summary sums up; otherwise each host

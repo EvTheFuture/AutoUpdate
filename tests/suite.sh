@@ -5426,6 +5426,17 @@ assert_contains "waves second" "$wout" "Wave 2 of 3: g1"
 assert_contains "waves last" "$wout" "Wave 3 of 3: d0"
 assert_eq "waves every host done" 4 "$(printf '%s\n' "$wout" | grep -c 'done, autoupgrade: ok')"
 assert_not_contains "waves for a run only" "$(DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 d0 g1)" "Wave"
+# For the overview's list of the hosts of a run: every host of every wave
+# has its line with an ID of its own, also the one that is alone in its
+# wave (the dom0), and nobody waits or is at work once it is over
+rm -rf "$work/w-res"
+wout=$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" DEPLOY_RESULTS="$work/w-res" FAKESSH_LOCK="$work/w-ssh.lock" deploy_run -j 2 --run d0 g1 g2 x)
+assert_contains "waves, listed: still in waves" "$wout" "Wave 3 of 3: d0"
+assert_eq "waves, listed: every host with an ID of its own" "wave-1-1 g2|wave-1-2 x|wave-2-1 g1|wave-3-1 d0" \
+    "$(cut -f 1,2 "$work/w-res/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
+assert_eq "waves, listed: what each said, kept apart" 4 "$(find "$work/w-res" -name '*.out' | wc -l | tr -d ' ')"
+assert_eq "waves, listed: a list, and nobody left in it" "yes no no" \
+    "$([ -e "$work/w-res/list" ] && echo yes || echo no) $([ -e "$work/w-res/live" ] && echo yes || echo no) $([ -e "$work/w-res/todo" ] && echo yes || echo no)"
 assert_not_contains "no waves without the dom0" "$(STUB_RC=0 DEPLOY_HOSTS="$work/w-hosts.conf" deploy_run -j 1 --run g2 x)" "Wave"
 
 # --config-from: the settings of another host for this one; two names
@@ -5755,7 +5766,35 @@ chmod +x "$work/check-fine" "$work/check-warn"
 rm -rf "$work/p-fine" "$work/p-warn"
 DEPLOY_CHECK_CMD="$work/check-fine" DEPLOY_RESULTS="$work/p-fine" deploy_par pa pc >/dev/null
 assert_eq "results: a check that found nothing is fine" "pa 0|pc 0" "$(cut -f 2,3 "$work/p-fine/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
-assert_eq "results: and has nothing to open" 0 "$(find "$work/p-fine" -type f ! -name hosts ! -name '*.out' | wc -l | tr -d ' ')"
+assert_eq "results: and has nothing to open" 0 "$(find "$work/p-fine" -type f ! -name hosts ! -name list ! -name '*.out' | wc -l | tr -d ' ')"
+# For the overview's list of a run that goes on: there is one (several
+# hosts), nobody waits or is at work once it is over, and each host has
+# an ID of its own
+assert_eq "results: a run of several hosts has a list" yes "$([ -e "$work/p-fine/list" ] && echo yes || echo no)"
+assert_eq "results: nobody at work or waiting after it" "no no" "$([ -e "$work/p-fine/live" ] && echo yes || echo no) $([ -e "$work/p-fine/todo" ] && echo yes || echo no)"
+assert_eq "results: an ID each" "deploy-jobs-1 deploy-jobs-2" "$(cut -f 1 "$work/p-fine/hosts" | sort | paste -s -d ' ' -)"
+# Who is at work on what while it goes on: the hosts that have not ended,
+# with the ID their result will have, their step and how long
+eval "$(sed -n '/^result_id() {/,/^}/p; /^jobs_live() {/,/^}/p' "$top/tools/deploy.sh")"
+rm -rf "$work/jl" "$work/jl-res"
+mkdir -p "$work/jl/wave-2/1" "$work/jl/wave-2/2" "$work/jl/wave-2/3"
+echo h1 >"$work/jl/wave-2/1/name"
+echo h2 >"$work/jl/wave-2/2/name"
+echo h3 >"$work/jl/wave-2/3/name"
+echo $(($(date +%s) - 75)) >"$work/jl/wave-2/1/start"
+echo "upgrading packages" >"$work/jl/wave-2/1/phase"
+date +%s >"$work/jl/wave-2/3/start"
+: >"$work/jl/wave-2/3/end"
+# shellcheck disable=SC2317,SC2329
+jl_run() (
+    DEPLOY_RESULTS="$work/jl-res"
+    jobs_live "$work/jl/wave-2" 3
+)
+jl_run
+assert_eq "live: the one at work, its step" "wave-2-1|h1|run|upgrading packages" "$(sed -n 1p "$work/jl-res/live" | cut -f 1-4 | tr '\t' '|')"
+assert_eq "live: how long it has been at it" yes "$(awk -F '\t' 'NR == 1 { print ($5 >= 75 && $5 <= 80 ? "yes" : "no: " $5) }' "$work/jl-res/live")"
+assert_eq "live: the one that waits" "wave-2-2|h2|wait||0" "$(sed -n 2p "$work/jl-res/live" | tr '\t' '|')"
+assert_eq "live: not the one that ended" 2 "$(grep -c . "$work/jl-res/live")"
 DEPLOY_CHECK_CMD="$work/check-warn" DEPLOY_RESULTS="$work/p-warn" deploy_par pa pc >/dev/null
 assert_eq "results: a warning is one" "pa 1|pc 1" "$(cut -f 2,3 "$work/p-warn/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
 assert_contains "results: with what was found, to open" "$(cat "$work/p-warn/$(awk -F '\t' '$2 == "pa" { print $1 }' "$work/p-warn/hosts")")" "[warn] the clock is off"
@@ -5766,7 +5805,7 @@ cres() {
     printf '%s\n' "$1" | tr ' ' '\n' >"$work/cres.keys"
     : >"$work/cres.rows"
     (
-        eval "$(sed -n '/^center_results() {/,/^}/p' "$top/tools/deploy.sh")"
+        eval "$(sed -n '/^center_results() {/,/^}/p; /^center_results_rows() {/,/^}/p' "$top/tools/deploy.sh")"
         stage=$work
         TERM_ROWS=30
         M_WARN=W
@@ -5775,8 +5814,21 @@ cres() {
         mkdir -p "$work/cres-runs"
         rm -rf "$work/cres-runs/r1.d"
         cp -R "$work/p-results" "$work/cres-runs/r1.d"
+
+        # CRES_LIVE: the run goes on, with these two files of it
+        if [ -n "${CRES_LIVE:-}" ]; then
+            cp "$work/cres.live" "$work/cres-runs/r1.d/live"
+            cp "$work/cres.todo" "$work/cres-runs/r1.d/todo"
+        fi
+
         echo "deploy.sh pa pb pc" >"$work/cres-runs/r1.cmd"
         center_runs_dir() { echo "$work/cres-runs"; }
+        # It goes on until the key "over" was read
+        center_run_alive() { [ -n "${CRES_LIVE:-}" ] && [ ! -e "$work/cres.over" ]; }
+        center_run_stop() { echo "stopped $1" >>"$work/cres.did"; : >"$work/cres.over"; }
+        center_run_output() { echo "output $1" >>"$work/cres.did"; }
+        ui_invalidate() { :; }
+        ui_modal_confirm() { echo "asked: $1" >>"$work/cres.did"; }
         ui_term_raw() { :; }
         ui_measure() { :; }
         ui_rows_reset() { : >"$work/cres.rows"; }
@@ -5784,11 +5836,21 @@ cres() {
         ui_flush() { cp "$work/cres.rows" "$work/cres.screen"; }
         ui_pager() { echo "pager $1" >>"$work/cres.screen"; }
         tui_key() {
-            head -n 1 "$work/cres.keys"
+            _tk_k=$(head -n 1 "$work/cres.keys")
             sed 1d "$work/cres.keys" >"$work/cres.keys.new"
             mv "$work/cres.keys.new" "$work/cres.keys"
+
+            # "over": the run ends now, and a second passes
+            if [ "$_tk_k" = over ]; then
+                : >"$work/cres.over"
+                _tk_k=tick
+            fi
+
+            printf '%s\n' "$_tk_k"
         }
+        rm -f "$work/cres.over" "$work/cres.did"
         center_results r1
+        echo "over=$cr_over" >>"$work/cres.screen"
     ) >/dev/null 2>&1
     cat "$work/cres.screen"
 }
@@ -5802,6 +5864,49 @@ assert_contains "results list: the marker of an open one" "$(cres 'right q')" "B
 assert_not_contains "results list: closed with Left" "$(cres 'right left q')" "       deploy.sh: cannot open the tunnel"
 assert_contains "results list: * opens all that have something" "$(cres 'down * q')" "       deploy.sh: cannot open the tunnel"
 assert_contains "results list: nothing to open on a fine one" "$(cres 'down right q')" "nothing more to say about this one"
+assert_contains "results list: left, not ended" "$(cres q)" "over=0"
+# While the run goes on: the ones at work with their step and how long,
+# the ones that wait (also those of a wave to come), between the ones
+# with something wrong and the fine ones
+printf 'wave-1-7\tpd\trun\trebooting, gone for 0:15\t221\nwave-1-8\tpe\twait\t\t0\n' >"$work/cres.live"
+printf 'pf\t2\n' >"$work/cres.todo"
+cout=$(CRES_LIVE=1 cres q)
+assert_contains "run list: how many of which" "$cout" "6 host(s): 1 at work, 2 waiting, 1 failed, 0 with warnings, 2 fine"
+assert_contains "run list: the failed one first" "$(printf '%s\n' "$cout" | sed -n 2p)" "B>+ pb  FAILED (no tunnel): "
+assert_contains "run list: the one at work, its step and its time" "$(printf '%s\n' "$cout" | sed -n 3p)" "pd  rebooting, gone for 0:15  3:41"
+assert_contains "run list: the one that waits" "$(printf '%s\n' "$cout" | sed -n 4p)" "pe  waits"
+assert_contains "run list: the one of a wave to come" "$(printf '%s\n' "$cout" | sed -n 5p)" "pf  waits for wave 2"
+assert_contains "run list: the fine ones last" "$(printf '%s\n' "$cout" | sed -n 6p)" "G   pa  done"
+assert_contains "run list: nothing to open on one at work" "$(CRES_LIVE=1 cres 'down right q')" "it is at work: o shows what the run writes as it comes"
+assert_contains "run list: nor its output yet" "$(CRES_LIVE=1 cres 'down l q')" "it has not ended yet"
+assert_contains "run list: a second passes, it is still there" "$(CRES_LIVE=1 cres 'tick tick q')" "1 at work, 2 waiting"
+CRES_LIVE=1 cres 'o q' >/dev/null
+assert_eq "run list: o shows what the run writes" "output r1" "$(cat "$work/cres.did")"
+# Aborted from the list, asked once more; the run is over then, which the
+# list says to who called it (the reboots it left are asked about)
+cout=$(CRES_LIVE=1 cres 'a q')
+assert_eq "run list: a asks, then stops the run" "asked: Abort the run|stopped r1" "$(paste -s -d '|' "$work/cres.did")"
+assert_contains "run list: an aborted run is over" "$cout" "over=1"
+assert_contains "run list: a run that ends while it is shown" "$(CRES_LIVE=1 cres 'over q')" "over=1"
+# Over: not aborted any more, and no output as it comes
+assert_contains "results list: a is for a run that goes on" "$(cres 'a q')" "the run is over"
+assert_eq "results list: nothing was stopped" no "$([ -e "$work/cres.did" ] && echo yes || echo no)"
+# The lines as they are put in order: each kind, with its text
+eval "$(sed -n '/^center_results_rows() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/crr"
+printf 'deploy-jobs-1\tzz\t0\tdone\ndeploy-jobs-2\taa\t0\tdone\ndeploy-jobs-3\tmm\t1\tdone, check: 1 warning\n' >"$work/crr/hosts"
+printf 'deploy-jobs-3\tmm\trun\tchecking\t5\ndeploy-jobs-4\tbb\trun\t\t62\n' >"$work/crr/live"
+rm -f "$work/crr/todo"
+# shellcheck disable=SC2317,SC2329
+crr() (
+    stage=$work
+    center_results_rows "$work/crr" "$1"
+)
+assert_eq "rows: over, by how they went and by name" "mm:1:end aa:0:end zz:0:end" \
+    "$(crr 0 | awk -F '\t' '{ printf "%s%s:%s:%s", (NR > 1 ? " " : ""), $2, $3, $5 }')"
+assert_eq "rows: going on, one that ended since is there once" "mm:end bb:run aa:end zz:end" \
+    "$(crr 1 | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? " " : ""), $2, $5 }')"
+assert_eq "rows: at work without a step yet" "at work  1:02" "$(crr 1 | awk -F '\t' '$2 == "bb" { print $4 }')"
 
 # A check that finds something: the host's line, its items and the log
 cat >"$work/check-stub" <<'STUB'
@@ -10058,7 +10163,14 @@ echo "$gr_pid" >"$work/gruns/runs/20260101-000000-1.pid"
 # shellcheck disable=SC2016
 assert_eq "runs: what the title says" "1 run=release-upgrade,reboot-if-needed 0/1, eaglesoft running autoupgrade (v)" "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
 gruns 'center_run_stop 20260101-000000-1'
-sleep 0.3
+gr_i=0
+
+# They go within moments, but not at once on a busy machine
+while [ "$gr_i" -lt 20 ] && pgrep -f 'sleep 5[78]' >/dev/null; do
+    gr_i=$((gr_i + 1))
+    sleep 0.2
+done
+
 assert_eq "runs: stopped, all it started" "stopped gone" "$(cat "$work/gruns/runs/20260101-000000-1.rc") $(pgrep -f 'sleep 5[78]' >/dev/null && echo there || echo gone)"
 # shellcheck disable=SC2016
 assert_eq "runs: none going on" "0 " "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
