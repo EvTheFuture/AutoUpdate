@@ -9915,8 +9915,10 @@ done"
             break
         fi
 
+        # How long it has been gone, counting up ("waiting 0:15" read as
+        # a time of day to wait for)
         if [ -z "$_rw_back" ]; then
-            phase_set "$_rw_dir" "rebooting, waiting $(printf '%d:%02d' $((_rw_took / 60)) $((_rw_took % 60)))"
+            phase_set "$_rw_dir" "rebooting, gone for $(printf '%d:%02d' $((_rw_took / 60)) $((_rw_took % 60)))"
         fi
 
         # The old route and its forward died with the host
