@@ -23755,6 +23755,7 @@ waves=1
 
 if [ "$run_now" = 1 ] && [ $# -gt 1 ]; then
     host_waves "$@" >"$stage/waves"
+    cp "$stage/waves" "$stage/waves.todo"
     waves=$(grep -c . "$stage/waves")
 fi
 
@@ -23774,9 +23775,10 @@ if [ "$waves" -gt 1 ]; then
 
         echo "Wave $_dj_wave of $waves: $_dj_line"
 
-        # The hosts of the waves after this one still wait
+        # The hosts of the waves after this one still wait (from a copy
+        # of the waves: the loop reads the file itself)
         if [ "$run_listed" = 1 ]; then
-            awk -v w="$_dj_wave" 'NR > w { for (i = 1; i <= NF; i++) print $i "\t" NR }' "$stage/waves" >"$DEPLOY_RESULTS/todo.new"
+            awk -v w="$_dj_wave" 'NR > w { for (i = 1; i <= NF; i++) print $i "\t" NR }' "$stage/waves.todo" >"$DEPLOY_RESULTS/todo.new"
             mv -f "$DEPLOY_RESULTS/todo.new" "$DEPLOY_RESULTS/todo"
         fi
 
