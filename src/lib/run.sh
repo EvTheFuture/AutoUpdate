@@ -522,6 +522,11 @@ run_main() {
         lkg_grub_entry "$(lkg_release)"
     fi
 
+    # And ZFSBootMenu is told to boot the regular kernel, not the saved one
+    if [ "$AU_DRY_RUN" != 1 ]; then
+        zbm_pin
+    fi
+
     report_line ""
     report_line "Packages"
 

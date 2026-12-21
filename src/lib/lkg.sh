@@ -168,6 +168,7 @@ lkg_snapshot() {
     lkg_prune "$_ls_old" "$_ls_rel"
     check_item ok "fallback kernel: $_ls_rel saved"
     lkg_grub_entry "$_ls_rel"
+    zbm_pin
 }
 
 # A grub.cfg written by hand: grub-mkconfig leaves its "### BEGIN

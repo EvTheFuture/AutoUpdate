@@ -1449,6 +1449,158 @@ assert_contains "debian dom0 xen checksum" "$(cat "$lroot/boot/autoupgrade-lkg.i
 assert_contains "debian dom0 package recorded" "$(cat "$lroot/boot/autoupgrade-lkg.info")" "package=linux-image-6.1.0-54-amd64"
 rm -rf "$lroot/proc/xen"
 
+# ---- ZFSBootMenu ----
+# It boots the last kernel in version order, and the saved previous one
+# (vmlinuz-lts-lkg) comes after the regular one
+zroot="$work/zroot"
+mkdir -p "$zroot/boot" "$zroot/proc" "$zroot/usr/share/kernel/lts" "$work/zbin" "$work/zstate/state"
+for f in vmlinuz-lts initramfs-lts vmlinuz-lts-lkg initramfs-lts-lkg; do
+    echo "$f" >"$zroot/boot/$f"
+done
+echo 6.18.69-0-lts >"$zroot/usr/share/kernel/lts/kernel.release"
+echo "zpool/ROOT/root-a / zfs rw,relatime,xattr,posixacl 0 0" >"$zroot/proc/mounts"
+
+# zfs: the properties are files in $ZPROPS, named after the property
+cat >"$work/zbin/zfs" <<'STUB'
+#!/bin/sh
+case "$1" in
+get)
+    f="$ZPROPS/$(printf '%s' "$5" | tr ':' '_')"
+
+    if [ "$4" = source ]; then
+        [ -f "$f" ] && echo local || echo -
+    elif [ -f "$f" ]; then
+        cat "$f"
+    else
+        echo -
+    fi
+    ;;
+set)
+    [ ! -f "$ZPROPS/refuse" ] || exit 1
+    echo "$3" >>"$ZPROPS/set.fs"
+    printf '%s\n' "${2#*=}" >"$ZPROPS/$(printf '%s' "${2%%=*}" | tr ':' '_')"
+    ;;
+esac
+STUB
+chmod 755 "$work/zbin/zfs"
+
+# zbm_env CMD... - run on the fixture root, an installed Alpine on ZFS
+zbm_env() {
+    (
+        AU_ROOT="$zroot"
+        AU_BACKEND=alpine-sys
+        AU_BACKEND_PREFIXES=alpine
+        AU_TEST_UNAME_R=6.18.64-0-lts
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_LOG_FILE="$work/zbm.log"
+        AU_STATE_DIR="$work/zstate"
+        ZPROPS="$work/zprops"
+        PATH="$work/zbin:$PATH"
+        export ZPROPS
+        "$@"
+    )
+}
+
+# zbm_props [VALUE] - start over: ZFSBootMenu's command line is set, and
+# its kernel property is VALUE (not set without one)
+zbm_props() {
+    rm -rf "$work/zprops" "$work/zstate/state"
+    mkdir -p "$work/zprops" "$work/zstate/state"
+    echo "quiet loglevel=4" >"$work/zprops/org.zfsbootmenu_commandline"
+
+    if [ -n "${1:-}" ]; then
+        printf '%s\n' "$1" >"$work/zprops/org.zfsbootmenu_kernel"
+    fi
+}
+
+zbm_props
+assert_eq "zbm: root filesystem" "zpool/ROOT/root-a" "$(zbm_env zbm_root)"
+assert_eq "zbm: seen by its property" yes "$(zbm_env zbm_active && echo yes || echo no)"
+assert_eq "zbm: value for the regular kernel" '/vmlinuz-lts$' "$(zbm_env zbm_want)"
+assert_eq "zbm: nothing set boots the saved one" saved "$(zbm_env zbm_boots)"
+zout=$(zbm_env zbm_check)
+assert_contains "zbm: check warns" "$zout" "[warn] ZFSBootMenu boots the saved previous kernel /boot/vmlinuz-lts-lkg, not /boot/vmlinuz-lts: it takes the last kernel in its order."
+assert_contains "zbm: check says what sets it" "$zout" "The next run sets org.zfsbootmenu:kernel=/vmlinuz-lts\$ on zpool/ROOT/root-a, or now: autoupgrade --fallback-entry"
+assert_eq "zbm: check sets nothing" no "$([ -f "$work/zprops/org.zfsbootmenu_kernel" ] && echo yes || echo no)"
+
+zout=$(zbm_env zbm_pin)
+assert_contains "zbm: pin says so" "$zout" "[ok]   ZFSBootMenu: org.zfsbootmenu:kernel=/vmlinuz-lts\$ set on zpool/ROOT/root-a, so it boots /boot/vmlinuz-lts"
+assert_eq "zbm: pin sets the property" '/vmlinuz-lts$' "$(cat "$work/zprops/org.zfsbootmenu_kernel")"
+assert_eq "zbm: on the root filesystem" "zpool/ROOT/root-a" "$(cat "$work/zprops/set.fs")"
+assert_eq "zbm: pin remembers its value" '/vmlinuz-lts$' "$(cat "$work/zstate/state/zbm_kernel")"
+assert_eq "zbm: then the regular one boots" regular "$(zbm_env zbm_boots)"
+assert_contains "zbm: check fine" "$(zbm_env zbm_check)" "[ok]   ZFSBootMenu boots /boot/vmlinuz-lts (org.zfsbootmenu:kernel=/vmlinuz-lts\$)"
+assert_eq "zbm: pin again is silent" "" "$(zbm_env zbm_pin)"
+assert_eq "zbm: and sets nothing again" 1 "$(wc -l <"$work/zprops/set.fs" | tr -d ' ')"
+
+# A value that somebody else set is left: one that matches both kernels
+# boots the saved one, the last match
+zbm_props vmlinuz-lts
+assert_eq "zbm: a loose value boots the saved one" saved "$(zbm_env zbm_boots)"
+assert_eq "zbm: a foreign value is left" "" "$(zbm_env zbm_pin)"
+assert_eq "zbm: left as it was" vmlinuz-lts "$(cat "$work/zprops/org.zfsbootmenu_kernel")"
+assert_contains "zbm: a foreign value that boots the saved one warns" "$(zbm_env zbm_check)" \
+    "[warn] ZFSBootMenu boots the saved previous kernel /boot/vmlinuz-lts-lkg, not /boot/vmlinuz-lts: org.zfsbootmenu:kernel=vmlinuz-lts (not set by autoupgrade, so it is left) matches it or neither. To boot the regular one: zfs set org.zfsbootmenu:kernel='/vmlinuz-lts\$' zpool/ROOT/root-a"
+
+zbm_props 'lts$'
+assert_eq "zbm: a foreign value that is right" regular "$(zbm_env zbm_boots)"
+assert_contains "zbm: is fine in the check" "$(zbm_env zbm_check)" "[ok]   ZFSBootMenu boots /boot/vmlinuz-lts (org.zfsbootmenu:kernel=lts\$)"
+assert_eq "zbm: and left" "" "$(zbm_env zbm_pin)"
+
+zbm_props 6.12
+assert_eq "zbm: a value that matches neither boots the saved one" saved "$(zbm_env zbm_boots)"
+
+# A reboot by itself is refused while ZFSBootMenu would start the saved
+# kernel; what autoupgrade may set is set first, so that is a value of
+# somebody else
+zbm_props vmlinuz-lts
+zout=$(zbm_env be reboot_veto) && zrc=0 || zrc=$?
+assert_eq "zbm: a reboot into the saved kernel is refused" 0 "$zrc"
+assert_eq "zbm: with the reason" "ZFSBootMenu would boot the saved previous kernel /boot/vmlinuz-lts-lkg, not /boot/vmlinuz-lts (org.zfsbootmenu:kernel is 'vmlinuz-lts' on zpool/ROOT/root-a): set it to '/vmlinuz-lts\$', then reboot (b)" "$zout"
+zbm_props
+zout=$(zbm_env be reboot_veto) && zrc=0 || zrc=$?
+assert_eq "zbm: nothing set is set before a reboot" "1 /vmlinuz-lts\$" "$zrc $(cat "$work/zprops/org.zfsbootmenu_kernel")$zout"
+zbm_props 'lts$'
+assert_eq "zbm: a reboot with a right value goes on" 1 "$(zbm_env be reboot_veto >/dev/null && echo 0 || echo 1)"
+echo "/dev/sda2 / ext4 rw 0 0" >"$zroot/proc/mounts"
+assert_eq "zbm: a reboot on ext4 goes on" 1 "$(zbm_env be reboot_veto >/dev/null && echo 0 || echo 1)"
+echo "zpool/ROOT/root-a / zfs rw,relatime,xattr,posixacl 0 0" >"$zroot/proc/mounts"
+
+# Its own value of before (another kernel flavor then) is replaced
+zbm_props '/vmlinuz-virt$'
+echo '/vmlinuz-virt$' >"$work/zstate/state/zbm_kernel"
+assert_contains "zbm: its own old value is replaced" "$(zbm_env zbm_pin)" "org.zfsbootmenu:kernel=/vmlinuz-lts\$ set on"
+assert_eq "zbm: replaced" '/vmlinuz-lts$' "$(cat "$work/zprops/org.zfsbootmenu_kernel")"
+
+# zfs refuses: said, with the command
+zbm_props
+: >"$work/zprops/refuse"
+assert_contains "zbm: a refused set warns" "$(zbm_env zbm_pin)" "[warn] ZFSBootMenu: org.zfsbootmenu:kernel could not be set on zpool/ROOT/root-a: it boots the saved previous kernel /boot/vmlinuz-lts-lkg, not /boot/vmlinuz-lts (zfs set org.zfsbootmenu:kernel='/vmlinuz-lts\$' zpool/ROOT/root-a)"
+
+# Found by its files on the EFI partition when no property is set
+rm -rf "$work/zprops" && mkdir -p "$work/zprops"
+assert_eq "zbm: no property, no files" no "$(zbm_env zbm_active && echo yes || echo no)"
+assert_eq "zbm: then nothing is set" "" "$(zbm_env zbm_pin)$(zbm_env zbm_check)"
+mkdir -p "$zroot/boot/efi/EFI/zbm"
+assert_eq "zbm: seen by its files" yes "$(zbm_env zbm_active && echo yes || echo no)"
+assert_contains "zbm: and set" "$(zbm_env zbm_pin)" "org.zfsbootmenu:kernel=/vmlinuz-lts\$ set on"
+
+# Nothing to do without a saved kernel, on another filesystem, or on
+# another system
+zbm_props
+mv "$zroot/boot/vmlinuz-lts-lkg" "$zroot/boot/saved"
+assert_eq "zbm: no saved kernel" "" "$(zbm_env zbm_pin)$(zbm_env zbm_check)"
+mv "$zroot/boot/saved" "$zroot/boot/vmlinuz-lts-lkg"
+rm "$zroot/boot/initramfs-lts-lkg"
+assert_eq "zbm: a saved kernel without its initramfs is not one it boots" "" "$(zbm_env zbm_pin)$(zbm_env zbm_check)"
+echo initramfs >"$zroot/boot/initramfs-lts-lkg"
+echo "/dev/sda2 / ext4 rw 0 0" >"$zroot/proc/mounts"
+assert_eq "zbm: not on ext4" "no" "$(zbm_env zbm_active && echo yes || echo no)$(zbm_env zbm_pin)"
+echo "zpool/ROOT/root-a / zfs rw 0 0" >"$zroot/proc/mounts"
+assert_eq "zbm: not on Debian" "" "$(zbm_env eval 'AU_BACKEND=debian; zbm_pin; zbm_check')"
+assert_eq "zbm: nothing was set there" no "$([ -f "$work/zprops/org.zfsbootmenu_kernel" ] && echo yes || echo no)"
+
 # ---- previous kernel boot entries ----
 printf 'set timeout=5\nmenuentry "Xen hypervisor" --id xen {\n  multiboot2 /boot/xen.gz dom0_mem=2G\n  module2 /boot/vmlinuz-lts modloop=/boot/modloop-lts\n  module2 /boot/initramfs-lts\n}\nmenuentry "Linux lts" {\n  linux /boot/vmlinuz-lts\n}\n' >"$work/grub.cfg"
 bootcfg_update "$work/grub.cfg" grub "Previous kernel (6.12.48-0-lts)"
@@ -3339,6 +3491,51 @@ e2e() {
     )
     rc=$?
 }
+
+# ZFSBootMenu in the whole program: the check warns and sets nothing, a
+# dry run sets nothing, --fallback-entry and a run set the property
+zeroot="$work/zeroot"
+cp -a "$AU_FIXTURES/roots/alpine-sys" "$zeroot"
+echo "zpool/ROOT/root-a / zfs rw,relatime 0 0" >"$zeroot/proc/mounts"
+echo "zpool/ROOT/root-a / zfs rw 0 0" >"$zeroot/etc/fstab"
+for f in vmlinuz-lts initramfs-lts vmlinuz-lts-lkg initramfs-lts-lkg; do
+    echo "$f" >"$zeroot/boot/$f"
+done
+
+# zbm_e2e args... - the built script on that root, output in $out
+zbm_e2e() {
+    out=$(
+        AU_NOW_HHMM=1200 AU_TEST_SOURCE=0 AU_ROOT="$zeroot" AU_TEST_UNAME_R=6.12.48-0-lts \
+            PATH="$work/zbin:$AU_FIXTURES/bin/alpine:$PATH" ZPROPS="$work/zprops" \
+            AU_SYSLOG=0 AU_ALLOW_NONROOT=1 AU_STATE_DIR="$work/zstate" AU_LOG_DIR="$AU_LOG_DIR" \
+            AU_RUN_DIR="$AU_RUN_DIR" AU_LOCK_FILE="$AU_LOCK_FILE" \
+            $AU_TEST_SHELL "$AU_BIN" --config "$work/test.conf" "$@" 2>&1
+    )
+}
+
+zbm_props
+zbm_e2e --check
+assert_contains "zbm e2e: the check warns" "$out" "[warn] ZFSBootMenu boots the saved previous kernel /boot/vmlinuz-lts-lkg, not /boot/vmlinuz-lts"
+zbm_e2e --dry-run
+assert_eq "zbm e2e: check and dry run set nothing" no "$([ -f "$work/zprops/org.zfsbootmenu_kernel" ] && echo yes || echo no)"
+zbm_e2e --fallback-entry
+assert_contains "zbm e2e: --fallback-entry sets it" "$out" "[ok]   ZFSBootMenu: org.zfsbootmenu:kernel=/vmlinuz-lts\$ set on zpool/ROOT/root-a"
+assert_eq "zbm e2e: the property" '/vmlinuz-lts$' "$(cat "$work/zprops/org.zfsbootmenu_kernel")"
+zbm_e2e --check
+assert_contains "zbm e2e: the check is fine then" "$out" "[ok]   ZFSBootMenu boots /boot/vmlinuz-lts (org.zfsbootmenu:kernel=/vmlinuz-lts\$)"
+zbm_props
+zbm_e2e
+assert_eq "zbm e2e: a run that saves a kernel sets it" '/vmlinuz-lts$' "$(cat "$work/zprops/org.zfsbootmenu_kernel" 2>/dev/null)"
+
+# And a run with nothing to upgrade, for a kernel saved before
+zbm_props
+echo "OK: 232 MiB in 152 packages" >"$work/zsim"
+APK_SIMULATE="$work/zsim"
+export APK_SIMULATE
+zbm_e2e
+unset APK_SIMULATE
+assert_contains "zbm e2e: a run with nothing to upgrade" "$out" "nothing to upgrade"
+assert_eq "zbm e2e: a run sets it" '/vmlinuz-lts$' "$(cat "$work/zprops/org.zfsbootmenu_kernel" 2>/dev/null)"
 
 e2e alpine-sys alpine --check
 assert_rc "check alpine-sys exit" 0
@@ -10158,7 +10355,17 @@ echo "autoupgrade-deploy --gate --run=release-upgrade,reboot-if-needed eaglesoft
 printf '0 1\neaglesoft\trunning autoupgrade\n' >"$work/gruns/runs/20260101-000000-1.progress"
 setsid sh -c 'sleep 57 & sleep 58' &
 gr_pid=$!
-sleep 0.3
+gr_i=0
+
+# Its session, with both of its sleeps, is there before it is stopped.
+# Only that session is looked at: a sleep of somebody else on this
+# machine is not this run's
+while [ "$gr_i" -lt 50 ] && [ "$(pgrep -s "$gr_pid" -x sleep | wc -l)" -lt 2 ]; do
+    gr_i=$((gr_i + 1))
+    sleep 0.1
+done
+
+assert_eq "runs: a session of its own" 2 "$(pgrep -s "$gr_pid" -x sleep | wc -l | tr -d ' ')"
 echo "$gr_pid" >"$work/gruns/runs/20260101-000000-1.pid"
 # shellcheck disable=SC2016
 assert_eq "runs: what the title says" "1 run=release-upgrade,reboot-if-needed 0/1, eaglesoft running autoupgrade (v)" "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
@@ -10166,12 +10373,12 @@ gruns 'center_run_stop 20260101-000000-1'
 gr_i=0
 
 # They go within moments, but not at once on a busy machine
-while [ "$gr_i" -lt 20 ] && pgrep -f 'sleep 5[78]' >/dev/null; do
+while [ "$gr_i" -lt 20 ] && pgrep -s "$gr_pid" >/dev/null; do
     gr_i=$((gr_i + 1))
     sleep 0.2
 done
 
-assert_eq "runs: stopped, all it started" "stopped gone" "$(cat "$work/gruns/runs/20260101-000000-1.rc") $(pgrep -f 'sleep 5[78]' >/dev/null && echo there || echo gone)"
+assert_eq "runs: stopped, all it started" "stopped gone" "$(cat "$work/gruns/runs/20260101-000000-1.rc") $(pgrep -s "$gr_pid" >/dev/null && echo there || echo gone)"
 # shellcheck disable=SC2016
 assert_eq "runs: none going on" "0 " "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
 # What was being backed up when its run went (the machine stopped): first

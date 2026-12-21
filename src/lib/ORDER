@@ -16,6 +16,7 @@ backend/pikvm.sh
 kernel.sh
 xenkernel.sh
 lkg.sh
+zbm.sh
 bootcfg.sh
 check.sh
 run.sh

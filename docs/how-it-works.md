@@ -203,6 +203,22 @@ Before a kernel upgrade the running kernel, which is proven to boot, is kept:
 | PiKVM | kernel images, device trees, overlays, `cmdline.txt`, `config.txt` to `/boot/backup` (usable with `os_prefix=backup/`), modules as on Alpine |
 | Debian, Proxmox VE | apt keeps old kernels; the running one is added to `APT::NeverAutoRemove` in `/etc/apt/apt.conf.d/50autoupgrade-lkg` |
 
+**ZFSBootMenu** (an installed Alpine with `/` on ZFS) finds the kernels in
+`/boot` by itself, so the saved one is in its list of kernels without an
+entry of autoupgrade's. But it boots the last kernel in version order, and
+`vmlinuz-<flavor>-lkg` comes after `vmlinuz-<flavor>`: with nothing said it
+starts the saved kernel at every boot, and a new kernel never runs. So
+autoupgrade sets `org.zfsbootmenu:kernel=/vmlinuz-<flavor>$` on the root
+filesystem (the property is a regular expression; closed at its end it names
+the regular kernel only): when it saves a kernel, in every run and deploy
+where it is missing, before a reboot of its own, or now with
+`autoupgrade --fallback-entry`. A value that somebody else set is left as it
+is; when that one leads to the saved kernel, `--check` warns and autoupgrade
+does not reboot by itself (`--reboot=force` does). ZFSBootMenu is recognised
+by a property of its own on the root filesystem or by its files under
+`/boot/efi/EFI`. There is no trial boot with an automatic return here: the
+saved kernel is picked by hand in ZFSBootMenu's list of kernels.
+
 The fallback is never taken while a reboot is pending, so a kernel that never
 booted cannot replace it. `/boot/autoupgrade-lkg.info` records release, date
 and checksums; `--check` verifies them.

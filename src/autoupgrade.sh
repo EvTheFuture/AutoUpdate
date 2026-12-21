@@ -125,8 +125,10 @@ Options:
                   post-boot service)
   --fallback-entry
                   add the boot entry of the saved fallback kernel to a hand
-                  written /boot/grub/grub.cfg now (every run does it too);
-                  prints nothing when there is nothing to add
+                  written /boot/grub/grub.cfg now, and with ZFSBootMenu
+                  make it boot the regular kernel, not the saved one
+                  (every run does both too); prints nothing when there is
+                  nothing to do
   --config FILE   another configuration file
   --decompress-kernel IMAGE
                   Xen PV/PVH guest: replace a compressed kernel image with
@@ -413,6 +415,7 @@ main() {
         ;;
     fallback-entry)
         lkg_grub_entry_missing && lkg_grub_entry "$(lkg_release)"
+        zbm_pin
         exit 0
         ;;
     cancel-reboot)

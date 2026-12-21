@@ -919,6 +919,21 @@ alpine_diskless_upgrade_guard() {
     check_item fail "lbu has changes that are not saved (${AU_LBU_BEFORE:+$(alpine_diskless_lbu_list "$AU_LBU_BEFORE")}): $_ug_what would not be committed, and the next boot would bring back the old system with the new kernel set on the boot media. Look at them (lbu diff), save them (lbu commit), then run again"
 }
 
+# alpine_reboot_veto - a reason not to reboot by itself, and true: an
+# installed system that ZFSBootMenu boots, where it would start the saved
+# previous kernel and not the regular one. The property is set first when
+# that is autoupgrade's to do
+alpine_reboot_veto() {
+    zbm_pin >/dev/null
+
+    if ! zbm_applies || [ "$(zbm_boots)" = regular ]; then
+        return 1
+    fi
+
+    printf "ZFSBootMenu would boot the saved previous kernel %s-lkg, not %s (org.zfsbootmenu:kernel is '%s' on %s): set it to '%s', then reboot (b)\n" \
+        "$(zbm_kernel)" "$(zbm_kernel)" "$(zbm_prop org.zfsbootmenu:kernel)" "$(zbm_root)" "$(zbm_want)"
+}
+
 # alpine_diskless_reboot_veto - a reboot loads the system of the last lbu
 # commit: while lbu has changes that are not saved, none. Changes this run
 # made after its own commit (it committed, so there were none before) are

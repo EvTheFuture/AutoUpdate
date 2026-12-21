@@ -726,6 +726,7 @@ check_run() {
 
     kernel_section 0
     lkg_check
+    zbm_check
     report_line ""
     report_line "Release"
     release_check
