@@ -10373,12 +10373,15 @@ gruns 'center_run_stop 20260101-000000-1'
 gr_i=0
 
 # They go within moments, but not at once on a busy machine
-while [ "$gr_i" -lt 20 ] && pgrep -s "$gr_pid" >/dev/null; do
+# Of its session, by command line: a killed process that nobody has
+# collected yet (in a container whose first process is not an init) is
+# still listed in the session, but without its command line
+while [ "$gr_i" -lt 20 ] && pgrep -s "$gr_pid" -f 'sleep 5[78]' >/dev/null; do
     gr_i=$((gr_i + 1))
     sleep 0.2
 done
 
-assert_eq "runs: stopped, all it started" "stopped gone" "$(cat "$work/gruns/runs/20260101-000000-1.rc") $(pgrep -s "$gr_pid" >/dev/null && echo there || echo gone)"
+assert_eq "runs: stopped, all it started" "stopped gone" "$(cat "$work/gruns/runs/20260101-000000-1.rc") $(pgrep -s "$gr_pid" -f 'sleep 5[78]' >/dev/null && echo there || echo gone)"
 # shellcheck disable=SC2016
 assert_eq "runs: none going on" "0 " "$(gruns 'center_runs_status; echo "$c_rs_n $c_rs"')"
 # What was being backed up when its run went (the machine stopped): first
