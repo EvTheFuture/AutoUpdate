@@ -9683,7 +9683,8 @@ assert_contains "router: not outdated" "$out" "Every host has"
 # Routers last, one by one, one that others are reached through after the
 # other; nothing changes without a router
 printf 'dom root@10.0.0.9\nr1 root@10.0.0.1\nweb root@10.0.0.5 via=root@10.0.0.1\nr2 root@10.0.0.2\n' >"$work/ow.hosts2"
-sed 's/^r1/r2/' "$work/owstate/status" >>"$work/owstate/status"
+sed 's/^r1/r2/' "$work/owstate/status" >"$work/ow.status2"
+cat "$work/ow.status2" >>"$work/owstate/status"
 ow_waves() {
     (
         eval "$(sed -n '/^router_waves() {/,/^}/p;/^routers_among() {/,/^}/p' "$top/tools/deploy.sh")"
