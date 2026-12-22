@@ -1,0 +1,33 @@
+#!/bin/sh
+# Test stub for sysupgrade: -T says what OW_REFUSE has (it refuses the
+# image then), -l lists what is kept, -b makes the archive (not with
+# OW_NOBACKUP); with an image the router "reboots": another boot id, and
+# the release of the image (not with OW_SLOT: the old slot starts again),
+# or it is gone for good (OW_LOST)
+printf 'sysupgrade %s\n' "$*" >>"${OW_LOG:-/dev/null}"
+
+case "$1" in
+-T)
+    if [ -n "${OW_REFUSE:-}" ]; then
+        printf '%s\nImage check failed.\n' "$OW_REFUSE" >&2
+        exit 1
+    fi
+    ;;
+-l) printf '/etc/config/network\n/etc/sysupgrade.conf\n' ;;
+-b)
+    [ -z "${OW_NOBACKUP:-}" ] || exit 1
+    echo settings | gzip >"$2"
+    ;;
+*)
+    echo "Commencing upgrade. Closing all shell sessions."
+    [ -z "${OW_LOST:-}" ] || exit 0
+    echo after-the-flash >"$ROOT/proc/sys/kernel/random/boot_id"
+
+    if [ -z "${OW_SLOT:-}" ]; then
+        new=$(sed -n 's/^image of OpenWrt //p' "$1")
+        sed -i "s/^DISTRIB_RELEASE=.*/DISTRIB_RELEASE='$new'/" "$ROOT/etc/openwrt_release"
+    fi
+
+    rm -f "$1"
+    ;;
+esac

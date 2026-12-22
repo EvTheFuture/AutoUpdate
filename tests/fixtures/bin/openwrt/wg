@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stub for wg: two peers, one with a handshake just now
+now=$(date +%s)
+printf 'wg0\tKEYA=\t%s\nwg0\tKEYB=\t0\n' "$now"

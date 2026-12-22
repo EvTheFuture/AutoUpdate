@@ -1,0 +1,14 @@
+#!/bin/sh
+# Test stub for jsonfilter: the manifest is "NAME VALUE" lines here, what
+# ubus says is passed on
+if [ "$1" = -i ]; then
+    case "$4" in
+    @.version_number) sed -n 's/^version_number //p' "$2" ;;
+    "@.manifest['"*)
+        pkg=${4#"@.manifest['"}
+        grep -x "pkg ${pkg%"']"}" "$2"
+        ;;
+    esac
+else
+    cat
+fi

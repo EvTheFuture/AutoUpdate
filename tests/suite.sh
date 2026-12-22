@@ -6401,14 +6401,14 @@ JSON
 eval "$(sed -n '/^eol_dir() {/,/^}/p;/^eol_table() {/,/^}/p' "$top/tools/deploy.sh")"
 # The web has no overview that fetches it: --export does, in the
 # background, when a file of it is older than a day, one at a time
-eval "$(sed -n '/^eol_fetch() {/,/^}/p;/^eol_fetch_bg() {/,/^}/p;/^deploy_conf_str() {/,/^}/p' "$top/tools/deploy.sh")"
+eval "$(sed -n '/^eol_products=/p;/^eol_fetch() {/,/^}/p;/^eol_fetch_bg() {/,/^}/p;/^deploy_conf_str() {/,/^}/p' "$top/tools/deploy.sh")"
 mkdir -p "$work/eolbg/eol" "$work/eolbin"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do\n    case "$1" in -o) o=$2; shift ;; esac\n    shift\ndone\nprintf "{\\"releases\\": []}\\n" >"$o"\n' >"$work/eolbin/curl"
 chmod +x "$work/eolbin/curl"
 PATH="$work/eolbin:$PATH" state_dir="$work/eolbg" eol_fetch_bg
 sleep 1
-assert_eq "eol fetched in the background" 4 "$(find "$work/eolbg/eol" -name '*.json' | grep -c .)"
+assert_eq "eol fetched in the background, OpenWrt too" 5 "$(find "$work/eolbg/eol" -name '*.json' | grep -c .)"
 assert_eq "eol fetch: its lock gone" no "$([ -d "$work/eolbg/eol/.fetching" ] && echo yes || echo no)"
 mkdir "$work/eolbg/eol/.fetching"
 rm -f "$work/eolbg/eol/debian.json"
@@ -6419,6 +6419,7 @@ etab=$(state_dir="$work/eolstate" eol_table)
 assert_contains "eol newest" "$etab" "alpine-linux	3.24	2028-06-01	0	1"
 assert_contains "eol supported" "$etab" "alpine-linux	3.23	2027-11-01	0	2"
 assert_contains "eol ended" "$etab" "alpine-linux	3.20	2026-04-01	1	3"
+assert_contains "eol the newest version of a release" "$etab" "alpine-linux	3.24	2028-06-01	0	1	0	3.24.4"
 assert_eq "eol only releases" 3 "$(printf '%s\n' "$etab" | grep -c .)"
 # Ubuntu: a long term release is current until the next one is out,
 # whatever interim releases come after it
@@ -9473,6 +9474,313 @@ out=$(
 rc=$?
 assert_rc "post-boot without pending reboot" 0
 assert_eq "post-boot without pending reboot is silent" "" "$out"
+
+# ---- OpenWrt routers ----
+# A router as a host of the hosts file: what it answers to a refresh, its
+# backup, and an upgrade step by step, with stand-ins for its own tools
+owrt="$work/owrt"
+mkdir -p "$work/owstate"
+
+# ow_reset - the router as it was, on 25.12.5
+ow_reset() {
+    rm -rf "$owrt" "$work/owstate" "$work/owbackup"
+    mkdir -p "$work/owstate/state/autoupgrade" "$owrt/etc/config" "$owrt/etc/apk" "$owrt/tmp/sysinfo" "$owrt/proc/sys/kernel/random" "$owrt/usr/sbin" \
+        "$owrt/overlay/upper/etc/config" "$owrt/overlay/upper/root" "$owrt/dev" "$owrt/lib/apk/db"
+    printf 'NAME="OpenWrt"\nID="openwrt"\nVERSION="25.12.5"\nPRETTY_NAME="OpenWrt 25.12.5"\n' >"$owrt/etc/os-release"
+    printf "DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='25.12.5'\nDISTRIB_REVISION='r33051-f5dae5ece4'\nDISTRIB_TARGET='mediatek/filogic'\n" >"$owrt/etc/openwrt_release"
+    echo "Some Router AX3000" >"$owrt/tmp/sysinfo/model"
+    echo "some,router-ax3000" >"$owrt/tmp/sysinfo/board_name"
+    echo before-the-flash >"$owrt/proc/sys/kernel/random/boot_id"
+    echo "btime 1796240000" >"$owrt/proc/stat"
+    : >"$owrt/proc/mounts"
+    printf 'dev:    size   erasesize  name\nmtd0: 00000010 00020000 "factory"\nmtd1: 07000000 00020000 "ubi"\n' >"$owrt/proc/mtd"
+    echo calibration >"$owrt/dev/mtd0ro"
+    echo everything >"$owrt/dev/mtd1ro"
+    : >"$owrt/usr/sbin/dropbear"
+    chmod 755 "$owrt/usr/sbin/dropbear"
+    echo lan >"$owrt/overlay/upper/etc/config/network"
+    echo mine >"$owrt/overlay/upper/root/my-script.sh"
+    : >"$work/ow.log"
+}
+
+printf 'r1 root@10.0.0.1\n' >"$work/ow.hosts"
+printf '%s' '{"result":{"releases":[{"name":"26.10","isEol":false,"latest":{"name":"26.10.0","date":"2026-10-20"}},{"name":"25.12","isEol":false,"latest":{"name":"25.12.7","date":"2026-12-21"}},{"name":"24.10","isEol":true,"latest":{"name":"24.10.8"}}]}}' >"$work/ow.eol.json"
+
+# ow ARGS... - the control center against that router; its output in $out
+ow() {
+    mkdir -p "$work/owstate/state/autoupgrade/eol"
+
+    for ow_p in alpine-linux debian ubuntu proxmox-ve openwrt; do
+        cp "$work/ow.eol.json" "$work/owstate/state/autoupgrade/eol/$ow_p.json"
+    done
+
+    out=$(
+        PATH="$AU_FIXTURES/bin/openwrt:$PATH" SSH="$AU_FIXTURES/bin/tools/fakessh" XDG_CONFIG_HOME="$work/owstate/config" \
+            XDG_STATE_HOME="$work/owstate/state" DEPLOY_HOSTS="$work/ow.hosts" DEPLOY_STATUS="$work/owstate/status" \
+            DEPLOY_LOG="$work/owstate/log" DEPLOY_REMOTE_ROOT="$owrt" DESTDIR="$work/owstate/dest" DEPLOY_BACKUPS="$work/owbackup" \
+            FAKESSH_LOCK="${OW_LOCK:-}" OW_LOG="$work/ow.log" OW_NEW="${OW_NEW:-25.12.7}" DEPLOY_WAIT_STEP=0.1 DEPLOY_ROUTER_SETTLE=1 \
+            DEPLOY_WAIT_LIMIT_SEC=3 RT_RETRY=0 "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
+    )
+    rc=$?
+}
+
+ow_reset
+ow --refresh r1
+assert_contains "router: a refresh" "$out" "==> r1: OpenWrt 25.12.5"
+assert_eq "router: its state in the cache" "r1|router|25.12.5|OpenWrt 25.12.5" "$(awk -F '\t' '{ print $1 "|" $3 "|" $4 "|" $5 }' "$work/owstate/status")"
+owi=$(cut -f 7 "$work/owstate/status")
+assert_contains "router: its model" "$owi" "model=Some_Router_AX3000 board=some,router-ax3000 target=mediatek/filogic"
+assert_contains "router: its WireGuard peers" "$owi" "wgr=wg0:1/2"
+ow --status r1
+assert_contains "router: the status" "$out" "25.12.5"
+# A deploy puts nothing on it
+ow r1
+assert_contains "router: a deploy installs nothing" "$out" "nothing is installed on it"
+assert_eq "router: nothing is there" no "$([ -e "$work/owstate/dest/usr/local/sbin/autoupgrade" ] && echo yes || echo no)"
+
+# Its backup: what was changed on it, its settings, its calibration
+ow --backup r1
+assert_contains "router: backup" "$out" "r1: system saved"
+owb=$(find "$work/owbackup/r1/self" -name 'system.tar.gz' | head -n 1)
+owl=$(tar -tzf "$owb" 2>/dev/null)
+assert_contains "router: backup has what was changed" "$owl" "overlay/upper/root/my-script.sh"
+assert_contains "router: backup has the settings" "$owl" "tmp/autoupgrade-backup/config.tar.gz"
+assert_contains "router: backup has the calibration" "$owl" "tmp/autoupgrade-backup/flash/factory.bin"
+assert_not_contains "router: backup leaves the system partition" "$owl" "ubi.bin"
+assert_eq "router: nothing stays there" no "$([ -e "$owrt/tmp/autoupgrade-backup" ] && echo yes || echo no)"
+ow --backup r1
+assert_contains "router: backup unchanged" "$out" "r1: unchanged"
+
+# u: backup, image, checks, and no flash
+ow_reset
+ow --refresh r1
+ow --run r1
+assert_rc "router: tried out" 0
+assert_contains "router: tried out says so" "$out" "r1: ready: the router takes the image of OpenWrt 25.12.7 (it has 25.12.5). Nothing was flashed"
+assert_not_contains "router: no flash" "$(cat "$work/ow.log")" "sysupgrade $owrt/tmp/firmware.bin"
+assert_eq "router: the backup came before the image" "sysupgrade -b|owut download" "$(sed -n 's/^\(sysupgrade -b\|owut download\).*/\1/p' "$work/ow.log" | head -n 2 | paste -s -d '|' -)"
+assert_contains "router: files that are not kept" "$out" "/root/my-script.sh"
+assert_eq "router: image kept here" "image of OpenWrt 25.12.7" "$(cat "$work"/owbackup/r1/self/images/openwrt-25.12.7-*.bin)"
+assert_eq "router: image gone there" no "$([ -e "$owrt/tmp/firmware.bin" ] && echo yes || echo no)"
+
+# b: the same, then flashed, back, and looked at
+ow --run=reboot-if-needed r1
+assert_rc "router: upgraded" 0
+assert_contains "router: upgraded says so" "$out" "r1: upgraded from OpenWrt 25.12.5 to 25.12.7, its network is up as before"
+assert_contains "router: within its series" "$(cat "$work/ow.log")" "owut download -v --keep -V 25.12 "
+assert_contains "router: tested before the flash" "$(tail -n 3 "$work/ow.log")" "sysupgrade -T"
+assert_eq "router: the cache has the new release" 25.12.7 "$(cut -f 4 "$work/owstate/status")"
+
+# Nothing newer
+OW_OWUT=nothing
+export OW_OWUT
+ow --run=reboot-if-needed r1
+assert_contains "router: nothing newer" "$out" "r1: nothing newer"
+unset OW_OWUT
+
+# What stops it, each time with the router as it was
+# ow_stops NAME TEXT [VAR=VALUE...] - b on a fresh router ends with TEXT,
+# and nothing was flashed
+ow_stops() {
+    ows_name=$1
+    ows_text=$2
+    shift 2
+    ow_reset
+    ow --refresh r1
+    ows_log=$(
+        # shellcheck disable=SC2163
+        export "$@"
+        ow --run=reboot-if-needed r1
+        printf '%s\n' "$out"
+    )
+    assert_contains "router: $ows_name" "$ows_log" "$ows_text"
+    assert_eq "router: $ows_name, not flashed" before-the-flash "$(cat "$owrt/proc/sys/kernel/random/boot_id")"
+}
+
+ow_stops "refused for its settings" "only without its settings" \
+    "OW_REFUSE=upgrade: The device is supported, but the config is incompatible to the new image (1.0->1.1). Please upgrade without keeping config (sysupgrade -n)."
+ow_stops "refused for its layout" "the flash layout or the boot loader of this model changed" \
+    "OW_REFUSE=upgrade: The device is supported, but this image is incompatible for sysupgrade based on the image version (1.0->2.0)."
+ow_stops "another board" "the image is for another board than some,router-ax3000" "OW_REFUSE=upgrade: Device some,router-ax3000 not supported by this image"
+ow_stops "WireGuard not in the image" "the image lacks what this router needs to be reached again: kmod-wireguard, wireguard-tools" "OW_MANIFEST=dropbear"
+ow_stops "a package that is gone" "does not have these packages of this router: luci-app-own" OW_OWUT=missing
+ow_stops "older packages" "some packages would get an older version" OW_OWUT=downgrade
+ow_stops "a busy build server" "no image came from the build server: Build failed with status 500" OW_OWUT=busy
+assert_eq "router: asked three times" 3 "$(grep -c '^owut download' "$work/ow.log")"
+ow_stops "no backup" "no upgrade without a backup: sysupgrade -b gave no copy" OW_NOBACKUP=1
+assert_not_contains "router: no image without a backup" "$(cat "$work/ow.log")" "owut"
+
+# The old system starts again, one that does not come back, an interface
+# that stays down
+ow_reset
+ow --refresh r1
+OW_SLOT=1
+export OW_SLOT
+ow --run=reboot-if-needed r1
+unset OW_SLOT
+assert_rc "router: the old slot" 1
+assert_contains "router: the old slot says so" "$out" "it rebooted into OpenWrt 25.12.5 again, not 25.12.7"
+ow_reset
+ow --refresh r1
+OW_LOST=1
+export OW_LOST
+ow --run=reboot-if-needed r1
+unset OW_LOST
+assert_rc "router: lost" 1
+assert_contains "router: lost says where its backup is" "$out" "not back after the flash: its backup is in $work/owbackup/r1/self"
+ow_reset
+ow --refresh r1
+OW_DOWN=wan
+export OW_DOWN
+ow --run=reboot-if-needed r1
+unset OW_DOWN
+assert_contains "router: an interface stays down" "$out" "upgraded to OpenWrt 25.12.7, not up as before: interface wan"
+
+# U and B: the next series, where lower version numbers are usual
+ow_reset
+ow --refresh r1
+OW_NEW=26.10.0
+OW_OWUT=downgrade
+export OW_OWUT
+ow --run=release-upgrade,reboot-if-needed r1
+unset OW_OWUT OW_NEW
+assert_contains "router: the next series" "$out" "r1: upgraded from OpenWrt 25.12.5 to 26.10.0"
+assert_contains "router: asked for the series" "$(cat "$work/ow.log")" "owut download -v --keep --force -V 26.10 "
+
+# A dry run changes nothing and takes no backup
+ow_reset
+ow --refresh r1
+ow --run=dry-run r1
+assert_contains "router: dry run looks" "$(cat "$work/ow.log")" "owut check -v -V 25.12"
+assert_not_contains "router: dry run builds nothing" "$(cat "$work/ow.log")" "download"
+assert_eq "router: dry run, no backup" no "$([ -d "$work/owbackup/r1/self" ] && echo yes || echo no)"
+
+# Not known as a router yet: nothing is put on it, then it is known
+ow_reset
+ow r1
+assert_contains "router: found by a deploy" "$out" "an OpenWrt router: nothing was installed on it"
+assert_eq "router: known from then on" router "$(cut -f 3 "$work/owstate/status")"
+
+# The overview: a newer release of its series, a newer series, WireGuard
+ow_reset
+ow --refresh r1
+ow --export
+owx=$(printf '%s\n' "$out" | grep -a 'r1' | grep -a 'OpenWrt 25.12.7 is out')
+assert_contains "router: the overview says what is out" "$owx" "OpenWrt 25.12.7 is out: b upgrades it"
+assert_contains "router: and the newer series" "$owx" "a newer OS release is out: 26.10"
+assert_contains "router: its OS" "$owx" "owrt 25.12"
+assert_not_contains "router: no daily run is no fault" "$owx" "no daily run"
+assert_not_contains "router: nor that nothing is installed" "$owx" "not installed"
+sed -i 's/ wgr=[^ ]*/ wgr=wg0:0\/2/; s/ ovl=[^ ]*/ ovl=95/' "$work/owstate/status"
+ow --export
+assert_contains "router: nobody on WireGuard" "$out" "wg0: no peer with a handshake"
+assert_contains "router: its flash is full" "$out" "its writable flash is 95% full"
+
+# An older version than here is what --outdated looks for: no router
+ow --outdated
+assert_contains "router: not outdated" "$out" "Every host has"
+
+# Routers last, one by one, one that others are reached through after the
+# other; nothing changes without a router
+printf 'dom root@10.0.0.9\nr1 root@10.0.0.1\nweb root@10.0.0.5 via=root@10.0.0.1\nr2 root@10.0.0.2\n' >"$work/ow.hosts2"
+sed 's/^r1/r2/' "$work/owstate/status" >>"$work/owstate/status"
+ow_waves() {
+    (
+        eval "$(sed -n '/^router_waves() {/,/^}/p;/^routers_among() {/,/^}/p' "$top/tools/deploy.sh")"
+        # shellcheck disable=SC2034
+        stage=$work
+        # shellcheck disable=SC2317,SC2329
+        status_used() { :; }
+        # shellcheck disable=SC2317,SC2329
+        status_file() { echo "$work/owstate/status"; }
+        # shellcheck disable=SC2317,SC2329
+        hosts_lines() { cat "$work/ow.hosts2"; }
+        router_waves "$@"
+    )
+}
+assert_eq "router: waves" "web|dom|r2|r1" "$(printf 'web r1 r2\ndom\n' | ow_waves dom web r1 r2 | paste -s -d '|' -)"
+assert_eq "router: waves without one" "web x|dom" "$(printf 'web x\ndom\n' | ow_waves dom web x | paste -s -d '|' -)"
+
+# Two routers in one run: one that does not come back stops the next
+printf 'r1 root@10.0.0.1\nr2 root@10.0.0.2\n' >"$work/ow.hosts"
+OW_LOST=1
+OW_LOCK=$work/owlock
+export OW_LOST
+ow --run=reboot-if-needed r1 r2
+unset OW_LOST OW_LOCK
+assert_contains "router: the next one is left alone" "$out" "r1 did not come back, so no other router is touched now"
+assert_eq "router: one flash only" 1 "$(grep -c "^sysupgrade $owrt/tmp/firmware.bin" "$work/ow.log")"
+printf 'r1 root@10.0.0.1\n' >"$work/ow.hosts"
+
+# The measurements with root: the program goes along
+ow_reset
+ow --refresh r1
+printf 'cpu 10 0 10 80 0 0 0 0\n' >"$owrt/proc/stat"
+echo "100.0 90.0" >"$owrt/proc/uptime"
+echo "0.42 0.1 0.1 1/50 99" >"$owrt/proc/loadavg"
+HOST_WATCH_LINES=1
+export HOST_WATCH_LINES
+ow --watch r1 1
+unset HOST_WATCH_LINES
+assert_contains "router: measured" "$out" "load1=0.42"
+
+# --gate: a control center without root can look at it, and no more
+printf 'root:x:0:0:root:/root:/bin/ash\n' >"$owrt/etc/passwd"
+printf 'root:x:0:\n' >"$owrt/etc/group"
+printf 'root:x1x:0:0:99999:7:::\n' >"$owrt/etc/shadow"
+printf '/bin/ash\n' >"$owrt/etc/shells"
+printf '## files to keep\n' >"$owrt/etc/sysupgrade.conf"
+mkdir -p "$owrt/etc/ssh" "$work/owstate/config/autoupgrade"
+echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRouterHostKeyRouterHostKeyRouterHostKey0123 r1" >"$owrt/etc/ssh/ssh_host_ed25519_key.pub"
+owk="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWebClientKeyWebClientKeyWebClientKey012345 web@center"
+printf 'GATE_PUBKEY="%s"\nSIGN_PUBKEY="%s"\n' "$owk" "$owk" >"$work/owstate/config/autoupgrade/deploy.conf"
+ow_gate() {
+    DEPLOY_ACCESS=${OW_ACCESS:-root}
+    export DEPLOY_ACCESS
+    out=$(
+        PATH="$AU_FIXTURES/bin/openwrt:$PATH" SSH="$AU_FIXTURES/bin/tools/fakessh" XDG_CONFIG_HOME="$work/owstate/config" HOME="$work/owstate" \
+            XDG_STATE_HOME="$work/owstate/state" DEPLOY_HOSTS="$work/ow.hosts" DEPLOY_STATUS="$work/owstate/status" \
+            DEPLOY_LOG="$work/owstate/log" DEPLOY_REMOTE_ROOT="$owrt" DESTDIR="$owrt" DEPLOY_BACKUPS="$work/owbackup" JS_SERVER=dropbear JS_DROPBEAR=2025.89 \
+            "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
+    )
+    unset DEPLOY_ACCESS
+}
+ow_gate --gate r1
+assert_contains "router gate: said" "$out" "jump: a key looks at this router and does nothing else (web@center)"
+assert_contains "router gate: what was changed" "$out" "jump:   /etc/autoupgrade-jump/gate: created, owned by root"
+assert_contains "router gate: the text for the center" "$out" "au-host v=1 name=r1 addr=10.0.0.1 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAAC3"
+assert_eq "router gate: the key only looks" "no-pty,no-agent-forwarding,no-X11-forwarding,no-port-forwarding,command=\"/etc/autoupgrade-jump/gate\" $owk" \
+    "$(cat "$owrt/etc/autoupgrade-jump/.ssh/authorized_keys")"
+assert_contains "router gate: kept over an upgrade" "$(cat "$owrt/etc/sysupgrade.conf")" "/etc/autoupgrade-jump/"
+assert_contains "router gate: the overview has its user" "$(cut -f 7 "$work/owstate/status")" "gate=autoupgrade "
+ow_gate --gate r1
+assert_contains "router gate twice: nothing changed" "$out" "nothing had to be changed on this machine"
+
+# What the key can ask for
+owg() {
+    sed "s|^GATE_ROOT=\"\"|GATE_ROOT=\"$owrt\"|" "$owrt/etc/autoupgrade-jump/gate" >"$work/ow.gate"
+    PATH="$AU_FIXTURES/bin/openwrt:$PATH" SSH_ORIGINAL_COMMAND="$1" $AU_TEST_SHELL "$work/ow.gate" 2>&1
+}
+assert_eq "router gate: caps" "gate=1 caps=caps,info,watch" "$(owg caps)"
+assert_contains "router gate: info" "$(owg info)" "#router 25.12.5"
+assert_contains "router gate: watch" "$(HOST_WATCH_LINES=1 owg 'watch 1')" "load1=0.42"
+for ow_r in "" sh "info x" "watch 0" "watch 61" "watch 1;id" "backup settings" "au --reboot" "install"; do
+    assert_contains "router gate: refuses '$ow_r'" "$(owg "$ow_r")" "gate: refused: "
+done
+assert_contains "router gate: says who can" "$(owg 'au --reboot')" "come from a machine with root on it"
+
+# The other jump host setup leaves the look at it as it is
+printf 'r1 root@10.0.0.1\nweb root@10.0.0.5 via=root@10.0.0.1\n' >"$work/ow.hosts"
+ow_gate --jump-setup
+assert_contains "router gate: a jump host as well" "$(cat "$owrt/etc/autoupgrade-jump/.ssh/authorized_keys")" \
+    "no-X11-forwarding,permitopen=\"10.0.0.5:22\",command=\"/etc/autoupgrade-jump/gate\" "
+printf 'r1 root@10.0.0.1\n' >"$work/ow.hosts"
+
+# Through the gate nothing is upgraded, and O reboots the router itself
+OW_ACCESS=root ow_gate --reboot r1
+assert_contains "router: rebooted" "$out" "Result: REBOOTING - the router, by its own reboot"
+ow_gate --cancel-reboot r1
+assert_contains "router: nothing else of autoupgrade" "$out" "a router has no autoupgrade"
 
 # ---- Xen domain shutdown ----
 # xs_reset - five domains: two driver domains, two guests, a stub domain

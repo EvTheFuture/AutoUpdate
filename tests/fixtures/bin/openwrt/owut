@@ -1,0 +1,56 @@
+#!/bin/sh
+# Test stub for owut on a router. OW_NEW is the newest release there is
+# (25.12.7); OW_OWUT makes it fail: missing, downgrade, busy, nothing.
+# Every call goes to OW_LOG
+printf 'owut %s\n' "$*" >>"${OW_LOG:-/dev/null}"
+cmd=$1
+shift
+image=""
+force=0
+
+while [ $# -gt 0 ]; do
+
+    case "$1" in
+    -i) image=$2 ;;
+    --force) force=1 ;;
+    esac
+
+    shift
+done
+
+case "$cmd:${OW_OWUT:-}" in
+*:nothing)
+    echo "All packages are up-to-date"
+    echo "There are no changes, upgrade not necessary"
+    ;;
+check:missing)
+    echo "  luci-app-own   1.0-r1   missing to-version"
+    echo "1 packages missing in target version, cannot upgrade"
+    echo "ERROR: Checks reveal errors, do not upgrade"
+    exit 1
+    ;;
+check:downgrade)
+    echo "  procd  2026.1-r1  2025.9-r2 (downgrade)"
+    echo "WARNING: Checks reveal package downgrades, upgrade still possible with '--force'"
+    ;;
+check:*) echo "It is safe to proceed with an upgrade" ;;
+download:busy)
+    echo "ERROR: Build failed with status 500 (--version-to $OW_NEW)"
+    exit 1
+    ;;
+download:downgrade)
+    if [ "$force" = 0 ]; then
+        echo "ERROR: Update checks reveal package downgrades"
+        exit 1
+    fi
+    ;;
+esac
+
+if [ "$cmd" = download ] && [ "${OW_OWUT:-}" != nothing ]; then
+    echo "image of OpenWrt $OW_NEW" >"$image"
+    {
+        echo "version_number $OW_NEW"
+        printf 'pkg %s\n' ${OW_MANIFEST:-dropbear kmod-wireguard wireguard-tools}
+    } >"${image%.bin}-manifest.json"
+    echo "Image saved : $image"
+fi

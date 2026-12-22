@@ -15,12 +15,19 @@
 #             (type, key, comment)
 #   JS_OPEN   ADDRESS:PORT of the hosts behind this jump host, with commas
 #             between: the keys forward to those and nowhere else
+#   JS_FILES  a directory with gate, host-info.sh and host-watch: the keys
+#             can also look at this router (its release, its load, its
+#             network), for the overview of a control center without root.
+#             JS_OPEN may be empty then: no forwarding at all. Once set up
+#             it stays when this runs again without JS_FILES
 #
 # It makes, and says so in lines that start with "jump:":
 #   - the user, without a password, its home /etc/autoupgrade-jump owned
 #     by root (the user cannot change its own authorized_keys)
-#   - a line per key in its authorized_keys: a command that does nothing,
-#     no terminal, no agent or X11 forwarding, a permitopen= per host
+#   - a line per key in its authorized_keys: a command that does nothing
+#     (or, with JS_FILES, one that only looks), no terminal, no agent or
+#     X11 forwarding, a permitopen= per host
+#   - with JS_FILES: those three files in its home, owned by root
 #   - on OpenWrt: the home in /etc/sysupgrade.conf, kept over an upgrade
 # and ends with every file it changed on this machine and how, or says
 # that nothing had to be changed, and then with all that this setup has
@@ -34,6 +41,7 @@ DESTDIR=${DESTDIR:-}
 user=${JS_USER:-autoupgrade}
 keys=${JS_KEYS:-}
 open=${JS_OPEN:-}
+files=${JS_FILES:-}
 home_dir="/etc/autoupgrade-jump"
 home="$DESTDIR$home_dir"
 passwd="$DESTDIR/etc/passwd"
@@ -79,6 +87,13 @@ jump:   /etc/$f: the line: $(grep "^$user:" "$DESTDIR/etc/$f" | head -n 1)"
         has="$has
 jump:   $home_dir/ and $home_dir/.ssh/, owned by root"
     fi
+
+    for f in gate host-info.sh host-watch; do
+        if [ -f "$home/$f" ]; then
+            has="$has
+jump:   $home_dir/$f"
+        fi
+    done
 
     if [ -f "$home/.ssh/authorized_keys" ]; then
         has="$has
@@ -157,8 +172,19 @@ if [ "${JS_REMOVE:-}" = 1 ]; then
     exit 0
 fi
 
+# Looking at this router: from now on, or set up by an earlier run
+look=0
+
+if [ -n "$files" ] || [ -x "$home/gate" ]; then
+    look=1
+fi
+
 case "$open" in
-"") die "JS_OPEN is empty: nothing is behind this jump host" ;;
+"")
+    if [ "$look" = 0 ]; then
+        die "JS_OPEN is empty: nothing is behind this jump host"
+    fi
+    ;;
 *[!A-Za-z0-9.:,_-]*) die "JS_OPEN: ADDRESS:PORT with commas between, not '$open'" ;;
 esac
 
@@ -199,11 +225,11 @@ case "$server" in
 openssh)
     # No command but one that does nothing, forwarding to the hosts only,
     # no listening (permitlisten is known since OpenSSH 7.8)
-    opts="restrict,port-forwarding"
+    opts="restrict${open:+,port-forwarding}"
 
     case "$(ssh -V 2>&1 | sed -n 's/^OpenSSH_\([0-9]*\)\.\([0-9]*\).*/\1.\2/p')" in
     [1-6].* | 7.[0-7]) ;;
-    *) opts="$opts,permitlisten=\"localhost:1\"" ;;
+    *) [ -z "$open" ] || opts="$opts,permitlisten=\"localhost:1\"" ;;
     esac
     ;;
 dropbear)
@@ -219,6 +245,10 @@ dropbear)
 
     # restrict would switch forwarding off as well: each of the others
     opts="no-pty,no-agent-forwarding,no-X11-forwarding"
+
+    if [ -z "$open" ]; then
+        opts="$opts,no-port-forwarding"
+    fi
     ;;
 *) die "JS_SERVER is openssh or dropbear" ;;
 esac
@@ -227,7 +257,11 @@ for o in $(printf '%s' "$open" | tr ',' ' '); do
     opts="$opts,permitopen=\"$o\""
 done
 
-opts="$opts,command=\"/bin/false\""
+if [ "$look" = 1 ]; then
+    opts="$opts,command=\"$home_dir/gate\""
+else
+    opts="$opts,command=\"/bin/false\""
+fi
 
 # The shell: one the ssh server takes for a login (/etc/shells), never
 # reached, since every key has its command
@@ -287,11 +321,32 @@ if [ ! -d "$home/.ssh" ]; then
 fi
 
 mkdir -p "$home/.ssh"
+
+# What the keys can look with: before the keys that name it
+if [ -n "$files" ]; then
+
+    for f in host-info.sh host-watch gate; do
+        [ -s "$files/$f" ] || die "JS_FILES has no $f"
+
+        if ! cmp -s "$files/$f" "$home/$f"; then
+            if [ -f "$home/$f" ]; then
+                did "$home_dir/$f: replaced by the one of this version"
+            else
+                did "$home_dir/$f: created, owned by root"
+            fi
+
+            cp "$files/$f" "$home/$f.new"
+            chmod 755 "$home/$f.new"
+            mv -f "$home/$f.new" "$home/$f"
+        fi
+    done
+fi
+
 : >"$home/.ssh/authorized_keys.new"
 
 while read -r k_line; do
     printf '%s %s\n' "$opts" "$k_line" >>"$home/.ssh/authorized_keys.new"
-    echo "jump: a key forwards to $(printf '%s' "$open" | tr ',' ' ') and does nothing else ($(printf '%s' "$k_line" | awk '{ print ($3 == "" ? $1 : $3) }'))"
+    echo "jump: a key ${open:+forwards to $(printf '%s' "$open" | tr ',' ' ')}$([ -n "$open" ] && [ "$look" = 1 ] && echo ', ')$([ "$look" = 0 ] || echo 'looks at this router') and does nothing else ($(printf '%s' "$k_line" | awk '{ print ($3 == "" ? $1 : $3) }'))"
 done <<KEYS
 $(keys_lines)
 KEYS
@@ -325,6 +380,12 @@ if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && ! grep -qxF "$home_dir/" "$DESTDIR/e
     did "/etc/sysupgrade.conf: added the line: $home_dir/"
 fi
 
-echo "jump: $user@this host forwards for $(keys_lines | wc -l | tr -d ' ') key(s), as $server lets it"
+if [ -n "$open" ]; then
+    echo "jump: $user@this host forwards for $(keys_lines | wc -l | tr -d ' ') key(s), as $server lets it"
+fi
+
+if [ "$look" = 1 ]; then
+    echo "jump: $(keys_lines | wc -l | tr -d ' ') key(s) can look at this router as $user, without root"
+fi
 did_show "no service was restarted and nothing was installed; --jump-remove takes all of it away again"
 has_show

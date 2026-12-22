@@ -669,7 +669,7 @@
             awaited.delete(key);
             const row = rowOf(key) || {};
 
-            if (row.state === "ok") {
+            if (row.state === "ok" || row.state === "router") {
                 toast(`${row.name || key} is back after its reboot`);
             } else {
                 toast(`${row.name || key} did not come back after its reboot; it is no longer asked`, true);
@@ -5094,7 +5094,7 @@
             const facts = el("dl", "facts menu-facts");
             fact(facts, "System", row.system !== "-" ? row.system : "");
             // A host that was never asked has not said what it has
-            fact(facts, "autoupgrade", row.version !== "-" ? row.version : (row.state === "unknown" ? "" : "not installed"));
+            fact(facts, row.state === "router" ? "OpenWrt" : "autoupgrade", row.version !== "-" ? row.version : (row.state === "unknown" ? "" : "not installed"));
             fact(facts, "Last run", row.run_at ? `${age(row.run_at)} ago, ${row.run_res}` : (row.run_res !== "-" ? row.run_res : ""));
             const next = nextRun(row);
             fact(facts, "Next run", next ? `in ${span(next - now())}` : "");

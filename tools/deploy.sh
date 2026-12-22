@@ -45,6 +45,11 @@
 #                          (a dom0's guests) go first, in waves, each back
 #                          from its reboot before the next wave
 #   --reboot-wait MINUTES  how long "wait" waits for the host (30)
+#                          On an OpenWrt router nothing is installed: --run
+#                          takes a backup, has a new image built and tries
+#                          it out, --run=reboot-if-needed flashes it, with
+#                          release-upgrade the next release series; routers
+#                          come last, one by one (docs/openwrt.md)
 #   --no-lbu-commit        diskless Alpine: leave the changes uncommitted
 #                          (by default "lbu commit" runs at the end)
 #   --list                 the machines it was installed on: the latest run
@@ -634,6 +639,8 @@ backup_volumes=auto
 backup_only=""
 backup_keep_for=""
 backup_look=0
+# 1 while a deploy takes the backup of the host it is at
+busy_own=0
 # --backup-tools: install what backups need on the hosts
 backup_tools=0
 backup_list=0
@@ -6780,13 +6787,17 @@ host_at() {
 # jumps_outside - the jump hosts of the hosts file that are no hosts of
 # it (routers), as via= and alt-via= name them, a line each
 jumps_outside() {
-    hosts_own | awk '
+    # shellcheck disable=SC2046
+    _jo_r=$(routers_among $(hosts_own | awk '{ print $1 }') | tr '\n' ' ')
+    hosts_own | awk -v routers=" $_jo_r" '
         function addr(s) {
             sub(/^.*@/, "", s)
             return s
         }
         {
-            mine[addr($2)] = 1
+            # A router has no gate that forwards: it counts as outside
+            if (!index(routers, " " $1 " "))
+                mine[addr($2)] = 1
 
             for (i = 3; i <= NF; i++) {
                 if ($i ~ /^alt=/)
@@ -6856,10 +6867,10 @@ jump_setup() {
         esac
 
         # A host of the hosts file has its gate for this, not a user of
-        # its own next to it
+        # its own next to it; a router has no other than this one
         _js_host=$(host_at "$_js_addr")
 
-        if [ -n "$_js_host" ]; then
+        if [ -n "$_js_host" ] && ! host_is_router "$_js_host"; then
             echo "$_js_addr is $_js_host of the hosts file: a host forwards through its gate, set up by a deploy: $me --gate $_js_host" >&2
             _js_bad=$((_js_bad + 1))
             continue
@@ -7815,6 +7826,443 @@ host_busy() {
     [ -n "$_hb_pid" ] && kill -0 "$_hb_pid" 2>/dev/null
 }
 
+# router_sh MODE [NAME=VALUE...] - one step of tools/router.sh on h_name,
+# with these in its environment
+# shellcheck disable=SC2317,SC2329
+router_sh() {
+    _rs_env="RT_MODE='$1' ROOT='${DEPLOY_REMOTE_ROOT:-}'"
+    shift
+
+    for _rs_w in "$@"; do
+        _rs_env="$_rs_env ${_rs_w%%=*}='${_rs_w#*=}'"
+    done
+
+    # The whole script first: a program it starts could read on from it
+    # shellcheck disable=SC2086
+    limited $ssh_cmd $h_opts "$h_target" "s=\$(cat); $_rs_env sh -c \"\$s\" </dev/null" <"$top/tools/router.sh"
+}
+
+# rt_get FILE NAME - the first "#rt NAME" value of what a step said
+# shellcheck disable=SC2317,SC2329
+rt_get() {
+    sed -n "s/^#rt $2 //p" "$1" 2>/dev/null | head -n 1
+}
+
+# router_images NAME - where the images a router was upgraded with are
+# kept, next to its backups: the newest two, to go back to one by hand
+# shellcheck disable=SC2317,SC2329
+router_images() {
+    printf '%s/images' "$(backup_host_dir "$1")"
+}
+
+# router_next SERIES - the release series of OpenWrt after this one that
+# is supported; nothing when it is the newest
+# shellcheck disable=SC2317,SC2329
+router_next() {
+    eol_table | awk -F '\t' -v have="$1" "$awk_newer"'
+        $1 == "openwrt" && $4 != 1 && newer($2, have) && (next_ == "" || newer(next_, $2)) { next_ = $2 }
+        END { print next_ }'
+}
+
+# router_stop DIR WHY - the end for a router that is as it was: a warning
+# in the lists, not a failure
+# shellcheck disable=SC2317,SC2329
+router_stop() {
+    echo "==> $h_name: ${o_yellow}not upgraded${o_off}: $2"
+    printf '%s: not upgraded, the router is as it was: %s\n' "$h_name" "$2" >>"$1/problem"
+    phase_set "$1" "done, not upgraded"
+}
+
+# router_backup DIR - a backup of the router now, whatever its preset
+# says; false, and why in _rb_why, when there is none
+# shellcheck disable=SC2317,SC2329
+router_backup() {
+    _rb_why=""
+    mkdir -p "$1/backup"
+
+    if ! mkdir -p "$(backup_dir)" 2>/dev/null || ! chmod 700 "$(backup_dir)" 2>/dev/null; then
+        _rb_why="cannot keep backups in $(backup_dir)"
+        return 1
+    fi
+
+    # What a backup is told by its options is said here. The deploy that
+    # has the host as busy is this one
+    _rb_only=$backup_only
+    _rb_vols=$backup_volumes
+    backup_only=system
+    backup_volumes=none
+    backup_limit=${job_limit:-0}
+    busy_own=1
+    backup_dirs >/dev/null
+    backup_host "$h_name" "$1/backup"
+    busy_own=0
+    backup_only=$_rb_only
+    backup_volumes=$_rb_vols
+
+    case "$(cat "$1/backup/phase" 2>/dev/null)" in
+    done:*) return 0 ;;
+    esac
+
+    _rb_why=$(sed 's/^failed: //' "$1/backup/phase" 2>/dev/null)
+    return 1
+}
+
+# router_wait DIR - after the image was handed over: ask the router every
+# 15 s until it answers with another boot id (its answer in DIR/after);
+# false when it does not within --reboot-wait minutes
+# shellcheck disable=SC2031,SC2317,SC2329
+router_wait() {
+    _rw_was=$(rt_get "$1/before" bootid)
+    _rw_t0=$(date +%s)
+    _rw_keep=$ssh_extra
+    _rw_limit=${job_limit:-0}
+    ssh_extra=$ssh_batch
+    # At most 40 s for one try
+    job_limit=40
+    _rw_ok=1
+
+    while :; do
+        sleep "${DEPLOY_WAIT_STEP:-15}"
+        _rw_gone=$(($(date +%s) - _rw_t0))
+
+        if [ "$_rw_gone" -ge "${DEPLOY_WAIT_LIMIT_SEC:-$((reboot_wait * 60))}" ]; then
+            break
+        fi
+
+        phase_set "$1" "flashing and rebooting, gone for $(printf '%d:%02d' $((_rw_gone / 60)) $((_rw_gone % 60)))"
+        # The old route and its forward died with the router
+        tunnel_close "$h_name"
+        rm -f "$stage/routes/$(printf '%s' "$h_name" | tr -c 'A-Za-z0-9._-' '_')"
+
+        if ! host_connect >/dev/null 2>&1; then
+            continue
+        fi
+
+        if router_sh facts >"$1/after.new" 2>/dev/null && [ -n "$(rt_get "$1/after.new" bootid)" ] &&
+            [ "$(rt_get "$1/after.new" bootid)" != "$_rw_was" ]; then
+            mv -f "$1/after.new" "$1/after"
+            _rw_ok=0
+            break
+        fi
+    done
+
+    ssh_extra=$_rw_keep
+    job_limit=$_rw_limit
+    return "$_rw_ok"
+}
+
+# router_missing DIR - what was up before the upgrade and is not now: the
+# network interfaces, and the WireGuard interfaces with a working peer
+# shellcheck disable=SC2317,SC2329
+router_missing() {
+    awk '
+        $1 != "#rt" { next }
+        $2 == "up" { k = "interface " $3; on = 1 }
+        $2 == "wg" { k = "WireGuard " $3 " (no peer has a handshake)"; on = ($4 + 0 > 0) }
+        $2 != "up" && $2 != "wg" { next }
+        FILENAME == ARGV[1] { if (on) now[k] = 1; next }
+        on && !(k in now) { printf "%s%s", (n++ ? ", " : ""), k }' "$1/after" "$1/before"
+}
+
+# router_monitor DIR - --gate on a router: a user on it whose keys only
+# look (tools/jump-setup.sh with JS_FILES), so that a control center
+# without root has it in its overview and its live view. It says what it
+# changed on the router. When the router is a jump host as well, its keys
+# go on forwarding to what is behind it
+# shellcheck disable=SC2317,SC2329
+router_monitor() {
+    _rm_dir=$1
+
+    if [ "$access" = gate ]; then
+        router_stop "$_rm_dir" "this takes root on the router"
+        return 0
+    fi
+
+    phase_set "$_rm_dir" "setting up the look at it"
+    _rm_keys=$(gate_keys | awk -F '\t' '$3 != "" { printf "%s%s %s%s", (n++ ? ";" : ""), $3, $4, ($5 == "" || $5 == "-" ? "" : " " $5) }')
+
+    case "$_rm_keys" in
+    '')
+        router_stop "$_rm_dir" "no key of a control center here yet ($me --gate-keys shows and adds them)"
+        return 0
+        ;;
+    *"'"*)
+        router_stop "$_rm_dir" "a quote in a key of the gate"
+        return 0
+        ;;
+    esac
+
+    # shellcheck disable=SC2046
+    _rm_open=$(gate_opens "${h_dest1#*@}" $(printf '%s' "$h_alts" | awk '{ sub(/^.*@/, "", $1); print $1 }'))
+    _rm_env="JS_USER='${h_gate_user:-$(gate_user_default)}' JS_KEYS='$_rm_keys' JS_OPEN='$_rm_open'"
+
+    if [ -n "${DESTDIR:-}" ]; then
+        _rm_env="DESTDIR='$DESTDIR' JS_SERVER='${JS_SERVER:-}' JS_DROPBEAR='${JS_DROPBEAR:-}' $_rm_env"
+    fi
+
+    mkdir -p "$_rm_dir/look"
+    cp "$top/extras/gate/autoupgrade-gate-router" "$_rm_dir/look/gate"
+    cp "$top/extras/gate/autoupgrade-host-watch" "$_rm_dir/look/host-watch"
+    host_info_file >"$_rm_dir/look/host-info.sh"
+    cp "$top/tools/jump-setup.sh" "$_rm_dir/look/jump-setup.sh"
+
+    # The key of its ssh server goes along, for the control center
+    # shellcheck disable=SC2086
+    if (cd "$_rm_dir/look" && tar -cf - gate host-watch host-info.sh jump-setup.sh) |
+        limited $ssh_cmd $h_opts "$h_target" "set -e
+umask 077
+t=\$(mktemp -d)
+trap 'rm -rf \"\$t\"' EXIT
+tar -xf - -C \"\$t\"
+$_rm_env JS_FILES=\"\$t\" sh \"\$t/jump-setup.sh\"
+r='${DESTDIR:-}'
+if [ -f \"\$r/etc/dropbear/dropbear_ed25519_host_key\" ]; then
+    k=\$(dropbearkey -y -f \"\$r/etc/dropbear/dropbear_ed25519_host_key\" 2>/dev/null | awk '/^ssh-/ { print \$1 \":\" \$2; exit }')
+elif [ -f \"\$r/etc/ssh/ssh_host_ed25519_key.pub\" ]; then
+    k=\$(awk 'NR == 1 { print \$1 \":\" \$2 }' \"\$r/etc/ssh/ssh_host_ed25519_key.pub\")
+fi
+echo \"#hostkey \${k:--}\"" >"$_rm_dir/look.out" 2>&1; then
+        grep -v '^#hostkey ' "$_rm_dir/look.out" || true
+        _rm_hk=$(sed -n 's/^#hostkey //p' "$_rm_dir/look.out" | head -n 1)
+
+        case "$_rm_hk" in
+        ssh-*:*) activation_text "${h_name#*@}" "${h_dest1#*@}" "$h_port" "${h_gate_user:-$(gate_user_default)}" "$_rm_hk" >"$_rm_dir/activation" ;;
+        *) echo "the ssh host key of the router was not read: on the control center, $me --host-key-scan ${h_dest1#*@}" ;;
+        esac
+
+        echo "==> $h_name: ${o_green}done${o_off}, a control center can look at it, and do nothing else"
+        phase_set "$_rm_dir" "done, a control center can look at it"
+
+        # shellcheck disable=SC2086
+        if limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" >"$_rm_dir/reply" 2>/dev/null && grep -q '^#router ' "$_rm_dir/reply"; then
+            status_of_reply "$_rm_dir/reply" >"$_rm_dir/status"
+        fi
+    else
+        cat "$_rm_dir/look.out"
+        router_stop "$_rm_dir" "the look at it was not set up: $(tail -n 1 "$_rm_dir/look.out")"
+    fi
+}
+
+# router_deploy DIR - a router in a deploy or a run: nothing is installed
+# on it. With --run its image is made and tried out, with
+# reboot-if-needed it is flashed as well, with release-upgrade it is one
+# of the next series. A backup comes first, always. The checks, the build
+# and the flash are steps of tools/router.sh; what may not go wrong is
+# looked at between them, and after it
+# shellcheck disable=SC2317,SC2329
+router_deploy() {
+    _ro_dir=$1
+    : >"$_ro_dir/router"
+    echo 0 >"$_ro_dir/rc"
+
+    if [ "$uninstall" = 1 ]; then
+        echo "==> $h_name: an OpenWrt router, autoupgrade was never on it"
+        phase_set "$_ro_dir" "done, a router: nothing to remove"
+        return 0
+    fi
+
+    if [ -n "${gate_env:-}" ] && [ "$run_now" != 1 ]; then
+        router_monitor "$_ro_dir"
+        return 0
+    fi
+
+    if [ "$run_now" != 1 ]; then
+        echo "==> $h_name: an OpenWrt router, nothing is installed on it (a run upgrades it: u tries the new image out, b flashes it)"
+        phase_set "$_ro_dir" "done, a router: nothing to install"
+        return 0
+    fi
+
+    if [ "$access" = gate ]; then
+        router_stop "$_ro_dir" "flashing takes root on the router: from a machine that has it, not through the gate"
+        return 0
+    fi
+
+    # One that did not come back: the others stay as they are
+    if [ -f "$stage/router.lost" ]; then
+        router_stop "$_ro_dir" "$(cat "$stage/router.lost") did not come back, so no other router is touched now"
+        return 0
+    fi
+
+    phase_set "$_ro_dir" "asking the router"
+
+    if ! router_sh facts >"$_ro_dir/before" 2>"$_ro_dir/err" || [ -z "$(rt_get "$_ro_dir/before" bootid)" ]; then
+        router_stop "$_ro_dir" "it did not say how it is: $(tail -n 1 "$_ro_dir/err" 2>/dev/null)"
+        return 0
+    fi
+
+    _ro_have=$(rt_get "$_ro_dir/before" release)
+    _ro_series=${_ro_have%.*}
+    _ro_next=0
+    echo "$(rt_get "$_ro_dir/before" model), OpenWrt $_ro_have, kernel $(rt_get "$_ro_dir/before" kernel)"
+
+    case "$_ro_have" in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *)
+        router_stop "$_ro_dir" "OpenWrt $_ro_have is no release but a snapshot or an own build: upgraded by hand"
+        return 0
+        ;;
+    esac
+
+    case " $run_flags " in
+    *" --release-upgrade "*)
+        eol_fetch >/dev/null 2>&1 || true
+        _ro_to=$(router_next "$_ro_series")
+
+        if [ -n "$_ro_to" ]; then
+            echo "to the next release series: $_ro_to"
+            _ro_series=$_ro_to
+            _ro_next=1
+        else
+            echo "no newer release series than $_ro_series is known: upgraded within it"
+        fi
+        ;;
+    esac
+
+    case " $run_flags " in
+    *" --dry-run "*)
+        phase_set "$_ro_dir" "looking for what is newer"
+        router_sh prepare RT_DRY=1 "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | grep -v '^#rt ' || true
+        phase_set "$_ro_dir" "done, looked only"
+        return 0
+        ;;
+    esac
+
+    # The backup, before anything is changed on the router
+    phase_set "$_ro_dir" "backup"
+
+    if ! router_backup "$_ro_dir"; then
+        router_stop "$_ro_dir" "no upgrade without a backup: $_rb_why"
+        return 0
+    fi
+
+    # The backup closed the way it came
+    if ! host_connect; then
+        router_stop "$_ro_dir" "not reached any more after the backup"
+        return 0
+    fi
+
+    phase_set "$_ro_dir" "building and checking the image"
+    router_sh prepare "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | grep -v '^#rt ' || true
+
+    case "$(rt_get "$_ro_dir/prepare" result)" in
+    ready) ;;
+    nothing)
+        echo "==> $h_name: ${o_green}nothing newer${o_off}: OpenWrt $_ro_have with the newest packages of $_ro_series"
+        phase_set "$_ro_dir" "done, nothing newer"
+        return 0
+        ;;
+    refused\ *)
+        router_stop "$_ro_dir" "$(rt_get "$_ro_dir/prepare" result | sed 's/^refused //')"
+        return 0
+        ;;
+    *)
+        router_stop "$_ro_dir" "the check of the image did not end (the connection, or a time limit)"
+        return 0
+        ;;
+    esac
+
+    # The image is kept here: what was flashed can be flashed again
+    _ro_new=$(rt_get "$_ro_dir/prepare" version | tr -c -d 'A-Za-z0-9._~+-')
+    _ro_sha=$(rt_get "$_ro_dir/prepare" sha | tr -c -d 'a-f0-9')
+    _ro_img=$(router_images "$h_name")
+    phase_set "$_ro_dir" "fetching the image"
+    mkdir -p "$_ro_img" && chmod 700 "$_ro_img"
+
+    if ! router_sh image >"$_ro_img/.incoming" 2>"$_ro_dir/err" || [ "$(sha256sum "$_ro_img/.incoming" | cut -d ' ' -f 1)" != "$_ro_sha" ]; then
+        rm -f "$_ro_img/.incoming"
+        router_sh clean >/dev/null 2>&1 || true
+        router_stop "$_ro_dir" "the image could not be kept in $_ro_img (is there room?)"
+        return 0
+    fi
+
+    _ro_file="openwrt-$_ro_new-$(date -u +%Y%m%d-%H%M%S).bin"
+    mv -f "$_ro_img/.incoming" "$_ro_img/$_ro_file"
+    # The newest two: names in the order of their time, not of a version
+    find "$_ro_img" -type f -name 'openwrt-*.bin' | awk '{ t = $0; sub(/\.bin$/, "", t); print substr(t, length(t) - 14) "\t" $0 }' |
+        sort -r | tail -n +3 | cut -f 2 | while IFS= read -r _ro_f; do
+        rm -f "$_ro_f"
+    done
+    echo "the image is kept in $_ro_img/$_ro_file"
+
+    case " $run_flags " in
+    *" --reboot-if-needed "*) ;;
+    *)
+        router_sh clean >/dev/null 2>&1 || true
+        echo "==> $h_name: ${o_green}ready${o_off}: the router takes the image of OpenWrt $_ro_new (it has $_ro_have). Nothing was flashed: b does that"
+        phase_set "$_ro_dir" "done, OpenWrt $_ro_new can be flashed (b)"
+        return 0
+        ;;
+    esac
+
+    phase_set "$_ro_dir" "flashing"
+    echo "flashing OpenWrt $_ro_new; the router reboots by itself and is gone for some minutes"
+    router_sh flash "RT_SHA=$_ro_sha" >"$_ro_dir/flash" 2>&1 || true
+    grep -v '^#rt ' "$_ro_dir/flash" || true
+
+    case "$(rt_get "$_ro_dir/flash" result)" in
+    refused\ *)
+        router_stop "$_ro_dir" "$(rt_get "$_ro_dir/flash" result | sed 's/^refused //')"
+        return 0
+        ;;
+    flashing) ;;
+    *)
+        router_stop "$_ro_dir" "the router was not told to flash: the connection ended before that"
+        return 0
+        ;;
+    esac
+
+    if ! router_wait "$_ro_dir"; then
+        printf '%s\n' "$h_name" >"$stage/router.lost"
+        echo "==> $h_name: ${o_red}not back after the flash${o_off}: its backup is in $(backup_host_dir "$h_name"), the image in $_ro_img" >&2
+        printf '%s: not back after the flash: look at it on site. Its backup is in %s, the image in %s\n' \
+            "$h_name" "$(backup_host_dir "$h_name")" "$_ro_img" >>"$_ro_dir/problem"
+        phase_set "$_ro_dir" "done, not back after the flash"
+        echo 1 >"$_ro_dir/rc"
+        return 0
+    fi
+
+    _ro_now=$(rt_get "$_ro_dir/after" release)
+    echo "$h_name is back, with OpenWrt $_ro_now"
+
+    # Two slots for the system: a new one that does not start falls back
+    # to the old one without a word
+    if [ "$_ro_now" != "$_ro_new" ]; then
+        printf '%s: the upgrade failed: it rebooted into OpenWrt %s again, not %s (a router with two slots goes back to the old one when the new one does not start)\n' \
+            "$h_name" "$_ro_now" "$_ro_new" >>"$_ro_dir/problem"
+        echo "==> $h_name: ${o_red}still OpenWrt $_ro_now${o_off} after the flash" >&2
+        phase_set "$_ro_dir" "done, but still OpenWrt $_ro_now"
+        echo 1 >"$_ro_dir/rc"
+    else
+        # What was up before has some minutes to come up again
+        phase_set "$_ro_dir" "back, waiting for its network"
+        _ro_t0=$(date +%s)
+
+        while _ro_miss=$(router_missing "$_ro_dir") && [ -n "$_ro_miss" ] &&
+            [ $(($(date +%s) - _ro_t0)) -lt "${DEPLOY_ROUTER_SETTLE:-180}" ]; do
+            sleep "${DEPLOY_WAIT_STEP:-15}"
+
+            if router_sh facts >"$_ro_dir/after.new" 2>/dev/null && [ -n "$(rt_get "$_ro_dir/after.new" bootid)" ]; then
+                mv -f "$_ro_dir/after.new" "$_ro_dir/after"
+            fi
+        done
+
+        if [ -n "$_ro_miss" ]; then
+            printf '%s: upgraded to OpenWrt %s, but not up as before: %s\n' "$h_name" "$_ro_new" "$_ro_miss" >>"$_ro_dir/problem"
+            echo "==> $h_name: ${o_yellow}upgraded to OpenWrt $_ro_new, not up as before: $_ro_miss${o_off}"
+        else
+            echo "==> $h_name: ${o_green}upgraded${o_off} from OpenWrt $_ro_have to $_ro_new, its network is up as before"
+        fi
+
+        phase_set "$_ro_dir" "done, OpenWrt $_ro_have -> $_ro_new"
+    fi
+
+    # How it is now, for the overview
+    # shellcheck disable=SC2086
+    if limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" >"$_ro_dir/reply" 2>/dev/null && grep -q '^#router ' "$_ro_dir/reply"; then
+        status_of_reply "$_ro_dir/reply" >"$_ro_dir/status"
+    fi
+}
+
 # deploy_host NAME DIR - deploy to one host (deploy_host_do), the host
 # marked as busy meanwhile. Left out while its backup goes on: a deploy
 # or an upgrade would change what is being copied
@@ -7865,6 +8313,13 @@ deploy_host_do() {
         echo "==> $host: ${o_red}FAILED${o_off} (no tunnel)" >&2
         deploy_log "$host" "$action" FAILED "$_dh_dir"
         phase_set "$_dh_dir" "FAILED (no tunnel)"
+        return 0
+    fi
+
+    # An OpenWrt router: another image instead of an install
+    if host_is_router "$h_name"; then
+        router_deploy "$_dh_dir"
+        tunnel_close "$h_name"
         return 0
     fi
 
@@ -7943,7 +8398,7 @@ $remote_script"; then
     } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v rb="$_dh_dir/run.rebooting" -v rd="$_dh_dir/run.delayed" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
         -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" -v inf="$_dh_dir/info" -v nr="$_dh_dir/notify.rc" \
-        -v gt="$_dh_dir/gate" \
+        -v gt="$_dh_dir/gate" -v ir="$_dh_dir/isrouter" \
         -v g="$o_green" -v y="$o_yellow" -v r="$o_red" -v off="$o_off" \
         -v ver="$version" -v rev="$gitrev" '
         # A tag in its colour
@@ -7953,6 +8408,7 @@ $remote_script"; then
         }
 
         /^#host / { print > f; next }
+        /^#router/ { print > ir; close(ir); next }
         /^#gate / { sub(/^#gate /, ""); print > gt; close(gt); next }
         /^#sched / { sub(/^#sched /, ""); print > sc; close(sc); next }
         /^#info / { sub(/^#info /, ""); gsub(/\t/, ""); print > inf; close(inf); next }
@@ -8048,6 +8504,24 @@ $remote_script"; then
     if [ -s "$_dh_dir/notify.rc" ] && [ "$(cat "$_dh_dir/notify.rc")" != 0 ]; then
         printf '%s: test notification failed (exit %s), autoupgrade --test-notify on the host shows why\n' \
             "$host" "$(cat "$_dh_dir/notify.rc")" >>"$_dh_dir/problem"
+    fi
+
+    # A router that was not known as one yet: nothing was put on it, and
+    # what it answers to a refresh is kept, so the next time it is known
+    if [ -s "$_dh_dir/isrouter" ]; then
+        : >"$_dh_dir/router"
+        echo 0 >"$_dh_dir/rc"
+        # shellcheck disable=SC2086
+        limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" >"$_dh_dir/reply" 2>/dev/null || true
+
+        if grep -q '^#router ' "$_dh_dir/reply"; then
+            status_of_reply "$_dh_dir/reply" >"$_dh_dir/status"
+        fi
+
+        echo "==> $host: an OpenWrt router: nothing was installed on it. It is known as one from now on, and upgraded by u or b"
+        phase_set "$_dh_dir" "done, a router: known as one now, run it again"
+        tunnel_close "$host"
+        return 0
     fi
 
     _dh_rc=$(cat "$_dh_dir/ssh.rc")
@@ -8437,6 +8911,8 @@ status_show() {
             sys = $5
             when = $2 ($6 == "log" ? " *" : "")
             if ($3 == "none") { ver = "not installed"; col = r }
+            # OpenWrt has no version of autoupgrade to compare
+            if ($3 == "router") col = g
             if ($3 == "unknown") { ver = "unknown"; col = r; sys = "" }
             if ($3 == "unreachable") {
                 sys = "last seen: " ($4 == "-" || $4 == "" ? "never" : $4 (sys != "" && sys != "-" ? ", " sys : ""))
@@ -8445,9 +8921,9 @@ status_show() {
             }
             sched = $7
             scol = ""
-            if (sched == "none" || sched == "unknown")
+            if ((sched == "none" || sched == "unknown") && $3 != "router")
                 scol = y
-            if ($3 == "none" || $3 == "unknown")
+            if ($3 == "none" || $3 == "unknown" || $3 == "router")
                 sched = "-"
             printf fmt " %s%-18s%s %s%-24s%s %-21s %s\n", ind $1, col, ver, off, scol, sched, (scol != "" ? off : ""), when, sys
         }' "$stage/ss.lines" "$stage/ss.lines"
@@ -8685,6 +9161,49 @@ host_waves() {
                 print line
             }
         }'
+}
+
+# router_waves NAME... - the waves of these hosts (on stdin) with the
+# routers taken out and put last, each in a wave of its own: the network
+# of the others goes through them, and one that does not come back stops
+# the next. A router that others of the hosts file are reached through
+# comes after those that are not
+router_waves() {
+    routers_among "$@" >"$stage/rw.routers"
+    hosts_lines >"$stage/rw.lines" 2>/dev/null || : >"$stage/rw.lines"
+    awk -v rf="$stage/rw.routers" -v lf="$stage/rw.lines" '
+        function addr(s) {
+            sub(/^.*@/, "", s)
+            sub(/:[0-9]+$/, "", s)
+            return s
+        }
+        FILENAME == rf { r[$1] = 1; order[++nr] = $1; next }
+        FILENAME == lf {
+            at[$1] = addr($2)
+            for (i = 3; i <= NF; i++)
+                if ($i ~ /^(alt-)?via=/) {
+                    v = $i
+                    sub(/^[^=]*=/, "", v)
+                    c = split(v, hop, ",")
+                    for (k = 1; k <= c; k++)
+                        jump[addr(hop[k])] = 1
+                }
+            next
+        }
+        {
+            line = ""
+            for (i = 1; i <= NF; i++)
+                if (!($i in r))
+                    line = line (line == "" ? "" : " ") $i
+            if (line != "")
+                print line
+        }
+        END {
+            for (pass = 0; pass < 2; pass++)
+                for (i = 1; i <= nr; i++)
+                    if (((at[order[i]] in jump) ? 1 : 0) == pass)
+                        print order[i]
+        }' "$stage/rw.routers" "$stage/rw.lines" -
 }
 
 # jobs_progress ROOT TOTAL DONE - for DEPLOY_PROGRESS: "DONE TOTAL PERCENT
@@ -9118,7 +9637,9 @@ deploy_show() {
         _ds_build=$(checkout_build)
     fi
 
-    if [ "$uninstall" = 1 ]; then
+    if [ -f "$1/router" ]; then
+        _ds_what=""
+    elif [ "$uninstall" = 1 ]; then
         _ds_what="removed"
     elif [ -z "$_ds_have" ] || [ "$_ds_have" = - ]; then
         _ds_what="installed"
@@ -9162,8 +9683,9 @@ deploy_show() {
         _ds_what="$_ds_what, alternative route"
     fi
 
+    _ds_what=${_ds_what#, }
     # shellcheck disable=SC2059
-    printf "  %-${jobs_w:-20}s %s%s, %s%s\n" "$_ds_name" "$_ds_col" "$_ds_phase" "$_ds_what" "$o_off"
+    printf "  %-${jobs_w:-20}s %s%s%s%s\n" "$_ds_name" "$_ds_col" "$_ds_phase" "${_ds_what:+, $_ds_what}" "$o_off"
 
     # For the overview's list of how each host ended: fine (green there),
     # a warning, or a failure, as the line above has it, and for the last
@@ -9205,7 +9727,7 @@ deploy_show() {
             } >"$stage/result.detail"
         fi
 
-        result_keep "$1" "$_ds_sev" "$_ds_phase, $_ds_what" "$stage/result.detail"
+        result_keep "$1" "$_ds_sev" "$_ds_phase${_ds_what:+, $_ds_what}" "$stage/result.detail"
     fi
 }
 
@@ -9336,6 +9858,28 @@ ssh_why() {
     esac
 }
 
+# host_is_router NAME - an OpenWrt router, as it said when it was last
+# asked (the status cache): nothing is installed on it, and an upgrade is
+# another image (router_deploy)
+host_is_router() {
+    [ -n "$(routers_among "$1")" ]
+}
+
+# routers_among NAME... - the ones of these that are routers, a line each
+routers_among() {
+    if ! status_used || [ ! -f "$(status_file)" ]; then
+        return 0
+    fi
+
+    awk -F '\t' -v names="$*" '
+        BEGIN {
+            n = split(names, name, " ")
+            for (i = 1; i <= n; i++)
+                want[name[i]] = 1
+        }
+        ($1 in want) && (" " $7 " ") ~ / os=openwrt / { print $1 }' "$(status_file)"
+}
+
 # status_of_reply FILE - the status cache line of h_name from what the
 # refresh script answered (#installed, #host, #sched, #info lines)
 status_of_reply() {
@@ -9343,6 +9887,13 @@ status_of_reply() {
     _sr_kind=$(host_describe "$(sed -n '/^#host /p' "$1" | head -n 1)")
     _sr_sched=$(sed -n 's/^#sched //p' "$1" | head -n 1)
     _sr_info=$(sed -n 's/^#info //p' "$1" | head -n 1 | tr -d '\t')
+    _sr_router=$(sed -n 's/^#router //p' "$1" | head -n 1 | tr -c -d 'A-Za-z0-9._~+-')
+
+    # A router: its state is "router", its version that of OpenWrt
+    if [ -n "$_sr_router" ]; then
+        printf '%s\t%s\trouter\t%s\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "$_sr_router" "$_sr_kind" "${_sr_sched:--}" "${_sr_info:--}"
+        return 0
+    fi
 
     if [ "$_sr_inst" = - ]; then
         printf '%s\t%s\tnone\t-\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "$_sr_kind" "${_sr_sched:--}" "${_sr_info:--}"
@@ -9358,6 +9909,57 @@ status_of_reply() {
     printf '%s\t%s\tok\t%s\t%s\t%s\t%s\n' "$h_name" "$(utc_now)" "${_sr_inst%% *}${_sr_rev:+ ($_sr_rev)}" "$_sr_kind" "${_sr_sched:--}" "${_sr_info:--}"
 }
 
+# remote_router_info_script - shell code that comes first in what a refresh
+# runs on a host: an OpenWrt router gives its answer here and ends. It has
+# no autoupgrade: "#router RELEASE" stands for "#installed", and its
+# "#info" line has the names of the others where they mean something, and
+#   model board target   what it is
+#   ovl                  percent used of its writable flash
+#   wgr                  IF:WORKING/ALL,... its WireGuard interfaces and
+#                        their peers with a handshake in the last five
+#                        minutes (root only, else -)
+# Also run without root, by the key that only looks (extras/gate/
+# autoupgrade-gate-router)
+remote_router_info_script() {
+    cat <<'SCRIPT'
+if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = openwrt ]; then
+    r_get() {
+        sed -n "s/^$1=//p" "$ROOT/etc/openwrt_release" 2>/dev/null | head -n 1 | tr -d "\"'" | tr -c -d 'A-Za-z0-9._/~+-'
+    }
+    r_word() {
+        head -n 1 "$1" 2>/dev/null | tr ' ' '_' | tr -c -d 'A-Za-z0-9._,()/+-'
+    }
+    r_rel=$(r_get DISTRIB_RELEASE)
+    r_boot=$(awk '$1 == "btime" { print $2 }' "$ROOT/proc/stat" 2>/dev/null)
+    r_ovl=$(df -Pk "$ROOT/overlay" 2>/dev/null | awk 'NR == 2 && $5 ~ /^[0-9]+%$/ { sub(/%/, "", $5); print $5 }')
+    r_wg=""
+    if command -v wg >/dev/null 2>&1; then
+        r_wg=$(wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '
+            NF >= 3 && $1 ~ /^[A-Za-z0-9_.-]+$/ {
+                if (!($1 in all))
+                    name[++n] = $1
+                all[$1]++
+                if (now - $NF <= 300)
+                    ok[$1]++
+            }
+            END {
+                for (i = 1; i <= n; i++)
+                    printf "%s%s:%d/%d", (i > 1 ? "," : ""), name[i], ok[name[i]], all[name[i]]
+            }')
+    fi
+    r_gate=""
+    if [ -x "$ROOT/etc/autoupgrade-jump/gate" ]; then
+        r_gate=$(awk -F : '$6 == "/etc/autoupgrade-jump" { print $1; exit }' "$ROOT/etc/passwd" 2>/dev/null | tr -c -d 'a-z0-9_-')
+    fi
+    echo "#router ${r_rel:-?}"
+    echo "#host os=openwrt mode= xen=none guest= name=OpenWrt ${r_rel:-?}"
+    echo "#sched none"
+    echo "#info next=- boot=${r_boot:--} run=- upg=- pkgs=- pending=0 rsched=0 rat=- running=0 kernel=$(uname -r 2>/dev/null) domus=- os=openwrt osver=${r_rel:--} pve=- deps=- waiting=- tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${r_gate:--} gopen=- snap=- snapown=0 snaps=- wgw=- logkb=- logfree=- model=$(r_word "$ROOT/tmp/sysinfo/model") board=$(r_word "$ROOT/tmp/sysinfo/board_name") target=$(r_get DISTRIB_TARGET) rev=$(r_get DISTRIB_REVISION) ovl=${r_ovl:--} wgr=${r_wg:--} logat=$(date +%s)"
+    exit 0
+fi
+SCRIPT
+}
+
 # host_info_file - tools/host-info.sh of a build: what a refresh asks, as a
 # file the host keeps (the end of a deploy and the gate run it). ROOT and
 # PROG come in its environment; INFO_INSTALLED=0 leaves "#installed" out
@@ -9369,6 +9971,10 @@ host_info_file() {
 # Made by tools/deploy.sh from the script it sends for a refresh.
 ROOT=${ROOT:-}
 PROG=${PROG:-$ROOT/usr/local/sbin/autoupgrade}
+
+SCRIPT
+    remote_router_info_script
+    cat <<'SCRIPT'
 
 if [ "${INFO_INSTALLED:-1}" = 1 ]; then
 
@@ -9389,6 +9995,7 @@ SCRIPT
 # the kind of host, its schedule, the #info line
 refresh_script() {
     printf "PROG='%s'\nROOT='%s'\n" "${DESTDIR:-}/usr/local/sbin/autoupgrade" "${DEPLOY_REMOTE_ROOT:-}"
+    remote_router_info_script
     cat <<'SCRIPT'
 if [ -f "$PROG" ]; then
     echo "#installed $(sed -n 's/^AU_VERSION="\(.*\)"$/\1/p' "$PROG" | head -n 1) $(sed -n 's/^AU_GITREV="\(.*\)"$/\1/p' "$PROG" | head -n 1)"
@@ -9427,11 +10034,13 @@ refresh_host() {
 
     # shellcheck disable=SC2086
     if [ "$_rh_up" = 1 ] && limited $ssh_cmd $h_opts "$h_target" "$_rh_ask" \
-        >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed ' "$_rh_dir/reply"; then
+        >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed \|^#router ' "$_rh_dir/reply"; then
         status_of_reply "$_rh_dir/reply" >"$_rh_dir/status"
         _rh_ver=$(cut -f 4 "$_rh_dir/status")
 
-        if [ "$(cut -f 3 "$_rh_dir/status")" = none ]; then
+        if [ "$(cut -f 3 "$_rh_dir/status")" = router ]; then
+            echo "==> $h_name: OpenWrt $_rh_ver"
+        elif [ "$(cut -f 3 "$_rh_dir/status")" = none ]; then
             echo "==> $h_name: ${o_red}not installed${o_off}"
         elif [ "$_rh_ver" = "$(checkout_build)" ]; then
             echo "==> $h_name: ${o_green}$_rh_ver${o_off}"
@@ -10197,8 +10806,11 @@ eol_dir() {
     printf '%s/eol' "$state_dir"
 }
 
+# eol_products - the systems the hosts run, by their names there
+eol_products="alpine-linux debian ubuntu proxmox-ve openwrt"
+
 # eol_fetch - the release data of the systems the hosts run (Alpine,
-# Debian, Ubuntu, Proxmox VE), from endoflife.date when older than a day;
+# Debian, Ubuntu, Proxmox VE, OpenWrt), from endoflife.date when older than a day;
 # EOL_CHECK=no in deploy.conf leaves it. A failed fetch keeps the old data
 eol_fetch() {
     if [ "$(deploy_conf_str EOL_CHECK)" = no ]; then
@@ -10207,7 +10819,7 @@ eol_fetch() {
 
     mkdir -p "$(eol_dir)" 2>/dev/null || return 0
 
-    for _ef_p in alpine-linux debian ubuntu proxmox-ve; do
+    for _ef_p in $eol_products; do
         _ef_f=$(eol_dir)/$_ef_p.json
 
         if [ -s "$_ef_f" ] && [ $(($(date +%s) - $(date -r "$_ef_f" +%s 2>/dev/null || echo 0))) -lt 86400 ]; then
@@ -10240,7 +10852,7 @@ eol_fetch_bg() {
 
     _efb_old=0
 
-    for _efb_p in alpine-linux debian ubuntu proxmox-ve; do
+    for _efb_p in $eol_products; do
         _efb_f=$(eol_dir)/$_efb_p.json
 
         if [ ! -s "$_efb_f" ] || [ $(($(date +%s) - $(date -r "$_efb_f" +%s 2>/dev/null || echo 0))) -ge 86400 ]; then
@@ -10274,7 +10886,8 @@ eol_fetch_bg() {
 }
 
 # eol_table - the releases known, a line each: product, release, the day
-# its support ends (or -), 1 when it ended, its place (1 the newest)
+# its support ends (or -), 1 when it ended, its place (1 the newest), 1
+# for a long term one, and the newest version of it (or -)
 eol_table() {
     for _et_f in "$(eol_dir)"/*.json; do
 
@@ -10292,7 +10905,9 @@ eol_table() {
                     gsub(/ *, */, ",", s)
                     gsub(/ *\{ */, "{", s)
                     gsub(/ *\} */, "}", s)
-                    gsub(/"latest":\{[^}]*\}/, "", s)
+                    # The newest version of a release goes under a name of
+                    # its own, so that "name" is only that of a release
+                    gsub(/"latest":\{"name":/, "{\"newest\":", s)
                     n = split(s, part, /\{"name":/)
                     rank = 0
                     for (k = 2; k <= n; k++) {
@@ -10304,7 +10919,10 @@ eol_table() {
                             eol = substr(part[k], RSTART + 11, RLENGTH - 12)
                         ended = (part[k] ~ /"isEol":true/ ? 1 : 0)
                         lts = (part[k] ~ /"isLts":true/ ? 1 : 0)
-                        printf "%s\t%s\t%s\t%s\t%d\t%d\n", p, name, eol, ended, ++rank, lts
+                        latest = "-"
+                        if (match(part[k], /"newest":"[^"]*"/))
+                            latest = substr(part[k], RSTART + 10, RLENGTH - 11)
+                        printf "%s\t%s\t%s\t%s\t%d\t%d\t%s\n", p, name, eol, ended, ++rank, lts, latest
                     }
                 }' "$_et_f"
         fi
@@ -10551,6 +11169,14 @@ center_view() {
                 key = v
                 if (match(key, /^[0-9]+\.[0-9]+/))
                     key = substr(key, 1, RLENGTH)
+            } else if (o == "openwrt") {
+                # The release series here, the release is its version
+                prod = "openwrt"
+                key = v
+                if (match(key, /^[0-9]+\.[0-9]+/))
+                    key = substr(key, 1, RLENGTH)
+                lab = "owrt " key
+                orel = eollatest[prod, key]
             } else
                 return (o == "" || o == "-" ? "-" : o)
             if (v == "" || v == "-")
@@ -10650,6 +11276,7 @@ center_view() {
             eolend[$1, $2] = $4
             eolrank[$1, $2] = $5
             eollts[$1, $2] = $6
+            eollatest[$1, $2] = $7
             if ($5 == 1)
                 newest[$1] = $2
             # The newest long term release (Ubuntu): the first of the list
@@ -10702,9 +11329,14 @@ center_view() {
                 note("same address as " dup[$4], 2)
             if ($4 in twice)
                 note("on " twice[$4] " lines of the hosts file: on= another host on each, or names of their own", 2)
+            orel = ""
             os = osrel()
             if (ossev == 2 || ossev == 1)
                 note(oswhy, ossev)
+            # A router has no daily run of autoupgrade to speak of
+            isr = (inf["os"] == "openwrt")
+            if (isr)
+                f[7] = "-"
             # The version alone: every delivery has a version of its own,
             # the commit is in the details (i)
             ver = f[4]
@@ -10715,6 +11347,16 @@ center_view() {
                 if (!rbat)
                     note("unreachable" (f[9] ~ /^host key not known/ ? ": host key not known, s accepts it" : (f[9] != "" ? ": " f[9] : "")), 2)
                 ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
+            } else if (f[3] == "router") {
+                # OpenWrt: its release against the newest of its series,
+                # and whether there is a newer series
+                vsev = (orel == "" || orel == "-" ? 0 : -1)
+                if (orel != "" && orel != "-" && newer(orel, ver)) {
+                    note("OpenWrt " orel " is out: b upgrades it", 1)
+                    vsev = 1
+                }
+                if (ossev == 3)
+                    note(oswhy, 0)
             } else if (f[3] == "none") {
                 note("not installed", 2)
                 ver = "-"
@@ -10799,6 +11441,18 @@ center_view() {
             }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
+            # A router: a WireGuard interface on which nobody answers, and
+            # its flash (settings that do not fit are lost)
+            if (isr && inf["wgr"] != "" && inf["wgr"] != "-") {
+                wn = split(inf["wgr"], wl, ",")
+                for (wi = 1; wi <= wn; wi++) {
+                    split(wl[wi], wp, ":")
+                    if (wp[2] ~ /^0\/[1-9]/)
+                        note(wp[1] ": no peer with a handshake", 1)
+                }
+            }
+            if (isr && inf["ovl"] + 0 >= 90)
+                note("its writable flash is " inf["ovl"] "% full", (inf["ovl"] + 0 >= 97 ? 2 : 1))
             # The logs. Logs are rotated: what they gain in an hour says
             # little, so how fast they grow is what they gained over the
             # last week (the oldest point of logh=, a week old). Said
@@ -10922,7 +11576,7 @@ center_view() {
                 gsev = (gate == "ok" ? -1 : (gate == "fail" ? 2 : 0))
             } else if (inf["gate"] == "-") {
                 gate = "no"
-                gsev = 1
+                gsev = (isr ? 0 : 1)
             }
             gatez[n] = gate OFS gsev
             snapz[n] = snp OFS ssev
@@ -11445,10 +12099,52 @@ ALTS
     none) set -- "$@" "$(center_line autoupgrade "${S_ERR}not installed$S_OFF  ${_ci_dim}d deploys it$S_OFF")" ;;
     esac
 
-    # autoupgrade on it
-    set -- "$@" "" "${S_ID}${S_BOLD}autoupgrade$S_OFF"
+    # A router: what it is, and OpenWrt in the place of autoupgrade
+    _ci_router=0
 
-    if [ "$_ci_ver" = "$c_build" ]; then
+    if [ "$(center_info_v os)" = openwrt ]; then
+        _ci_router=1
+        _ci_new=$(awk -F '\t' -v k="$(printf '%s' "$_ci_ver" | cut -d . -f 1-2)" '$1 == "openwrt" && $2 == k { print $7 }' "$stage/c.eol")
+        set -- "$@" "$(center_line Model "$(center_info_v model | tr '_' ' ')")" \
+            "$(center_line Target "$(center_info_v target)  ${_ci_dim}$(center_info_v board)$S_OFF")"
+        _ci_wgr=$(center_info_v wgr)
+
+        case "$_ci_wgr" in
+        '' | -) ;;
+        *) set -- "$@" "$(center_line WireGuard "$(printf '%s' "$_ci_wgr" | sed 's/:/ /g; s/,/, /g')  ${_ci_dim}peers with a handshake in the last 5 minutes$S_OFF")" ;;
+        esac
+
+        case "$(center_info_v ovl)" in
+        '' | -) ;;
+        *) set -- "$@" "$(center_line Flash "$(center_info_v ovl)% of the writable part used")" ;;
+        esac
+
+        set -- "$@" "" "${S_ID}${S_BOLD}OpenWrt$S_OFF"
+
+        case "$_ci_new" in
+        '' | -) set -- "$@" "$(center_line Version "$_ci_ver")" ;;
+        *)
+            if version_newer "$_ci_new" "$_ci_ver"; then
+                set -- "$@" "$(center_line Version "$S_WARN$_ci_ver$S_OFF  $_ci_new is out  ${_ci_dim}u tries the image out, b flashes it$S_OFF")"
+            else
+                set -- "$@" "$(center_line Version "$S_GOOD$_ci_ver$S_OFF  ${_ci_dim}the newest of its series$S_OFF")"
+            fi
+            ;;
+        esac
+
+        _ci_ik=$(find "$(router_images "$_ci_key")" -type f -name 'openwrt-*.bin' 2>/dev/null | wc -l | tr -d ' ')
+
+        if [ "$_ci_ik" -gt 0 ]; then
+            set -- "$@" "$(center_line Images "$_ci_ik kept  ${_ci_dim}$(router_images "$_ci_key")$S_OFF")"
+        fi
+    else
+        # autoupgrade on it
+        set -- "$@" "" "${S_ID}${S_BOLD}autoupgrade$S_OFF"
+    fi
+
+    if [ "$_ci_router" = 1 ]; then
+        _ci_sched=router
+    elif [ "$_ci_ver" = "$c_build" ]; then
         set -- "$@" "$(center_line Version "$S_GOOD$_ci_ver$S_OFF  ${_ci_dim}the same as here$S_OFF")"
     elif [ "$_ci_state" = ok ] && version_newer "$_ci_ver" "$c_build"; then
         set -- "$@" "$(center_line Version "$_ci_ver  ${_ci_dim}newer than the one deployed from here: $c_build$S_OFF")"
@@ -11459,6 +12155,7 @@ ALTS
     fi
 
     case "$_ci_sched" in
+    router) ;;
     none) set -- "$@" "$(center_line "Daily run" "${S_WARN}none$S_OFF  ${_ci_dim}it upgrades only when told to$S_OFF")" ;;
     '' | -) set -- "$@" "$(center_line "Daily run" "${_ci_dim}not known$S_OFF")" ;;
     *) set -- "$@" "$(center_line "Daily run" "$_ci_sched$(sched_here "$_ci_sched")")" ;;
@@ -11489,7 +12186,8 @@ ALTS
 
     _ci_run=$(center_info_v run)
 
-    case "$_ci_run" in
+    case "$_ci_router$_ci_run" in
+    1*) ;;
     *:*)
         _ci_res=$(run_outcome "$_ci_run" "$(center_info_v boot)" "$(center_info_v rsched)")
 
@@ -11501,13 +12199,14 @@ ALTS
 
         set -- "$@" "$(center_line "Last run" "$_ci_res  $(ep_rel_host "${_ci_run%%:*}")")"
         ;;
-    '?') set -- "$@" "$(center_line "Last run" "${_ci_dim}not readable without root or sudo$S_OFF")" ;;
+    '0?') set -- "$@" "$(center_line "Last run" "${_ci_dim}not readable without root or sudo$S_OFF")" ;;
     *) set -- "$@" "$(center_line "Last run" "${_ci_dim}none recorded yet$S_OFF")" ;;
     esac
 
     _ci_upg=$(center_info_v upg)
 
-    case "$_ci_upg" in
+    case "$_ci_router$_ci_upg" in
+    1*) ;;
     *:*) set -- "$@" "$(center_line Upgraded "${_ci_upg#*:} package(s)  $(ep_rel_host "${_ci_upg%%:*}")")" ;;
     *) set -- "$@" "$(center_line Upgraded "${_ci_dim}no upgrade recorded yet$S_OFF")" ;;
     esac
@@ -11705,6 +12404,11 @@ center_os_line() {
         _col_p=debian
         _col_k=${_col_v%%.*}
         _col_label="Debian $_col_v"
+        ;;
+    *:openwrt)
+        _col_p=openwrt
+        _col_k=$(printf '%s' "$_col_v" | cut -d . -f 1-2)
+        _col_label="OpenWrt $_col_k"
         ;;
     *:ubuntu)
         _col_p=ubuntu
@@ -14782,6 +15486,19 @@ center_act() {
     U | B) _ca_note="A host with upgrades or a reboot pending refuses: u or b first." ;;
     esac
 
+    # OpenWrt routers: what the key does with them, as it is not the same
+    _ca_rnote=""
+    _ca_rn=$(routers_among "$@" | tr '\n' ' ' | sed 's/ $//')
+
+    if [ -n "$_ca_rn" ]; then
+
+        case "$c_act" in
+        d) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): nothing is installed on them." ;;
+        u | U) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, image built and tried out, NOT flashed." ;;
+        b | B) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, new image, FLASHED: gone for minutes. Last, one by one." ;;
+        esac
+    fi
+
     _ca_hosts=$*
     center_preflight || return 0
     # shellcheck disable=SC2086
@@ -14802,6 +15519,18 @@ center_act() {
         fi
     fi
 
+    # Only routers: a run leaves out the gate, a deploy sets up the user
+    # that can look at them, when that is ticked
+    _ca_only=0
+
+    if [ -n "$_ca_rn" ] && [ "$(printf '%s\n' "$_ca_rn" | wc -w | tr -d ' ')" = $# ]; then
+        _ca_only=1
+
+        if [ "$c_act" != d ]; then
+            _ca_gate=""
+        fi
+    fi
+
     _ca_n=$#
     : >"$stage/c.plan"
 
@@ -14811,7 +15540,7 @@ center_act() {
     esac
 
     while :; do
-        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_m1:+"$_ca_m1"} ${_ca_m2:+"$_ca_m2"} ${_ca_note:+"$_ca_note"} ${c_act_note:+"$c_act_note"} ${c_act_note2:+"$c_act_note2"}
+        set -- "$_ca_what $_ca_n host(s)?" "$_ca_hosts" ${_ca_m1:+"$_ca_m1"} ${_ca_m2:+"$_ca_m2"} ${_ca_note:+"$_ca_note"} ${_ca_rnote:+"$_ca_rnote"} ${c_act_note:+"$c_act_note"} ${c_act_note2:+"$c_act_note2"}
         _ca_foot="y to confirm, n or Esc to cancel"
 
         if [ -s "$stage/c.plan" ]; then
@@ -14833,6 +15562,10 @@ center_act() {
                 _ca_has="missing or to renew on: $(ui_cut "$_ca_lack" 30)"
             else
                 _ca_has="there and as it should be on all of these"
+            fi
+
+            if [ "$_ca_only" = 1 ]; then
+                _ca_has="on a router its keys only look, they change nothing"
             fi
 
             set -- "$@" "" "$_ca_box Set up the gate on the host: the restricted" \
@@ -15080,7 +15813,7 @@ gate_test_host() {
     fi
 
     # shellcheck disable=SC2086
-    if limited $ssh_cmd $h_opts "$h_target" info >"$_gt_dir/reply" 2>"$_gt_dir/err" && grep -q '^#installed ' "$_gt_dir/reply"; then
+    if limited $ssh_cmd $h_opts "$h_target" info >"$_gt_dir/reply" 2>"$_gt_dir/err" && grep -q '^#installed \|^#router ' "$_gt_dir/reply"; then
         echo "==> $h_name ($_gt_as): ${o_green}the gate works${o_off}: the key, the user half and the root half answer ($(head -n 1 "$_gt_dir/caps"))"
         phase_set "$_gt_dir" "done"
         gate_tested "$1" ok
@@ -15338,6 +16071,11 @@ center_gate_lacking() {
     gate_opens_all >"$stage/c.opens"
 
     for _cgl_h in "$@"; do
+
+        # A router gets its restricted user only when that is asked for
+        if host_is_router "$_cgl_h"; then
+            continue
+        fi
 
         # No gate there, or a jump host whose gate does not forward to
         # what the hosts file has behind it now
@@ -16402,7 +17140,7 @@ rebooting_check() {
 
             took = now - at[$1]
 
-            if ($3 == "ok" && boot != "" && (was[$1] == "-" ? boot + 600 > at[$1] : boot != was[$1]))
+            if (($3 == "ok" || $3 == "router") && boot != "" && (was[$1] == "-" ? boot + 600 > at[$1] : boot != was[$1]))
                 print "back", $1, took
             else if (took >= max)
                 print "gone", $1, took
@@ -16491,7 +17229,20 @@ remote_au() {
         fi
     elif [ "$access" != gate ] && host_connect 2>"$stage/ra.err"; then
         {
-            $ssh_cmd $h_opts "$h_target" 'p='"${DEPLOY_REMOTE_ROOT:-}"'/usr/local/sbin/autoupgrade
+            $ssh_cmd $h_opts "$h_target" 'r='"'${DEPLOY_REMOTE_ROOT:-}'"'
+                p=$r/usr/local/sbin/autoupgrade
+                # A router: its own reboot (not one that is a test root)
+                if grep -q "^ID=.*openwrt" "$r/etc/os-release" 2>/dev/null; then
+                    case "'"$*"'" in
+                    --reboot | --reboot=force)
+                        echo "Result: REBOOTING - the router, by its own reboot"
+                        [ -n "$r" ] || reboot
+                        exit 20
+                        ;;
+                    esac
+                    echo "a router has no autoupgrade: b upgrades it, O reboots it"
+                    exit 3
+                fi
                 if [ ! -x "$p" ]; then echo "autoupgrade is not installed"; exit 3; fi
                 if [ "$(id -u)" = 0 ]; then "$p" '"$*"'; else sudo -n "$p" '"$*"'; fi' </dev/null 2>"$stage/ra.err" &&
                 echo 0 >"$stage/ra.rc" || echo "$?" >"$stage/ra.rc"
@@ -16525,7 +17276,7 @@ remote_au() {
     # A reboot that is on its way now, not after a delay: the overview
     # says so instead of counting down, and asks until the host is back
     case "$*:$_ra_rc:$_ra_res" in
-    --reboot:20:REBOOTING)
+    --reboot:20:REBOOTING | --reboot=force:20:REBOOTING)
         if ! grep -q 'To cancel the reboot: autoupgrade --cancel-reboot' "$stage/ra.out"; then
             rebooting_mark "$_ra_name"
         fi
@@ -18194,6 +18945,140 @@ b_sum() {
     sha256sum | awk '{ print $1 }'
 }
 b_diskless=0
+# An OpenWrt router: one tar.gz with everything that is this router and no
+# other. overlay/upper is all that was ever changed or installed on it
+# (without an overlay the whole system but what is in memory), and
+# tmp/autoupgrade-backup has: config.tar.gz, the settings as sysupgrade -r
+# takes them back; the packages; the layout of the flash; and in flash/ the
+# small partitions a factory writes once for each device (calibration of
+# the radios, its addresses, the environment of the boot loader), which no
+# image has. busybox there has no stat and no find -exec +
+if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = openwrt ]; then
+    b_gen=tmp/autoupgrade-backup
+    b_top=$ROOT/$b_gen
+    rm -rf "$b_top"
+    mkdir -p "$b_top/flash"
+    chmod 700 "$b_top"
+    b_note=""
+    cp "$ROOT/etc/openwrt_release" "$b_top/release" 2>/dev/null
+    { cat "$ROOT/tmp/sysinfo/model"; cat "$ROOT/tmp/sysinfo/board_name"; } >"$b_top/model" 2>/dev/null
+    cp "$ROOT/etc/apk/world" "$b_top/packages.manual" 2>/dev/null
+
+    if command -v apk >/dev/null 2>&1; then
+        apk list --installed 2>/dev/null | sort >"$b_top/packages"
+    elif command -v opkg >/dev/null 2>&1; then
+        opkg list-installed 2>/dev/null | sort >"$b_top/packages"
+    fi
+
+    cat "$ROOT/proc/mtd" >"$b_top/flash.layout" 2>/dev/null
+    cat "$ROOT/proc/partitions" >>"$b_top/flash.layout" 2>/dev/null
+
+    # b_part NAME FILE BYTES - one small partition
+    b_total=0
+    b_part() {
+        case "$1" in
+        '' | rootfs* | firmware* | kernel* | ubi | ubi_* | fit | recovery | log) return 0 ;;
+        esac
+
+        case "$3" in
+        '' | *[!0-9]* | 0) return 0 ;;
+        esac
+
+        # At most 4 MB each and 16 MB of all: they wait in memory
+        if [ "$3" -gt 4194304 ] || [ $((b_total + $3)) -gt 16777216 ]; then
+            return 0
+        fi
+
+        b_f=$b_top/flash/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_').bin
+
+        if cat "$2" >"$b_f" 2>/dev/null; then
+            b_total=$((b_total + $3))
+        else
+            rm -f "$b_f"
+            b_note="$b_note; $1 could not be read"
+        fi
+    }
+
+    # The flash chip: "mtd0: 00100000 00020000 "bl2"", the size in hex
+    while read -r b_dev b_hex b_x b_name; do
+
+        case "$b_dev" in
+        mtd[0-9]*:)
+            b_dev=${b_dev%:}
+            b_part "$(printf '%s' "$b_name" | tr -d '"')" "$ROOT/dev/${b_dev}ro" "$((0x$b_hex))"
+            ;;
+        esac
+    done <"$b_top/flash.layout"
+
+    # Volumes inside UBI, and partitions of an eMMC
+    for b_d in "$ROOT"/sys/class/ubi/ubi*_*; do
+
+        if [ -f "$b_d/name" ]; then
+            b_part "$(cat "$b_d/name")" "$ROOT/dev/${b_d##*/}" "$(cat "$b_d/data_bytes" 2>/dev/null)"
+        fi
+    done
+
+    for b_d in "$ROOT"/sys/class/block/mmcblk*p*; do
+
+        if [ -f "$b_d/uevent" ]; then
+            b_part "$(sed -n 's/^PARTNAME=//p' "$b_d/uevent")" "$ROOT/dev/${b_d##*/}" "$(($(cat "$b_d/size" 2>/dev/null || echo 0) * 512))"
+        fi
+    done
+
+    if [ -d "$ROOT/overlay/upper" ]; then
+        b_list="$b_gen overlay/upper"
+    else
+        b_list=$b_gen
+
+        for b_d in "$ROOT"/*; do
+
+            case "${b_d##*/}" in
+            proc | sys | dev | tmp | run | var | rom | mnt | overlay | lost+found) ;;
+            *) b_list="$b_list ${b_d##*/}" ;;
+            esac
+        done
+    fi
+
+    b_new=$(
+        cd "$ROOT/" || exit 1
+        # shellcheck disable=SC2086
+        find $b_list -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r b_f; do
+            sha256sum "$b_f" 2>/dev/null
+        done | b_sum
+    )
+
+    # After the sum: an archive made now is never the same twice
+    if ! sysupgrade -b "$b_top/config.tar.gz" >/dev/null 2>&1; then
+        rm -rf "$b_top"
+        echo "#error sysupgrade -b gave no copy of the settings (is /tmp full?)"
+        exit 3
+    fi
+
+    echo "#router"
+    echo "#kind tar"
+    echo "#name tar.gz"
+    echo "#sum $b_new"
+
+    if [ -n "$b_note" ]; then
+        echo "#note ${b_note#; }"
+    fi
+
+    if [ "$LAST" = skip ]; then
+        echo "#skipped"
+        b_rc=0
+    elif [ "$b_new" = "$LAST" ]; then
+        echo "#same"
+        b_rc=0
+    else
+        echo "#data"
+        # shellcheck disable=SC2086
+        tar -C "$ROOT/" -czf - $b_list
+        b_rc=$?
+    fi
+
+    rm -rf "$b_top"
+    exit "$b_rc"
+fi
 if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"')" = alpine ] &&
     [ "$(awk '$2 == "/" { t = $3 } END { print t }' "$ROOT/proc/mounts" 2>/dev/null)" = tmpfs ]; then
     b_diskless=1
@@ -20534,7 +21419,7 @@ backup_host() {
     # backup would copy what it changes
     _bh_w=0
 
-    while host_busy "$h_name" && [ "$_bh_w" -lt 10800 ]; do
+    while [ "${busy_own:-0}" != 1 ] && host_busy "$h_name" && [ "$_bh_w" -lt 10800 ]; do
         phase_set "$_bh_dir" "waiting: a deploy or upgrade of it goes on"
         sleep 10
         _bh_w=$((_bh_w + 10))
@@ -20744,7 +21629,7 @@ backup_host() {
 
     # A host that answered: the paths its BACKUP_EXTRA names, each on its
     # own. One that was wanted and gave none counts as no backup
-    if [ -s "$_bh_dir/head" ] && [ -d "$_bh_store" ]; then
+    if [ -s "$_bh_dir/head" ] && [ -d "$_bh_store" ] && ! grep -qx '#router' "$_bh_dir/head"; then
         _bh_was=$(cat "$_bh_dir/phase" 2>/dev/null)
         backup_extras_of "$h_name" "$_bh_dir" "$_bh_store"
 
@@ -22798,9 +23683,14 @@ if [ "$watch_host" = 1 ]; then
 
     host_resolve "$1"
     host_connect
+    _wh_in=/dev/null
 
     if [ "$access" = gate ]; then
         _wh_cmd="watch $_wh_step"
+    elif host_is_router "$h_name"; then
+        # Nothing is installed on a router: the program goes along
+        _wh_in="$top/extras/gate/autoupgrade-host-watch"
+        _wh_cmd="s=\$(cat); ROOT='${DEPLOY_REMOTE_ROOT:-}' sh -c \"\$s\" host-watch $_wh_step </dev/null"
     else
         _wh_cmd="/usr/local/libexec/autoupgrade-host-watch $_wh_step"
 
@@ -22813,7 +23703,7 @@ if [ "$watch_host" = 1 ]; then
     # In the background, so that an end from outside (the web page stops
     # watching) ends the connection too
     # shellcheck disable=SC2086
-    $ssh_cmd $h_opts "$h_target" "$_wh_cmd" </dev/null &
+    $ssh_cmd $h_opts "$h_target" "$_wh_cmd" <"$_wh_in" &
     _wh_pid=$!
     trap 'kill "$_wh_pid" 2>/dev/null; tunnel_close "$h_name"; exit 0' INT TERM HUP
     wait "$_wh_pid" && _wh_rc=0 || _wh_rc=$?
@@ -23625,6 +24515,10 @@ host_deploy_env() {
 # root), clean up
 remote_script="set -e
 umask 077
+if grep -q '^ID=.*openwrt' '${DEPLOY_REMOTE_ROOT:-}/etc/os-release' 2>/dev/null; then
+    echo '#router'
+    exit 0
+fi
 tmp=\$(mktemp -d)
 trap 'rm -rf \"\$tmp\"' EXIT
 tar -xf - -C \"\$tmp\"
@@ -23754,7 +24648,7 @@ fi
 waves=1
 
 if [ "$run_now" = 1 ] && [ $# -gt 1 ]; then
-    host_waves "$@" >"$stage/waves"
+    host_waves "$@" | router_waves "$@" >"$stage/waves"
     cp "$stage/waves" "$stage/waves.todo"
     waves=$(grep -c . "$stage/waves")
 fi

@@ -290,7 +290,9 @@ gate too, with the same key on every hop:
   host and does nothing else (a command that does nothing, no terminal,
   a `permitopen=` per host). Dropbear (2022.83 or newer, for
   `permitopen`) and OpenSSH are known; on OpenWrt the home is added to
-  `/etc/sysupgrade.conf`. Run it again after a host was put behind the
+  `/etc/sysupgrade.conf`. A router that is in the hosts file itself (for
+  its upgrades, [openwrt.md](openwrt.md)) is set up the same way. Run it
+  again after a host was put behind the
   jump host or a key of the gate changed; `--jump-remove` takes the user
   away.
 

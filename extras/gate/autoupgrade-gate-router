@@ -1,0 +1,68 @@
+#!/bin/sh
+# autoupgrade-gate-router - the only thing a control center's ssh key can
+# run on an OpenWrt router
+#
+# On a router it is /etc/autoupgrade-jump/gate, put there by
+# tools/jump-setup.sh, and the key is in the restricted user's
+# authorized_keys with command="/etc/autoupgrade-jump/gate". It looks and
+# changes nothing: there is no root half here, no doas and no sudo. What
+# was asked for is in SSH_ORIGINAL_COMMAND, one of:
+#
+#   caps         what this gate knows
+#   info         what a refresh asks: release, model, how full its flash is
+#   watch STEP   the measurements of the router, a line every STEP seconds
+#
+# Backups and upgrades of a router come from a machine that has root on
+# it. Nothing of the request is ever evaluated: no shell, no eval, no path.
+
+set -eu
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+
+# Empty on a router; a staged one for tests writes its root here
+GATE_ROOT=""
+here="$GATE_ROOT/etc/autoupgrade-jump"
+request=${SSH_ORIGINAL_COMMAND:-}
+
+# refuse TEXT - say why and end; nothing was done
+refuse() {
+    echo "gate: refused: $1" >&2
+    exit 64
+}
+
+case "$request" in
+'') refuse "no request (this key reaches the autoupgrade gate only)" ;;
+*[!A-Za-z0-9._:=,@/+\ -]*) refuse "a character no request has" ;;
+esac
+
+# The words of the request; nothing in them is a pattern (see above)
+set -f
+# shellcheck disable=SC2086
+set -- $request
+
+case "${1:-}" in
+caps)
+    echo "gate=1 caps=caps,info,watch"
+    ;;
+info)
+    if [ $# -gt 1 ]; then
+        refuse "info takes nothing else"
+    fi
+
+    exec env "ROOT=$GATE_ROOT" sh "$here/host-info.sh"
+    ;;
+watch)
+    if [ $# -gt 2 ]; then
+        refuse "watch takes the seconds between two lines and nothing else"
+    fi
+
+    case "${2:-2}" in
+    [1-9] | [1-5][0-9] | 60) ;;
+    *) refuse "watch takes the seconds between two lines, 1 to 60" ;;
+    esac
+
+    exec env "ROOT=$GATE_ROOT" sh "$here/host-watch" "${2:-2}"
+    ;;
+*) refuse "a router is only looked at through this key: its backup and its upgrade come from a machine with root on it" ;;
+esac

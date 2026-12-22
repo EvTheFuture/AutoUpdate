@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stub for apk on a router
+printf 'apk %s\n' "$*" >>"${OW_LOG:-/dev/null}"
+[ "$1" != list ] || echo "dropbear-2025.89-r1 aarch64"

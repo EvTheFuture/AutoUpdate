@@ -1,0 +1,8 @@
+#!/bin/sh
+# Test stub for ubus: the interfaces that are up. After the flash the one
+# of OW_DOWN stays down
+printf 'lan\nwan\nwg0\n' | if [ -n "${OW_DOWN:-}" ] && grep -q after "$ROOT/proc/sys/kernel/random/boot_id"; then
+    grep -vx "$OW_DOWN"
+else
+    cat
+fi
