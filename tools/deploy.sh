@@ -7828,6 +7828,22 @@ host_busy() {
     [ -n "$_hb_pid" ] && kill -0 "$_hb_pid" 2>/dev/null
 }
 
+# ssh_long COMMAND - run a command on h_name that may be long. The ssh
+# server of a router (dropbear) takes 9000 bytes at most and ends the
+# session on more: a longer one goes over stdin, and has none of its own.
+# A request to a gate is short, and goes as it is
+# shellcheck disable=SC2317,SC2329
+ssh_long() {
+    if [ "$access" = gate ] || [ "${#1}" -le 4000 ]; then
+        # shellcheck disable=SC2086
+        limited $ssh_cmd $h_opts "$h_target" "$1" </dev/null
+        return $?
+    fi
+
+    # shellcheck disable=SC2016,SC2086
+    printf '%s\n' "$1" | limited $ssh_cmd $h_opts "$h_target" 's=$(cat); exec sh -c "$s" </dev/null'
+}
+
 # router_sh MODE [NAME=VALUE...] - one step of tools/router.sh on h_name,
 # with these in its environment
 # shellcheck disable=SC2317,SC2329
@@ -8035,8 +8051,7 @@ echo \"#hostkey \${k:--}\"" >"$_rm_dir/look.out" 2>&1; then
         echo "==> $h_name: ${o_green}done${o_off}, a control center can look at it, and do nothing else"
         phase_set "$_rm_dir" "done, a control center can look at it"
 
-        # shellcheck disable=SC2086
-        if limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" >"$_rm_dir/reply" 2>/dev/null && grep -q '^#router ' "$_rm_dir/reply"; then
+        if ssh_long "$(refresh_script)" >"$_rm_dir/reply" 2>/dev/null && grep -q '^#router ' "$_rm_dir/reply"; then
             status_of_reply "$_rm_dir/reply" >"$_rm_dir/status"
         fi
     else
@@ -8259,8 +8274,7 @@ router_deploy() {
     fi
 
     # How it is now, for the overview
-    # shellcheck disable=SC2086
-    if limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" >"$_ro_dir/reply" 2>/dev/null && grep -q '^#router ' "$_ro_dir/reply"; then
+    if ssh_long "$(refresh_script)" >"$_ro_dir/reply" 2>/dev/null && grep -q '^#router ' "$_ro_dir/reply"; then
         status_of_reply "$_ro_dir/reply" >"$_ro_dir/status"
     fi
 }
@@ -8513,8 +8527,7 @@ $remote_script"; then
     if [ -s "$_dh_dir/isrouter" ]; then
         : >"$_dh_dir/router"
         echo 0 >"$_dh_dir/rc"
-        # shellcheck disable=SC2086
-        limited $ssh_cmd $h_opts "$h_target" "$(refresh_script)" >"$_dh_dir/reply" 2>/dev/null || true
+        ssh_long "$(refresh_script)" >"$_dh_dir/reply" 2>/dev/null || true
 
         if grep -q '^#router ' "$_dh_dir/reply"; then
             status_of_reply "$_dh_dir/reply" >"$_dh_dir/status"
@@ -10041,8 +10054,7 @@ refresh_host() {
 
     cat "$_rh_dir/routes"
 
-    # shellcheck disable=SC2086
-    if [ "$_rh_up" = 1 ] && limited $ssh_cmd $h_opts "$h_target" "$_rh_ask" \
+    if [ "$_rh_up" = 1 ] && ssh_long "$_rh_ask" \
         >"$_rh_dir/reply" 2>"$_rh_dir/err" && grep -q '^#installed \|^#router ' "$_rh_dir/reply"; then
         status_of_reply "$_rh_dir/reply" >"$_rh_dir/status"
         _rh_ver=$(cut -f 4 "$_rh_dir/status")
@@ -21392,6 +21404,13 @@ look_host() {
         return 0
     fi
 
+    # A router has one part, everything
+    if host_is_router "$h_name"; then
+        phase_set "$_lh_dir" "done: looked"
+        tunnel_close
+        return 0
+    fi
+
     if mkdir -p "$_lh_store" 2>/dev/null && chmod 700 "$_lh_store"; then
         backup_medium "$h_name" "$_lh_dir" "$_lh_store" >/dev/null
         sed -n 's/^#vol //p' "$_lh_dir/mhead" >"$_lh_dir/vols"
@@ -21484,9 +21503,8 @@ backup_host() {
             _bh_cmd=$(backup_remote_cmd "${_bh_skip:-$_bh_last}")
             : >"$_bh_dir/head"
             rm -f "$_bh_dir/keep" "$_bh_dir/keep.fail"
-            # shellcheck disable=SC2086
             {
-                limited $ssh_cmd $h_opts "$h_target" "$_bh_cmd" 2>"$_bh_dir/err" && _bh_rc=0 || _bh_rc=$?
+                ssh_long "$_bh_cmd" 2>"$_bh_dir/err" && _bh_rc=0 || _bh_rc=$?
                 echo "$_bh_rc" >"$_bh_dir/rc"
             } | {
                 while IFS= read -r _bh_line; do

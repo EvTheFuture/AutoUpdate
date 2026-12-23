@@ -128,6 +128,12 @@ if [ -n "${FAKESSH_SLEEP:-}" ]; then
     sleep "$FAKESSH_SLEEP"
 fi
 
+# FAKESSH_MAXCMD: the longest command the server takes, as dropbear has it
+if [ -n "${FAKESSH_MAXCMD:-}" ] && [ "${#1}" -gt "$FAKESSH_MAXCMD" ]; then
+    echo "exec request failed on channel 0" >&2
+    exit 255
+fi
+
 # FAKESSH_GATE: the key is tied to that command, as command= in
 # authorized_keys does it: it runs whatever was asked for, and what was
 # asked for is in SSH_ORIGINAL_COMMAND

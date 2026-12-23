@@ -7979,10 +7979,17 @@ assert_eq "snapshot by snap= asked" "tank/vm/app tank/vm/app-data" "$(cat "$work
 cat >"$work/s-ssh" <<STUB
 #!/bin/sh
 case "\$*" in
-*root@10.2.0.1*"#installed"*)
-    echo "\$*" | grep -c . >>"$work/s-ssh.asked"
-    cat "$work/s-ssh.reply"
-    exit 0
+*root@10.2.0.1*'s=\$(cat)'*)
+    # A long script comes over stdin: a refresh, or one for the other stub
+    cat >"$work/s-ssh.in"
+
+    if grep -q '#installed' "$work/s-ssh.in"; then
+        echo 1 >>"$work/s-ssh.asked"
+        cat "$work/s-ssh.reply"
+        exit 0
+    fi
+
+    exec "$AU_FIXTURES/bin/tools/fakessh" "\$@" <"$work/s-ssh.in"
     ;;
 esac
 
@@ -9519,7 +9526,7 @@ ow() {
             XDG_STATE_HOME="$work/owstate/state" DEPLOY_HOSTS="$work/ow.hosts" DEPLOY_STATUS="$work/owstate/status" \
             DEPLOY_LOG="$work/owstate/log" DEPLOY_REMOTE_ROOT="$owrt" DESTDIR="$work/owstate/dest" DEPLOY_BACKUPS="$work/owbackup" \
             FAKESSH_LOCK="${OW_LOCK:-}" OW_LOG="$work/ow.log" OW_NEW="${OW_NEW:-25.12.7}" DEPLOY_WAIT_STEP=0.1 DEPLOY_ROUTER_SETTLE=1 \
-            DEPLOY_WAIT_LIMIT_SEC=3 RT_RETRY=0 "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
+            DEPLOY_WAIT_LIMIT_SEC=3 RT_RETRY=0 FAKESSH_MAXCMD=9000 "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
     )
     rc=$?
 }
@@ -9550,6 +9557,8 @@ assert_not_contains "router: backup leaves the system partition" "$owl" "ubi.bin
 assert_eq "router: nothing stays there" no "$([ -e "$owrt/tmp/autoupgrade-backup" ] && echo yes || echo no)"
 ow --backup r1
 assert_contains "router: backup unchanged" "$out" "r1: unchanged"
+ow --backup-look r1
+assert_not_contains "router: a look before a backup" "$out" "exec request failed"
 
 # u: backup, image, checks, and no flash
 ow_reset
@@ -9756,7 +9765,7 @@ ow_gate() {
     out=$(
         PATH="$AU_FIXTURES/bin/openwrt:$PATH" SSH="$AU_FIXTURES/bin/tools/fakessh" XDG_CONFIG_HOME="$work/owstate/config" HOME="$work/owstate" \
             XDG_STATE_HOME="$work/owstate/state" DEPLOY_HOSTS="$work/ow.hosts" DEPLOY_STATUS="$work/owstate/status" \
-            DEPLOY_LOG="$work/owstate/log" DEPLOY_REMOTE_ROOT="$owrt" DESTDIR="$owrt" DEPLOY_BACKUPS="$work/owbackup" JS_SERVER=dropbear JS_DROPBEAR=2025.89 \
+            DEPLOY_LOG="$work/owstate/log" DEPLOY_REMOTE_ROOT="$owrt" DESTDIR="$owrt" DEPLOY_BACKUPS="$work/owbackup" JS_SERVER=dropbear JS_DROPBEAR=2025.89 FAKESSH_MAXCMD=9000 \
             "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
     )
     unset DEPLOY_ACCESS
