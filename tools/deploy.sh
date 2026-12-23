@@ -7499,7 +7499,9 @@ guests_unknown() {
     # shellcheck disable=SC2046
     hosts_tree $(all_targets) >"$stage/gu.tree" 2>/dev/null || : >"$stage/gu.tree"
     hosts_lines >"$stage/gu.hosts"
-    printf '%s\n' "$@" >"$stage/gu.names"
+    # A router is a box of its own: nobody is asked whose guest it is
+    _gu_routers=$(routers_among "$@" | tr '\n' ' ')
+    printf '%s\n' "$@" | awk -v routers=" $_gu_routers" '!index(routers, " " $1 " ")' >"$stage/gu.names"
     awk -v tf="$stage/gu.tree" -v hf="$stage/gu.hosts" '
         FILENAME == tf {
             split($0, f, "\t")
@@ -8518,8 +8520,15 @@ $remote_script"; then
             status_of_reply "$_dh_dir/reply" >"$_dh_dir/status"
         fi
 
-        echo "==> $host: an OpenWrt router: nothing was installed on it. It is known as one from now on, and upgraded by u or b"
-        phase_set "$_dh_dir" "done, a router: known as one now, run it again"
+        # A run waits for the next time: a router has its place at the end
+        # of one. A deploy goes on: with --gate the look at it is set up
+        if [ "$run_now" = 1 ]; then
+            echo "==> $host: an OpenWrt router: nothing was installed on it. It is known as one from now on: run it again"
+            phase_set "$_dh_dir" "done, a router: known as one now, run it again"
+        else
+            router_deploy "$_dh_dir"
+        fi
+
         tunnel_close "$host"
         return 0
     fi
@@ -24735,7 +24744,7 @@ if [ "$uninstall" != 1 ]; then
     fi
 
     if [ -n "${_dj_who% }" ]; then
-        guests_ask 0 "Not known as a guest of a host: ${_dj_who% }. Asking the hosts that can hold guests again:" "$@"
+        guests_ask 0 "Not known as a guest of a host: ${_dj_who% }. Asking the hosts that can hold guests again (they are only read, nothing is installed on them):" "$@"
     fi
 fi
 

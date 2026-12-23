@@ -8033,13 +8033,13 @@ cp "$work/sa-status.cache" "$work/sa3.cache"
 s_reply szfs,sweb
 rm -f "$work/s-ssh.asked"
 dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa3.cache" deploy_snap --set SNAPSHOT=release sweb)
-assert_contains "z: its host is asked after the deploy" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again:"
+assert_contains "z: its host is asked after the deploy" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again (they are only read, nothing is installed on them):"
 assert_eq "z: one question to the dom0" 1 "$(grep -c . "$work/s-ssh.asked")"
 assert_contains "z: what its host said is kept" "$(grep '^sd0	' "$work/sa3.cache")" "domus=szfs,sweb"
 grep -v '^sweb	' "$work/sa-status.cache" >"$work/sa4.cache"
 rm -f "$work/s-ssh.asked"
 dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa4.cache" deploy_snap sweb)
-assert_contains "new host: the hosts that can hold guests are asked" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again:"
+assert_contains "new host: the hosts that can hold guests are asked" "$dout" "Not known as a guest of a host: sweb. Asking the hosts that can hold guests again (they are only read, nothing is installed on them):"
 assert_contains "new host: what its host said is kept" "$(grep '^sd0	' "$work/sa4.cache")" "domus=szfs,sweb"
 rm -f "$work/s-ssh.asked"
 dout=$(SNAP_SSH="$work/s-ssh" SNAP_STATUS="$work/sa4.cache" deploy_snap sweb)
@@ -9658,8 +9658,23 @@ assert_eq "router: dry run, no backup" no "$([ -d "$work/owbackup/r1/self" ] && 
 # Not known as a router yet: nothing is put on it, then it is known
 ow_reset
 ow r1
-assert_contains "router: found by a deploy" "$out" "an OpenWrt router: nothing was installed on it"
+assert_contains "router: found by a deploy" "$out" "an OpenWrt router, nothing is installed on it"
 assert_eq "router: known from then on" router "$(cut -f 3 "$work/owstate/status")"
+
+# A run of one that is not known yet does not go on
+ow_reset
+ow --run=reboot-if-needed r1
+assert_contains "router: found by a run" "$out" "It is known as one from now on: run it again"
+assert_eq "router: found by a run, not flashed" before-the-flash "$(cat "$owrt/proc/sys/kernel/random/boot_id")"
+
+# Nobody is asked whose guest a new router is
+ow_reset
+printf 'r1 root@10.0.0.1\ndom0 root@10.0.0.9\n' >"$work/ow.hosts"
+printf 'dom0\t2026-12-23T00:00:00Z\tok\t0.9.136 (x)\tAlpine, Xen dom0\tdaily\tos=alpine xen=dom0 domus=web\n' >"$work/owstate/status"
+ow r1
+assert_not_contains "router: no host is asked whose guest it is" "$out" "that can hold guests"
+assert_not_contains "router: no host is asked at all" "$out" "dom0"
+printf 'r1 root@10.0.0.1\n' >"$work/ow.hosts"
 
 # The overview: a newer release of its series, a newer series, WireGuard
 ow_reset
@@ -9746,6 +9761,8 @@ ow_gate() {
     )
     unset DEPLOY_ACCESS
 }
+# Also on one that was never asked, in one go
+rm -f "$work/owstate/status"
 ow_gate --gate r1
 assert_contains "router gate: said" "$out" "jump: a key looks at this router and does nothing else (web@center)"
 assert_contains "router gate: what was changed" "$out" "jump:   /etc/autoupgrade-jump/gate: created, owned by root"

@@ -841,7 +841,8 @@ when it matters and a host of the run is not known as a guest of any:
 - after the first deploy to a host that is new here.
 
 The output says so ("Not known as a guest of a host: NAME. Asking the
-hosts that can hold guests again"). A guest is found by its name: the
+hosts that can hold guests again"). That only reads their status, nothing is
+installed on them, and it is not done for a router. A guest is found by its name: the
 host is named like the guest there, like `GUEST-HOST`, or has the guest's
 name as the first label of its address. One that is called something
 else there is still not found, and the message names who was asked:
