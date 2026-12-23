@@ -7860,6 +7860,84 @@ router_sh() {
     limited $ssh_cmd $h_opts "$h_target" "s=\$(cat); $_rs_env sh -c \"\$s\" </dev/null" <"$top/tools/router.sh"
 }
 
+# router_queue DIR "FIRST NOW SECONDS" - the place in the queue of the
+# build server: it was FIRST, SECONDS ago, and is NOW. The time left is
+# guessed from how fast it moved, once it has for a minute
+# shellcheck disable=SC2317,SC2329
+router_queue() {
+    _rq=$(printf '%s\n' "$2" | awk '
+        NF == 3 && !/[^0-9 ]/ {
+            done = $1 - $2
+            pc = ($1 > 0 ? int(done * 100 / $1) : 100)
+            n = int(pc * 30 / 100)
+            for (i = 0; i < 30; i++)
+                bar = bar (i < n ? "#" : ".")
+            if (done > 0 && $3 >= 60) {
+                left = int($3 * $2 / done / 60) + 1
+                eta = (left < 90 ? "about " left " min" : "about " int(left / 60 + 0.5) " h") " to its turn"
+            }
+            printf "%d|[%s] %d%%  %d before it%s|in the queue: %d before it%s\n", pc / 10, bar, pc, $2, (eta == "" ? "" : ", " eta), $2, (eta == "" ? "" : ", " eta)
+        }')
+
+    if [ -z "$_rq" ]; then
+        return 0
+    fi
+
+    phase_set "$1" "${_rq##*|}"
+    _rq_bar=${_rq#*|}
+    _rq_bar=${_rq_bar%|*}
+
+    if [ "$_rw_tty" = 1 ]; then
+        board_text="  $_rq_bar
+"
+        board_show
+    elif [ "${_rq%%|*}" -gt "$_rw_tenth" ]; then
+        _rw_tenth=${_rq%%|*}
+        echo "  $_rq_bar"
+    fi
+}
+
+# router_show DIR - what a step says (stdin), each line as it comes: a
+# grep here would hold them back until it has 4096 bytes, and a build of
+# minutes would look like a stop in the middle of a line. "#rt step" is
+# what the router does now, "#rt queue" the place in the queue of the
+# build server: a bar on a terminal, elsewhere a line every tenth of it
+# shellcheck disable=SC2317,SC2329
+router_show() {
+    _rw_tty=0
+    _rw_tenth=0
+    board_n=0
+    board_text=""
+
+    # In a run with a line for each host (jobs_show) that line has it
+    if [ -z "${jobs_show:-}" ] && { { [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; } || [ "${DEPLOY_BOARD:-}" = 1 ]; }; then
+        _rw_tty=1
+        : >"$stage/board.old"
+        : >"$stage/board.done"
+    fi
+
+    while IFS= read -r _rw_line; do
+
+        # The bar goes when anything but the queue is said
+        case "$_rw_line" in
+        "#rt queue "*) ;;
+        *)
+            if [ "$board_n" -gt 0 ]; then
+                board_text=""
+                board_show
+            fi
+            ;;
+        esac
+
+        case "$_rw_line" in
+        "#rt queue "*) router_queue "$1" "${_rw_line#\#rt queue }" ;;
+        "#rt step "*) phase_set "$1" "$(printf '%s' "${_rw_line#\#rt step }" | tr -c -d 'A-Za-z0-9 .,:()_-')" ;;
+        "#rt "*) ;;
+        *) printf '%s\n' "$_rw_line" ;;
+        esac
+    done
+}
+
 # rt_get FILE NAME - the first "#rt NAME" value of what a step said
 # shellcheck disable=SC2317,SC2329
 rt_get() {
@@ -8138,7 +8216,7 @@ router_deploy() {
     case " $run_flags " in
     *" --dry-run "*)
         phase_set "$_ro_dir" "looking for what is newer"
-        router_sh prepare RT_DRY=1 "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | grep -v '^#rt ' || true
+        router_sh prepare RT_DRY=1 "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | router_show "$_ro_dir" || true
         phase_set "$_ro_dir" "done, looked only"
         return 0
         ;;
@@ -8159,7 +8237,18 @@ router_deploy() {
     fi
 
     phase_set "$_ro_dir" "building and checking the image"
-    router_sh prepare "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | grep -v '^#rt ' || true
+
+    # The queue of the build server can be long. tools/router.sh gives up
+    # when nothing moves, this only ends a connection that hangs
+    _ro_limit=$job_limit
+
+    if [ "$job_limit" -gt 0 ] && [ "$job_limit" -lt 25200 ]; then
+        job_limit=25200
+    fi
+
+    router_sh prepare "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | router_show "$_ro_dir" || true
+
+    job_limit=$_ro_limit
 
     case "$(rt_get "$_ro_dir/prepare" result)" in
     ready) ;;

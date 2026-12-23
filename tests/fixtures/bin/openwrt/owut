@@ -1,6 +1,7 @@
 #!/bin/sh
 # Test stub for owut on a router. OW_NEW is the newest release there is
-# (25.12.7); OW_OWUT makes it fail: missing, downgrade, busy, nothing.
+# (25.12.7); OW_OWUT makes it fail: missing, downgrade, busy, nothing,
+# hang; slow is a build that waits in the queue first.
 # Every call goes to OW_LOG
 printf 'owut %s\n' "$*" >>"${OW_LOG:-/dev/null}"
 cmd=$1
@@ -34,6 +35,17 @@ check:downgrade)
     echo "WARNING: Checks reveal package downgrades, upgrade still possible with '--force'"
     ;;
 check:*) echo "It is safe to proceed with an upgrade" ;;
+download:hang)
+    echo "Status:   queued - 7 ahead of you"
+    # Itself, not a child: what is ended is this process
+    exec sleep 30
+    ;;
+download:slow)
+    for s in "queued - 4 ahead of you" "queued - 4 ahead of you" "queued - 1 ahead of you" "started - building_image"; do
+        printf -- '--\nStatus:   %s\nProgress:   1s total =   1s in queue +   0s in build\n' "$s"
+        sleep 1
+    done
+    ;;
 download:busy)
     echo "ERROR: Build failed with status 500 (--version-to $OW_NEW)"
     exit 1

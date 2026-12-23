@@ -9526,7 +9526,7 @@ ow() {
             XDG_STATE_HOME="$work/owstate/state" DEPLOY_HOSTS="$work/ow.hosts" DEPLOY_STATUS="$work/owstate/status" \
             DEPLOY_LOG="$work/owstate/log" DEPLOY_REMOTE_ROOT="$owrt" DESTDIR="$work/owstate/dest" DEPLOY_BACKUPS="$work/owbackup" \
             FAKESSH_LOCK="${OW_LOCK:-}" OW_LOG="$work/ow.log" OW_NEW="${OW_NEW:-25.12.7}" DEPLOY_WAIT_STEP=0.1 DEPLOY_ROUTER_SETTLE=1 \
-            DEPLOY_WAIT_LIMIT_SEC=3 RT_RETRY=0 FAKESSH_MAXCMD=9000 "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
+            DEPLOY_WAIT_LIMIT_SEC=3 RT_RETRY=0 RT_TICK=0.1 FAKESSH_MAXCMD=9000 "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
     )
     rc=$?
 }
@@ -9616,6 +9616,47 @@ ow_stops "a package that is gone" "does not have these packages of this router: 
 ow_stops "older packages" "some packages would get an older version" OW_OWUT=downgrade
 ow_stops "a busy build server" "no image came from the build server: Build failed with status 500" OW_OWUT=busy
 assert_eq "router: asked three times" 3 "$(grep -c '^owut download' "$work/ow.log")"
+ow_stops "a build that hangs" "no image came from the build server: nothing was heard for" OW_OWUT=hang RT_STALL=1
+assert_eq "router: a build that hangs is asked for once" 1 "$(grep -c '^owut download' "$work/ow.log")"
+assert_contains "router: how far the build server is" "$ows_log" "in the queue of the build server, 7 before this one"
+ow_stops "a queue that stands still" "no step further in 0 minutes (in the queue, 7 before this one)" OW_OWUT=hang RT_STUCK=1
+
+# A build that takes its time: each state of it once, nothing of owut's
+# own lines about it, and what is said comes at once
+ow_reset
+ow --refresh r1
+OW_OWUT=slow
+export OW_OWUT
+ow --run r1
+unset OW_OWUT
+assert_contains "router: a slow build ends well" "$out" "Nothing was flashed"
+assert_eq "router: the queue is said once" 1 "$(printf '%s\n' "$out" | grep -c 'in the queue of the build server, 4 before this one')"
+assert_contains "router: how far the queue is" "$out" "  [######################........] 75%  1 before it"
+assert_not_contains "router: no marks of the steps" "$out" "#rt "
+assert_contains "router: the build server at work" "$out" "s: started - building image"
+assert_not_contains "router: not owut's own lines" "$out" "Progress: "
+eval "$(sed -n '/^router_show() {/,/^}/p; /^router_queue() {/,/^}/p; /^board_show() {/,/^}/p; /^phase_set() {/,/^}/p' "$top/tools/deploy.sh")"
+mkdir -p "$work/owshow"
+
+# On a terminal the bar is one line that is written over, and is gone
+# when the build begins; the time left is by how fast the queue moved
+ow_bar=$(printf '#rt queue 177 177 0\n#rt queue 177 118 600\nit builds\n' |
+    (stage="$work/owshow" DEPLOY_BOARD=1 router_show "$work/owshow") | tr '\033\r' '^!')
+assert_contains "router: the bar on a terminal" "$ow_bar" "!  [#########.....................] 33%  118 before it, about 21 min to its turn^[K"
+assert_contains "router: the bar is written over" "$ow_bar" "^[1A!  [#########"
+assert_contains "router: the bar goes" "$ow_bar" "^[1A^[Jit builds"
+assert_eq "router: the queue as what it does" "in the queue: 118 before it, about 21 min to its turn" "$(cat "$work/owshow/phase")"
+ow_bar=$(printf '#rt queue 9 x;id 1\n#rt queue 9\n#rt queue 0 0 0\n' | router_show "$work/owshow")
+assert_eq "router: a queue that is no numbers" "  [##############################] 100%  0 before it" "$ow_bar"
+{
+    printf 'first line\n#rt step building the image: queued\n#rt result ready\n'
+    sleep 3
+} | router_show "$work/owshow" >"$work/owshow/out" &
+ow_show_pid=$!
+sleep 1
+assert_eq "router: a line is shown before the next one comes" "first line" "$(cat "$work/owshow/out")"
+assert_eq "router: what it does now" "building the image: queued" "$(cat "$work/owshow/phase")"
+wait "$ow_show_pid"
 ow_stops "no backup" "no upgrade without a backup: sysupgrade -b gave no copy" OW_NOBACKUP=1
 assert_not_contains "router: no image without a backup" "$(cat "$work/ow.log")" "owut"
 

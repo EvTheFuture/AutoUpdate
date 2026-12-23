@@ -68,6 +68,140 @@ release_get() {
     sed -n "s/^$1=//p" "$ROOT/etc/openwrt_release" 2>/dev/null | head -n 1 | tr -d "\"'"
 }
 
+# uptime_s - seconds since the start of the router: no clock that is set
+# in between changes them
+uptime_s() {
+    read -r up_s _ </proc/uptime
+    echo "${up_s%%.*}"
+}
+
+# owut_end - an owut that still runs is ended
+owut_end() {
+    if [ -s "$out.pid" ] && [ ! -s "$out.rc" ]; then
+        kill "$(cat "$out.pid")" 2>/dev/null
+    fi
+}
+
+# owut_queue N - so many builds are before this one: the control center is
+# told the place it began at, the one now and the seconds in between,
+# when it changes and every ten seconds
+owut_queue() {
+    ow_q=$(uptime_s)
+
+    if [ -z "$ow_first" ]; then
+        ow_q0=$ow_q
+        echo "  in the queue of the build server, $1 before this one"
+    fi
+
+    if [ "$1" -gt "${ow_first:--1}" ]; then
+        ow_first=$1
+    fi
+
+    if [ "$1" != "$ow_place" ]; then
+        ow_place=$1
+        ow_moved=$ow_q
+        ow_status="in the queue, $1 before this one"
+    elif [ $((ow_q - ow_said)) -lt 10 ]; then
+        return 0
+    fi
+
+    ow_said=$ow_q
+    rt queue "$ow_first $1 $((ow_q - ow_q0))"
+}
+
+# owut_show [end] - what owut wrote since the last time. How far the build
+# server is comes every two seconds: shown when it changes only
+owut_show() {
+    ow_to=$(wc -l <"$out" | tr -d ' ')
+
+    if [ "${1:-}" = end ]; then
+        sed -n "$((ow_lines + 1)),\$p" "$out" | grep -v '^--$\|^Status: \|^Progress: ' | sed 's/^/  /'
+    elif [ "$ow_to" -gt "$ow_lines" ]; then
+        sed -n "$((ow_lines + 1)),${ow_to}p" "$out" | grep -v '^--$\|^Status: \|^Progress: ' | sed 's/^/  /'
+    fi
+
+    ow_lines=$ow_to
+    ow_new=$(sed -n 's/^Status: *//p' "$out" | tail -n 1 | tr '_' ' ')
+
+    case "$ow_new" in
+    "queued - "[0-9]*" ahead of you")
+        owut_queue "$(printf '%s' "${ow_new#queued - }" | tr -cd '0-9')"
+        return 0
+        ;;
+    esac
+
+    if [ -n "$ow_new" ] && [ "$ow_new" != "$ow_status" ]; then
+        ow_status=$ow_new
+        ow_said=$(uptime_s)
+        ow_moved=$ow_said
+        echo "  the build server, after $(((ow_said - ow_t0) / 60)) min $(((ow_said - ow_t0) % 60)) s: $ow_status"
+        rt step "building the image: $ow_status"
+    fi
+}
+
+# owut_run ARGS... - owut with these: its output is in $out and shown as
+# it comes, with a sign of life every minute. The queue of the build
+# server can be hours long: waited for as long as it moves. One that says
+# nothing for RT_STALL seconds, that is as far as before for RT_STUCK, or
+# not done after RT_LIMIT, is ended: ow_late says why then
+owut_run() {
+    ow_late=""
+    ow_lines=0
+    ow_size=0
+    ow_status=""
+    ow_first=""
+    ow_place=""
+    ow_t0=$(uptime_s)
+    ow_said=$ow_t0
+    ow_grown=$ow_t0
+    ow_moved=$ow_t0
+    rm -f "$out.rc" "$out.pid"
+    : >"$out"
+
+    (
+        owut "$@" >"$out" 2>&1 &
+        echo "$!" >"$out.pid"
+        wait "$!"
+        echo "$?" >"$out.rc"
+    ) &
+
+    while [ ! -s "$out.rc" ]; do
+        sleep "${RT_TICK:-2}"
+        owut_show
+        ow_now=$(uptime_s)
+        ow_was=$ow_size
+        ow_size=$(wc -c <"$out" | tr -d ' ')
+
+        if [ "$ow_size" != "$ow_was" ]; then
+            ow_grown=$ow_now
+        fi
+
+        if [ $((ow_now - ow_grown)) -ge "${RT_STALL:-600}" ]; then
+            ow_late="nothing was heard for $((${RT_STALL:-600} / 60)) minutes"
+        elif [ $((ow_now - ow_moved)) -ge "${RT_STUCK:-2700}" ]; then
+            ow_late="no step further in $((${RT_STUCK:-2700} / 60)) minutes${ow_status:+ ($ow_status)}"
+        elif [ $((ow_now - ow_t0)) -ge "${RT_LIMIT:-21600}" ]; then
+            ow_late="not done after $((${RT_LIMIT:-21600} / 60)) minutes${ow_status:+ ($ow_status)}"
+        fi
+
+        if [ -n "$ow_late" ]; then
+            owut_end
+            break
+        fi
+
+        if [ $((ow_now - ow_said)) -ge 60 ]; then
+            echo "  still at it after $(((ow_now - ow_t0) / 60)) min${ow_status:+: $ow_status}"
+            ow_said=$ow_now
+        fi
+    done
+
+    owut_show end
+    ow_rc=$(cat "$out.rc" 2>/dev/null)
+    rm -f "$out.rc" "$out.pid"
+    [ -z "$ow_late" ] || return 124
+    return "${ow_rc:-1}"
+}
+
 # protos - the kinds of the network interfaces in the settings, a line
 # each (dhcp, static, wireguard, pppoe)
 protos() {
@@ -227,11 +361,19 @@ prepare)
         echo "changed on this router: the package owut was installed (with what it needs); it stays, also in the new image"
     fi
 
+    # When the connection ends, owut does too, and not some time later
+    trap owut_end EXIT
+    trap 'exit 1' HUP INT PIPE TERM
+
     # What is newer. owut ends with an error when something is in the way
     echo "looking for what is newer in OpenWrt $series ..."
-    owut check -v -V "$series" >"$out" 2>&1 && rc=0 || rc=$?
+    rt step "looking for what is newer"
+    owut_run check -v -V "$series" && rc=0 || rc=$?
     missing=$(awk '/ missing to-version/ { printf "%s%s", (n++ ? ", " : ""), $1 }' "$out")
-    sed 's/^/  /' "$out"
+
+    if [ -n "$ow_late" ]; then
+        refused "owut did not get to an end: $ow_late. Try again later"
+    fi
 
     if [ -n "$missing" ]; then
         refused "OpenWrt $series does not have these packages of this router: $missing. Remove them (or put them on again after an upgrade by hand)"
@@ -274,10 +416,14 @@ prepare)
     try=1
 
     while :; do
-        echo "asking the build server for an image (try $try of 3) ..."
+        echo "asking the build server for an image (try $try of 3): some minutes, much longer when others are before this one ..."
+        rt step "building the image"
         # shellcheck disable=SC2086
-        owut download -v --keep $force -V "$series" -i "$image" >"$out" 2>&1 && rc=0 || rc=$?
-        sed 's/^/  /' "$out"
+        owut_run download -v --keep $force -V "$series" -i "$image" && rc=0 || rc=$?
+
+        if [ -n "$ow_late" ]; then
+            refused "no image came from the build server: $ow_late. Try again later: a build keeps its place there, and is often ready then"
+        fi
 
         # An image that came and that the router refuses is not built
         # another way the next time
@@ -293,6 +439,9 @@ prepare)
         why=$(grep -i 'error' "$out" | grep -v '^Traceback' | head -n 1 | sed 's/^ERROR: *//')
         refused "no image came from the build server${why:+: $why}. It may be busy or behind: try again later"
     fi
+
+    echo "trying the image out, without flashing it ..."
+    rt step "checking the image"
 
     if ! image_check; then
         refused "$ic_why"

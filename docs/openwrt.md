@@ -42,7 +42,12 @@ does not come back, no other router is touched.
 2. **What is newer**, asked by `owut` on the router. When it is missing it
    is installed, and that is said.
 3. **The image**, built by OpenWrt's build server from the packages of the
-   router (three tries when it is busy).
+   router (three tries when it is busy). It takes some minutes, and hours
+   when many are before you: a bar shows how far its queue is and about
+   how long it takes. Given up when nothing is heard for 10 minutes,
+   when it is no step further in 45, or after 6 hours. A build keeps its
+   place at the server and a finished image is kept there for a day or
+   more: aborted and started again later, the same one is found.
 4. **Tried out** without flashing:
    - `sysupgrade -T` takes it
    - every package without which the router could not be reached again is
