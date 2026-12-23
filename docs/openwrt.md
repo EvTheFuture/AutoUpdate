@@ -13,7 +13,8 @@ ap001    root@10.0.0.1    group=net
 
 Then `autoupgrade-deploy --refresh ap001`, or `r` in the overview: its
 answer makes it known as a router. Needs OpenWrt 24.10 or newer for an
-upgrade; any release can be looked at and backed up.
+upgrade; any release can be looked at and backed up. An older one is
+upgraded by hand once, the overview says so.
 
 ## What the keys do
 

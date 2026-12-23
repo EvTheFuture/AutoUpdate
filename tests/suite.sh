@@ -9782,6 +9782,21 @@ ow --export
 assert_contains "router: nobody on WireGuard" "$out" "wg0: no peer with a handshake"
 assert_contains "router: its flash is full" "$out" "its writable flash is 95% full"
 
+# One that is too old for the tool that asks for an image: b is not what
+# it is told to press
+ow_reset
+sed -i "s/25\.12\.5/21.02.0/g; s/25\.12/21.02/g" "$owrt/etc/openwrt_release" "$owrt/etc/os-release"
+ow --refresh r1
+ow --export
+owx=$(printf '%s\n' "$out" | grep -a '^row	r1	')
+assert_contains "router: an old one" "$owx" "too old for b (24.10 and newer): to be upgraded by hand once"
+assert_not_contains "router: an old one is not for b" "$owx" "b upgrades it"
+ow --run=reboot-if-needed r1
+assert_contains "router: an old one is refused" "$out" "works from 24.10 on"
+assert_eq "router: an old one is not flashed" before-the-flash "$(cat "$owrt/proc/sys/kernel/random/boot_id")"
+ow_reset
+ow --refresh r1
+
 # An older version than here is what --outdated looks for: no router
 ow --outdated
 assert_contains "router: not outdated" "$out" "Every host has"

@@ -11463,9 +11463,13 @@ center_view() {
                 ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
             } else if (f[3] == "router") {
                 # OpenWrt: its release against the newest of its series,
-                # and whether there is a newer series
+                # and whether there is a newer series. Before 24.10 there
+                # is no owut, which b asks for an image
                 vsev = (orel == "" || orel == "-" ? 0 : -1)
-                if (orel != "" && orel != "-" && newer(orel, ver)) {
+                if (ver ~ /^[0-9]+\./ && ver + 0 < 24) {
+                    note("too old for b (24.10 and newer): to be upgraded by hand once", 1)
+                    vsev = 2
+                } else if (orel != "" && orel != "-" && newer(orel, ver)) {
                     note("OpenWrt " orel " is out: b upgrades it", 1)
                     vsev = 1
                 }
