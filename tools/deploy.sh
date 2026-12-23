@@ -11248,7 +11248,9 @@ center_view() {
         # osrel - the system of the host in hand (inf), short, and in
         # ossev how it stands: -1 the newest release, 3 supported, 1 its
         # support ends within 90 days, 2 it ended, 0 not known; oswhy says
-        # it in words
+        # it in words. No warning for the newest one, there is nothing to
+        # go to. OpenWrt supports that until the next is out: the day of
+        # it is only when that is planned
         function osrel(   o, v, prod, key, alt, k, d, e, lab) {
             o = inf["os"]
             v = inf["osver"]
@@ -11297,10 +11299,12 @@ center_view() {
             if (!(k in eolday))
                 return lab
             e = eolday[k]
-            if (eolend[k] == 1 || (e != "-" && e <= today)) {
+            if (prod == "openwrt" && eolrank[k] == 1)
+                ossev = -1
+            else if (eolend[k] == 1 || (e != "-" && e <= today)) {
                 ossev = 2
                 oswhy = "OS release out of support" (e != "-" ? " since " e : "")
-            } else if (e != "-" && e <= soon) {
+            } else if (e != "-" && e <= soon && eolrank[k] != 1) {
                 ossev = 1
                 oswhy = "OS release out of support on " e
             } else if (eolrank[k] == 1)
@@ -12560,6 +12564,13 @@ center_os_line() {
     if [ "$_col_end" != 1 ] && [ "$_col_eol" != - ] &&
         awk -v e="$_col_eol" -v t="$(date +%Y-%m-%d)" 'BEGIN { exit !(e <= t) }'; then
         _col_end=1
+    fi
+
+    # The newest OpenWrt is supported until the next one is out: its day
+    # is when that is planned
+    if [ "$_col_p" = openwrt ] && [ "$_col_rank" = 1 ]; then
+        _col_end=0
+        _col_until=" until the next one is out${_col_until:+ (planned$(printf '%s' "$_col_until" | sed 's/ until/ for/'))}"
     fi
 
     if [ "$_col_end" = 1 ]; then

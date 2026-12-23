@@ -255,7 +255,8 @@ wg_state() {
 
 # not_kept - the files somebody put on the router that are in no package
 # and not among what an upgrade keeps (sysupgrade -l): they are gone after
-# it. Only where there is an overlay to look at
+# it. Only where there is an overlay to look at. What the system makes
+# itself is none of them: the same files that sysupgrade -o leaves out
 not_kept() {
     [ -d "$ROOT/overlay/upper" ] || return 0
 
@@ -270,6 +271,7 @@ not_kept() {
 
     find "$ROOT/overlay/upper" -type f 2>/dev/null | sed "s|^$ROOT/overlay/upper||" |
         grep -v '^/\(tmp\|var\|run\|lib/apk\|usr/lib/opkg\|etc/apk\|etc/uci-defaults\|etc/rc\.d\|root/\.ash_history\)' |
+        grep -v '^/etc/\(board\.json\|board-base\.json\|urandom\.seed\|luci-uploads/\.placeholder\)$\|-opkg$\|\.apk-new$' |
         sort -u >"$out.there"
     awk 'NR == FNR { kept[$0] = 1; next } !($0 in kept)' "$out.kept" "$out.there"
     rm -f "$out.kept" "$out.there"
@@ -512,9 +514,11 @@ flash)
         refused "$ic_why"
     fi
 
-    # The connection ends with this one: the line says it got here
+    # The connection ends with this one: the line says it got here. The
+    # service that flashes ends all others first, ubus among them, so its
+    # answer never comes: that is no failure
     rt result flashing
-    sysupgrade "$image" 2>&1 | sed 's/^/  /'
+    sysupgrade "$image" 2>&1 | sed '/^Command failed: ubus call system sysupgrade .*(Connection failed)$/d; s/^/  /'
     ;;
 *)
     echo "router.sh: RT_MODE is facts, prepare, image, clean or flash" >&2

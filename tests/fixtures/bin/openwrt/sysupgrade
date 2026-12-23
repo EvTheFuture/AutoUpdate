@@ -20,6 +20,8 @@ case "$1" in
     ;;
 *)
     echo "Commencing upgrade. Closing all shell sessions."
+    # What a real one says when all goes well
+    echo 'Command failed: ubus call system sysupgrade { "prefix": "\/tmp\/root" } (Connection failed)'
     [ -z "${OW_LOST:-}" ] || exit 0
     echo after-the-flash >"$ROOT/proc/sys/kernel/random/boot_id"
 

@@ -6452,6 +6452,43 @@ assert_eq "eol: the newest LTS is green, though an interim one is newer" "ubu 24
 assert_eq "eol: an older LTS is not" "ubu 22.04|3" "$(eos u22)"
 assert_eq "eol: an interim one that ended" "ubu 25.04|2" "$(eos u25)"
 
+# Support that ends soon is no warning for the newest release: there is
+# nothing to go to. OpenWrt supports that until the next one is out, also
+# past the day that was planned for it
+eol_soon=$(date -d "@$(($(date +%s) + 2592000))" +%Y-%m-%d)
+printf '{"result":{"releases":[{"name":"25.12","isEol":true,"eolFrom":"2026-01-01"},{"name":"24.10","isEol":true,"eolFrom":"2026-09-01"}]}}' \
+    >"$work/eolstate/autoupgrade/eol/openwrt.json"
+printf '{"result":{"releases":[{"name":"13","isEol":false,"eolFrom":"%s"},{"name":"12","isEol":false,"eolFrom":"%s"}]}}' "$eol_soon" "$eol_soon" \
+    >"$work/eolstate/autoupgrade/eol/debian.json"
+printf 'o25 root@10.1.0.1\no24 root@10.1.0.2\nd13 root@10.1.0.3\nd12 root@10.1.0.4\n' >"$work/eol-hosts.conf"
+for eh in o25:openwrt:25.12.7 o24:openwrt:24.10.8 d13:debian:13.2 d12:debian:12.9; do
+    eh_os=${eh#*:}
+    printf '%s\t2026-12-04 01:00 UTC\tok\t0.9.54 (abc)\tX\tdaily 03:15 +07\tnext=- os=%s osver=%s\n' "${eh%%:*}" "${eh_os%%:*}" "${eh##*:}"
+done >"$work/eol-status.cache"
+eexp=$(XDG_STATE_HOME="$work/eolstate" DEPLOY_HOSTS="$work/eol-hosts.conf" DEPLOY_STATUS="$work/eol-status.cache" DEPLOY_LOG="$work/t.log" \
+    $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1)
+assert_eq "eol: the newest OpenWrt is supported until the next" "owrt 25.12|-1" "$(eos o25)"
+assert_eq "eol: an older OpenWrt that ended" "owrt 24.10|2" "$(eos o24)"
+assert_eq "eol: the newest release that ends soon" "deb 13.2|-1" "$(eos d13)"
+assert_eq "eol: an older release that ends soon" "deb 12.9|1" "$(eos d12)"
+# In the details, with the day that is planned
+eval "$(sed -n '/^center_os_line() {/,/^}/p' "$top/tools/deploy.sh")"
+eol_line=$(
+    # shellcheck disable=SC2317,SC2329
+    center_info_v() {
+        case "$1" in
+        os) echo openwrt ;;
+        osver) echo 25.12.7 ;;
+        *) echo - ;;
+        esac
+    }
+    # shellcheck disable=SC2034
+    stage="$work/eolstate" S_ERR="" S_OFF="" S_GOOD="" S_INFO="" _ci_dim=""
+    printf 'openwrt\t25.12\t2027-02-28\t0\t1\t0\t25.12.7\n' >"$stage/c.eol"
+    center_os_line
+)
+assert_eq "eol: OpenWrt in the details" "OpenWrt 25.12  the newest release, supported until the next one is out (planned for 2027-02-28)" "$eol_line"
+
 # --refresh asks every host in parallel; an older program shows yellow
 sed -i 's/^AU_VERSION=.*/AU_VERSION="0.0.1"/; s/^AU_GITREV=.*/AU_GITREV="abc1234"/' "$hroot/usr/local/sbin/autoupgrade"
 dout=$(DEPLOY_COLOR=always deploy_par --refresh)
@@ -9507,6 +9544,8 @@ ow_reset() {
     chmod 755 "$owrt/usr/sbin/dropbear"
     echo lan >"$owrt/overlay/upper/etc/config/network"
     echo mine >"$owrt/overlay/upper/root/my-script.sh"
+    echo '{}' >"$owrt/overlay/upper/etc/board.json"
+    echo seed >"$owrt/overlay/upper/etc/urandom.seed"
     : >"$work/ow.log"
 }
 
@@ -9569,6 +9608,7 @@ assert_contains "router: tried out says so" "$out" "r1: ready: the router takes 
 assert_not_contains "router: no flash" "$(cat "$work/ow.log")" "sysupgrade $owrt/tmp/firmware.bin"
 assert_eq "router: the backup came before the image" "sysupgrade -b|owut download" "$(sed -n 's/^\(sysupgrade -b\|owut download\).*/\1/p' "$work/ow.log" | head -n 2 | paste -s -d '|' -)"
 assert_contains "router: files that are not kept" "$out" "/root/my-script.sh"
+assert_contains "router: only the files somebody put there" "$out" "[warn] 1 file(s) in no package"
 assert_eq "router: image kept here" "image of OpenWrt 25.12.7" "$(cat "$work"/owbackup/r1/self/images/openwrt-25.12.7-*.bin)"
 assert_eq "router: image gone there" no "$([ -e "$owrt/tmp/firmware.bin" ] && echo yes || echo no)"
 
@@ -9576,6 +9616,7 @@ assert_eq "router: image gone there" no "$([ -e "$owrt/tmp/firmware.bin" ] && ec
 ow --run=reboot-if-needed r1
 assert_rc "router: upgraded" 0
 assert_contains "router: upgraded says so" "$out" "r1: upgraded from OpenWrt 25.12.5 to 25.12.7, its network is up as before"
+assert_not_contains "router: the answer that never comes is no failure" "$out" "Command failed"
 assert_contains "router: within its series" "$(cat "$work/ow.log")" "owut download -v --keep -V 25.12 "
 assert_contains "router: tested before the flash" "$(tail -n 3 "$work/ow.log")" "sysupgrade -T"
 assert_eq "router: the cache has the new release" 25.12.7 "$(cut -f 4 "$work/owstate/status")"
@@ -9616,10 +9657,10 @@ ow_stops "a package that is gone" "does not have these packages of this router: 
 ow_stops "older packages" "some packages would get an older version" OW_OWUT=downgrade
 ow_stops "a busy build server" "no image came from the build server: Build failed with status 500" OW_OWUT=busy
 assert_eq "router: asked three times" 3 "$(grep -c '^owut download' "$work/ow.log")"
-ow_stops "a build that hangs" "no image came from the build server: nothing was heard for" OW_OWUT=hang RT_STALL=1
+ow_stops "a build that hangs" "no image came from the build server: nothing was heard for" OW_OWUT=hang RT_STALL=5
 assert_eq "router: a build that hangs is asked for once" 1 "$(grep -c '^owut download' "$work/ow.log")"
 assert_contains "router: how far the build server is" "$ows_log" "in the queue of the build server, 7 before this one"
-ow_stops "a queue that stands still" "no step further in 0 minutes (in the queue, 7 before this one)" OW_OWUT=hang RT_STUCK=1
+ow_stops "a queue that stands still" "no step further in 0 minutes (in the queue, 7 before this one)" OW_OWUT=hang RT_STUCK=5
 
 # A build that takes its time: each state of it once, nothing of owut's
 # own lines about it, and what is said comes at once
