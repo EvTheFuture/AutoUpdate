@@ -93,7 +93,7 @@ autoupgrade-deploy --center
 Done: every host upgrades itself once a day and mails you when something
 needs you. Release upgrades happen only when you press `U` or `B`.
 
-**An OpenWrt router** goes into the hosts file too (24.10 or newer).
+**An OpenWrt router** goes into the hosts file too.
 Nothing is installed on it and it never upgrades by itself:
 
 ```
@@ -102,7 +102,8 @@ ap001        root@10.0.0.1      group=net
 
 `r` asks it, `u` takes a backup, has a new image built and tries it out,
 `b` does the same and flashes it. Press `u` first: when the router refuses
-the image it says why, and nothing has happened. More, and what to have
+the image it says why, and nothing has happened. One from before 24.10 is
+taken from one release series to the next by `B`. More, and what to have
 ready before the first `b`: [docs/openwrt.md](docs/openwrt.md).
 
 ## B. Terminal and web

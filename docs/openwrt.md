@@ -12,9 +12,8 @@ ap001    root@10.0.0.1    group=net
 ```
 
 Then `autoupgrade-deploy --refresh ap001`, or `r` in the overview: its
-answer makes it known as a router. Needs OpenWrt 24.10 or newer for an
-upgrade; any release can be looked at and backed up. An older one is
-upgraded by hand once, the overview says so.
+answer makes it known as a router. One from before 24.10 is taken further
+[one series at a time](#an-old-router).
 
 ## What the keys do
 
@@ -36,6 +35,23 @@ Nothing on a router ever happens by a schedule.
 In a run with other hosts the routers come last, each on its own, the ones
 that other hosts are reached through (`via=`) after the others. When one
 does not come back, no other router is touched.
+
+## An old router
+
+Settings are only taken over from one release series to the next, and
+before 24.10 there is no `owut` to ask for an image. So `B` takes a router
+on 21.02 to 22.03, the next `B` to 23.05, then to 24.10 and from there to
+25.12. `U` before each one tries the image out without flashing it, and
+`b` stays in the series.
+
+It is an image of OpenWrt's own then, fetched by the control center with
+its checksum. All the rest is as below, with one difference: packages that
+were added to the router are not in it. They are listed, and can be put on
+again after the last step. A router that needs one of them to be reached
+(WireGuard) is refused.
+
+Look between two steps that everything works, wifi too. Every step is a
+flash: have somebody on site.
 
 ## What happens in an upgrade
 

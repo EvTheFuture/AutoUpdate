@@ -15,6 +15,10 @@
 #            be made without flashing. RT_SERIES is the release series to
 #            go to (25.12), RT_NEXT=1 says it is another one than now,
 #            RT_DRY=1 looks at what is newer and stops there
+#   official an image of OpenWrt's own, put to /tmp by the control center,
+#            in place of prepare for a release before 24.10: the checks
+#            that need no flashing. RT_SHA is what it has to be, RT_VERSION
+#            its release
 #   image    the image on stdout
 #   clean    what the steps before left in /tmp goes
 #   flash    the checks of the image once more (RT_SHA is what it has to
@@ -306,6 +310,53 @@ image_check() {
     return 1
 }
 
+# added - the packages somebody put on the router by name (opkg): they are
+# not in an image of OpenWrt's own
+added() {
+    for ad_f in "$ROOT"/overlay/upper/usr/lib/opkg/info/*.control; do
+        [ -f "$ad_f" ] || continue
+        ad_p=${ad_f##*/}
+        awk -v p="${ad_p%.control}" '
+            /^Package: / { on = ($2 == p) }
+            on && /^Status: .* user/ { print p; exit }' "$ROOT/usr/lib/opkg/status" 2>/dev/null
+    done
+}
+
+# image_ready VERSION - the checks of the image in /tmp that every one goes
+# through, and what the control center has to know of it
+image_ready() {
+
+    # On a PC the settings are put on /boot for the time of the upgrade,
+    # and are cut off without a word when they do not fit there
+    if awk '$2 == "/boot" { found = 1 } END { exit !found }' "$ROOT/proc/mounts" 2>/dev/null; then
+
+        if sysupgrade -b "$out.tgz" >/dev/null 2>&1; then
+            kb=$((($(wc -c <"$out.tgz") + 1023) / 1024))
+            free=$(df -Pk "$ROOT/boot" 2>/dev/null | awk 'NR == 2 { print $4 }')
+
+            if [ $((kb + 2048)) -gt "${free:-0}" ]; then
+                rm -f "$out.tgz"
+                refused "the settings to keep are $kb KB and /boot has ${free:-0} KB free: take large files out of /etc/sysupgrade.conf"
+            fi
+        fi
+
+        rm -f "$out.tgz"
+    fi
+
+    not_kept >"$out.lost"
+
+    if [ -s "$out.lost" ]; then
+        echo "  [warn] $(wc -l <"$out.lost" | tr -d ' ') file(s) in no package that an upgrade does not keep (they are in the backup; a line in /etc/sysupgrade.conf keeps one):"
+        head -n 10 "$out.lost" | sed 's/^/           /'
+    fi
+
+    rm -f "$out" "$out.lost"
+    rt version "$1"
+    rt size "$(wc -c <"$image" | tr -d ' ')"
+    rt sha "$(sha256sum "$image" | cut -d ' ' -f 1)"
+    rt result ready
+}
+
 if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" != openwrt ]; then
     echo "router.sh: this is no OpenWrt" >&2
     exit 1
@@ -328,6 +379,8 @@ facts)
     rt kernel "$(uname -r)"
     rt bootid "$(cat "$ROOT/proc/sys/kernel/random/boot_id" 2>/dev/null)"
     wg_state | sed 's/^/#rt wg /'
+    needed | sort -u | sed 's/^/#rt needs /'
+    added | sed 's/^/#rt added /'
 
     # The network interfaces that are up, by their names in the settings
     ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[@.up=true].interface' 2>/dev/null |
@@ -469,35 +522,21 @@ prepare)
         refused "the image lacks what this router needs to be reached again: $lacks"
     fi
 
-    # On a PC the settings are put on /boot for the time of the upgrade,
-    # and are cut off without a word when they do not fit there
-    if awk '$2 == "/boot" { found = 1 } END { exit !found }' "$ROOT/proc/mounts" 2>/dev/null; then
-
-        if sysupgrade -b "$out.tgz" >/dev/null 2>&1; then
-            kb=$((($(wc -c <"$out.tgz") + 1023) / 1024))
-            free=$(df -Pk "$ROOT/boot" 2>/dev/null | awk 'NR == 2 { print $4 }')
-
-            if [ $((kb + 2048)) -gt "${free:-0}" ]; then
-                rm -f "$out.tgz"
-                refused "the settings to keep are $kb KB and /boot has ${free:-0} KB free: take large files out of /etc/sysupgrade.conf"
-            fi
-        fi
-
-        rm -f "$out.tgz"
+    image_ready "$(jsonfilter -i "$manifest" -e '@.version_number' 2>/dev/null)"
+    ;;
+official)
+    if [ "$(sha256sum "$image" 2>/dev/null | cut -d ' ' -f 1)" != "${RT_SHA:-none}" ]; then
+        refused "the image did not get to the router whole (is there room in /tmp?)"
     fi
 
-    not_kept >"$out.lost"
+    echo "trying the image out, without flashing it ..."
+    rt step "checking the image"
 
-    if [ -s "$out.lost" ]; then
-        echo "  [warn] $(wc -l <"$out.lost" | tr -d ' ') file(s) in no package that an upgrade does not keep (they are in the backup; a line in /etc/sysupgrade.conf keeps one):"
-        head -n 10 "$out.lost" | sed 's/^/           /'
+    if ! image_check; then
+        refused "$ic_why"
     fi
 
-    rm -f "$out" "$out.lost"
-    rt version "$(jsonfilter -i "$manifest" -e '@.version_number' 2>/dev/null)"
-    rt size "$(wc -c <"$image" | tr -d ' ')"
-    rt sha "$(sha256sum "$image" | cut -d ' ' -f 1)"
-    rt result ready
+    image_ready "${RT_VERSION:-}"
     ;;
 image)
     cat "$image"
@@ -521,7 +560,7 @@ flash)
     sysupgrade "$image" 2>&1 | sed '/^Command failed: ubus call system sysupgrade .*(Connection failed)$/d; s/^/  /'
     ;;
 *)
-    echo "router.sh: RT_MODE is facts, prepare, image, clean or flash" >&2
+    echo "router.sh: RT_MODE is facts, prepare, official, image, clean or flash" >&2
     exit 1
     ;;
 esac

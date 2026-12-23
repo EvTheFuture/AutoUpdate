@@ -9782,18 +9782,91 @@ ow --export
 assert_contains "router: nobody on WireGuard" "$out" "wg0: no peer with a handshake"
 assert_contains "router: its flash is full" "$out" "its writable flash is 95% full"
 
-# One that is too old for the tool that asks for an image: b is not what
-# it is told to press
-ow_reset
-sed -i "s/25\.12\.5/21.02.0/g; s/25\.12/21.02/g" "$owrt/etc/openwrt_release" "$owrt/etc/os-release"
-ow --refresh r1
+# One from before 24.10: an image of OpenWrt's own, one series at a time.
+# The list of the images of a target is one line, as OpenWrt has it
+ow_old() {
+    ow_reset
+    sed -i "s/25\.12\.5/21.02.0/g" "$owrt/etc/openwrt_release" "$owrt/etc/os-release"
+    printf '%s' '{"result":{"releases":[{"name":"25.12","isEol":false,"latest":{"name":"25.12.7"}},{"name":"24.10","isEol":true,"latest":{"name":"24.10.8"}},{"name":"23.05","isEol":true,"latest":{"name":"23.05.6"}},{"name":"22.03","isEol":true,"latest":{"name":"22.03.7"}},{"name":"21.02","isEol":true,"latest":{"name":"21.02.7"}}]}}' >"$work/ow.eol.json"
+    rm -rf "$work/owweb"
+
+    for owo_v in 21.02.7 22.03.7 23.05.6; do
+        owo_d="$work/owweb/$owo_v/targets/mediatek/filogic"
+        owo_i="openwrt-$owo_v-mediatek-filogic-some_router-ax3000"
+        mkdir -p "$owo_d"
+        echo "image of OpenWrt $owo_v" >"$owo_d/$owo_i-squashfs-sysupgrade.bin"
+        owo_s=$(sha256sum "$owo_d/$owo_i-squashfs-sysupgrade.bin" | cut -d ' ' -f 1)
+        printf '%s' '{"arch_packages":"x","default_packages":["base-files","dropbear"],"metadata_version":1,"profiles":{"other_some_router-ax3000":{"device_packages":[],"image_prefix":"o","images":[{"name":"wrong.bin","sha256":"00","type":"sysupgrade"}],"supported_devices":["o"],"titles":[{"model":"O"}]},"some_router-ax3000":{"device_packages":['"${OW_DEVPKG:-}"'],"image_prefix":"'"$owo_i"'","images":[{"filesystem":"squashfs","name":"'"$owo_i"'-factory.bin","sha256":"11","sha256_unsigned":"11","type":"factory"},{"filesystem":"squashfs","name":"'"$owo_i"'-squashfs-sysupgrade.bin","sha256":"'"$owo_s"'","sha256_unsigned":"22","type":"sysupgrade"}],"supported_devices":["some,router-ax3000"],"titles":[{"model":"AX3000","vendor":"Some"}]}},"target":"mediatek/filogic","version_number":"'"$owo_v"'"}' >"$owo_d/profiles.json"
+    done
+
+    mkdir -p "$owrt/overlay/upper/usr/lib/opkg/info" "$owrt/usr/lib/opkg"
+    : >"$owrt/overlay/upper/usr/lib/opkg/info/tcpdump.control"
+    : >"$owrt/overlay/upper/usr/lib/opkg/info/libpcap1.control"
+    printf 'Package: base-files\nStatus: install user installed\n\nPackage: tcpdump\nVersion: 4\nStatus: install user installed\n\nPackage: libpcap1\nStatus: install ok installed\n' >"$owrt/usr/lib/opkg/status"
+    ow --refresh r1
+}
+# How it is, and that nothing was flashed or was
+ow_is() { sed -n "s/^DISTRIB_RELEASE='\(.*\)'/\1/p" "$owrt/etc/openwrt_release"; }
+cp "$work/ow.eol.json" "$work/ow.eol.json.keep"
+OW_DEVPKG='"kmod-wireguard","wireguard-tools"'
+DEPLOY_OPENWRT_URL="file://$work/owweb"
+export DEPLOY_OPENWRT_URL
+ow_old
 ow --export
 owx=$(printf '%s\n' "$out" | grep -a '^row	r1	')
-assert_contains "router: an old one" "$owx" "too old for b (24.10 and newer): to be upgraded by hand once"
+assert_contains "router: an old one" "$owx" "too old: B takes it one series further, to 22.03"
 assert_not_contains "router: an old one is not for b" "$owx" "b upgrades it"
+ow --run=release-upgrade r1
+assert_contains "router: an old one, tried" "$out" "the router takes the image of OpenWrt 22.03.7 (it has 21.02.0). Nothing was flashed: B does that"
+assert_contains "router: an old one, what is gone after it" "$out" "are gone after this: tcpdump"
+assert_not_contains "router: an old one, not what came with it" "$out" "libpcap1"
+assert_eq "router: an old one, not flashed" 21.02.0 "$(ow_is)"
+assert_eq "router: an old one, nothing left in its memory" no "$([ -e "$owrt/tmp/firmware.bin" ] && echo yes || echo no)"
+assert_not_contains "router: an old one is not for the build server" "$(cat "$work/ow.log")" "owut download -v --keep -V 22"
+ow --run=release-upgrade,reboot-if-needed r1
+assert_contains "router: an old one, one series further" "$out" "from OpenWrt 21.02.0 to 22.03.7, its network is up as before"
+assert_contains "router: an old one, the next step" "$out" "the next step is OpenWrt 23.05"
+assert_eq "router: an old one, flashed" 22.03.7 "$(ow_is)"
+assert_eq "router: an old one, its image is kept" "image of OpenWrt 22.03.7" "$(find "$work/owbackup/r1" -name 'openwrt-22.03.7-2*.bin' -exec cat {} + | sort -u)"
+ow --run=release-upgrade,reboot-if-needed r1
+assert_eq "router: an old one, and further" 23.05.6 "$(ow_is)"
+ow_old
 ow --run=reboot-if-needed r1
-assert_contains "router: an old one is refused" "$out" "works from 24.10 on"
-assert_eq "router: an old one is not flashed" before-the-flash "$(cat "$owrt/proc/sys/kernel/random/boot_id")"
+assert_eq "router: an old one, within its series" 21.02.7 "$(ow_is)"
+ow --run=reboot-if-needed r1
+assert_contains "router: an old one, nothing newer there" "$out" "nothing newer"
+ow --run=dry-run r1
+assert_contains "router: an old one, looked at" "$out" "the newest release of 21.02: 21.02.7"
+
+# What stops it: each time as it was
+ow_old_stops() {
+    assert_contains "router: an old one, $1" "$out" "$2"
+    assert_eq "router: an old one, $1, not flashed" 21.02.0 "$(ow_is)"
+}
+ow_old
+echo changed >>"$work/owweb/22.03.7/targets/mediatek/filogic/openwrt-22.03.7-mediatek-filogic-some_router-ax3000-squashfs-sysupgrade.bin"
+ow --run=release-upgrade,reboot-if-needed r1
+ow_old_stops "a wrong checksum" "the image is not what OpenWrt's list says"
+ow_old
+OW_REFUSE="upgrade: The device is supported, but the config is incompatible to the new image (1.0->1.1)."
+export OW_REFUSE
+ow --run=release-upgrade,reboot-if-needed r1
+unset OW_REFUSE
+ow_old_stops "refused by the router" "only without its settings"
+ow_old
+rm -rf "$work/owweb/22.03.7"
+ow --run=release-upgrade,reboot-if-needed r1
+ow_old_stops "not to be had" "not fetched: file://"
+ow_old
+echo "some,other" >"$owrt/tmp/sysinfo/board_name"
+ow --run=release-upgrade,reboot-if-needed r1
+ow_old_stops "a model without an image" "has no image to upgrade this model with (some_other)"
+OW_DEVPKG=""
+ow_old
+ow --run=release-upgrade,reboot-if-needed r1
+ow_old_stops "WireGuard not in the image" "lacks what this router needs to be reached again: kmod-wireguard wireguard-tools"
+unset DEPLOY_OPENWRT_URL OW_DEVPKG
+mv "$work/ow.eol.json.keep" "$work/ow.eol.json"
 ow_reset
 ow --refresh r1
 

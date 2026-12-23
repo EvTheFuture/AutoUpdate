@@ -7951,12 +7951,179 @@ router_images() {
     printf '%s/images' "$(backup_host_dir "$1")"
 }
 
+# web_get URL FILE - a file from the web; false, and no FILE, without it
+# shellcheck disable=SC2317,SC2329
+web_get() {
+    rm -f "$2"
+
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -m 600 -o "$2" "$1" 2>/dev/null || rm -f "$2"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 60 -O "$2" "$1" 2>/dev/null || rm -f "$2"
+    fi
+
+    [ -s "$2" ]
+}
+
+# router_old RELEASE - before 24.10: OpenWrt's build server has no tool
+# there that asks it for an image, so it gets one of OpenWrt's own
+# shellcheck disable=SC2317,SC2329
+router_old() {
+    [ "${1%%.*}" -lt 24 ]
+}
+
+# router_newest SERIES - the newest release of it that is known
+# shellcheck disable=SC2317,SC2329
+router_newest() {
+    eol_table | awk -F '\t' -v s="$1" '$1 == "openwrt" && $2 == s && $7 ~ /^[0-9]+(\.[0-9]+)+$/ { print $7; exit }'
+}
+
+# router_profile FILE BOARD - what profiles.json, OpenWrt's list of the
+# images of a target, has for that board: "image NAME SHA256" and a line
+# "package NAME" for each one in it
+# shellcheck disable=SC2317,SC2329
+router_profile() {
+    awk -v board="$2" '
+        # list KEY TEXT - "package" lines for the strings of that list
+        function list(key, t,    i, n, p, w) {
+            i = index(t, "\"" key "\":[")
+            if (i == 0)
+                return
+            t = substr(t, i + length(key) + 4)
+            t = substr(t, 1, index(t, "]") - 1)
+            n = split(t, p, ",")
+            for (i = 1; i <= n; i++) {
+                w = p[i]
+                gsub(/[" ]/, "", w)
+                if (w ~ /^[A-Za-z0-9._+-]+$/)
+                    print "package " w
+            }
+        }
+        function val(key, t) {
+            if (!match(t, "\"" key "\":\"[^\"]*\""))
+                return ""
+            return substr(t, RSTART + length(key) + 4, RLENGTH - length(key) - 5)
+        }
+        { s = s $0 }
+        END {
+            gsub(/[ \t\r]+/, "", s)
+            i = index(s, "\"" board "\":{")
+            if (i == 0)
+                exit
+            p = substr(s, i)
+            # Up to the names of the model, the last thing of a profile
+            j = index(p, "\"titles\":")
+            if (j > 0)
+                p = substr(p, 1, j)
+            im = substr(p, index(p, "\"images\":[") + 10)
+            im = substr(im, 1, index(im, "]") - 1)
+            n = split(im, one, "}")
+            for (k = 1; k <= n; k++) {
+                if (val("type", one[k]) != "sysupgrade")
+                    continue
+                name = val("name", one[k])
+                sum = val("sha256", one[k])
+                if (name !~ /^[A-Za-z0-9._+-]+$/ || sum !~ /^[a-f0-9]+$/)
+                    continue
+                if (best == "" || name ~ /squashfs/)
+                    best = name " " sum
+            }
+            if (best == "")
+                exit
+            print "image " best
+            list("device_packages", p)
+            list("default_packages", s)
+        }' "$1"
+}
+
+# router_official DIR SERIES HAVE - an image of OpenWrt's own for a router
+# that is too old for the build server: found in the list of its target,
+# fetched, compared with its checksum, put on the router and tried out
+# there. What the router said is in DIR/prepare then, as after "prepare"
+# shellcheck disable=SC2317,SC2329
+router_official() {
+    _rf_d="$1/official"
+    _rf_to=$(router_newest "$2")
+    _rf_target=$(rt_get "$1/before" target)
+    _rf_board=$(rt_get "$1/before" board | tr ',' '_')
+    mkdir -p "$_rf_d"
+
+    if [ -z "$_rf_to" ]; then
+        router_stop "$1" "the newest release of OpenWrt $2 is not known here (endoflife.date was not reached)"
+        return 1
+    fi
+
+    if [ "$_rf_to" = "$3" ]; then
+        echo "#rt result nothing" >"$1/prepare"
+        return 0
+    fi
+
+    case "$_rf_target/$_rf_board" in
+    *[!A-Za-z0-9_./+-]* | /* | */ | *..*)
+        router_stop "$1" "the router did not say what model it is"
+        return 1
+        ;;
+    esac
+
+    echo "to OpenWrt $_rf_to, with an image of OpenWrt's own (there is none made to order before 24.10)"
+    phase_set "$1" "fetching the image"
+    _rf_url="${DEPLOY_OPENWRT_URL:-https://downloads.openwrt.org/releases}/$_rf_to/targets/$_rf_target"
+
+    if ! web_get "$_rf_url/profiles.json" "$_rf_d/profiles.json"; then
+        router_stop "$1" "not fetched: $_rf_url/profiles.json"
+        return 1
+    fi
+
+    router_profile "$_rf_d/profiles.json" "$_rf_board" >"$_rf_d/profile"
+    _rf_name=$(sed -n 's/^image \([^ ]*\) .*/\1/p' "$_rf_d/profile")
+    _rf_sha=$(sed -n 's/^image [^ ]* //p' "$_rf_d/profile")
+
+    if [ -z "$_rf_name" ]; then
+        router_stop "$1" "OpenWrt $_rf_to has no image to upgrade this model with ($_rf_board): see its page on openwrt.org"
+        return 1
+    fi
+
+    # Without these nobody would reach it again
+    _rf_lacks=$(sed -n 's/^#rt needs //p' "$1/before" | while IFS= read -r _rf_p; do
+        grep -qx "package $_rf_p" "$_rf_d/profile" || printf '%s ' "$_rf_p"
+    done)
+
+    if [ -n "$_rf_lacks" ]; then
+        router_stop "$1" "the image of OpenWrt's own lacks what this router needs to be reached again: ${_rf_lacks% }. By hand, on site"
+        return 1
+    fi
+
+    if ! web_get "$_rf_url/$_rf_name" "$_rf_d/image"; then
+        router_stop "$1" "not fetched: $_rf_url/$_rf_name"
+        return 1
+    fi
+
+    if [ "$(sha256sum "$_rf_d/image" | cut -d ' ' -f 1)" != "$_rf_sha" ]; then
+        router_stop "$1" "the image is not what OpenWrt's list says (its checksum): $_rf_name"
+        return 1
+    fi
+
+    echo "$_rf_name: fetched, its checksum is right"
+    _rf_added=$(sed -n 's/^#rt added //p' "$1/before" | tr '\n' ' ')
+
+    if [ -n "$_rf_added" ]; then
+        echo "packages that were added to the router and are gone after this: ${_rf_added% }"
+    fi
+
+    router_sh clean >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    limited $ssh_cmd $h_opts "$h_target" "cat >'${DEPLOY_REMOTE_ROOT:-}/tmp/firmware.bin'" <"$_rf_d/image" 2>/dev/null || true
+    rm -f "$_rf_d/image"
+    router_sh official "RT_SHA=$_rf_sha" "RT_VERSION=$_rf_to" 2>&1 | tee "$1/prepare" | router_show "$1" || true
+}
+
 # router_next SERIES - the release series of OpenWrt after this one that
-# is supported; nothing when it is the newest
+# is known, supported or not: settings are only taken from one series to
+# the one after it. Nothing when it is the newest
 # shellcheck disable=SC2317,SC2329
 router_next() {
     eol_table | awk -F '\t' -v have="$1" "$awk_newer"'
-        $1 == "openwrt" && $4 != 1 && newer($2, have) && (next_ == "" || newer(next_, $2)) { next_ = $2 }
+        $1 == "openwrt" && $2 ~ /^[0-9]+\.[0-9]+$/ && newer($2, have) && (next_ == "" || newer(next_, $2)) { next_ = $2 }
         END { print next_ }'
 }
 
@@ -8188,6 +8355,7 @@ router_deploy() {
     _ro_have=$(rt_get "$_ro_dir/before" release)
     _ro_series=${_ro_have%.*}
     _ro_next=0
+    _ro_key=b
     echo "$(rt_get "$_ro_dir/before" model), OpenWrt $_ro_have, kernel $(rt_get "$_ro_dir/before" kernel)"
 
     case "$_ro_have" in
@@ -8207,6 +8375,7 @@ router_deploy() {
             echo "to the next release series: $_ro_to"
             _ro_series=$_ro_to
             _ro_next=1
+            _ro_key=B
         else
             echo "no newer release series than $_ro_series is known: upgraded within it"
         fi
@@ -8216,6 +8385,14 @@ router_deploy() {
     case " $run_flags " in
     *" --dry-run "*)
         phase_set "$_ro_dir" "looking for what is newer"
+
+        if router_old "$_ro_have"; then
+            eol_fetch >/dev/null 2>&1 || true
+            echo "the newest release of $_ro_series: $(router_newest "$_ro_series" | grep . || echo "not known")"
+            phase_set "$_ro_dir" "done, looked only"
+            return 0
+        fi
+
         router_sh prepare RT_DRY=1 "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | router_show "$_ro_dir" || true
         phase_set "$_ro_dir" "done, looked only"
         return 0
@@ -8246,7 +8423,16 @@ router_deploy() {
         job_limit=25200
     fi
 
-    router_sh prepare "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | router_show "$_ro_dir" || true
+    if router_old "$_ro_have"; then
+        eol_fetch >/dev/null 2>&1 || true
+
+        if ! router_official "$_ro_dir" "$_ro_series" "$_ro_have"; then
+            job_limit=$_ro_limit
+            return 0
+        fi
+    else
+        router_sh prepare "RT_SERIES=$_ro_series" "RT_NEXT=$_ro_next" 2>&1 | tee "$_ro_dir/prepare" | router_show "$_ro_dir" || true
+    fi
 
     job_limit=$_ro_limit
 
@@ -8294,8 +8480,8 @@ router_deploy() {
     *" --reboot-if-needed "*) ;;
     *)
         router_sh clean >/dev/null 2>&1 || true
-        echo "==> $h_name: ${o_green}ready${o_off}: the router takes the image of OpenWrt $_ro_new (it has $_ro_have). Nothing was flashed: b does that"
-        phase_set "$_ro_dir" "done, OpenWrt $_ro_new can be flashed (b)"
+        echo "==> $h_name: ${o_green}ready${o_off}: the router takes the image of OpenWrt $_ro_new (it has $_ro_have). Nothing was flashed: $_ro_key does that"
+        phase_set "$_ro_dir" "done, OpenWrt $_ro_new can be flashed ($_ro_key)"
         return 0
         ;;
     esac
@@ -8357,6 +8543,11 @@ router_deploy() {
             echo "==> $h_name: ${o_yellow}upgraded to OpenWrt $_ro_new, not up as before: $_ro_miss${o_off}"
         else
             echo "==> $h_name: ${o_green}upgraded${o_off} from OpenWrt $_ro_have to $_ro_new, its network is up as before"
+            _ro_more=$(router_next "${_ro_new%.*}")
+
+            if [ -n "$_ro_more" ]; then
+                echo "the next step is OpenWrt $_ro_more: look that all works as it should, wifi too, then B again"
+            fi
         fi
 
         phase_set "$_ro_dir" "done, OpenWrt $_ro_have -> $_ro_new"
@@ -11322,6 +11513,18 @@ center_view() {
             }
             return lab
         }
+        function key4(v) {
+            return (match(v, /^[0-9]+\.[0-9]+/) ? substr(v, 1, RLENGTH) : v)
+        }
+        # owrtnext SERIES - ", to X", the series of OpenWrt after that one
+        function owrtnext(k,   x, y) {
+            for (x in eolrank) {
+                split(x, y, SUBSEP)
+                if (y[1] == "openwrt" && (("openwrt" SUBSEP k) in eolrank) && eolrank[x] == eolrank["openwrt", k] - 1)
+                    return ", to " y[2]
+            }
+            return ""
+        }
         function age(t) {
             if (t !~ /^[0-9]+$/)
                 return (t == "?" ? "?" : "-")
@@ -11463,11 +11666,11 @@ center_view() {
                 ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
             } else if (f[3] == "router") {
                 # OpenWrt: its release against the newest of its series,
-                # and whether there is a newer series. Before 24.10 there
-                # is no owut, which b asks for an image
+                # and whether there is a newer series. One before 24.10 is
+                # taken further one series at a time
                 vsev = (orel == "" || orel == "-" ? 0 : -1)
                 if (ver ~ /^[0-9]+\./ && ver + 0 < 24) {
-                    note("too old for b (24.10 and newer): to be upgraded by hand once", 1)
+                    note("too old: B takes it one series further" owrtnext(key4(ver)), 1)
                     vsev = 2
                 } else if (orel != "" && orel != "-" && newer(orel, ver)) {
                     note("OpenWrt " orel " is out: b upgrades it", 1)
