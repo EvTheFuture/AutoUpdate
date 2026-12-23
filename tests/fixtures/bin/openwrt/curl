@@ -1,0 +1,26 @@
+#!/bin/sh
+# Test stub for curl: a file:// address is copied, any other is not
+# reached. A machine without curl has the wget of busybox, which knows no
+# file:// address
+out=""
+url=""
+
+while [ $# -gt 0 ]; do
+
+    case "$1" in
+    -o)
+        out=$2
+        shift
+        ;;
+    -m) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+    esac
+
+    shift
+done
+
+case "$url" in
+file://*) cp "${url#file://}" "$out" 2>/dev/null || exit 22 ;;
+*) exit 6 ;;
+esac
