@@ -15822,7 +15822,7 @@ center_act() {
 
         case "$c_act" in
         d) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): nothing is installed on them." ;;
-        u | U) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, image built and tried out, NOT flashed." ;;
+        u | U) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, new image tried out, NOT flashed." ;;
         b | B) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, new image, FLASHED: gone for minutes. Last, one by one." ;;
         esac
     fi
@@ -15857,14 +15857,29 @@ center_act() {
         if [ "$c_act" != d ]; then
             _ca_gate=""
         fi
+
+        # What is said of other hosts (pending upgrades, REBOOT) is
+        # nothing to them
+        _ca_note=""
+
+        case "$c_act" in
+        u) _ca_what="The newest release of its series tried out on" ;;
+        b) _ca_what="The newest release of its series flashed on" ;;
+        U) _ca_what="The next release series tried out on" ;;
+        B) _ca_what="The next release series flashed on" ;;
+        esac
     fi
 
     _ca_n=$#
     : >"$stage/c.plan"
 
-    # A release upgrade: whether a snapshot is taken first, host by host
+    # A release upgrade: whether a snapshot is taken first, host by host.
+    # A router has none, its backup is what there is
     case "$c_act" in
-    U | B) center_snap_plan "$@" >"$stage/c.plan" ;;
+    U | B)
+        # shellcheck disable=SC2046
+        center_snap_plan $(printf '%s\n' "$@" | awk -v l=" $_ca_rn " '!index(l, " " $1 " ")') >"$stage/c.plan"
+        ;;
     esac
 
     while :; do

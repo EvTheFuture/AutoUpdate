@@ -10696,6 +10696,15 @@ gact() {
         c_act_note2=""
         center_preflight() { :; }
         center_backup_guard() { :; }
+        routers_among() {
+            for ga_r in ${GACT_ROUTERS:-}; do
+
+                case " $* " in
+                *" $ga_r "*) echo "$ga_r" ;;
+                esac
+            done
+        }
+        center_snap_plan() { [ $# = 0 ] || echo "snapshot plan of: $*"; }
         ui_term_raw() { :; }
         ui_measure() { :; }
         ui_box_draw() { printf '%s\n' "$@" >"$work/gact/box"; }
@@ -10790,6 +10799,23 @@ gact y db d root "$ghome/conf/laptop4.conf"
 assert_contains "gate box not ticked where it is there" "$(cat "$work/gact/box" 2>/dev/null)" "[ ] Set up the gate on the host"
 assert_contains "gate box says it is there" "$(cat "$work/gact/box" 2>/dev/null)" "(there and as it should be on all of these)"
 assert_eq "gate box not ticked: a plain deploy" "$top/tools/deploy.sh db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# Routers alone: only what is so for them. With other hosts both
+GACT_ROUTERS="old"
+gact y old U root "$ghome/conf/laptop4.conf"
+gbox=$(cat "$work/gact/box" 2>/dev/null)
+assert_contains "router box: what is done" "$gbox" "The next release series tried out on 1 host(s)?"
+assert_contains "router box: not flashed" "$gbox" "Routers (old): backup, new image tried out, NOT flashed."
+assert_not_contains "router box: no pending upgrades" "$gbox" "refuses: u or b first"
+assert_not_contains "router box: no snapshots" "$gbox" "snapshot plan"
+gact y old B root "$ghome/conf/laptop4.conf"
+assert_contains "router box: flashed" "$(cat "$work/gact/box" 2>/dev/null)" "The next release series flashed on 1 host(s)?"
+gact y "web old" U root "$ghome/conf/laptop4.conf"
+gbox=$(cat "$work/gact/box" 2>/dev/null)
+assert_contains "router box: with another host" "$gbox" "One release further (then a run; reboots as REBOOT says) on 2 host(s)?"
+assert_contains "router box: with another host, what that one refuses" "$gbox" "refuses: u or b first"
+assert_contains "router box: only the other host has a snapshot" "$gbox" "snapshot plan of: web"
+assert_not_contains "router box: the router has none" "$gbox" "snapshot plan of: web old"
+GACT_ROUTERS=""
 # A jump host: its gate is to renew when it does not forward to what the
 # hosts file has behind it now, or never said what it forwards to
 gact y "db j1" d root "$ghome/conf/laptop4.conf"
