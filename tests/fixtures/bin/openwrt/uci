@@ -1,3 +1,10 @@
 #!/bin/sh
-# Test stub for uci: the kinds of the interfaces
+# Test stub for uci: the kinds of the interfaces, and the peers of wg0.
+# OW_WGSERVER: none of them has an endpoint, they connect to this one
 printf "network.lan.proto='static'\nnetwork.wan.proto='dhcp'\nnetwork.wg0.proto='wireguard'\n"
+printf "network.@wireguard_wg0[0]=wireguard_wg0\nnetwork.@wireguard_wg0[0].public_key='KEYA='\n"
+printf "network.home=wireguard_wg0\nnetwork.home.description='a = b, endpoint_host=x'\n"
+
+if [ -z "${OW_WGSERVER:-}" ]; then
+    printf "network.home.endpoint_host='vpn.example.org'\n"
+fi

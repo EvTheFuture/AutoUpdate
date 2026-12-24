@@ -9802,6 +9802,17 @@ ow --export
 assert_contains "router: nobody on WireGuard" "$out" "wg0: no peer with a handshake"
 assert_contains "router: its flash is full" "$out" "its writable flash is 95% full"
 
+# A WireGuard server, none of whose peers has an endpoint in the settings:
+# clients come and go, that nobody is there is no fault
+OW_WGSERVER=1
+export OW_WGSERVER
+ow --refresh r1
+unset OW_WGSERVER
+assert_contains "router: a WireGuard server" "$(grep '^r1	' "$work/owstate/status")" "wgr=wg0:1/2:in"
+sed -i 's/ wgr=[^ ]*/ wgr=wg0:0\/2:in/' "$work/owstate/status"
+ow --export
+assert_not_contains "router: a WireGuard server with nobody on it" "$out" "no peer with a handshake"
+
 # One from before 24.10: an image of OpenWrt's own, one series at a time.
 # The list of the images of a target is one line, as OpenWrt has it
 ow_old() {

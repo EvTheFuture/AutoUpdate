@@ -10254,7 +10254,8 @@ status_of_reply() {
 #   ovl                  percent used of its writable flash
 #   wgr                  IF:WORKING/ALL,... its WireGuard interfaces and
 #                        their peers with a handshake in the last five
-#                        minutes (root only, else -)
+#                        minutes (root only, else -); ":in" after it for
+#                        a server, where only the others start a tunnel
 # Also run without root, by the key that only looks (extras/gate/
 # autoupgrade-gate-router)
 remote_router_info_script() {
@@ -10271,7 +10272,24 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
     r_ovl=$(df -Pk "$ROOT/overlay" 2>/dev/null | awk 'NR == 2 && $5 ~ /^[0-9]+%$/ { sub(/%/, "", $5); print $5 }')
     r_wg=""
     if command -v wg >/dev/null 2>&1; then
-        r_wg=$(wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '
+        # The settings say who starts a tunnel: a peer without an endpoint
+        # there does it itself (wg also has the one it came from last)
+        r_wg=$({ uci show network 2>/dev/null; echo; wg show all latest-handshakes 2>/dev/null; } | awk -v now="$(date +%s)" '
+            /^network\.[^.=]+=wireguard_/ {
+                split($0, r_p, "=")
+                r_if = r_p[2]
+                sub(/^wireguard_/, "", r_if)
+                of[r_p[1]] = r_if
+                conf[r_if]++
+                next
+            }
+            /^network\.[^.=]+\.endpoint_host=/ {
+                r_k = $0
+                sub(/\.endpoint_host=.*/, "", r_k)
+                starts[r_k] = 1
+                next
+            }
+            /^network\./ { next }
             NF >= 3 && $1 ~ /^[A-Za-z0-9_.-]+$/ {
                 if (!($1 in all))
                     name[++n] = $1
@@ -10280,8 +10298,11 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
                     ok[$1]++
             }
             END {
+                for (r_k in of)
+                    if (r_k in starts)
+                        out[of[r_k]] = 1
                 for (i = 1; i <= n; i++)
-                    printf "%s%s:%d/%d", (i > 1 ? "," : ""), name[i], ok[name[i]], all[name[i]]
+                    printf "%s%s:%d/%d%s", (i > 1 ? "," : ""), name[i], ok[name[i]], all[name[i]], ((name[i] in conf) && !(name[i] in out) ? ":in" : "")
             }')
     fi
     r_gate=""
@@ -11797,13 +11818,14 @@ center_view() {
             }
             if (inf["waiting"] != "" && inf["waiting"] != "-")
                 note(split(inf["waiting"], wg, ",") " guest(s) wait, W starts them", 1)
-            # A router: a WireGuard interface on which nobody answers, and
-            # its flash (settings that do not fit are lost)
+            # A router: a WireGuard interface on which nobody answers (not
+            # a server: its clients come and go), and its flash (settings
+            # that do not fit are lost)
             if (isr && inf["wgr"] != "" && inf["wgr"] != "-") {
                 wn = split(inf["wgr"], wl, ",")
                 for (wi = 1; wi <= wn; wi++) {
                     split(wl[wi], wp, ":")
-                    if (wp[2] ~ /^0\/[1-9]/)
+                    if (wp[2] ~ /^0\/[1-9]/ && wp[3] != "in")
                         note(wp[1] ": no peer with a handshake", 1)
                 }
             }
@@ -12467,7 +12489,7 @@ ALTS
 
         case "$_ci_wgr" in
         '' | -) ;;
-        *) set -- "$@" "$(center_line WireGuard "$(printf '%s' "$_ci_wgr" | sed 's/:/ /g; s/,/, /g')  ${_ci_dim}peers with a handshake in the last 5 minutes$S_OFF")" ;;
+        *) set -- "$@" "$(center_line WireGuard "$(printf '%s' "$_ci_wgr" | sed 's/:in/ (a server)/g; s/:/ /g; s/,/, /g')  ${_ci_dim}peers with a handshake in the last 5 minutes$S_OFF")" ;;
         esac
 
         case "$(center_info_v ovl)" in

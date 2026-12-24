@@ -36,6 +36,12 @@ In a run with other hosts the routers come last, each on its own, the ones
 that other hosts are reached through (`via=`) after the others. When one
 does not come back, no other router is touched.
 
+A WireGuard interface on which no peer had a handshake in the last five
+minutes gets a note in the overview. Not a server: when none of its peers
+has an `endpoint_host` in the settings, only the others can start those
+tunnels, and nobody being there is no fault. Nothing restarts a tunnel on
+a router, the [WireGuard watchdog](wg-watch.md) is not installed there.
+
 ## An old router
 
 Settings are only taken over from one release series to the next, and
