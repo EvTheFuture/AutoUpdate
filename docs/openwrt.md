@@ -90,6 +90,7 @@ as a warning with the reason.
 | It says | |
 |---|---|
 | takes the image only without its settings | network ports have other names in the new release: by hand, on site |
+| its settings say they are another version than this model is | a backup of another router was restored on it, and its `compat_version` came along: every image is refused. Set it right with the two commands of the message |
 | the flash layout or the boot loader changed | the steps on the page of the model on openwrt.org, once, by hand |
 | does not have these packages | they are from another feed, or gone: remove them, or upgrade by hand |
 | some packages would get an older version | the build server is behind: the next day |

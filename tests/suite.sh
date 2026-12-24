@@ -9653,6 +9653,24 @@ ow_stops() {
 
 ow_stops "refused for its settings" "only without its settings" \
     "OW_REFUSE=upgrade: The device is supported, but the config is incompatible to the new image (1.0->1.1). Please upgrade without keeping config (sysupgrade -n)."
+# Settings of another router brought its compat_version along: the model
+# itself (board.json, nothing there is 1.0) has the one of the image
+OW_REFUSE="upgrade: The device is supported, but the config is incompatible to the new image (1.1->1.0). Please upgrade without keeping config (sysupgrade -n)."
+export OW_REFUSE
+ow_reset
+echo '{ "model": { "id": "some,router-ax3000" }, "system": { "ntpserver": "" } }' >"$owrt/etc/board.json"
+ow --refresh r1
+ow --run=reboot-if-needed r1
+assert_contains "router: settings of another router" "$out" "its settings say they are version 1.1, and this model is 1.0"
+assert_contains "router: settings of another router, what to do" "$out" "uci set system.@system[0].compat_version='1.0' && uci commit system"
+assert_eq "router: settings of another router, not flashed" before-the-flash "$(cat "$owrt/proc/sys/kernel/random/boot_id")"
+
+# A model that is 1.1 itself, and an image from before that
+echo '{ "system": { "compat_version": "1.1" } }' >"$owrt/etc/board.json"
+ow --run=reboot-if-needed r1
+assert_contains "router: a model with that version" "$out" "only without its settings"
+unset OW_REFUSE
+rm -f "$owrt/etc/board.json"
 ow_stops "refused for its layout" "the flash layout or the boot loader of this model changed" \
     "OW_REFUSE=upgrade: The device is supported, but this image is incompatible for sysupgrade based on the image version (1.0->2.0)."
 ow_stops "another board" "the image is for another board than some,router-ax3000" "OW_REFUSE=upgrade: Device some,router-ax3000 not supported by this image"

@@ -296,7 +296,15 @@ image_check() {
 
     sed 's/^/  sysupgrade: /' "$out.test"
 
-    if grep -q 'config is incompatible' "$out.test"; then
+    # "(1.1->1.0)": the version its settings say they are, and that of the
+    # image. When the model itself (board.json) has the one of the image,
+    # the settings brought another one along from another router
+    ic_v=$(sed -n 's/.*config is incompatible.*(\([0-9.]*\)->\([0-9.]*\)).*/\1 \2/p' "$out.test" | head -n 1)
+    ic_own=$(jsonfilter -i "$ROOT/etc/board.json" -e '@.system.compat_version' 2>/dev/null)
+
+    if [ -n "$ic_v" ] && [ -f "$ROOT/etc/board.json" ] && [ "${ic_own:-1.0}" = "${ic_v#* }" ]; then
+        ic_why="its settings say they are version ${ic_v% *}, and this model is ${ic_v#* }: that line came with settings from another router. When its network works as it should, on the router: uci set system.@system[0].compat_version='${ic_v#* }' && uci commit system, then try again"
+    elif grep -q 'config is incompatible' "$out.test"; then
         ic_why="this router can take the image only without its settings (network ports are named differently in it): upgrade it by hand, on site"
     elif grep -q 'image is incompatible' "$out.test"; then
         ic_why="the flash layout or the boot loader of this model changed: it takes the steps of its page on openwrt.org, once, by hand"

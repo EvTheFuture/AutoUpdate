@@ -3,6 +3,7 @@
 # ubus says is passed on
 if [ "$1" = -i ]; then
     case "$4" in
+    @.system.compat_version) sed -n 's/.*"compat_version": *"\([^"]*\)".*/\1/p' "$2" ;;
     @.version_number) sed -n 's/^version_number //p' "$2" ;;
     "@.manifest['"*)
         pkg=${4#"@.manifest['"}
