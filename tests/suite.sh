@@ -9703,6 +9703,21 @@ sleep 1
 assert_eq "router: a line is shown before the next one comes" "first line" "$(cat "$work/owshow/out")"
 assert_eq "router: what it does now" "building the image: queued" "$(cat "$work/owshow/phase")"
 wait "$ow_show_pid"
+
+# A handshake that takes too long is tried again, three times in all
+ow_reset
+ow --refresh r1
+FAKESSH_SLOW="$work/ow.slow"
+export FAKESSH_SLOW
+echo 2 >"$FAKESSH_SLOW"
+ow --run r1
+assert_contains "router: slow at first" "$out" "timed out): try 3 of 3"
+assert_contains "router: slow at first, ends well" "$out" "Nothing was flashed"
+echo 9 >"$FAKESSH_SLOW"
+ow --run=reboot-if-needed r1
+unset FAKESSH_SLOW
+assert_contains "router: slow for good" "$out" "the port is open, but its ssh server did not answer in time"
+assert_eq "router: slow for good, three tries" 6 "$(cat "$work/ow.slow")"
 ow_stops "no backup" "no upgrade without a backup: sysupgrade -b gave no copy" OW_NOBACKUP=1
 assert_not_contains "router: no image without a backup" "$(cat "$work/ow.log")" "owut"
 
@@ -9836,8 +9851,12 @@ assert_eq "router: an old one, its image is kept" "image of OpenWrt 22.03.7" "$(
 ow --run=release-upgrade,reboot-if-needed r1
 assert_eq "router: an old one, and further" 23.05.6 "$(ow_is)"
 ow_old
+FAKESSH_SAYS="** WARNING: connection is not using a post-quantum key exchange algorithm."
+export FAKESSH_SAYS
 ow --run=reboot-if-needed r1
+unset FAKESSH_SAYS
 assert_eq "router: an old one, within its series" 21.02.7 "$(ow_is)"
+assert_not_contains "router: an old one, not what ssh says of its server" "$out" "post-quantum"
 ow --run=reboot-if-needed r1
 assert_contains "router: an old one, nothing newer there" "$out" "nothing newer"
 ow --run=dry-run r1

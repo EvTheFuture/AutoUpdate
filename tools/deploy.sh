@@ -7897,6 +7897,38 @@ router_queue() {
     fi
 }
 
+# router_facts DIR - how the router is, in DIR/before; what ssh said in
+# DIR/err. A connection that is lost or too slow is tried three times: a
+# small router is busy at times, and its ssh server slow then
+# shellcheck disable=SC2317,SC2329
+router_facts() {
+    _rk_try=1
+
+    while :; do
+
+        if router_sh facts >"$1/before" 2>"$1/err" && [ -n "$(rt_get "$1/before" bootid)" ]; then
+            return 0
+        fi
+
+        if [ "$_rk_try" = 3 ] || ! grep -qi 'timed out\|timeout\|closed by\|connection reset\|broken pipe' "$1/err"; then
+            break
+        fi
+
+        _rk_try=$((_rk_try + 1))
+        echo "no answer in time ($(tail -n 1 "$1/err")): try $_rk_try of 3"
+        sleep "${RT_RETRY:-10}"
+    done
+
+    # Connected, and nothing after that: not the same as not reached
+    _rk_err=$(tail -n 1 "$1/err")
+
+    case "$_rk_err" in
+    "Connection to "*" timed out") echo "$_rk_err: the port is open, but its ssh server did not answer in time. Is the router very busy, or the line to it bad?" >"$1/err" ;;
+    esac
+
+    return 1
+}
+
 # router_show DIR - what a step says (stdin), each line as it comes: a
 # grep here would hold them back until it has 4096 bytes, and a build of
 # minutes would look like a stop in the middle of a line. "#rt step" is
@@ -8350,7 +8382,7 @@ router_deploy() {
 
     phase_set "$_ro_dir" "asking the router"
 
-    if ! router_sh facts >"$_ro_dir/before" 2>"$_ro_dir/err" || [ -z "$(rt_get "$_ro_dir/before" bootid)" ]; then
+    if ! router_facts "$_ro_dir"; then
         router_stop "$_ro_dir" "it did not say how it is: $(tail -n 1 "$_ro_dir/err" 2>/dev/null)"
         return 0
     fi
@@ -8492,7 +8524,7 @@ router_deploy() {
     phase_set "$_ro_dir" "flashing"
     echo "flashing OpenWrt $_ro_new; the router reboots by itself and is gone for some minutes"
     router_sh flash "RT_SHA=$_ro_sha" >"$_ro_dir/flash" 2>&1 || true
-    grep -v '^#rt ' "$_ro_dir/flash" || true
+    router_show "$_ro_dir" <"$_ro_dir/flash"
 
     case "$(rt_get "$_ro_dir/flash" result)" in
     refused\ *)
