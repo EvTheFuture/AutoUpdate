@@ -9545,6 +9545,10 @@ ow_reset() {
     echo lan >"$owrt/overlay/upper/etc/config/network"
     echo mine >"$owrt/overlay/upper/root/my-script.sh"
     echo '{}' >"$owrt/overlay/upper/etc/board.json"
+    echo old >"$owrt/overlay/upper/etc/passwd-"
+    echo old >"$owrt/overlay/upper/etc/shadow-"
+    mkdir -p "$owrt/overlay/upper/lib/firmware/ath10k"
+    echo cal >"$owrt/overlay/upper/lib/firmware/ath10k/cal-pci-0000:00:00.0.bin"
     echo seed >"$owrt/overlay/upper/etc/urandom.seed"
     : >"$work/ow.log"
 }
@@ -9690,6 +9694,7 @@ assert_eq "router: the queue as what it does" "in the queue: 118 before it, abou
 ow_bar=$(printf '#rt queue 9 x;id 1\n#rt queue 9\n#rt queue 0 0 0\n' | router_show "$work/owshow")
 assert_eq "router: a queue that is no numbers" "  [##############################] 100%  0 before it" "$ow_bar"
 {
+    printf '** WARNING: connection is not using a post-quantum key exchange algorithm.\n** This session may be vulnerable to "store now, decrypt later" attacks.\n** The server may need to be upgraded. See https://openssh.com/pq.html\n'
     printf 'first line\n#rt step building the image: queued\n#rt result ready\n'
     sleep 3
 } | router_show "$work/owshow" >"$work/owshow/out" &

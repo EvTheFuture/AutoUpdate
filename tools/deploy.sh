@@ -7933,6 +7933,9 @@ router_show() {
         "#rt queue "*) router_queue "$1" "${_rw_line#\#rt queue }" ;;
         "#rt step "*) phase_set "$1" "$(printf '%s' "${_rw_line#\#rt step }" | tr -c -d 'A-Za-z0-9 .,:()_-')" ;;
         "#rt "*) ;;
+
+        # What ssh says of an old ssh server: the upgrade brings a new one
+        "** WARNING: connection is not using a post-quantum "* | "** This session may be vulnerable to "* | "** The server may need to be upgraded. See https://openssh.com/pq.html"*) ;;
         *) printf '%s\n' "$_rw_line" ;;
         esac
     done
