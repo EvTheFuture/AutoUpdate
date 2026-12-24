@@ -9518,7 +9518,9 @@ router_waves() {
         FILENAME == lf {
             at[$1] = addr($2)
             for (i = 3; i <= NF; i++)
-                if ($i ~ /^(alt-)?via=/) {
+                if ($i ~ /^alt=/)
+                    at[$1] = at[$1] " " addr(substr($i, 5))
+                else if ($i ~ /^(alt-)?via=/) {
                     v = $i
                     sub(/^[^=]*=/, "", v)
                     c = split(v, hop, ",")
@@ -9526,6 +9528,15 @@ router_waves() {
                         jump[addr(hop[k])] = 1
                 }
             next
+        }
+        # jumps NAME - whether others are reached through it, by any of the
+        # addresses it has
+        function jumps(name,    a, m, j) {
+            m = split(at[name], a, " ")
+            for (j = 1; j <= m; j++)
+                if (a[j] in jump)
+                    return 1
+            return 0
         }
         {
             line = ""
@@ -9538,7 +9549,7 @@ router_waves() {
         END {
             for (pass = 0; pass < 2; pass++)
                 for (i = 1; i <= nr; i++)
-                    if (((at[order[i]] in jump) ? 1 : 0) == pass)
+                    if (jumps(order[i]) == pass)
                         print order[i]
         }' "$stage/rw.routers" "$stage/rw.lines" -
 }

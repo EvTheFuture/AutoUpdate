@@ -9929,6 +9929,11 @@ ow_waves() {
     )
 }
 assert_eq "router: waves" "web|dom|r2|r1" "$(printf 'web r1 r2\ndom\n' | ow_waves dom web r1 r2 | paste -s -d '|' -)"
+# The way to another router is its second address, as over a VPN
+cp "$work/ow.hosts2" "$work/ow.hosts2.keep"
+printf 'r1 root@192.168.29.1 wait=1 alt=root@10.99.90.9 group=g\nr2 root@192.168.29.2 wait=1 alt-via=root@10.99.90.9 group=g\n' >"$work/ow.hosts2"
+assert_eq "router: waves, reached through the second address" "r2|r1" "$(printf 'r1 r2\n' | ow_waves r1 r2 | paste -s -d '|' -)"
+mv "$work/ow.hosts2.keep" "$work/ow.hosts2"
 assert_eq "router: waves without one" "web x|dom" "$(printf 'web x\ndom\n' | ow_waves dom web x | paste -s -d '|' -)"
 
 # Two routers in one run: one that does not come back stops the next
