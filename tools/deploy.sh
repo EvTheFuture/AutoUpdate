@@ -6435,9 +6435,10 @@ route_use() {
     fi
 }
 
-# route_text - the route in use, for messages
+# route_text - the route in use, for messages: with the user it is taken
+# as, which through the gate is not the one of the hosts file
 route_text() {
-    printf '%s%s' "$h_dest" "${h_via:+ via $h_via}"
+    printf '%s%s' "$(label_dest "$h_dest")" "${h_via:+ via $h_via}"
 }
 
 # The routes cache: the route that worked last for each host with two,
@@ -6498,15 +6499,28 @@ route_probe() {
     if $_rp_t $ssh_cmd -o BatchMode=yes -o ConnectTimeout=${h_wait:-5} $h_opts "$h_target" "${h_probe:-true}" \
         </dev/null >/dev/null 2>"$_rp_err"; then
         return 0
+    else
+        _rp_rc=$?
     fi
 
     grep -qi 'permission denied\|host key verification failed\|host key for .* has changed' "$_rp_err"
 }
 
-# route_probe_why - why the last probe got no answer, in ssh's words
+# route_probe_why - why the last probe got no answer, in ssh's words, or
+# whether the time was up (timeout ends with 124, that of an old busybox
+# with 143) or ssh ended without a word
 route_probe_why() {
     _rw=$(tr -d '\r' <"$_rp_err" 2>/dev/null | grep -v '^ *$' | grep -v '^Warning: Permanently added' | tail -n 1)
-    printf '%s' "${_rw:-no answer within $((${h_wait:-5} + 7)) s}"
+
+    if [ -n "$_rw" ]; then
+        printf '%s' "$_rw"
+        return 0
+    fi
+
+    case "${_rp_rc:-124}" in
+    124 | 143) printf 'no answer within %s s' "$((${h_wait:-5} + 7))" ;;
+    *) printf 'ssh ended with %s and said nothing' "$_rp_rc" ;;
+    esac
 }
 
 # host_label - the host as shown in the output: the name, and where it is

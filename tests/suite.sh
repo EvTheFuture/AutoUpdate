@@ -7009,6 +7009,14 @@ cp "$work/routes.keep" "$work/routes.cache"
 cp "$work/r-status.keep" "$work/r-status.cache"
 assert_contains "routes: neither, each with its reason" "$dout" \
     "==> rb: unreachable (neither route answered: root@10.8.0.6 via root@relay: ssh: connect to host jump port 22: Connection refused; root@10.99.0.2: ssh: connect to host 10.99.0.2 port 22: Connection timed out)"
+# Through the gate the user that is named is the one it is taken as, and
+# an ssh that ends without a word is not one that was too slow
+dout=$(DEPLOY_ACCESS=gate FAKESSH_DOWN="relay" FAKESSH_SILENT="10.99.0.2" deploy_routes --refresh rb)
+cp "$work/routes.keep" "$work/routes.cache"
+cp "$work/r-status.keep" "$work/r-status.cache"
+assert_contains "routes: the user of the gate, and no word" "$dout" \
+    "autoupgrade@10.99.0.2: ssh ended with 1 and said nothing"
+assert_not_contains "routes: not the user of the hosts file" "$dout" "root@10.99.0.2"
 rm -f "$work/ssh.log"
 dout=$(FAKESSH_DOWN="jump1 10.99.0.2" deploy_routes --no-check -j 1 ra)
 rc=$?

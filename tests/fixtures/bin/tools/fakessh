@@ -27,6 +27,14 @@ down() {
     return 1
 }
 
+# FAKESSH_SILENT: an address whose connection ends without a word
+if [ -n "${FAKESSH_SILENT:-}" ]; then
+
+    case " $* " in
+    *"@$FAKESSH_SILENT "*) exit 1 ;;
+    esac
+fi
+
 forward=""
 lport=""
 prev=""
