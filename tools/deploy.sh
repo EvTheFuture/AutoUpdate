@@ -9991,7 +9991,9 @@ deploy_show() {
         ;;
     esac
 
-    _ds_have=$(cat "$1/have" 2>/dev/null)
+    # Not there for a router, on which no version is installed: a failing
+    # cat would end the whole run here
+    _ds_have=$(cat "$1/have" 2>/dev/null || true)
     _ds_build="$version${gitrev:+ ($gitrev)}"
 
     # Through the gate: the signed build in use is what was installed
@@ -10012,7 +10014,7 @@ deploy_show() {
     fi
 
     _ds_col=$(phase_color "$_ds_phase")
-    _ds_check=$(cat "$1/checkline" 2>/dev/null)
+    _ds_check=$(cat "$1/checkline" 2>/dev/null || true)
 
     case "$_ds_check" in
     "") ;;

@@ -10006,6 +10006,33 @@ ow_gate() {
     )
     unset DEPLOY_ACCESS
 }
+# On several at once: each is said to be done, and the run goes to its end
+cp "$work/ow.hosts" "$work/ow.hosts.keep"
+cp -a "$owrt" "$work/owrt.keep"
+cp -a "$work/owstate" "$work/owstate.keep"
+printf 'r1 root@10.0.0.1\nr2 root@10.0.0.2 alt=root@10.9.0.2\n' >"$work/ow.hosts"
+FAKESSH_LOCK="$work/ow.lock"
+export FAKESSH_LOCK
+ow_gate --gate r1 r2
+assert_contains "router gate: several, the first" "$out" "  r1                   done, a control center can look at it"
+assert_contains "router gate: several, the second" "$out" "  r2                   done, a control center can look at it"
+assert_contains "router gate: several, to the end" "$out" "The gate is set up."
+assert_not_contains "router gate: several, nothing goes on after it" "$out" "cannot create"
+
+# The same for a run that is started from the overview or the web, which
+# has a list of its hosts
+rm -rf "$work/ow.results"
+mkdir -p "$work/ow.results"
+DEPLOY_RESULTS="$work/ow.results"
+export DEPLOY_RESULTS
+ow --run r1 r2
+unset DEPLOY_RESULTS
+assert_eq "routers: a listed run goes to its end" 2 "$(printf '%s\n' "$out" | grep -c '^  r[12]  .*OpenWrt 25.12.7 can be flashed (b)')"
+unset FAKESSH_LOCK
+mv "$work/ow.hosts.keep" "$work/ow.hosts"
+rm -rf "$owrt" "$work/owstate"
+mv "$work/owrt.keep" "$owrt"
+mv "$work/owstate.keep" "$work/owstate"
 # Also on one that was never asked, in one go
 rm -f "$work/owstate/status"
 ow_gate --gate r1
