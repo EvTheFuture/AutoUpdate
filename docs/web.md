@@ -238,7 +238,7 @@ The machine with the page does not need root on the hosts:
   it: through the gate the request `watch` is served as the restricted
   user. The host needs 0.9.34 or newer; the part says so otherwise, and
   "no measurements for 40s" when a host went silent.
-- The dashboard (Dashboard in the bar, `m`): a tile for each host you
+- The dashboard (Dashboard in the bar, `M`): a tile for each host you
   chose, with its state, CPU and memory as lines that go back up to an
   hour, the busiest network interface with what goes in and out, the
   fullest disk with what is used and free, and its notes. Choose hosts
@@ -332,10 +332,12 @@ The machine with the page does not need root on the hosts:
   filter, the search and the folds), or none of them when all are; on a
   phone the button under the search does it.
 - `?` shows the keyboard shortcuts: arrows to move, Enter for the details,
-  `x` for the menu of the host, Space to pick, `a` all shown, `1` to `5` the filters, `/` to search, `r`
-  `d` `u` `b` `p` `C` `W` `O` for the actions as in the overview of the
+  `x` for the menu of the host, Space to pick, `m` to pick it with
+  everything under it, `a` all shown, `1` to `5` the filters, `/` to
+  search, `r` `d` `u` `b` `p` `C` `W` `O` for the actions as in the
+  overview of the
   terminal (on the picked hosts, else the one with the focus), `k` host
-  keys, `v` runs, `L` the live view, `m` the dashboard, `S` the settings.
+  keys, `v` runs, `L` the live view, `M` the dashboard, `S` the settings.
 - On a phone every host is a card.
 
 | Action | What is started | Asks for the password |
@@ -367,7 +369,10 @@ again. Through the gate, what the gate cannot do (`--configure`,
 `--restore`) ends with what `deploy.sh` says in the log of the run.
 
 In the list of hosts a group has a box: it picks every host of the
-group, folded or not, or none when all are picked. The guests of a dom0
+group, folded or not, or none when all are picked. A host with others
+under it, a dom0 with its guests, has "all 5" next to its name: it picks
+the host and all of those, or none when all are picked. The same is `m`
+(as in the terminal) and a line in the menu of the host. The guests of a dom0
 that are not in the hosts file are one line under it ("5 guests not in
 the hosts file"), folded until it is opened; the page remembers which
 are open.

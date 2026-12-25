@@ -98,7 +98,7 @@
             [["4"], "reboot waiting"],
             [["5"], "older version"],
             [["L"], "live view: CPU, memory and disk of the hosts on screen"],
-            [["m"], "the dashboard, and back to the overview"],
+            [["M"], "the dashboard, and back to the overview"],
             [["S"], "the settings of the control center"],
             [["v"], "the runs"],
             [["k"], "the host keys"],
@@ -109,6 +109,7 @@
         ]],
         ["Picking", [
             [["Space"], "pick the host, then the next"],
+            [["m"], "pick the host and everything under it, or none of them"],
             [["a"], "pick all shown, or none of them"],
             [["c"], "no host picked"],
         ]],
@@ -771,18 +772,32 @@
 
     // All the hosts shown picked, or none of them: picks them all, or
     // leaves them all when every one of them is picked already
-    function pickShown() {
-        const keys = shownHosts();
-        const all = keys.length > 0 && keys.every((key) => state.picked.has(key));
+    // The host of a row (a group has none) and every host under it,
+    // folded or not, shown or not
+    function withUnder(rows, key) {
+        return rows.filter((row) => row.key === key || row.path.includes(key)).map((row) => row.key);
+    }
+
+    // All of them picked, or none when they all are
+    function allOrNone(picked, keys) {
+        const all = keys.length > 0 && keys.every((key) => picked.has(key));
 
         for (const key of keys) {
             if (all) {
-                state.picked.delete(key);
+                picked.delete(key);
             } else {
-                state.picked.add(key);
+                picked.add(key);
             }
         }
+    }
 
+    function pickUnder(key) {
+        allOrNone(state.picked, withUnder(hosts(), key));
+        render();
+    }
+
+    function pickShown() {
+        allOrNone(state.picked, shownHosts());
         render();
     }
 
@@ -1020,6 +1035,22 @@
         name.dataset.fid = row.key + ":name";
         name.title = row.key;
         who.appendChild(name);
+
+        // One with hosts under it: picks it with all of them
+        const family = withUnder(hosts(), row.key);
+
+        if (family.length > 1) {
+            const all = family.every((key) => state.picked.has(key));
+            const under = el("button", "pick-under", "all " + family.length);
+            under.type = "button";
+            under.dataset.pickUnder = row.key;
+            under.dataset.fid = row.key + ":under";
+            under.setAttribute("aria-pressed", String(all));
+            under.title = `${all ? "Unpick" : "Pick"} ${row.name} and the ${family.length - 1} under it (m)`;
+            under.setAttribute("aria-label", `Pick ${row.name} and the ${family.length - 1} under it`);
+            who.appendChild(under);
+        }
+
         node.appendChild(who);
 
         const cells = el("div", "cells");
@@ -4655,6 +4686,13 @@
                 return;
             }
 
+            const under = event.target.closest("[data-pick-under]");
+
+            if (under) {
+                pickUnder(under.dataset.pickUnder);
+                return;
+            }
+
             if (event.target.closest(".pick")) {
                 return;
             }
@@ -5129,6 +5167,13 @@
 
         list.appendChild(menuItem(state.picked.has(key) ? `Unpick ${several ? row.name : "it"}` : "Pick it", "menu", "pick", "Space"));
 
+        const family = withUnder(hosts(), key);
+
+        if (family.length > 1) {
+            const word = family.every((one) => state.picked.has(one)) ? "Unpick" : "Pick";
+            list.appendChild(menuItem(`${word} ${several ? row.name : "it"} and the ${family.length - 1} under it`, "menu", "under", "m"));
+        }
+
         if (several) {
             list.appendChild(menuItem("Pick no host", "menu", "clear", "c"));
         }
@@ -5187,7 +5232,7 @@
         const keys = menu.keys;
         const what = item.dataset.menu;
         const action = item.dataset.act;
-        closeMenu(!action && what === "pick");
+        closeMenu(!action && (what === "pick" || what === "under"));
 
         if (action) {
             doAction(action, action === "reboot" || action === "reboot_force" ? [key] : keys);
@@ -5213,6 +5258,8 @@
             }
 
             render();
+        } else if (what === "under") {
+            pickUnder(key);
         } else if (what === "clear") {
             state.picked.clear();
             render();
@@ -5471,8 +5518,18 @@
             if (state.view === "fleet") {
                 toggleLive();
             }
-        } else if (key === "m") {
+        } else if (key === "M") {
             toggleView();
+        } else if (key === "m") {
+            // A host, or a group by the key of its box
+            const group = rowWithFocus() ? rowWithFocus().querySelector("[data-pick-group]") : null;
+            const host = group ? group.dataset.pickGroup : cursorHost();
+
+            if (host) {
+                pickUnder(host);
+            } else {
+                toast("Move to a host first", true);
+            }
         } else if (key === "S") {
             openPanel({ type: "settings" });
         } else if (key === "v") {

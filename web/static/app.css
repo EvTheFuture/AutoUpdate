@@ -402,7 +402,9 @@ ul {
     padding-left: calc(0.25rem + var(--d, 0) * var(--step));
 }
 
+/* Only drawn: a click on them is for what is below, the fold button */
 .rails {
+    pointer-events: none;
     position: absolute;
     top: 0;
     bottom: 0;
@@ -446,6 +448,29 @@ ul {
 
 .fold.none {
     visibility: hidden;
+}
+
+/* On a host with others under it: picks it with all of them */
+.pick-under {
+    flex: none;
+    padding: 0.1rem 0.45rem;
+    border: 1px solid var(--seam);
+    border-radius: 0.6rem;
+    background: transparent;
+    color: var(--fog);
+    font: 500 0.72rem/1.3 var(--ui);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.pick-under:hover {
+    border-color: var(--ice);
+    color: var(--foam);
+}
+
+.pick-under[aria-pressed="true"] {
+    border-color: var(--ice);
+    color: var(--ice);
 }
 
 .node {

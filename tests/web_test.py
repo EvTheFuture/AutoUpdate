@@ -276,8 +276,14 @@ class WebTest(unittest.TestCase):
         script = self.ask("GET", "/app.js")[2]
         self.assertIn(b'document.addEventListener("contextmenu"', script)
         self.assertIn(b"function offersFor(row)", script)
+        # A host with everything under it: on its row, in its menu, by a key
+        self.assertIn(b"under.dataset.pickUnder = row.key", script)
+        self.assertIn(b'"menu", "under", "m"', script)
+        self.assertIn(b'key === "M"', script)
         self.assertNotIn(b'setAttribute("style"', script)
         self.assertIn(b".menu.sheet {", self.ask("GET", "/app.css")[2])
+        # The lines of the tree lie over the fold button of a host in a group
+        self.assertIn(b".rails {\n    pointer-events: none;", self.ask("GET", "/app.css")[2])
 
         self.assertEqual(self.ask("GET", "/../web-users")[0], 404)
         self.assertEqual(self.ask("GET", "/autoupgrade-web")[0], 404)

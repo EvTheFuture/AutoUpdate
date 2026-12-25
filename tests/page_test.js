@@ -134,4 +134,29 @@ assert.deepStrictEqual(takeDoes(true, 1000000 - 3 * 86400, 0, 1000000, false), [
 assert.deepStrictEqual(takeDoes(true, 1000000 - 7300, 0, 1000000, true), [true, "taken: backup 2 h old, sent if changed"]);
 assert.deepStrictEqual(takeDoes(true, 1000000 - 600, 1, 1000000, true), [false, "skipped: backup 10 min old"]);
 
+// A host with everything under it, at any depth; a group has no host of
+// its own. All of them picked, or none when they all are
+const underAt = source.indexOf("    function withUnder(rows, key) {");
+const underEnd = source.indexOf("    function pickUnder(key) {", underAt);
+assert.ok(underAt > 0 && underEnd > underAt, "withUnder is where it was");
+const [withUnder, allOrNone] = new Function(`${source.slice(underAt, underEnd)}; return [withUnder, allOrNone];`)();
+const tree = [
+    { key: "atlas", path: ["group:lab"] },
+    { key: "web", path: ["group:lab", "atlas"] },
+    { key: "box", path: ["group:lab", "atlas", "web"] },
+    { key: "web2", path: ["group:lab"] },
+    { key: "alone", path: [] },
+];
+assert.deepStrictEqual(withUnder(tree, "atlas"), ["atlas", "web", "box"]);
+assert.deepStrictEqual(withUnder(tree, "web"), ["web", "box"]);
+assert.deepStrictEqual(withUnder(tree, "alone"), ["alone"]);
+assert.deepStrictEqual(withUnder(tree, "group:lab"), ["atlas", "web", "box", "web2"]);
+const picked = new Set(["web", "alone"]);
+allOrNone(picked, withUnder(tree, "atlas"));
+assert.deepStrictEqual([...picked].sort(), ["alone", "atlas", "box", "web"]);
+allOrNone(picked, withUnder(tree, "atlas"));
+assert.deepStrictEqual([...picked], ["alone"]);
+allOrNone(picked, []);
+assert.deepStrictEqual([...picked], ["alone"]);
+
 console.log("page: all passed");
