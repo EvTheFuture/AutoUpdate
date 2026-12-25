@@ -10284,7 +10284,8 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
     r_wg=""
     if command -v wg >/dev/null 2>&1; then
         # The settings say who starts a tunnel: a peer without an endpoint
-        # there does it itself (wg also has the one it came from last)
+        # there does it itself (wg also has the one it came from last). One
+        # that is switched off, or has an empty one, starts nothing
         r_wg=$({ uci show network 2>/dev/null; echo; wg show all latest-handshakes 2>/dev/null; } | awk -v now="$(date +%s)" '
             /^network\.[^.=]+=wireguard_/ {
                 split($0, r_p, "=")
@@ -10294,10 +10295,16 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
                 conf[r_if]++
                 next
             }
-            /^network\.[^.=]+\.endpoint_host=/ {
+            /^network\.[^.=]+\.endpoint_host=.*[A-Za-z0-9]/ {
                 r_k = $0
                 sub(/\.endpoint_host=.*/, "", r_k)
                 starts[r_k] = 1
+                next
+            }
+            /^network\.[^.=]+\.disabled=[^0-9]*1/ {
+                r_k = $0
+                sub(/\.disabled=.*/, "", r_k)
+                idle[r_k] = 1
                 next
             }
             /^network\./ { next }
@@ -10310,7 +10317,7 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
             }
             END {
                 for (r_k in of)
-                    if (r_k in starts)
+                    if ((r_k in starts) && !(r_k in idle))
                         out[of[r_k]] = 1
                 for (i = 1; i <= n; i++)
                     printf "%s%s:%d/%d%s", (i > 1 ? "," : ""), name[i], ok[name[i]], all[name[i]], ((name[i] in conf) && !(name[i] in out) ? ":in" : "")

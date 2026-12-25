@@ -7,4 +7,8 @@ printf "network.home=wireguard_wg0\nnetwork.home.description='a = b, endpoint_ho
 
 if [ -z "${OW_WGSERVER:-}" ]; then
     printf "network.home.endpoint_host='vpn.example.org'\n"
+else
+    # Neither starts a tunnel: an empty one, and a peer that is off
+    printf "network.home.endpoint_host=''\n"
+    printf "network.@wireguard_wg0[2]=wireguard_wg0\nnetwork.@wireguard_wg0[2].disabled='1'\nnetwork.@wireguard_wg0[2].endpoint_host='old.example.org'\n"
 fi
