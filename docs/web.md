@@ -384,7 +384,8 @@ The list is the file `guests-ignored` next to the hosts file, the same
 for the web and the terminal (there: `I` on the guest, `H` shows the
 ignored ones; `deploy.sh --ignore guest:HOST:NAME`, `--unignore`).
 
-Backups work through the gate (0.9.50 on the hosts) and are kept on the
+Backups work through the gate (0.9.50 on the hosts, for an OpenWrt router
+`--gate` of 0.9.154, [openwrt.md](openwrt.md)) and are kept on the
 machine the web runs on, in its `BACKUP_DIR`, readable by the user of
 the daemon only.
 

@@ -8278,7 +8278,8 @@ router_missing() {
 
 # router_monitor DIR - --gate on a router: a user on it whose keys only
 # look (tools/jump-setup.sh with JS_FILES), so that a control center
-# without root has it in its overview and its live view. It says what it
+# without root has it in its overview and its live view, and take its
+# backup, which root makes there (autoupgrade-router-backup). It says what it
 # changed on the router. When the router is a jump host as well, its keys
 # go on forwarding to what is behind it
 # shellcheck disable=SC2317,SC2329
@@ -8315,12 +8316,19 @@ router_monitor() {
     mkdir -p "$_rm_dir/look"
     cp "$top/extras/gate/autoupgrade-gate-router" "$_rm_dir/look/gate"
     cp "$top/extras/gate/autoupgrade-host-watch" "$_rm_dir/look/host-watch"
+    cp "$top/extras/gate/autoupgrade-router-backup" "$_rm_dir/look/rpcd-backup"
     host_info_file >"$_rm_dir/look/host-info.sh"
+    {
+        echo '#!/bin/sh'
+        echo '# backup.sh - what root makes of this router for a control center'
+        echo '# (written by tools/deploy.sh; see there for what it prints)'
+        remote_backup_script
+    } >"$_rm_dir/look/backup.sh"
     cp "$top/tools/jump-setup.sh" "$_rm_dir/look/jump-setup.sh"
 
     # The key of its ssh server goes along, for the control center
     # shellcheck disable=SC2086
-    if (cd "$_rm_dir/look" && tar -cf - gate host-watch host-info.sh jump-setup.sh) |
+    if (cd "$_rm_dir/look" && tar -cf - gate host-watch host-info.sh backup.sh rpcd-backup jump-setup.sh) |
         limited $ssh_cmd $h_opts "$h_target" "set -e
 umask 077
 t=\$(mktemp -d)
@@ -8342,8 +8350,14 @@ echo \"#hostkey \${k:--}\"" >"$_rm_dir/look.out" 2>&1; then
         *) echo "the ssh host key of the router was not read: on the control center, $me --host-key-scan ${h_dest1#*@}" ;;
         esac
 
-        echo "==> $h_name: ${o_green}done${o_off}, a control center can look at it, and do nothing else"
-        phase_set "$_rm_dir" "done, a control center can look at it"
+        if grep -q '^jump: they can take its backup' "$_rm_dir/look.out"; then
+            _rm_can="look at it and back it up"
+        else
+            _rm_can="look at it"
+        fi
+
+        echo "==> $h_name: ${o_green}done${o_off}, a control center can $_rm_can, and do nothing else"
+        phase_set "$_rm_dir" "done, a control center can $_rm_can"
 
         if ssh_long "$(refresh_script)" >"$_rm_dir/reply" 2>/dev/null && grep -q '^#router ' "$_rm_dir/reply"; then
             status_of_reply "$_rm_dir/reply" >"$_rm_dir/status"
@@ -19716,6 +19730,10 @@ $(remote_backup_script)"
 gate_backup_why() {
     if [ "$access" = gate ] && grep -q 'gate: refused: unknown request\|serves no backups yet' "$1" 2>/dev/null; then
         echo "its gate serves no backups yet: deploy 0.9.50 or newer to it"
+    elif [ "$access" = gate ] && grep -q 'gate: refused: a router is only looked at' "$1" 2>/dev/null; then
+        echo "its gate only looks at it: renew it from the machine with root on it (autoupgrade-deploy --gate $h_name, 0.9.154 or newer)"
+    elif [ "$access" = gate ] && grep -q 'gate: refused: this router serves no backup' "$1" 2>/dev/null; then
+        echo "it has no rpcd (LuCI brings it), which a backup through the gate needs: install it and renew the gate (autoupgrade-deploy --gate $h_name), or back it up from the machine with root on it"
     fi
 }
 

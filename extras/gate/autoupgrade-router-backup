@@ -1,0 +1,134 @@
+#!/bin/sh
+# autoupgrade-router-backup - the one thing root does on an OpenWrt router
+# for a control center that has no root there: its backup
+#
+# tools/jump-setup.sh puts it into /usr/libexec/rpcd/autoupgrade. rpcd,
+# which runs as root, calls it as "list" when it starts and as "call
+# backup" when "ubus call autoupgrade backup" is asked for; who may ask is
+# in /usr/share/acl.d/autoupgrade.json: the restricted user of the gate.
+#
+# It takes nothing: no option, no path, no text, and what comes with the
+# call is not read. The backup is that of tools/deploy.sh (backup.sh next to
+# the gate). It goes through a pipe that only root and the group of that
+# user can open, so no copy of it is kept on the router.
+
+set -u
+umask 077
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+
+# Empty on a router; a staged one for tests writes its root here
+RB_ROOT=""
+home=/etc/autoupgrade-jump
+run="$RB_ROOT/var/run/autoupgrade-backup"
+
+# answer TRUE|FALSE WHY - the answer to the call
+answer() {
+    printf '{ "started": %s, "why": "%s" }\n' "$1" "$2"
+    exit 0
+}
+
+# goes_on - a backup is on its way: the last one has not said how it ended
+# and its process is there
+goes_on() {
+    if [ -s "$run/rc" ]; then
+        return 1
+    fi
+
+    pid=$(cat "$run/pid" 2>/dev/null)
+
+    case "$pid" in
+    '' | *[!0-9]*) return 1 ;;
+    esac
+
+    kill -0 "$pid" 2>/dev/null
+}
+
+# work - the backup into the pipe. Opening it waits for the gate to read
+# it. The number it ended with is there before the pipe is closed
+work() {
+    (
+        exec >"$run/out"
+        : >"$run/opened"
+        ROOT="$RB_ROOT" LAST="" sh "$RB_ROOT$home/backup.sh" 2>"$run/err"
+        echo "$?" >"$run/rc"
+    ) &
+    worker=$!
+
+    # Nobody came to read it within a minute: it is thrown away, so that
+    # the next one can begin
+    (
+        waited=0
+
+        while [ "$waited" -lt 60 ]; do
+
+            if [ -e "$run/opened" ]; then
+                exit 0
+            fi
+
+            sleep 1
+            waited=$((waited + 1))
+        done
+
+        cat "$run/out" >/dev/null
+    ) &
+
+    wait "$worker"
+}
+
+case "${1:-}" in
+list)
+    echo '{ "backup": {} }'
+    ;;
+call)
+    if [ "${2:-}" != backup ]; then
+        exit 1
+    fi
+
+    if goes_on; then
+        answer false "a backup of this router goes on already"
+    fi
+
+    # The group of the user whose home the gate is in
+    group=$(awk -F : -v h="$home" '$6 == h { print $4; exit }' "$RB_ROOT/etc/passwd")
+
+    case "$group" in
+    '' | *[!0-9]*) answer false "the user of the gate is not here" ;;
+    esac
+
+    # What the last one left: an empty pipe and how it ended. Of two that
+    # come at once one makes the directory
+    rm -rf "$run"
+
+    if ! mkdir "$run" 2>/dev/null; then
+        answer false "a backup of this router goes on already"
+    fi
+
+    echo "$$" >"$run/pid"
+    : >"$run/rc"
+    : >"$run/err"
+
+    if ! mkfifo "$run/out"; then
+        answer false "no pipe could be made"
+    fi
+
+    # The user may read these, no more
+    chmod 750 "$run"
+    chmod 640 "$run/out" "$run/rc" "$run/err"
+
+    if ! chown "0:$group" "$run" "$run/out" "$run/rc" "$run/err" 2>/dev/null && [ -z "$RB_ROOT" ]; then
+        answer false "the pipe could not be given to the user of the gate"
+    fi
+
+    # With exec: a function called with redirections keeps copies of what
+    # it had before, and rpcd would wait for the end of its answer
+    (
+        exec </dev/null >/dev/null 2>&1
+        work
+    ) &
+    echo "$!" >"$run/pid"
+    answer true ""
+    ;;
+*) exit 1 ;;
+esac

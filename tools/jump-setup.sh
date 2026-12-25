@@ -15,9 +15,11 @@
 #             (type, key, comment)
 #   JS_OPEN   ADDRESS:PORT of the hosts behind this jump host, with commas
 #             between: the keys forward to those and nowhere else
-#   JS_FILES  a directory with gate, host-info.sh and host-watch: the keys
-#             can also look at this router (its release, its load, its
-#             network), for the overview of a control center without root.
+#   JS_FILES  a directory with gate, host-info.sh, host-watch, backup.sh
+#             and rpcd-backup: the keys can also look at this router (its
+#             release, its load, its network) and take its backup, for a
+#             control center without root. The backup needs rpcd, which
+#             comes with LuCI: root makes it, asked over ubus.
 #             JS_OPEN may be empty then: no forwarding at all. Once set up
 #             it stays when this runs again without JS_FILES
 #
@@ -27,8 +29,11 @@
 #   - a line per key in its authorized_keys: a command that does nothing
 #     (or, with JS_FILES, one that only looks), no terminal, no agent or
 #     X11 forwarding, a permitopen= per host
-#   - with JS_FILES: those three files in its home, owned by root
-#   - on OpenWrt: the home in /etc/sysupgrade.conf, kept over an upgrade
+#   - with JS_FILES: those files in its home, owned by root, and where
+#     rpcd is /usr/libexec/rpcd/autoupgrade (rpcd-backup, what root does)
+#     and /usr/share/acl.d/autoupgrade.json (that this user may ask for
+#     it, and for nothing else)
+#   - on OpenWrt: all of it in /etc/sysupgrade.conf, kept over an upgrade
 # and ends with every file it changed on this machine and how, or says
 # that nothing had to be changed, and then with all that this setup has
 # on this machine, whichever run made it.
@@ -45,6 +50,9 @@ files=${JS_FILES:-}
 home_dir="/etc/autoupgrade-jump"
 home="$DESTDIR$home_dir"
 passwd="$DESTDIR/etc/passwd"
+root_half="/usr/libexec/rpcd/autoupgrade"
+root_acl="/usr/share/acl.d/autoupgrade.json"
+kept="$DESTDIR/etc/sysupgrade.conf"
 
 # die TEXT - say why and stop
 die() {
@@ -88,10 +96,10 @@ jump:   /etc/$f: the line: $(grep "^$user:" "$DESTDIR/etc/$f" | head -n 1)"
 jump:   $home_dir/ and $home_dir/.ssh/, owned by root"
     fi
 
-    for f in gate host-info.sh host-watch; do
-        if [ -f "$home/$f" ]; then
+    for f in "$home_dir/gate" "$home_dir/host-info.sh" "$home_dir/host-watch" "$home_dir/backup.sh" "$root_half" "$root_acl"; do
+        if [ -f "$DESTDIR$f" ]; then
             has="$has
-jump:   $home_dir/$f"
+jump:   $f"
         fi
     done
 
@@ -101,10 +109,12 @@ jump:   $home_dir/.ssh/authorized_keys, with these lines:
 $(sed 's/^/jump:       /' "$home/.ssh/authorized_keys")"
     fi
 
-    if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && grep -qxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf"; then
-        has="$has
-jump:   /etc/sysupgrade.conf: the line: $home_dir/"
-    fi
+    for f in "$home_dir/" "$root_half" "$root_acl"; do
+        if [ -f "$kept" ] && grep -qxF "$f" "$kept"; then
+            has="$has
+jump:   /etc/sysupgrade.conf: the line: $f"
+        fi
+    done
 
     if [ -z "$has" ]; then
         echo "jump: nothing of this setup is on this machine"
@@ -116,6 +126,45 @@ jump:   /etc/sysupgrade.conf: the line: $home_dir/"
 # have COMMAND - it is installed (never in a staged run)
 have() {
     [ -z "$DESTDIR" ] && command -v "$1" >/dev/null 2>&1
+}
+
+# read_again - ubusd and rpcd take what changed in their directories: both
+# read them again on a HUP, and nothing that is connected is cut off
+read_again() {
+    if [ -z "$DESTDIR" ]; then
+        killall -HUP ubusd 2>/dev/null || true
+        /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+    fi
+
+    did "rpcd and ubusd: told to read their files again (no restart)"
+}
+
+# put_file FROM TO MODE - a file of ours at its place, said when it is new
+put_file() {
+    if cmp -s "$1" "$DESTDIR$2"; then
+        return 1
+    fi
+
+    if [ -f "$DESTDIR$2" ]; then
+        did "$2: replaced by the one of this version"
+    else
+        did "$2: created, owned by root"
+    fi
+
+    # A directory that was not there: for all to read, as the others
+    if [ ! -d "$(dirname "$DESTDIR$2")" ]; then
+        mkdir -p "$(dirname "$DESTDIR$2")"
+        chmod 755 "$(dirname "$DESTDIR$2")"
+    fi
+
+    cp "$1" "$DESTDIR$2.new"
+    chmod "$3" "$DESTDIR$2.new"
+
+    if [ -z "$DESTDIR" ]; then
+        chown 0:0 "$2.new"
+    fi
+
+    mv -f "$DESTDIR$2.new" "$DESTDIR$2"
 }
 
 case "$user" in
@@ -142,6 +191,20 @@ if [ "${JS_REMOVE:-}" = 1 ]; then
         did "$home_dir/: removed, with the keys in it"
     fi
 
+    half=0
+
+    for f in "$root_half" "$root_acl"; do
+        if [ -f "$DESTDIR$f" ]; then
+            rm -f "$DESTDIR$f"
+            did "$f: removed"
+            half=1
+        fi
+    done
+
+    if [ "$half" = 1 ]; then
+        read_again
+    fi
+
     if [ -n "$has_home" ]; then
         if have userdel; then
             userdel "$user" 2>/dev/null || true
@@ -159,12 +222,14 @@ if [ "${JS_REMOVE:-}" = 1 ]; then
         done
     fi
 
-    if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && grep -qxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf"; then
-        did "/etc/sysupgrade.conf: removed the line: $home_dir/"
-        grep -vxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf" >"$DESTDIR/etc/sysupgrade.conf.jump" || true
-        cat "$DESTDIR/etc/sysupgrade.conf.jump" >"$DESTDIR/etc/sysupgrade.conf"
-        rm -f "$DESTDIR/etc/sysupgrade.conf.jump"
-    fi
+    for f in "$home_dir/" "$root_half" "$root_acl"; do
+        if [ -f "$kept" ] && grep -qxF "$f" "$kept"; then
+            did "/etc/sysupgrade.conf: removed the line: $f"
+            grep -vxF "$f" "$kept" >"$kept.jump" || true
+            cat "$kept.jump" >"$kept"
+            rm -f "$kept.jump"
+        fi
+    done
 
     echo "jump: user $user and its keys removed"
     did_show "--jump-setup makes it again"
@@ -325,28 +390,48 @@ mkdir -p "$home/.ssh"
 # What the keys can look with: before the keys that name it
 if [ -n "$files" ]; then
 
-    for f in host-info.sh host-watch gate; do
+    for f in host-info.sh host-watch backup.sh rpcd-backup gate; do
         [ -s "$files/$f" ] || die "JS_FILES has no $f"
-
-        if ! cmp -s "$files/$f" "$home/$f"; then
-            if [ -f "$home/$f" ]; then
-                did "$home_dir/$f: replaced by the one of this version"
-            else
-                did "$home_dir/$f: created, owned by root"
-            fi
-
-            cp "$files/$f" "$home/$f.new"
-            chmod 755 "$home/$f.new"
-            mv -f "$home/$f.new" "$home/$f"
-        fi
     done
+
+    for f in host-info.sh host-watch backup.sh gate; do
+        put_file "$files/$f" "$home_dir/$f" 755 || true
+    done
+
+    # What root does for this user, and that it may ask for it. ubusd takes
+    # a list only when it is root's and nobody else can write it
+    if [ -d "$DESTDIR/usr/libexec/rpcd" ] || [ -x "$DESTDIR/sbin/rpcd" ]; then
+        half=0
+        printf '{\n\t"user": "%s",\n\t"access": {\n\t\t"autoupgrade": {\n\t\t\t"methods": [ "backup" ]\n\t\t}\n\t}\n}\n' "$user" >"$files/acl"
+
+        if put_file "$files/rpcd-backup" "$root_half" 755; then
+            half=1
+        fi
+
+        if put_file "$files/acl" "$root_acl" 644; then
+            half=1
+        fi
+
+        if [ "$half" = 1 ]; then
+            read_again
+        fi
+    else
+        echo "jump: no rpcd on this router (it comes with LuCI): it is looked at, and its backup comes from a machine with root on it"
+    fi
+fi
+
+# Whether the keys take its backup too
+backup=0
+
+if [ "$look" = 1 ] && [ -f "$DESTDIR$root_half" ] && [ -f "$DESTDIR$root_acl" ]; then
+    backup=1
 fi
 
 : >"$home/.ssh/authorized_keys.new"
 
 while read -r k_line; do
     printf '%s %s\n' "$opts" "$k_line" >>"$home/.ssh/authorized_keys.new"
-    echo "jump: a key ${open:+forwards to $(printf '%s' "$open" | tr ',' ' ')}$([ -n "$open" ] && [ "$look" = 1 ] && echo ', ')$([ "$look" = 0 ] || echo 'looks at this router') and does nothing else ($(printf '%s' "$k_line" | awk '{ print ($3 == "" ? $1 : $3) }'))"
+    echo "jump: a key ${open:+forwards to $(printf '%s' "$open" | tr ',' ' ')}$([ -n "$open" ] && [ "$look" = 1 ] && echo ', ')$([ "$look" = 0 ] || echo 'looks at this router')$([ "$backup" = 0 ] || echo ', takes its backup') and does nothing else ($(printf '%s' "$k_line" | awk '{ print ($3 == "" ? $1 : $3) }'))"
 done <<KEYS
 $(keys_lines)
 KEYS
@@ -374,11 +459,13 @@ if [ -z "$DESTDIR" ]; then
 fi
 
 # OpenWrt: kept over a sysupgrade, as /etc/passwd and the like are
-if [ -f "$DESTDIR/etc/sysupgrade.conf" ] && ! grep -qxF "$home_dir/" "$DESTDIR/etc/sysupgrade.conf"; then
-    printf '%s/\n' "$home_dir" >>"$DESTDIR/etc/sysupgrade.conf"
-    echo "jump: $home_dir is kept over a sysupgrade (/etc/sysupgrade.conf)"
-    did "/etc/sysupgrade.conf: added the line: $home_dir/"
-fi
+for f in "$home_dir/" "$root_half" "$root_acl"; do
+    if [ -f "$kept" ] && [ -e "$DESTDIR$f" ] && ! grep -qxF "$f" "$kept"; then
+        printf '%s\n' "$f" >>"$kept"
+        echo "jump: ${f%/} is kept over a sysupgrade (/etc/sysupgrade.conf)"
+        did "/etc/sysupgrade.conf: added the line: $f"
+    fi
+done
 
 if [ -n "$open" ]; then
     echo "jump: $user@this host forwards for $(keys_lines | wc -l | tr -d ' ') key(s), as $server lets it"
@@ -386,6 +473,10 @@ fi
 
 if [ "$look" = 1 ]; then
     echo "jump: $(keys_lines | wc -l | tr -d ' ') key(s) can look at this router as $user, without root"
+fi
+
+if [ "$backup" = 1 ]; then
+    echo "jump: they can take its backup as well, which root makes for them; its keys and passwords are in it"
 fi
 did_show "no service was restarted and nothing was installed; --jump-remove takes all of it away again"
 has_show

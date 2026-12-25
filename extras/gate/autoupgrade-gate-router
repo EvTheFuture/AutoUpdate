@@ -5,15 +5,19 @@
 # On a router it is /etc/autoupgrade-jump/gate, put there by
 # tools/jump-setup.sh, and the key is in the restricted user's
 # authorized_keys with command="/etc/autoupgrade-jump/gate". It looks and
-# changes nothing: there is no root half here, no doas and no sudo. What
-# was asked for is in SSH_ORIGINAL_COMMAND, one of:
+# changes nothing. For the backup it asks rpcd, which runs as root, for
+# the one thing it does for this user (autoupgrade-router-backup); there
+# is no doas and no sudo. What was asked for is in SSH_ORIGINAL_COMMAND,
+# one of:
 #
 #   caps         what this gate knows
 #   info         what a refresh asks: release, model, how full its flash is
 #   watch STEP   the measurements of the router, a line every STEP seconds
+#   backup settings SUM|-|skip
+#                the backup of this router on stdout, as the gate of a host
+#                gives it; only what it is when it has that SUM, or on skip
 #
-# Backups and upgrades of a router come from a machine that has root on
-# it. Nothing of the request is ever evaluated: no shell, no eval, no path.
+# Upgrades of a router come from a machine that has root on it. Nothing of the request is ever evaluated: no shell, no eval, no path.
 
 set -eu
 LC_ALL=C
@@ -41,9 +45,20 @@ set -f
 # shellcheck disable=SC2086
 set -- $request
 
+# Whether root takes the backup here (no rpcd, no backup)
+backups=0
+
+if [ -f "$GATE_ROOT/usr/share/acl.d/autoupgrade.json" ] && [ -f "$GATE_ROOT/usr/libexec/rpcd/autoupgrade" ]; then
+    backups=1
+fi
+
 case "${1:-}" in
 caps)
-    echo "gate=1 caps=caps,info,watch"
+    if [ "$backups" = 1 ]; then
+        echo "gate=1 caps=caps,info,watch,backup"
+    else
+        echo "gate=1 caps=caps,info,watch"
+    fi
     ;;
 info)
     if [ $# -gt 1 ]; then
@@ -64,5 +79,80 @@ watch)
 
     exec env "ROOT=$GATE_ROOT" sh "$here/host-watch" "${2:-2}"
     ;;
-*) refuse "a router is only looked at through this key: its backup and its upgrade come from a machine with root on it" ;;
+backup)
+    if [ $# != 3 ] || [ "$2" != settings ]; then
+        refuse "a router gives: backup settings, and the sum of the backup there is, or -, or skip"
+    fi
+
+    want=$3
+
+    case "$want" in
+    - | skip) ;;
+    *[!a-f0-9]*) refuse "not a sum" ;;
+    *)
+        if [ "${#want}" != 64 ]; then
+            refuse "not a sum"
+        fi
+        ;;
+    esac
+
+    if [ "$backups" = 0 ]; then
+        refuse "this router serves no backup: rpcd was not on it when its gate was set up"
+    fi
+
+    run="$GATE_ROOT/var/run/autoupgrade-backup"
+
+    if ! answer=$(ubus call autoupgrade backup 2>&1); then
+        echo "#error the router did not begin its backup ($(printf '%s' "$answer" | tr '\n\t' '  '))"
+        exit 3
+    fi
+
+    case "$answer" in
+    *'"started": true'*) ;;
+    *)
+        echo "#error $(printf '%s\n' "$answer" | sed -n 's/.*"why": "\([^"]*\)".*/\1/p')"
+        exit 3
+        ;;
+    esac
+
+    # The lines about it, then the archive. Root makes it whole each time,
+    # as it is told nothing: what the center has already is read to its
+    # end here (so that the next one can begin) and goes no further
+    {
+        while IFS= read -r line; do
+
+            case "$line" in
+            "#data")
+                if [ "$want" = skip ]; then
+                    echo "#skipped"
+                    cat >/dev/null
+                    exit 0
+                fi
+
+                echo "#data"
+                cat
+                break
+                ;;
+            "#sum $want")
+                echo "$line"
+                echo "#same"
+                cat >/dev/null
+                exit 0
+                ;;
+            *) printf '%s\n' "$line" ;;
+            esac
+        done
+    } <"$run/out"
+
+    # How it ended is there before the pipe closes
+    cat "$run/err" >&2
+    code=$(cat "$run/rc")
+
+    case "$code" in
+    '' | *[!0-9]*) exit 3 ;;
+    esac
+
+    exit "$code"
+    ;;
+*) refuse "a router is looked at and backed up through this key, no more: its upgrade comes from a machine with root on it" ;;
 esac

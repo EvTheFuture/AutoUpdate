@@ -301,7 +301,9 @@ gate too, with the same key on every hop:
   `/etc/sysupgrade.conf`, the `authorized_keys` it wrote), or says that
   nothing had to be changed, and then with all that the setup has on the
   router, whichever run made it; no service is restarted, nothing
-  installed.
+  installed. `--gate` on an OpenWrt router sets up the same user and lets
+  its keys look at the router and take its backup as well
+  ([openwrt.md](openwrt.md)).
 
   The router's host key gets to the control center as a text: on the
   machine that knows it, `autoupgrade-deploy --host-key-scan ADDRESS` ends

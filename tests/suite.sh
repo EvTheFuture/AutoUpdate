@@ -9537,7 +9537,7 @@ mkdir -p "$work/owstate"
 ow_reset() {
     rm -rf "$owrt" "$work/owstate" "$work/owbackup"
     mkdir -p "$work/owstate/state/autoupgrade" "$owrt/etc/config" "$owrt/etc/apk" "$owrt/tmp/sysinfo" "$owrt/proc/sys/kernel/random" "$owrt/usr/sbin" \
-        "$owrt/overlay/upper/etc/config" "$owrt/overlay/upper/root" "$owrt/dev" "$owrt/lib/apk/db"
+        "$owrt/overlay/upper/etc/config" "$owrt/overlay/upper/root" "$owrt/dev" "$owrt/lib/apk/db" "$owrt/usr/libexec/rpcd" "$owrt/var/run"
     printf 'NAME="OpenWrt"\nID="openwrt"\nVERSION="25.12.5"\nPRETTY_NAME="OpenWrt 25.12.5"\n' >"$owrt/etc/os-release"
     printf "DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='25.12.5'\nDISTRIB_REVISION='r33051-f5dae5ece4'\nDISTRIB_TARGET='mediatek/filogic'\n" >"$owrt/etc/openwrt_release"
     echo "Some Router AX3000" >"$owrt/tmp/sysinfo/model"
@@ -10036,28 +10036,110 @@ mv "$work/owstate.keep" "$work/owstate"
 # Also on one that was never asked, in one go
 rm -f "$work/owstate/status"
 ow_gate --gate r1
-assert_contains "router gate: said" "$out" "jump: a key looks at this router and does nothing else (web@center)"
+assert_contains "router gate: said" "$out" "jump: a key looks at this router, takes its backup and does nothing else (web@center)"
 assert_contains "router gate: what was changed" "$out" "jump:   /etc/autoupgrade-jump/gate: created, owned by root"
 assert_contains "router gate: the text for the center" "$out" "au-host v=1 name=r1 addr=10.0.0.1 port=22 user=autoupgrade hostkey=ssh-ed25519:AAAAC3"
 assert_eq "router gate: the key only looks" "no-pty,no-agent-forwarding,no-X11-forwarding,no-port-forwarding,command=\"/etc/autoupgrade-jump/gate\" $owk" \
     "$(cat "$owrt/etc/autoupgrade-jump/.ssh/authorized_keys")"
-assert_contains "router gate: kept over an upgrade" "$(cat "$owrt/etc/sysupgrade.conf")" "/etc/autoupgrade-jump/"
+assert_eq "router gate: kept over an upgrade" "/etc/autoupgrade-jump/|/usr/libexec/rpcd/autoupgrade|/usr/share/acl.d/autoupgrade.json" "$(grep autoupgrade "$owrt/etc/sysupgrade.conf" | paste -s -d '|' -)"
+assert_contains "router gate: the root part is said" "$out" "jump:   /usr/libexec/rpcd/autoupgrade: created, owned by root"
+assert_contains "router gate: who may ask for it is said" "$out" "jump:   /usr/share/acl.d/autoupgrade.json: created, owned by root"
+assert_contains "router gate: what was told to read it is said" "$out" "jump:   rpcd and ubusd: told to read their files again (no restart)"
+assert_contains "router gate: what is in a backup is said" "$out" "its keys and passwords are in it"
+assert_eq "router gate: the user may ask for the backup only" '{"user":"autoupgrade","access":{"autoupgrade":{"methods":["backup"]}}}' \
+    "$(tr -d ' \t\n' <"$owrt/usr/share/acl.d/autoupgrade.json")"
+assert_eq "router gate: only root writes that list" 644 "$(stat -c %a "$owrt/usr/share/acl.d/autoupgrade.json")"
 assert_contains "router gate: the overview has its user" "$(cut -f 7 "$work/owstate/status")" "gate=autoupgrade "
 ow_gate --gate r1
 assert_contains "router gate twice: nothing changed" "$out" "nothing had to be changed on this machine"
 
 # What the key can ask for
 owg() {
-    sed "s|^GATE_ROOT=\"\"|GATE_ROOT=\"$owrt\"|" "$owrt/etc/autoupgrade-jump/gate" >"$work/ow.gate"
-    PATH="$AU_FIXTURES/bin/openwrt:$PATH" SSH_ORIGINAL_COMMAND="$1" $AU_TEST_SHELL "$work/ow.gate" 2>&1
+    owg_stage
+    SSH_ORIGINAL_COMMAND="$1" "$work/ow.gate" 2>&1 </dev/null
 }
-assert_eq "router gate: caps" "gate=1 caps=caps,info,watch" "$(owg caps)"
+# The gate and its root part, staged: with the root of the test router and
+# its tools, run by the shell under test
+owg_stage() {
+    ow_path="PATH=\"$AU_FIXTURES/bin/openwrt:$PATH\""
+    ow_sh=$(command -v "${AU_TEST_SHELL%% *}")
+    sed "1s|.*|#!$ow_sh${AU_TEST_SHELL#"${AU_TEST_SHELL%% *}"}|; s|^GATE_ROOT=\"\"|GATE_ROOT=\"$owrt\"|; s|^PATH=.*|$ow_path|" "$owrt/etc/autoupgrade-jump/gate" >"$work/ow.gate"
+    OW_HALF="$work/ow.half"
+    export OW_HALF
+    sed "1s|.*|#!$ow_sh${AU_TEST_SHELL#"${AU_TEST_SHELL%% *}"}|; s|^RB_ROOT=\"\"|RB_ROOT=\"$owrt\"|; s|^PATH=.*|$ow_path|" "$owrt/usr/libexec/rpcd/autoupgrade" >"$OW_HALF"
+    chmod 755 "$work/ow.gate" "$OW_HALF"
+}
+assert_eq "router gate: caps" "gate=1 caps=caps,info,watch,backup" "$(owg caps)"
 assert_contains "router gate: info" "$(owg info)" "#router 25.12.5"
 assert_contains "router gate: watch" "$(HOST_WATCH_LINES=1 owg 'watch 1')" "load1=0.42"
-for ow_r in "" sh "info x" "watch 0" "watch 61" "watch 1;id" "backup settings" "au --reboot" "install"; do
+for ow_r in "" sh "info x" "watch 0" "watch 61" "watch 1;id" "backup settings" "backup settings x" "backup settings abc" \
+    "backup settings - x" "backup medium -" "backup settings -;id" "au --reboot" "install"; do
     assert_contains "router gate: refuses '$ow_r'" "$(owg "$ow_r")" "gate: refused: "
 done
-assert_contains "router gate: says who can" "$(owg 'au --reboot')" "come from a machine with root on it"
+assert_contains "router gate: says who can" "$(owg 'au --reboot')" "comes from a machine with root on it"
+
+# The backup through the gate: root makes it, told nothing, and it goes
+# through a pipe; what the center has already is not sent
+owg "backup settings -" >"$work/ow.bk"
+assert_eq "router gate backup: what it is" "#router|#kind tar|#name tar.gz" "$(sed -n 1,3p "$work/ow.bk" | paste -s -d '|' -)"
+ow_sum=$(sed -n 's/^#sum //p;/^#data/q' "$work/ow.bk")
+assert_eq "router gate backup: its sum" 64 "${#ow_sum}"
+sed '1,/^#data$/d' "$work/ow.bk" >"$work/ow.tgz"
+ow_tar=$(tar -tzf "$work/ow.tgz" 2>&1)
+assert_contains "router gate backup: the changes" "$ow_tar" "overlay/upper/etc/config/network"
+assert_contains "router gate backup: the calibration" "$ow_tar" "tmp/autoupgrade-backup/flash/factory.bin"
+assert_eq "router gate backup: nothing of it is left" "no no" \
+    "$([ -e "$owrt/tmp/autoupgrade-backup" ] && echo yes || echo no) $(find "$owrt/var/run/autoupgrade-backup" -type f -size +1k | grep -q . && echo yes || echo no)"
+assert_eq "router gate backup: the pipe is for the user of the gate" "640 750" "$(stat -c %a "$owrt/var/run/autoupgrade-backup/out") $(stat -c %a "$owrt/var/run/autoupgrade-backup")"
+ow_bk=$(owg "backup settings $ow_sum")
+assert_contains "router gate backup: the same as before" "$ow_bk" "#same"
+assert_not_contains "router gate backup: not sent again" "$ow_bk" "#data"
+ow_bk=$(owg "backup settings skip")
+assert_contains "router gate backup: only what it is" "$ow_bk" "#skipped"
+assert_not_contains "router gate backup: left out" "$ow_bk" "#data"
+assert_contains "router gate backup: rpcd that does not answer" "$(OW_NO_RPCD=1 owg 'backup settings -')" "#error the router did not begin its backup (Command failed: Not found)"
+
+# One at a time, and the root part does nothing but that
+sleep 30 &
+ow_busy=$!
+echo "$ow_busy" >"$owrt/var/run/autoupgrade-backup/pid"
+: >"$owrt/var/run/autoupgrade-backup/rc"
+assert_contains "router gate backup: one at a time" "$(owg 'backup settings -')" "#error a backup of this router goes on already"
+kill "$ow_busy"
+wait "$ow_busy" 2>/dev/null
+assert_contains "router gate backup: again after it" "$(owg 'backup settings skip')" "#skipped"
+assert_eq "router gate backup: its methods" '{ "backup": {} }' "$("$OW_HALF" list)"
+assert_eq "router gate backup: no other method" 1 "$("$OW_HALF" call reboot >/dev/null 2>&1; echo $?)"
+
+# From a control center that has the gate only
+ow_center() {
+    rm -rf "$work/owcenter"
+    mkdir -p "$work/owcenter/config/autoupgrade"
+    echo "private" >"$work/owcenter/config/autoupgrade/gate_key"
+    cp -a "$work/owstate/status" "$work/owcenter/status"
+    out=$(
+        SSH="$AU_FIXTURES/bin/tools/fakessh" FAKESSH_GATE="$work/ow.gate" FAKESSH_LOG="$work/ow.ssh" DEPLOY_ACCESS=gate XDG_CONFIG_HOME="$work/owcenter/config" \
+            HOME="$work/owcenter" XDG_STATE_HOME="$work/owcenter/state" DEPLOY_HOSTS="$work/ow.hosts" DEPLOY_STATUS="$work/owcenter/status" \
+            DEPLOY_LOG="$work/owcenter/log" DEPLOY_BACKUPS="$work/owcenter/backups" "$top/tools/deploy.sh" "$@" 2>&1 </dev/null
+    )
+}
+owg_stage
+: >"$work/ow.ssh"
+ow_center --backup r1
+assert_contains "router: a backup from a center with the gate" "$out" "==> r1: system saved"
+assert_eq "router: a backup from a center, the whole of it" 1 "$(find "$work/owcenter/backups" -name system.tar.gz -exec tar -tzf {} + 2>/dev/null | grep -c '^overlay/upper/etc/config/network$')"
+assert_contains "router: a backup from a center, as the user of the gate" "$(cat "$work/ow.ssh")" "autoupgrade@10.0.0.1 backup settings -"
+sed 's/^backup)$/nobackup)/; s/^\*) refuse .*/*) refuse "a router is only looked at through this key: its backup and its upgrade come from a machine with root on it" ;;/' "$work/ow.gate" >"$work/ow.gate.old"
+chmod 755 "$work/ow.gate.old"
+mv "$work/ow.gate.old" "$work/ow.gate"
+ow_center --backup r1
+assert_contains "router: a gate from before backups" "$out" "its gate only looks at it: renew it from the machine with root on it (autoupgrade-deploy --gate r1"
+
+# Without rpcd it is looked at and no more
+mv "$owrt/usr/share/acl.d/autoupgrade.json" "$work/ow.acl"
+assert_eq "router gate: no rpcd, no backup" "gate=1 caps=caps,info,watch" "$(owg caps)"
+assert_contains "router gate: no rpcd, said" "$(owg 'backup settings -')" "gate: refused: this router serves no backup: rpcd was not on it"
+mv "$work/ow.acl" "$owrt/usr/share/acl.d/autoupgrade.json"
 
 # The other jump host setup leaves the look at it as it is
 printf 'r1 root@10.0.0.1\nweb root@10.0.0.5 via=root@10.0.0.1\n' >"$work/ow.hosts"
@@ -10065,6 +10147,15 @@ ow_gate --jump-setup
 assert_contains "router gate: a jump host as well" "$(cat "$owrt/etc/autoupgrade-jump/.ssh/authorized_keys")" \
     "no-X11-forwarding,permitopen=\"10.0.0.5:22\",command=\"/etc/autoupgrade-jump/gate\" "
 printf 'r1 root@10.0.0.1\n' >"$work/ow.hosts"
+
+# All of it goes again
+cp -a "$owrt" "$work/owrt.keep"
+DESTDIR="$owrt" JS_REMOVE=1 JS_USER=autoupgrade $AU_TEST_SHELL "$top/tools/jump-setup.sh" >"$work/ow.gone" 2>&1
+assert_contains "router gate removed: said" "$(cat "$work/ow.gone")" "jump:   /usr/libexec/rpcd/autoupgrade: removed"
+assert_contains "router gate removed: nothing is left" "$(cat "$work/ow.gone")" "jump: nothing of this setup is on this machine"
+assert_eq "router gate removed: the files" "" "$(find "$owrt/usr" "$owrt/etc" -name '*autoupgrade*')$(grep autoupgrade "$owrt/etc/sysupgrade.conf")"
+rm -rf "$owrt"
+mv "$work/owrt.keep" "$owrt"
 
 # Through the gate nothing is upgraded, and O reboots the router itself
 OW_ACCESS=root ow_gate --reboot r1

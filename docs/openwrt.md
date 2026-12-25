@@ -127,11 +127,11 @@ Only the settings: `sysupgrade -r /tmp/config.tar.gz`, then a reboot. A
 partition of `flash/` is only written back when it is damaged, by the page
 of the model.
 
-## Looking at it without root
+## The web: looking at it and its backup, without root
 
 The web page and every control center without root reach hosts through the
-[gate](gate.md). A router has none: its root half would be a way to flash
-it. Instead a user can be set up there whose keys only look:
+[gate](gate.md). A router gets a smaller one: a user whose keys look at it
+and take its backup, and can do nothing else:
 
 ```sh
 autoupgrade-deploy --gate ap001
@@ -140,10 +140,30 @@ autoupgrade-deploy --gate ap001
 (or `d` with the gate ticked). It ends with every file it changed on the
 router, and with the text for `--activate` on the control center. From then
 on the router is in that overview, with the live view of its load, memory,
-network and disks. The keys can ask for that and nothing else: backups and
-upgrades stay with the machine that has root. The user is that of
+network and disks, and its backup is taken there as that of any host
+(by hand, and with `BACKUP_AUTO_DAYS` by itself). Upgrades stay with the
+machine that has root. The user is that of
 `--jump-setup`, so a router that is a jump host as well goes on forwarding
 to the hosts behind it. The WireGuard peers are not shown there: reading
 them takes root.
+
+A backup takes root, which that user has not. On OpenWrt a program without
+root asks one of root over `ubus`, and `rpcd` (it comes with LuCI) runs it.
+Two files do that here:
+
+| File on the router | What it is |
+|---|---|
+| `/usr/libexec/rpcd/autoupgrade` | what root does: take the backup, and nothing else. It is told nothing: no option, no path, no text |
+| `/usr/share/acl.d/autoupgrade.json` | lets that one user ask for that one thing |
+
+The backup goes to the gate through a pipe only root and that user can
+open; no copy of it stays on the router. It has the keys and passwords of
+the router in it, so with this they are on the machine the web runs on, in
+its `BACKUP_DIR`, as those of the other hosts are.
+
+`--gate` lists both files and has `rpcd` and `ubusd` read their files
+again; neither is restarted. A router without `rpcd` is only looked at,
+and says so. After an update to 0.9.154 or newer run `--gate` on each
+router once more: until then the web says "its gate only looks at it".
 
 `autoupgrade-deploy --jump-remove root@ADDRESS` takes all of it away.

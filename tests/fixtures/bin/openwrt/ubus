@@ -1,6 +1,20 @@
 #!/bin/sh
 # Test stub for ubus: the interfaces that are up. After the flash the one
 # of OW_DOWN stays down
+#
+# "call autoupgrade backup" goes to the root part of the gate, as rpcd
+# would call it (OW_HALF, a staged copy); OW_NO_RPCD: rpcd does not answer
+if [ "$1 ${2:-} ${3:-}" = "call autoupgrade backup" ]; then
+
+    if [ -n "${OW_NO_RPCD:-}" ]; then
+        echo "Command failed: Not found" >&2
+        exit 4
+    fi
+
+    echo '{}' | "$OW_HALF" call backup
+    exit $?
+fi
+
 printf 'lan\nwan\nwg0\n' | if [ -n "${OW_DOWN:-}" ] && grep -q after "$ROOT/proc/sys/kernel/random/boot_id"; then
     grep -vx "$OW_DOWN"
 else

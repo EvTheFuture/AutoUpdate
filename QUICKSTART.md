@@ -103,7 +103,10 @@ ap001        root@10.0.0.1      group=net
 `r` asks it, `u` takes a backup, has a new image built and tries it out,
 `b` does the same and flashes it. Press `u` first: when the router refuses
 the image it says why, and nothing has happened. One from before 24.10 is
-taken from one release series to the next by `B`. More, and what to have
+taken from one release series to the next by `B`. For the web, run
+`autoupgrade-deploy --gate ap001` on the laptop and give the `au-host` line
+it ends with to the web: it then sees the router and takes its backups;
+upgrades stay on the laptop. More, and what to have
 ready before the first `b`: [docs/openwrt.md](docs/openwrt.md).
 
 ## B. Terminal and web
