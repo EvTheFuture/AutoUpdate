@@ -261,6 +261,7 @@ can only forward to the hosts behind it ([gate.md](gate.md#jump-hosts)).
 | What you see | What to do |
 |---|---|
 | `unreachable` | the host is down, or ssh to it does not work from this machine: `ssh root@ADDRESS` |
+| `s` gives a shell, but `d` ends with "Timeout, server ... not responding" | packets of some sizes are lost, often an MTU that is not the same everywhere: [how to find it](reference.md#a-shell-works-a-deploy-does-not) |
 | a deploy stops at once with a setting | the box says which and offers to move a setting of the tool out of `defaults.conf` |
 | `fail` in GATE | `T` says why: the key is not let in (deploy with the box ticked), or the gate cannot start (deploy this version) |
 | "host key not known yet" on the VM | Host keys on the page: trust the keys it lists, then Refresh. Or from the laptop: `autoupgrade-deploy --host-keys \| ssh auweb@vm autoupgrade-deploy --activate -` (the VM's autoupgrade-deploy must be this version) |

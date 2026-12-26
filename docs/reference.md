@@ -118,3 +118,26 @@ done
 
 Every run writes its full log to `/var/log/autoupgrade/`; `--status` shows
 the latest one.
+
+### A shell works, a deploy does not
+
+`s` gives a shell at once, but `d` ends after a minute with "Timeout,
+server ... not responding": packets of some sizes are lost on the way, and
+the command of a deploy happens to be one of them. It can come and go with
+the version, as the length of that command changes. Seen with a VM on a
+bridge whose MTU was changed, but not that of the physical interface in it.
+
+Which lengths are lost (some fail, shorter and longer ones work):
+
+```sh
+for n in 10 400 500 550 600 700 1000 3000; do
+    x=$(printf "%${n}s" "" | tr ' ' x)
+    printf '%s: ' "$n"
+    ssh -n -o ServerAliveInterval=2 -o ServerAliveCountMax=3 root@ADDRESS "echo ok; : $x" || echo failed
+done
+```
+
+Then compare the MTU of every interface on the way (`ip link`): the
+physical interface, the bridge, the port of the VM on it, the VM itself.
+They must be the same, and be set in the network configuration, not only
+with `ip link set`.
