@@ -4534,6 +4534,11 @@ list)
         printf '%s@autoupgrade-20260301-000000\n%s@autoupgrade-20260401-000000\n' "$last" "$last"
         ;;
     */img/*) echo tank/images ;;
+    *"name zpool/"*)
+        # SNAP_NOZFS: a container, which has the name and no ZFS
+        [ -z "${SNAP_NOZFS:-}" ] || exit 1
+        echo "$last"
+        ;;
     *" tank") echo tank ;;
     *) exit 1 ;;
     esac
@@ -4591,7 +4596,7 @@ snap() {
         SNAP_LOG="$work/snap.log"
         AU_ROOT="$work/sroot"
         AU_LOG_FILE=""
-        export SNAP_LOG SNAP_FAIL
+        export SNAP_LOG SNAP_FAIL SNAP_NOZFS
         "$@"
     ) 2>&1
 }
@@ -4701,6 +4706,36 @@ assert_contains "release snapshot note ok" "$sout" "rc=0"
 assert_eq "release snapshot note used once" no "$([ -f "$work/sroot/run/autoupgrade-snapshot-done" ] && echo yes || echo no)"
 assert_contains "release no snapshot stops" "$(SNAPSHOT=release SNAPSHOT_DATASETS="" SNAPSHOT_REQUIRED=yes snap snapshot_before_release </dev/null; echo "rc=$?")" "rc=1"
 assert_contains "release no snapshot goes on" "$(SNAPSHOT=release SNAPSHOT_DATASETS="" SNAPSHOT_REQUIRED=no snap snapshot_before_release </dev/null; echo "rc=$?")" "rc=0"
+# / on its own ZFS and none named: found, the system only. The last one
+# mounted on a place counts, data and a name with odd signs do not
+mkdir -p "$work/sroot/proc"
+cat >"$work/sroot/proc/mounts" <<'MOUNTS'
+rootfs / rootfs rw 0 0
+zpool/ROOT/root-a / zfs rw,relatime,xattr,posixacl 0 0
+/dev/sda1 /boot/efi vfat rw 0 0
+zpool/home /home zfs rw 0 0
+zpool/var /var zfs rw 0 0
+zpool/log /var/log zfs rw 0 0
+zpool/old /opt zfs rw 0 0
+/dev/sdb1 /opt ext4 rw 0 0
+MOUNTS
+assert_eq "snapshot own: the system is found" "zpool/ROOT/root-a zpool/var" "$(SNAPSHOT_DATASETS="" snap snapshot_own)"
+assert_eq "snapshot own: what is named goes before" "rpool/x" "$(SNAPSHOT_DATASETS="rpool/x" snap snapshot_own)"
+assert_eq "snapshot own: a container has none" "" "$(SNAP_NOZFS=1 SNAPSHOT_DATASETS="" snap snapshot_own)"
+rm -f "$work/snap.log"
+sout=$(SNAPSHOT=release SNAPSHOT_DATASETS="" snap snapshot_before_release </dev/null; echo "rc=$?")
+assert_contains "release snapshot found" "$sout" "Snapshot before the release upgrade: zpool/ROOT/root-a@autoupgrade-20"
+assert_contains "release snapshot found ok" "$sout" "rc=0"
+assert_not_contains "release snapshot found: no data" "$(grep '^zfs snapshot' "$work/snap.log")" "home"
+assert_contains "--snapshot found" "$(SNAPSHOT_DATASETS="" snap snapshot_main; echo "rc=$?")" "snapshot zpool/var@autoupgrade-20"
+# Taken elsewhere because its line says so: not again here
+echo "tank/vm/web@autoupgrade-20261130-101500 (on zfshost)" >"$work/sroot/run/autoupgrade-snapshot-done"
+rm -f "$work/snap.log"
+assert_contains "release snapshot found: a note goes before" "$(SNAPSHOT=release SNAPSHOT_DATASETS="" snap snapshot_before_release; echo "rc=$?")" "tank/vm/web@autoupgrade-20261130-101500 (on zfshost)"
+assert_eq "release snapshot found: none here then" 0 "$(grep -c '^zfs snapshot' "$work/snap.log")"
+sed -i 's|^zpool/ROOT/root-a / zfs|/dev/sda2 / ext4|' "$work/sroot/proc/mounts"
+assert_eq "snapshot own: / on another file system" "" "$(SNAPSHOT_DATASETS="" snap snapshot_own)"
+rm -rf "${work:?}/sroot/proc"
 snap_asked() {
     (
         # shellcheck disable=SC2317,SC2329
@@ -6242,7 +6277,7 @@ rm -rf "$sroot"
 
 # The info script: next run from the schedule, boot, autoupgrade's notes,
 # the package database's time, a dom0's guests
-eval "$(sed -n '/^remote_info_script() {/,/^}/p' "$top/tools/deploy.sh")"
+eval "$(sed -n '/^remote_info_script() {/,/^}/p; /^remote_own_zfs_script() {/,/^}/p' "$top/tools/deploy.sh")"
 iroot="$work/info-root"
 rm -rf "$iroot"
 mkdir -p "$iroot/proc" "$iroot/var/lib/autoupgrade/state" "$iroot/lib/apk/db" "$work/infobin"
@@ -6320,6 +6355,22 @@ assert_contains "info waiting only on a dom0" "$(info_of none domU)" " waiting=-
 rm -f "$iroot/var/lib/autoupgrade/state/xen_waiting"
 assert_contains "info nothing waits" "$(info_of none dom0)" " waiting=-"
 # Snapshots: the setting, the datasets of its own, the ones autoupgrade has
+cp "$iroot/proc/mounts" "$work/imounts.keep" 2>/dev/null || true
+printf 'zpool/ROOT/root-a / zfs rw 0 0\nzpool/var /var zfs rw 0 0\nzpool/home /home zfs rw 0 0\n' >"$iroot/proc/mounts"
+printf '#!/bin/sh\nexit "${ZFS_RC:-0}"\n' >"$work/infobin/zfs"
+chmod +x "$work/infobin/zfs"
+iout=$(info_of none none)
+assert_contains "info: / on its own ZFS is found" "$iout" " snapown=2 "
+assert_contains "info: and said to be found" "$iout" " snapauto=1 "
+export ZFS_RC=1
+assert_contains "info: a container has no ZFS of its own" "$(info_of none none)" " snapown=0 "
+unset ZFS_RC
+rm -f "$work/infobin/zfs" "$iroot/proc/mounts"
+
+if [ -f "$work/imounts.keep" ]; then
+    mv "$work/imounts.keep" "$iroot/proc/mounts"
+fi
+
 assert_contains "info: no snapshot setting, none here" "$(info_of none none)" " snap=- snapown=0 snaps=-"
 mkdir -p "$iroot/etc/autoupgrade"
 cp "$iroot/etc/autoupgrade/autoupgrade.conf" "$work/iconf.keep" 2>/dev/null || true
@@ -8116,8 +8167,17 @@ gh_run() (
 assert_eq "holders: the ones that can, as the cache has them" "d0 pve1 named" "$(gh_run 0)"
 assert_eq "holders: with the ones never asked" "d0 pve1 named fresh" "$(gh_run 1)"
 assert_eq "holders: none of those left out" "pve1 fresh" "$(gh_run 1 d0 named)"
-# Not for a plain run, and not for a host with datasets of its own
+# Not for a plain run
 assert_not_contains "snapshot only for a release upgrade" "$(deploy_snap --run sweb)" "Snapshot before"
+# / on its own ZFS: the host takes it, unless its line says who (snap=)
+mkdir -p "$sroot/proc" "$work/s-bin"
+echo 'zpool/ROOT/root-a / zfs rw 0 0' >"$sroot/proc/mounts"
+printf '#!/bin/sh\nexit 0\n' >"$work/s-bin/zfs"
+chmod +x "$work/s-bin/zfs"
+assert_not_contains "snapshot: / on its own ZFS, nobody else asked" "$(PATH="$work/s-bin:$PATH" deploy_snap --run=release-upgrade --set SNAPSHOT=release sweb)" "Snapshot before"
+assert_contains "snapshot: / on its own ZFS, but snap= says who" "$(PATH="$work/s-bin:$PATH" deploy_snap --run=release-upgrade --set SNAPSHOT=release sapp)" "Snapshot before"
+rm -rf "${sroot:?}/proc" "${work:?}/s-bin"
+# Nor for a host with datasets of its own named
 assert_not_contains "snapshot own datasets" "$(deploy_snap --run=release-upgrade --set SNAPSHOT_DATASETS=rpool/ROOT sweb)" "Snapshot before"
 printf 'x root@h snap=nowhere\n' >"$work/t-bad.conf"
 assert_contains "snap= takes host and datasets" "$(DEPLOY_HOSTS="$work/t-bad.conf" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "'snap=nowhere' for x takes NAME:DATASET"

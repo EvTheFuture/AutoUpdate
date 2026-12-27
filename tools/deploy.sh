@@ -990,6 +990,7 @@ SCRIPT
 # line, after the "#host" and "#sched" code ($xen and $sched): times in
 # seconds since 1970 ("-" not known, "?" not readable without root)
 remote_info_script() {
+    remote_own_zfs_script
     cat <<'SCRIPT'
 i_sudo=""
 if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then
@@ -1175,6 +1176,14 @@ fi
 i_conf=$($i_sudo cat "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null)
 i_snap=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT="\{0,1\}\([a-z]*\).*/\1/p' | tail -n 1)
 i_snapown=$(printf '%s\n' "$i_conf" | sed -n 's/^SNAPSHOT_DATASETS=//p' | tail -n 1 | tr -d '"' | wc -w | tr -d ' ')
+# None named, but / is on ZFS here: found (own_zfs), and snapauto says so
+i_snapauto=0
+if [ "$i_snapown" = 0 ]; then
+    i_snapown=$(own_zfs | wc -l | tr -d ' ')
+    if [ "$i_snapown" -gt 0 ]; then
+        i_snapauto=1
+    fi
+fi
 i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
 # The logs: the size of /var/log in KiB, what is free on the file system
 # they are on, and the time here. The control center keeps an earlier
@@ -1233,7 +1242,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
 SCRIPT
 }
 
@@ -7371,6 +7380,40 @@ deploy_log() {
         "$version${gitrev:+ ($gitrev)}" "$_dl_kind" >>"$_dl_file"
 }
 
+# remote_own_zfs_script - own_zfs for a script that runs on a host (it
+# needs $ROOT): the datasets a release upgrade there snapshots when none
+# are named, one per line. As snapshot_own of src/lib/snapshot.sh
+remote_own_zfs_script() {
+    cat <<'SCRIPT'
+own_zfs() (
+    PATH="$PATH:/usr/sbin:/sbin"
+    all=$(awk '
+        BEGIN {
+            n = split("/ /boot /etc /usr /opt /var /var/lib /var/lib/apt /var/lib/dpkg", want, " ")
+        }
+
+        { fs[$2] = ($3 == "zfs" && $1 ~ /^[A-Za-z0-9._:\/+-]+$/) ? $1 : "" }
+
+        END {
+            if (fs["/"] == "")
+                exit
+
+            for (i = 1; i <= n; i++)
+                if (fs[want[i]] != "" && !seen[fs[want[i]]]++)
+                    print fs[want[i]]
+        }' "$ROOT/proc/mounts" 2>/dev/null)
+
+    for ds in $all; do
+        zfs list -H -o name "$ds" >/dev/null 2>&1 || exit 0
+    done
+
+    if [ -n "$all" ]; then
+        printf '%s\n' "$all"
+    fi
+)
+SCRIPT
+}
+
 # snapshot_setting KEY CONF - the host's value of KEY: what this deploy
 # sets (--set, --config) first, then CONF, its autoupgrade.conf lines
 snapshot_setting() {
@@ -7719,7 +7762,9 @@ snapshot_before() {
         _sb_info=$(limited $ssh_cmd $h_opts "$h_target" info </dev/null 2>/dev/null | sed -n 's/^#info //p' | head -n 1)
         _sb_conf=$(printf '%s\n' "$_sb_info" | tr ' ' '\n' | awk -F = '
             $1 == "snap" { print "SNAPSHOT=" $2 }
-            $1 == "snapown" && $2 + 0 > 0 { print "SNAPSHOT_DATASETS=own" }')
+            $1 == "snapown" { own = $2 + 0 }
+            $1 == "snapauto" { auto = $2 + 0 }
+            END { if (own > 0) print (auto ? "SNAPSHOT_FOUND" : "SNAPSHOT_DATASETS") "=own" }')
 
         if [ -z "$_sb_conf" ] && [ -z "$(snapshot_setting SNAPSHOT "")" ]; then
             echo "snapshot: $h_name has not said whether it wants one (an autoupgrade before 0.9.27 there); its SNAPSHOT settings decide"
@@ -7727,7 +7772,15 @@ snapshot_before() {
         fi
     else
         # shellcheck disable=SC2086
-        _sb_conf=$(limited $ssh_cmd $h_opts "$h_target" "grep '^SNAPSHOT' '${DEPLOY_REMOTE_ROOT:-}/etc/autoupgrade/autoupgrade.conf' 2>/dev/null || true" </dev/null 2>/dev/null) || _sb_conf=""
+        _sb_conf=$(ssh_long "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+$(remote_own_zfs_script)
+grep '^SNAPSHOT' \"\$ROOT/etc/autoupgrade/autoupgrade.conf\" 2>/dev/null
+[ -z \"\$(own_zfs)\" ] || echo SNAPSHOT_FOUND=own" 2>/dev/null) || _sb_conf=""
+    fi
+
+    # / on its own ZFS: the host takes it itself, unless its line says who
+    if [ -z "$h_snap" ] && printf '%s\n' "$_sb_conf" | grep -q '^SNAPSHOT_FOUND='; then
+        return 0
     fi
 
     if [ "$(snapshot_setting SNAPSHOT "$_sb_conf")" != release ] || [ -n "$(snapshot_setting SNAPSHOT_DATASETS "$_sb_conf")" ]; then
@@ -16764,8 +16817,8 @@ center_snapshot() {
         if [ "$_cz_to" = release ]; then
             printf '%s\n' "A guest is snapshotted on the host that holds its" \
                 "disks, when U or B starts its release upgrade here." \
-                "A host with ZFS of its own also names its datasets" \
-                "in SNAPSHOT_DATASETS (e, Configure)." \
+                "A host whose / is on ZFS takes it itself; other" \
+                "datasets go into SNAPSHOT_DATASETS (e, Configure)." \
                 "The SNAP column says on in green when it is known" \
                 "who takes the snapshot."
         fi

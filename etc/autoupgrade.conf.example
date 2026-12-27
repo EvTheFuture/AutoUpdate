@@ -431,7 +431,7 @@ HOLD_ALLOW=""
 
 # A ZFS snapshot before a release upgrade: no, or release. This host's own
 # datasets (SNAPSHOT_DATASETS) are snapshotted by the release upgrade
-# itself. A guest does not hold its own disks: leave SNAPSHOT_DATASETS
+# itself. A guest that has no ZFS of its own: leave SNAPSHOT_DATASETS
 # empty there, and tools/deploy.sh --run=release-upgrade (U in its
 # overview) has the snapshot taken on the host that does (the Proxmox VE
 # host, the Xen dom0 or driver domain) before it starts the upgrade.
@@ -441,7 +441,9 @@ SNAPSHOT="no"
 
 # This host's ZFS datasets to snapshot, separated by spaces (rpool/ROOT
 # rpool/var). They are snapshotted together, each by itself: a dataset
-# under one of them is named too when it is wanted
+# under one of them is named too when it is wanted. Empty on a host whose
+# / is on ZFS: the dataset of / and those mounted on /boot, /etc, /usr,
+# /opt, /var and /var/lib (with the package databases), no data
 SNAPSHOT_DATASETS=""
 
 # Snapshots kept of each dataset or guest; older ones made by autoupgrade

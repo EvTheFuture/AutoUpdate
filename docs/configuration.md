@@ -125,7 +125,7 @@ services:
 | Key | Default | Notes |
 |---|---|---|
 | `SNAPSHOT` | `no` | `release`: a ZFS snapshot before a release upgrade |
-| `SNAPSHOT_DATASETS` | empty | this host's own datasets to snapshot, separated by spaces; empty on a guest, whose disks another host holds |
+| `SNAPSHOT_DATASETS` | empty | this host's own datasets to snapshot, separated by spaces. Empty on a host whose `/` is on ZFS: the dataset of `/` and those mounted on `/boot`, `/etc`, `/usr`, `/opt`, `/var` and `/var/lib` (since 0.9.156). Empty on a guest without ZFS of its own: another host holds its disks |
 | `SNAPSHOT_KEEP` | `3` | autoupgrade's snapshots kept of each dataset or guest |
 | `SNAPSHOT_KEEP_DAYS` | `7` | days each of them is kept whatever `SNAPSHOT_KEEP` says (several release upgrades in a day, a fault found later); `0` for none |
 | `FIREWALL_KEEP` | `yes` | the packet filter through an upgrade. Before one, the rules `iptables` and `ip6tables` have loaded are counted and kept (`firewall/` in the state directory). After it, before any reboot: when their commands are gone though rules are loaded, they are installed again; when they use nftables now and do not see the rules the old ones loaded (Alpine 3.19), the rules loaded now are written to the file the service of the package loads at boot (what was there is kept next to it) and the service is marked stopped (`rc-service NAME zap`), because it would otherwise save an empty rule set over them at the reboot (`SAVE_ON_STOP=yes`, its default); the new commands are tried on the rules first. `report`: only said. Whenever it is not right the run ends with ACTION NEEDED and does not reboot by itself |
@@ -133,7 +133,7 @@ services:
 | `SNAPSHOT_REQUIRED` | `yes` | no snapshot stops the release upgrade; `no` goes on with a warning |
 
 With `SNAPSHOT="release"` a host with ZFS of its own snapshots
-`SNAPSHOT_DATASETS` (together, as `pool/data@autoupgrade-YYYYMMDD-HHMMSS`)
+`SNAPSHOT_DATASETS`, or the system itself (together, as `pool/data@autoupgrade-YYYYMMDD-HHMMSS`)
 before the package sources are switched. A guest cannot snapshot its own
 disks: `tools/deploy.sh --run=release-upgrade` (`U` and `B` in its
 overview) has it done on the host that holds them and tells the guest, see

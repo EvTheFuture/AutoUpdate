@@ -114,7 +114,8 @@ Options:
                   reboot and could not be started again (storage that
                   waited for a passphrase)
   --snapshot      a ZFS snapshot now, as before a release upgrade
-                  (SNAPSHOT): of SNAPSHOT_DATASETS, or of what is named: a
+                  (SNAPSHOT): of SNAPSHOT_DATASETS (empty: of the system
+                  itself, when / is on ZFS), or of what is named: a
                   dataset (pool/data), the volume behind a device or file
                   (/dev/zvol/pool/vm), or a guest of this host by its name
                   (Proxmox VE: qm or pct snapshot; Xen dom0: the volumes

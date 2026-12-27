@@ -2,7 +2,8 @@
 # snapshot.sh - ZFS snapshots before a release upgrade (SNAPSHOT=release)
 #
 # "autoupgrade --snapshot [WHAT...]" takes them on the host that holds the
-# data: its own datasets (SNAPSHOT_DATASETS) without arguments, else each
+# data: its own datasets (SNAPSHOT_DATASETS, or found: snapshot_own)
+# without arguments, else each
 # WHAT: a dataset (pool/data), a device or file (/dev/zvol/pool/vm) or a
 # guest by its name. A Proxmox VE guest is snapshotted with qm or pct (all
 # its disks and its configuration), a Xen guest by the volumes its disks
@@ -362,16 +363,58 @@ snapshot_xen() {
     return "$_sx_rc"
 }
 
+# snapshot_own - this host's own datasets, on one line: SNAPSHOT_DATASETS,
+# or with that empty on a host whose / is ZFS the dataset of / and those
+# mounted where an upgrade writes too. Data (/home, /srv and the like) is
+# not among them. Nothing where zfs does not know the dataset: a container
+# sees the one of its host as its / (tools/deploy.sh looks the same way:
+# remote_own_zfs_script)
+snapshot_own() {
+    if [ -n "$SNAPSHOT_DATASETS" ]; then
+        printf '%s\n' "$SNAPSHOT_DATASETS"
+        return 0
+    fi
+
+    have zfs || return 0
+
+    _so_all=$(awk '
+        BEGIN {
+            n = split("/ /boot /etc /usr /opt /var /var/lib /var/lib/apt /var/lib/dpkg", want, " ")
+        }
+
+        # The last one mounted on a place is the one seen there
+        { fs[$2] = ($3 == "zfs" && $1 ~ /^[A-Za-z0-9._:\/+-]+$/) ? $1 : "" }
+
+        END {
+            if (fs["/"] == "")
+                exit
+
+            for (i = 1; i <= n; i++)
+                if (fs[want[i]] != "" && !seen[fs[want[i]]]++)
+                    print fs[want[i]]
+        }' "$AU_ROOT/proc/mounts" 2>/dev/null)
+
+    for _so_ds in $_so_all; do
+
+        if ! zfs list -H -o name "$_so_ds" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+
+    printf '%s\n' "$_so_all" | words_line
+}
+
 # snapshot_main WHAT... - --snapshot: see the top of this file
 snapshot_main() {
     if [ $# = 0 ]; then
+        _sm_own=$(snapshot_own)
 
-        if [ -z "$SNAPSHOT_DATASETS" ]; then
-            die "nothing to snapshot: SNAPSHOT_DATASETS is empty, and no dataset, device or guest was named"
+        if [ -z "$_sm_own" ]; then
+            die "nothing to snapshot: / is not on ZFS here, SNAPSHOT_DATASETS is empty, and no dataset, device or guest was named"
         fi
 
         # shellcheck disable=SC2086
-        snapshot_zfs $SNAPSHOT_DATASETS
+        snapshot_zfs $_sm_own
         return
     fi
 
@@ -442,9 +485,18 @@ snapshot_before_release() {
         return 0
     fi
 
-    if [ -n "$SNAPSHOT_DATASETS" ]; then
+    _sb_note=$AU_ROOT$AU_SNAPSHOT_NOTE
+    _sb_own=$(snapshot_own)
+
+    # A note goes before datasets that were only found: snap= on the line
+    # of this host had it taken elsewhere
+    if [ -z "$SNAPSHOT_DATASETS" ] && [ -f "$_sb_note" ]; then
+        _sb_own=""
+    fi
+
+    if [ -n "$_sb_own" ]; then
         # shellcheck disable=SC2086
-        if _sb_out=$(snapshot_zfs $SNAPSHOT_DATASETS); then
+        if _sb_out=$(snapshot_zfs $_sb_own); then
             report_line "Snapshot before the release upgrade: $(printf '%s\n' "$_sb_out" | sed 's/^snapshot //' | words_line)"
             return 0
         fi
@@ -460,8 +512,6 @@ snapshot_before_release() {
 
     # The disks are held elsewhere: tools/deploy.sh had the snapshot taken
     # there and says so here, not long ago
-    _sb_note=$AU_ROOT$AU_SNAPSHOT_NOTE
-
     if [ -f "$_sb_note" ] && [ $(($(date +%s) - $(date -r "$_sb_note" +%s 2>/dev/null || echo 0))) -lt 7200 ]; then
         report_line "Snapshot before the release upgrade: $(words_line <"$_sb_note")"
         rm -f "$_sb_note"

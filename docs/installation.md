@@ -810,10 +810,14 @@ A host can have a ZFS snapshot taken before its release upgrade (`U`, `B`
 in the overview, `--run=release-upgrade`): `SNAPSHOT="release"` in its
 settings.
 
-- A host with ZFS of its own names its datasets in `SNAPSHOT_DATASETS`
-  and snapshots them itself, also when the release upgrade is started by
-  hand on it.
-- A guest does not hold its own disks. With `SNAPSHOT_DATASETS` empty,
+- A host whose `/` is on ZFS takes it itself, also when the release
+  upgrade is started by hand on it: of the dataset of `/` and those
+  mounted on `/boot`, `/etc`, `/usr`, `/opt`, `/var` and `/var/lib`.
+  Nothing is to be set for that (since 0.9.156; `r` on the host once
+  after the update). Data such as `/home` is not among them: name what
+  you want instead in `SNAPSHOT_DATASETS`, the system's own too. A
+  `snap=` on the host's line goes before what is found.
+- A guest has no ZFS of its own as a rule. With `SNAPSHOT_DATASETS` empty,
   `deploy.sh` has the snapshot taken on the host that holds them before
   it starts the upgrade, and leaves the guest a note that says so:
   - a Proxmox VE VM or container: on its Proxmox VE host, with `qm
