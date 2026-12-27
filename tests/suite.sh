@@ -6357,6 +6357,7 @@ assert_contains "info nothing waits" "$(info_of none dom0)" " waiting=-"
 # Snapshots: the setting, the datasets of its own, the ones autoupgrade has
 cp "$iroot/proc/mounts" "$work/imounts.keep" 2>/dev/null || true
 printf 'zpool/ROOT/root-a / zfs rw 0 0\nzpool/var /var zfs rw 0 0\nzpool/home /home zfs rw 0 0\n' >"$iroot/proc/mounts"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\nexit "${ZFS_RC:-0}"\n' >"$work/infobin/zfs"
 chmod +x "$work/infobin/zfs"
 iout=$(info_of none none)
