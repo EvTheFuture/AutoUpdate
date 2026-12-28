@@ -1347,8 +1347,10 @@ echo "placeholder root=ZFS=pool/ROOT/dom0 ro quiet" >"$gxroot/proc/cmdline"
 # gx_cfg DEFAULT KERNEL... - a grub.cfg as grub-mkconfig writes it without
 # submenus: the kernels alone, then each Xen file with each of them
 gx_cfg() {
+    # shellcheck disable=SC2016
     printf 'if [ "${next_entry}" ] ; then\n   set default="${next_entry}"\nelse\n   set default="%s"\nfi\n' "$1"
     shift
+    # shellcheck disable=SC2016
     printf 'function load_video {\n  if [ x$feature_all_video_module = xy ]; then\n    insmod all_video\n  fi\n}\n### BEGIN /etc/grub.d/10_linux ###\n'
 
     for gx_k in "$@"; do
@@ -7138,6 +7140,8 @@ printf 'x root@10.2.0.9 tags=a,,b\n' >"$work/g-bad.conf"
 assert_contains "tags refused" "$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "takes tags with commas between them"
 # A wrong line in the hosts file: said, and not waited for without end
 printf 'x root@10.2.0.9 on=e,u\ny root@10.2.0.8\n' >"$work/g-bad.conf"
+# The shell may be two words (busybox ash)
+# shellcheck disable=SC2086
 gout=$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" DEPLOY_STATUS="$work/g-bad.cache" SSH=false EOL_CHECK=no \
     timeout 60 $AU_TEST_SHELL "$top/tools/deploy.sh" --refresh 2>&1 </dev/null; echo "rc=$?")
 assert_contains "refresh with a wrong line: said" "$gout" "'on=e,u' for x takes a name"
@@ -8328,6 +8332,8 @@ mkfifo "$sr/root/.ssh/master"
 ssh_take() {
     (
         eval "$(sed -n "/^remote_$1_script() {/,/^SCRIPT\$/p" "$top/tools/deploy.sh"; echo '}')"
+        # The shell may be two words (busybox ash)
+        # shellcheck disable=SC2086
         "remote_$1_script" | env ${2:+KEYS="$2"} ROOT="$sr" MODE=take XPATH="${3:-}" LAST="${4:-}" $AU_TEST_SHELL >"$work/ssh.out" 2>"$work/ssh.err"
     )
     sed '/^#data$/q' "$work/ssh.out" >"$work/ssh.head" 2>/dev/null

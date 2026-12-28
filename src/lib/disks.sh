@@ -123,6 +123,8 @@ disks_md() {
 # ONLINE or has lost data, warn when one works and zpool status has
 # something against it all the same (errors that were put right)
 disks_zfs() (
+    # Meant for this subshell only
+    # shellcheck disable=SC2030
     PATH="$PATH:/usr/sbin:/sbin"
     LC_ALL=C
     export PATH LC_ALL
@@ -222,6 +224,8 @@ disks_details() {
     fi
 
     if disks_zfs | grep -q '^\(warn\|fail\) ZFS pool '; then
+        # The PATH of disks_zfs is its own, so given here again
+        # shellcheck disable=SC2031
         PATH="$PATH:/usr/sbin:/sbin" timeout 20 zpool status -x 2>/dev/null 9>&- </dev/null
     fi
 }

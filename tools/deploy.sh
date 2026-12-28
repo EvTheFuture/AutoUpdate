@@ -8936,6 +8936,8 @@ deploy_host_do() {
 
     # The output is shown as it comes, the "#host" and "#phase" lines kept
     # aside; the exit status of ssh is kept in a file, a pipe would lose it
+    # The single quotes are the program of awk_live
+    # shellcheck disable=SC2016
     {
         # shellcheck disable=SC2086
         if [ "$access" = gate ]; then
