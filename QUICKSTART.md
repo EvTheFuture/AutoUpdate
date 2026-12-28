@@ -89,7 +89,7 @@ autoupgrade-deploy --center
 | `b` | run now and reboot if needed |
 | `U`, `B` | release upgrade, and with a reboot |
 | `p`, `P` | backup of the marked hosts, of every host |
-| `v` | the runs started here and their output |
+| `v` | the runs started here and their output; with several hosts a list of them: Enter on one shows its live output, Left and Right there go to the other hosts |
 | `S` | hosts file, common settings, program settings |
 | `?` | every key |
 

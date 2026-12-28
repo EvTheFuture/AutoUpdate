@@ -6345,11 +6345,53 @@ jl_run() (
     DEPLOY_RESULTS="$work/jl-res"
     jobs_live "$work/jl/wave-2" 3
 )
+echo "it says this" >"$work/jl/wave-2/1/out"
 jl_run
+assert_eq "live: what the one at work says" "it says this" "$(cat "$work/jl-res/wave-2-1.live")"
+assert_eq "live: not of the one that waits" no "$([ -e "$work/jl-res/wave-2-2.live" ] && echo yes || echo no)"
 assert_eq "live: the one at work, its step" "wave-2-1|h1|run|upgrading packages" "$(sed -n 1p "$work/jl-res/live" | cut -f 1-4 | tr '\t' '|')"
 assert_eq "live: how long it has been at it" yes "$(awk -F '\t' 'NR == 1 { print ($5 >= 75 && $5 <= 80 ? "yes" : "no: " $5) }' "$work/jl-res/live")"
 assert_eq "live: the one that waits" "wave-2-2|h2|wait||0" "$(sed -n 2p "$work/jl-res/live" | tr '\t' '|')"
 assert_eq "live: not the one that ended" 2 "$(grep -c . "$work/jl-res/live")"
+
+# What a host says is there to look at while it is at work, on any awk:
+# this one says a line and goes on when that was seen (or after 30 s)
+cat >"$work/live-run" <<STUB
+#!/bin/sh
+echo "Upgrading the first package"
+_i=0
+
+while [ ! -e "$work/live-seen" ] && [ "\$_i" -lt 30 ]; do
+    sleep 1
+    _i=\$((_i + 1))
+done
+
+echo "Result: OK"
+STUB
+chmod +x "$work/live-run"
+rm -rf "$work/live-seen" "$work/p-live"
+DEPLOY_RUN_CMD="$work/live-run" DEPLOY_RESULTS="$work/p-live" deploy_par --run --no-check pa pc >"$work/p-live.out" 2>&1 &
+live_pid=$!
+live_got=no
+live_i=0
+
+while kill -0 "$live_pid" 2>/dev/null && [ "$live_i" -lt 250 ]; do
+
+    if cat "$work/p-live/"*.live 2>/dev/null | grep -q "Upgrading the first package"; then
+        live_got=yes
+        break
+    fi
+
+    sleep 0.1
+    live_i=$((live_i + 1))
+done
+
+: >"$work/live-seen"
+wait "$live_pid"
+assert_eq "live: a line is there while the host is at work" yes "$live_got"
+assert_eq "live: over, all it said is kept, nothing to follow" "2 0" \
+    "$(cat "$work/p-live/"*.out | grep -c 'Upgrading the first package') $(find "$work/p-live" -name '*.live' | grep -c .)"
+
 DEPLOY_CHECK_CMD="$work/check-warn" DEPLOY_RESULTS="$work/p-warn" deploy_par pa pc >/dev/null
 assert_eq "results: a warning is one" "pa 1|pc 1" "$(cut -f 2,3 "$work/p-warn/hosts" | tr '\t' ' ' | sort | paste -s -d '|' -)"
 assert_contains "results: with what was found, to open" "$(cat "$work/p-warn/$(awk -F '\t' '$2 == "pa" { print $1 }' "$work/p-warn/hosts")")" "[warn] the clock is off"
@@ -6360,20 +6402,23 @@ cres() {
     printf '%s\n' "$1" | tr ' ' '\n' >"$work/cres.keys"
     : >"$work/cres.rows"
     (
-        eval "$(sed -n '/^center_results() {/,/^}/p; /^center_results_rows() {/,/^}/p' "$top/tools/deploy.sh")"
+        eval "$(sed -n '/^center_results() {/,/^}/p; /^center_results_rows() {/,/^}/p; /^center_results_host() {/,/^}/p' "$top/tools/deploy.sh")"
         stage=$work
-        TERM_ROWS=30
+        TERM_ROWS=${CRES_ROWS:-30}
+        TERM_COLS=60
         M_WARN=W
         M_GOOD=G
         M_BAD=B
         mkdir -p "$work/cres-runs"
         rm -rf "$work/cres-runs/r1.d"
         cp -R "$work/p-results" "$work/cres-runs/r1.d"
+        rm -f "$work/cres-runs/r1.d/"*.live
 
         # CRES_LIVE: the run goes on, with these two files of it
         if [ -n "${CRES_LIVE:-}" ]; then
             cp "$work/cres.live" "$work/cres-runs/r1.d/live"
             cp "$work/cres.todo" "$work/cres-runs/r1.d/todo"
+            cp "$work/cres.says" "$work/cres-runs/r1.d/wave-1-7.live"
         fi
 
         echo "deploy.sh pa pb pc" >"$work/cres-runs/r1.cmd"
@@ -6388,8 +6433,11 @@ cres() {
         ui_measure() { :; }
         ui_rows_reset() { : >"$work/cres.rows"; }
         ui_row_set() { printf '%s\n' "$2" >>"$work/cres.rows"; }
-        ui_flush() { cp "$work/cres.rows" "$work/cres.screen"; }
-        ui_pager() { echo "pager $1" >>"$work/cres.screen"; }
+        ui_flush() {
+            cp "$work/cres.rows" "$work/cres.screen"
+            { echo "== $1"; cat "$work/cres.rows"; } >>"$work/cres.all"
+        }
+        clip_copy() { cp "$1" "$work/cres.clip"; clip_how=stub; }
         tui_key() {
             _tk_k=$(head -n 1 "$work/cres.keys")
             sed 1d "$work/cres.keys" >"$work/cres.keys.new"
@@ -6399,11 +6447,15 @@ cres() {
             if [ "$_tk_k" = over ]; then
                 : >"$work/cres.over"
                 _tk_k=tick
+            elif [ "$_tk_k" = more ]; then
+                # The host at work says one more line, and a second passes
+                echo "one more line" >>"$work/cres-runs/r1.d/wave-1-7.live"
+                _tk_k=tick
             fi
 
             printf '%s\n' "$_tk_k"
         }
-        rm -f "$work/cres.over" "$work/cres.did"
+        rm -f "$work/cres.over" "$work/cres.did" "$work/cres.all"
         center_results r1
         echo "over=${cr_over:-}" >>"$work/cres.screen"
     ) >/dev/null 2>&1
@@ -6425,6 +6477,7 @@ assert_contains "results list: left, not ended" "$(cres q)" "over=0"
 # with something wrong and the fine ones
 printf 'wave-1-7\tpd\trun\trebooting, gone for 0:15\t221\nwave-1-8\tpe\twait\t\t0\n' >"$work/cres.live"
 printf 'pf\t2\n' >"$work/cres.todo"
+printf '\033[32m==>\033[0m pd (root@pd)\r\n  [ 10%%] one\r  [ 99%%] Setting up sudo\n  [warn] a warning\n' >"$work/cres.says"
 cout=$(CRES_LIVE=1 cres q)
 assert_contains "run list: how many of which" "$cout" "6 host(s): 1 at work, 2 waiting, 1 failed, 0 with warnings, 2 fine"
 assert_contains "run list: the failed one first" "$(printf '%s\n' "$cout" | sed -n 2p)" "B>+ pb  FAILED (no tunnel): "
@@ -6432,8 +6485,46 @@ assert_contains "run list: the one at work, its step and its time" "$(printf '%s
 assert_contains "run list: the one that waits" "$(printf '%s\n' "$cout" | sed -n 4p)" "pe  waits"
 assert_contains "run list: the one of a wave to come" "$(printf '%s\n' "$cout" | sed -n 5p)" "pf  waits for wave 2"
 assert_contains "run list: the fine ones last" "$(printf '%s\n' "$cout" | sed -n 6p)" "G   pa  done"
-assert_contains "run list: nothing to open on one at work" "$(CRES_LIVE=1 cres 'down right q')" "it is at work: o shows what the run writes as it comes"
-assert_contains "run list: nor its output yet" "$(CRES_LIVE=1 cres 'down l q')" "it has not ended yet"
+# One host of it: what it says as it comes, and on to the next and the one
+# before with the arrows, in the order of the list
+CRES_LIVE=1 cres 'down enter esc q' >/dev/null
+cout=$(cat "$work/cres.all")
+assert_contains "run host: Enter on one at work shows its output" "$cout" "== Output of pd"
+assert_contains "run host: which of how many, and its step" "$cout" "pd (2 of 6)  rebooting, gone for 0:15  3:41"
+assert_contains "run host: without colours" "$cout" "
+==> pd (root@pd)
+"
+assert_contains "run host: a line written over is its last state" "$cout" "
+  [ 99%] Setting up sudo
+"
+assert_contains "run host: a warning in its colour" "$cout" "W  [warn] a warning"
+assert_contains "run host: back in the list, the cursor on it" "$(tail -n 7 "$work/cres.all")" ">  pd  "
+CRES_LIVE=1 cres 'down l more esc q' >/dev/null
+assert_contains "run host: a line more a second later" "$(cat "$work/cres.all")" "one more line"
+CRES_LIVE=1 cres 'down l right right esc q' >/dev/null
+assert_eq "run host: Right goes on" "pd pe pf" "$(sed -n 's/^== Output of //p' "$work/cres.all" | paste -s -d ' ' -)"
+assert_contains "run host: one that waits" "$(cat "$work/cres.all")" "It waits for its turn. What it says comes here when it starts."
+assert_contains "run host: the cursor goes along" "$(tail -n 7 "$work/cres.all")" ">  pf  "
+CRES_LIVE=1 cres 'l left left esc q' >/dev/null
+assert_eq "run host: Left from the first is the last" "pb pc pa" "$(sed -n 's/^== Output of //p' "$work/cres.all" | paste -s -d ' ' -)"
+assert_contains "run host: one that ended, all it said" "$(cat "$work/cres.all")" "B""pb (1 of 6)  FAILED (no tunnel)"
+CRES_LIVE=1 cres 'down l over tick esc tick q' >/dev/null
+assert_contains "run host: a run that ends while one is watched" "$(cat "$work/cres.screen")" "over=1"
+cres 'l c esc q' >/dev/null
+assert_contains "run host: of a run that is over" "$(cat "$work/cres.all")" "== Output of pb"
+assert_contains "run host: copied" "$(cat "$work/cres.clip")" "cannot open the tunnel"
+
+# More than a page: the end of it, Up stands still while more comes, End
+# follows again; a line too long goes on in the next row
+cp "$work/cres.says" "$work/cres.says.keep"
+awk 'BEGIN { for (i = 1; i <= 30; i++) print "line " i; for (i = 0; i < 70; i++) printf "x"; print "END" }' >"$work/cres.says"
+CRES_ROWS=17 CRES_LIVE=1 cres 'down l up more more end esc q' >/dev/null
+assert_eq "run host: follows, stands still, follows" "23-32 of 32, following|22-31 of 32, stands still (End follows again)|22-31 of 33, stands still (End follows again)|22-31 of 34, stands still (End follows again)|25-34 of 34, following" \
+    "$(sed -n 's/^lines //p' "$work/cres.all" | paste -s -d '|' -)"
+assert_contains "run host: a long line goes on" "$(cat "$work/cres.all")" "
+xxxxxxxxxxxxxxxxEND
+"
+mv "$work/cres.says.keep" "$work/cres.says"
 assert_contains "run list: a second passes, it is still there" "$(CRES_LIVE=1 cres 'tick tick q')" "1 at work, 2 waiting"
 CRES_LIVE=1 cres 'o q' >/dev/null
 assert_eq "run list: o shows what the run writes" "output r1" "$(cat "$work/cres.did")"

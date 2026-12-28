@@ -8844,6 +8844,17 @@ deploy_host() {
     rm -f "$_dhb_f"
 }
 
+# awk_live ARGS... - awk that takes each line as it comes. mawk, the awk of
+# Debian and Ubuntu, waits for a full buffer unless told not to, and what a
+# host says and the step it is at would show only when it is done
+awk_live() {
+
+    case "$(awk -W version 2>&1 </dev/null | sed -n 1p)" in
+    mawk*) awk -W interactive "$@" ;;
+    *) awk "$@" ;;
+    esac
+}
+
 # deploy_host_do NAME DIR - deploy to one host: the output on stdout, what
 # it does now in DIR/phase; DIR/rc, DIR/status and DIR/problem for the end
 # shellcheck disable=SC2317,SC2329
@@ -8944,7 +8955,7 @@ $remote_script"; then
         else
             echo "$?" >"$_dh_dir/ssh.rc"
         fi
-    } | awk -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
+    } | awk_live -v f="$_dh_dir/hostline" -v c="$_dh_dir/checkline" -v p="$_dh_dir/phase" -v rr="$_dh_dir/run.rc" \
         -v rb="$_dh_dir/run.rebooting" -v rd="$_dh_dir/run.delayed" -v bi="$_dh_dir/bootid" -v rl="$_dh_dir/run.log" -v hv="$_dh_dir/have" \
         -v xw="$_dh_dir/xennet.warn" -v sc="$_dh_dir/sched" -v inf="$_dh_dir/info" -v nr="$_dh_dir/notify.rc" \
         -v gt="$_dh_dir/gate" -v ir="$_dh_dir/isrouter" \
@@ -10355,6 +10366,12 @@ jobs_live() {
 
         if [ -f "$_jl_d/start" ]; then
             read -r _jl_s <"$_jl_d/start" || true
+
+            # What it says, as it comes, for who looks at this host
+            if [ ! -L "$DEPLOY_RESULTS/$r_id.live" ]; then
+                ln -s "$_jl_d/out" "$DEPLOY_RESULTS/$r_id.live" 2>/dev/null || true
+            fi
+
             read -r _jl_p <"$_jl_d/phase" 2>/dev/null || true
             printf '%s\t%s\trun\t%s\t%s\n' "$r_id" "$_jl_n" "$_jl_p" "$((_jl_now - ${_jl_s:-$_jl_now}))" >>"$DEPLOY_RESULTS/live.new"
         else
@@ -10381,6 +10398,7 @@ result_keep() {
     _rk_n=$r_id
     printf '%s\t%s\t%s\t%s\n' "$_rk_n" "$(cat "$1/name")" "$2" "$3" >>"$DEPLOY_RESULTS/hosts"
     sed "s/$(printf '\033')\\[[0-9;]*m//g" "$1/out" 2>/dev/null | tr -d '\r' >"$DEPLOY_RESULTS/$_rk_n.out"
+    rm -f "$DEPLOY_RESULTS/$_rk_n.live"
 
     if [ -n "$4" ] && [ -s "$4" ]; then
         sed "s/$(printf '\033')\\[[0-9;]*m//g" "$4" | tr -d '\r' >"$DEPLOY_RESULTS/$_rk_n"
@@ -14127,7 +14145,8 @@ center_results_rows() {
 
 # center_results ID - the hosts of a run, a line each (center_results_rows):
 # a host with something to say opens to it (Right, Enter) and closes again
-# (Left), * opens every one that has, l shows everything a host said.
+# (Left), * opens every one that has, l shows everything a host said, as
+# it comes for one at work (center_results_host; Enter does that too).
 # While the run goes on the list follows it, every second, o shows what
 # the run writes as it comes and a aborts it (asked once more); cr_over
 # is 1 when it returns because a run that went on is over, else 0 (the
@@ -14243,13 +14262,18 @@ EOF
 
         if [ "$_cr_live" = 1 ]; then
             ui_flush "Run going on: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
-                "Enter open, l host output, o live output, a abort, Esc back (it goes on)"
+                "Enter open, l live output of the host, o of the whole run, a abort, Esc back (it goes on)"
             _cr_key=$(tui_wait=10 tui_key)
         else
             ui_flush "How it went: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
                 "Up/Down move, Right/Enter open, Left close, * open all with something, c close all, l all it said, q back"
             _cr_key=$(tui_key)
         fi
+
+        # Enter on a host at work: what it says, as it comes
+        case "$_cr_kind $_cr_key" in
+        "run right" | "run enter" | "run +" | "run  ") _cr_key=l ;;
+        esac
 
         case "$_cr_key" in
         tick) ;;
@@ -14296,9 +14320,7 @@ EOF
                 _cr_open=$(printf '%s' "$_cr_open" | sed "s/ $_cr_id / /")
                 ;;
             *)
-                if [ "$_cr_kind" = run ]; then
-                    _cr_msg="it is at work: o shows what the run writes as it comes"
-                elif [ "$_cr_kind" = wait ]; then
+                if [ "$_cr_kind" = wait ]; then
                     _cr_msg="it waits for its turn"
                 elif [ -s "$_cr_d/$_cr_id" ]; then
                     _cr_open="$_cr_open$_cr_id "
@@ -14320,13 +14342,10 @@ EOF
             ;;
         c) _cr_open=" " ;;
         l)
-            if [ "$_cr_kind" != end ]; then
-                _cr_msg="it has not ended yet: o shows what the run writes as it comes"
-            elif [ -s "$_cr_d/$_cr_id.out" ]; then
-                ui_pager "$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 2)" "$_cr_d/$_cr_id.out"
-            else
-                _cr_msg="it said nothing"
-            fi
+            center_results_host "$1" "$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 2)"
+
+            # The cursor goes to the host that was looked at last
+            _cr_id=$(awk -F '\t' -v n="$crh_name" '$2 == n { print $1; exit }' "$stage/cr.hosts")
             ;;
         o | O)
             if [ "$_cr_live" = 1 ]; then
@@ -14351,6 +14370,196 @@ EOF
             ;;
         q | Q | esc | eof) return 0 ;;
         esac
+    done
+}
+
+# center_results_host ID NAME - what the host NAME says in the run ID: all
+# of it when it has ended, as it comes while it is at work (the end of it,
+# every second, until one scrolls up; End follows again). Left and Right
+# go to the host before and after it, in the order they had when this was
+# opened. crh_name is the host shown last
+center_results_host() {
+    _ch_d=$(center_runs_dir)/$1.d
+    crh_name=$2
+    _ch_follow=1
+    _ch_top=0
+    _ch_was=""
+    _ch_msg=""
+    cut -f 2 "$stage/cr.hosts" >"$stage/ch.names"
+    : >"$stage/ch.lines"
+    ui_term_raw
+
+    while :; do
+        _ch_live=0
+
+        if center_run_alive "$1"; then
+            _ch_live=1
+        fi
+
+        center_results_rows "$_ch_d" "$_ch_live" >"$stage/cr.hosts"
+        ui_measure
+        _ch_page=$((TERM_ROWS - 7))
+        _ch_all=$(wc -l <"$stage/ch.names" | tr -d ' ')
+        _ch_at=$(awk -v n="$crh_name" '$0 == n { print NR; exit }' "$stage/ch.names")
+        _ch_at=${_ch_at:-1}
+        _ch_row=$(awk -F '\t' -v n="$crh_name" '$2 == n { print; exit }' "$stage/cr.hosts")
+        _ch_id=$(printf '%s\n' "$_ch_row" | cut -f 1)
+        _ch_sev=$(printf '%s\n' "$_ch_row" | cut -f 3)
+        _ch_say=$(printf '%s\n' "$_ch_row" | cut -f 4)
+        _ch_kind=$(printf '%s\n' "$_ch_row" | cut -f 5)
+        _ch_file=""
+
+        if [ -n "$_ch_id" ] && [ -f "$_ch_d/$_ch_id.out" ]; then
+            _ch_file=$_ch_d/$_ch_id.out
+        elif [ -n "$_ch_id" ] && [ -f "$_ch_d/$_ch_id.live" ]; then
+            _ch_file=$_ch_d/$_ch_id.live
+        fi
+
+        # Its lines as they are shown, made again only when there is more
+        # of it: without colours, of a line that was written over the last
+        # of it, and a long one goes on in the next row
+        _ch_is="$crh_name $_ch_file $TERM_COLS"
+
+        if [ -n "$_ch_file" ]; then
+            _ch_is="$_ch_is $(wc -c <"$_ch_file" 2>/dev/null | tr -d ' ')"
+        fi
+
+        if [ "$_ch_is" != "$_ch_was" ]; then
+            _ch_was=$_ch_is
+            : >"$stage/ch.text"
+
+            if [ -n "$_ch_file" ]; then
+                sed "s/$(printf '\033')\\[[0-9;?]*[A-Za-z]//g; s/$(printf '\r')*\$//; s/.*$(printf '\r')//" "$_ch_file" 2>/dev/null |
+                    tr -d '\001-\010\013-\037' >"$stage/ch.text" || true
+            fi
+
+            awk -v w="$((TERM_COLS - 6))" -v mw="$M_WARN" -v mb="$M_BAD" '
+                {
+                    gsub(/\t/, "    ")
+                    m = ($0 ~ /^ *\[FAIL\]/ ? mb : $0 ~ /^ *\[warn\]/ ? mw : "")
+
+                    if (w < 20)
+                        w = 20
+
+                    do {
+                        print m substr($0, 1, w)
+                        $0 = substr($0, w + 1)
+                    } while (length($0) > 0)
+                }' "$stage/ch.text" >"$stage/ch.lines"
+        fi
+
+        _ch_n=$(wc -l <"$stage/ch.lines" | tr -d ' ')
+        _ch_max=$((_ch_n - _ch_page))
+
+        if [ "$_ch_max" -lt 0 ]; then
+            _ch_max=0
+        fi
+
+        if [ "$_ch_follow" = 1 ] || [ "$_ch_top" -gt "$_ch_max" ]; then
+            _ch_top=$_ch_max
+        fi
+
+        ui_rows_reset
+
+        case "$_ch_kind$_ch_sev" in
+        end2) _ch_col=$M_BAD ;;
+        end1) _ch_col=$M_WARN ;;
+        end*) _ch_col=$M_GOOD ;;
+        *) _ch_col="" ;;
+        esac
+
+        ui_row_set 1 "$_ch_col$crh_name ($_ch_at of $_ch_all)  $_ch_say"
+        _ch_slot=3
+
+        if [ "$_ch_n" = 0 ]; then
+
+            case "$_ch_kind" in
+            wait) ui_row_set 3 "It waits for its turn. What it says comes here when it starts." ;;
+            run) ui_row_set 3 "It has said nothing yet." ;;
+            *) ui_row_set 3 "It said nothing." ;;
+            esac
+        else
+
+            while IFS= read -r _ch_l; do
+                ui_row_set "$_ch_slot" "$_ch_l"
+                _ch_slot=$((_ch_slot + 1))
+            done <<EOF
+$(sed -n "$((_ch_top + 1)),$((_ch_top + _ch_page))p" "$stage/ch.lines")
+EOF
+        fi
+
+        if [ -n "$_ch_msg" ]; then
+            ui_row_set $((TERM_ROWS - 4)) "$_ch_msg"
+        elif [ "$_ch_n" -gt "$_ch_page" ]; then
+            _ch_l="lines $((_ch_top + 1))-$((_ch_top + _ch_page)) of $_ch_n"
+
+            if [ "$_ch_kind" = run ] && [ "$_ch_follow" = 1 ]; then
+                _ch_l="$_ch_l, following"
+            elif [ "$_ch_kind" = run ]; then
+                _ch_l="$_ch_l, stands still (End follows again)"
+            fi
+
+            ui_row_set $((TERM_ROWS - 4)) "$_ch_l"
+        fi
+
+        _ch_msg=""
+        ui_flush "Output of $crh_name" "Left/Right other host, Up/Down PgUp/PgDn scroll, Home, End, c copy, Esc back to the list"
+
+        if [ "$_ch_live" = 1 ]; then
+            _ch_key=$(tui_wait=10 tui_key)
+        else
+            _ch_key=$(tui_key)
+        fi
+
+        _ch_go=0
+
+        case "$_ch_key" in
+        left | h | p) _ch_go=-1 ;;
+        right | l | n) _ch_go=1 ;;
+        up | k)
+            _ch_follow=0
+            _ch_top=$((_ch_top - 1))
+            ;;
+        down | j) _ch_top=$((_ch_top + 1)) ;;
+        pgup)
+            _ch_follow=0
+            _ch_top=$((_ch_top - _ch_page))
+            ;;
+        pgdn | ' ') _ch_top=$((_ch_top + _ch_page)) ;;
+        home)
+            _ch_follow=0
+            _ch_top=0
+            ;;
+        end) _ch_follow=1 ;;
+        c)
+            if clip_copy "$stage/ch.text"; then
+                _ch_msg="copied with $clip_how"
+            else
+                _ch_msg="nothing to copy with: install wl-clipboard (Wayland), xclip or xsel"
+            fi
+            ;;
+        q | Q | esc | enter | eof) return 0 ;;
+        esac
+
+        if [ "$_ch_top" -lt 0 ]; then
+            _ch_top=0
+        fi
+
+        # Down to the end follows again
+        if [ "$_ch_top" -ge "$_ch_max" ]; then
+
+            case "$_ch_key" in
+            down | j | pgdn | ' ') _ch_follow=1 ;;
+            esac
+        fi
+
+        # The one before the first is the last
+        if [ "$_ch_go" != 0 ] && [ "$_ch_all" -gt 1 ]; then
+            _ch_at=$(((_ch_at - 1 + _ch_go + _ch_all) % _ch_all + 1))
+            crh_name=$(sed -n "${_ch_at}p" "$stage/ch.names")
+            _ch_follow=1
+            _ch_top=0
+        fi
     done
 }
 

@@ -107,7 +107,7 @@ last run, uptime, backup, and notes in yellow (a look) or red (needs you).
 | `d` | deploy |
 | `u`, `b` | run now; `b` reboots afterwards when needed |
 | `e` | the settings of a host |
-| `v` | the runs started from here, and their output |
+| `v` | the runs started from here, and their output; with several hosts a list of them: Enter on one shows its live output, Left and Right there go to the other hosts |
 | `S` | the hosts file, the common settings, the program's settings |
 
 A run started with `d`, `u` or `b` goes on in the background; `v` shows it
