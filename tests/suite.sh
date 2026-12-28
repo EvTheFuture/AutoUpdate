@@ -6360,6 +6360,18 @@ assert_eq "rows: going on, one that ended since is there once" "mm:end bb:run aa
     "$(crr 1 | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? " " : ""), $2, $5 }')"
 assert_eq "rows: at work without a step yet" "at work  1:02" "$(crr 1 | awk -F '\t' '$2 == "bb" { print $4 }')"
 
+# A run is going on there and holds the lock: not checked, and no failure
+cat >"$work/check-held" <<'STUB'
+#!/bin/sh
+echo '2026-12-28 14:03:01 [WARN] another autoupgrade run holds /run/autoupgrade.lock'
+exit 2
+STUB
+chmod +x "$work/check-held"
+dout=$(DEPLOY_CHECK_CMD="$work/check-held" DEPLOY_RESULTS="$work/p-held" deploy_par pa pc)
+assert_contains "check while a run is going on" "$dout" "done, reinstalled, not checked, a run is going on there"
+assert_not_contains "check while a run is going on: nothing claimed" "$dout" "no problems found"
+assert_not_contains "check while a run is going on: no failure" "$dout" "did not finish"
+assert_eq "check while a run is going on: a warning" "1 1" "$(awk -F '\t' '{ printf "%s%s", (NR > 1 ? " " : ""), $3 }' "$work/p-held/hosts")"
 # A check that finds something: the host's line, its items and the log
 cat >"$work/check-stub" <<'STUB'
 #!/bin/sh

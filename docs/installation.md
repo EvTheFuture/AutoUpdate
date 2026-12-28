@@ -297,7 +297,10 @@ saying what it is doing (queued, connecting, installing, configuring, lbu
 commit, checking) and for how long. A host that went well then gets one
 line (`done, updated from 0.4.67 (3e95380), check ok`). One whose check or
 run found something gets its line in yellow or red with the failures and
-warnings under it and the path of the log on the host; one that failed
+warnings under it and the path of the log on the host. One on which an
+upgrade run was going on says `not checked, a run is going on there` in
+yellow: the new version is installed, `autoupgrade --check` on the host
+checks it afterwards. One that failed
 gets a red line with the last thing it said, and everything it said comes
 after all hosts ("What the hosts that did not get through said:"). A
 count ends the run (`9 host(s): 9 done`). `-v`

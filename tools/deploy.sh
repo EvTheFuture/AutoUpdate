@@ -10120,6 +10120,10 @@ deploy_show() {
         _ds_what="$_ds_what, check: ${_ds_check%%. Log:*}"
         _ds_col=$o_yellow
         ;;
+    "not checked"*)
+        _ds_what="$_ds_what, $_ds_check"
+        _ds_col=$o_yellow
+        ;;
     *)
         _ds_what="$_ds_what, check: ${_ds_check%%. Log:*}"
         _ds_col=$o_red
@@ -10156,7 +10160,7 @@ deploy_show() {
 
         case "$_ds_check" in
         "" | "0 failure(s), 0 warning(s)."*) ;;
-        "0 failure(s)"*) _ds_sev=1 ;;
+        "0 failure(s)"* | "not checked"*) _ds_sev=1 ;;
         *) _ds_sev=2 ;;
         esac
 

@@ -293,6 +293,10 @@ systemd)
     sed -i "s|^OnCalendar=.*|OnCalendar=*-*-* $sched_time:00|" "$unit_dir/autoupgrade.timer"
 
     if [ -z "$DESTDIR" ]; then
+        # Not running while systemd reads the units again: that works out the
+        # next run anew, and a daily run missed while the host was down would
+        # start in the middle of the deploy
+        systemctl stop autoupgrade.timer >/dev/null 2>&1 || true
         systemctl daemon-reload
         systemctl enable autoupgrade-postboot.service
 

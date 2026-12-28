@@ -15,6 +15,16 @@ shift
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
 "$@" >"$out" 2>&1
+result=$(grep '^Result:' "$out" | tail -n 1)
+
+# An upgrade run is going on there and holds the lock: not a problem of
+# the host, only no check now
+if [ -z "$result" ] && grep -q 'another autoupgrade run holds ' "$out"; then
+    echo "Checks after the install:"
+    echo "  not checked: an autoupgrade run is going on there right now"
+    echo "#check not checked, a run is going on there"
+    exit 0
+fi
 
 if [ "$mode" = full ]; then
     cat "$out"
@@ -24,7 +34,7 @@ else
     # Sections are the lines without indent; an item's details follow it
     # indented further than the tag
     awk '
-        /^Result:/ { next }
+        /^Result:/ { finished = 1; next }
         /^[^ ]/ { section = $0; shown = 0; keep = 0; next }
         /^  \[(FAIL|warn)\]/ {
             if (!shown) {
@@ -38,11 +48,9 @@ else
         }
         /^  \[/ { keep = 0; next }
         keep && /^         / { print "  " $0 }
-        END { if (!problems) print "  no problems found" }
+        END { if (finished && !problems) print "  no problems found" }
     ' "$out"
 fi
-
-result=$(grep '^Result:' "$out" | tail -n 1)
 
 if [ -z "$result" ]; then
     echo "  the check did not finish, output:"
