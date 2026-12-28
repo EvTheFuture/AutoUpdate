@@ -9,7 +9,7 @@ Wants=network-pre.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/xen-pci-wait
-TimeoutStartSec=180
+TimeoutStartSec=infinity
 
 [Install]
 WantedBy=multi-user.target

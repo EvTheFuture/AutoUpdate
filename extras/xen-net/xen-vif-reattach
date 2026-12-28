@@ -31,6 +31,12 @@
 # config: at most three tries per start of the guest. While the frontend
 # has not started at all (a slow boot) it waits three times as long.
 #
+# The service starts before xendomains: a storage driver domain that lost
+# its disk controller needs it back while it still waits for it at its boot
+# (xen-pci-wait), not after every other guest was started. Until xendomains
+# is done only PCI devices are looked at, and nothing at all while the
+# guests are shut down with the host.
+#
 # Usage: xen-vif-reattach [--once] [--dry-run] [--interval SEC] [--settle SEC]
 #                         [--pci-settle SEC]
 #   --once        check once and exit (default: check every --interval)
@@ -561,8 +567,43 @@ check_pci() {
     done <"$tmp/pcis"
 }
 
+# host_phase - "starting" while xendomains starts the guests, "stopping"
+# while it stops them or the host goes down, else nothing. XVR_RC replaces
+# the directory OpenRC keeps its state in (tests)
+host_phase() {
+    _hp_rc=${XVR_RC:-/run/openrc}
+
+    if [ -e "$_hp_rc/rc.stopping" ] || [ -e "$_hp_rc/stopping/xendomains" ]; then
+        echo stopping
+    elif [ -e "$_hp_rc/starting/xendomains" ]; then
+        echo starting
+    elif command -v systemctl >/dev/null 2>&1; then
+
+        if [ "$(systemctl is-system-running 2>/dev/null)" = stopping ]; then
+            echo stopping
+            return 0
+        fi
+
+        case "$(systemctl is-active xendomains.service 2>/dev/null)" in
+        activating) echo starting ;;
+        deactivating) echo stopping ;;
+        esac
+    fi
+}
+
 # check_all - every running guest
 check_all() {
+    _ca_phase=""
+
+    # A check by hand does it all
+    if [ "$once" = 0 ]; then
+        _ca_phase=$(host_phase)
+    fi
+
+    if [ "$_ca_phase" = stopping ]; then
+        return 0
+    fi
+
     running_domains >"$tmp/domains"
 
     # The PCI devices first: a network driver domain serves no vif
@@ -571,9 +612,13 @@ check_all() {
         check_pci "$_ca_name" "$_ca_id" "$_ca_state"
     done <"$tmp/domains"
 
-    while read -r _ca_name _ca_id _ca_state; do
-        check_guest "$_ca_name"
-    done <"$tmp/domains"
+    # Not while the guests are being started: xl is attaching their vifs
+    if [ "$_ca_phase" != starting ]; then
+
+        while read -r _ca_name _ca_id _ca_state; do
+            check_guest "$_ca_name"
+        done <"$tmp/domains"
+    fi
 
     # Marks of domains that are gone
     for _ca_mark in "$tmp"/pci-* "$tmp"/vif-*; do

@@ -11,7 +11,7 @@
 # networking, holds the boot until the devices are there.
 #
 # Usage: xen-pci-wait [--timeout SEC]
-#   --timeout  seconds to wait at most (default 120)
+#   --timeout  seconds to wait at most (default 300)
 #
 # It ends at once in a guest that is not PV, and where xenstore says that
 # the guest is given no PCI device. How many devices to wait for is the
@@ -23,7 +23,7 @@
 # SYS replaces /sys (tests).
 
 SYS=${SYS:-/sys}
-timeout=120
+timeout=300
 
 while [ $# -gt 0 ]; do
 

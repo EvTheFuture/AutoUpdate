@@ -448,15 +448,29 @@ setup_pci_wait() {
         cp "$src/xen-pci-wait.initd" "$ROOT/etc/init.d/xen-pci-wait"
         chmod 755 "$ROOT/etc/init.d/xen-pci-wait"
 
-        if [ -e "$ROOT/etc/runlevels/boot/xen-pci-wait" ] || rc-update add xen-pci-wait boot >/dev/null; then
+        # Where the pools are imported in sysinit, which is over before the
+        # boot runlevel begins, the wait belongs there too
+        _sp_level=boot
+        _sp_other=sysinit
+
+        if [ -e "$ROOT/etc/runlevels/sysinit/zfs-import" ] || [ -e "$ROOT/etc/runlevels/sysinit/lvm" ]; then
+            _sp_level=sysinit
+            _sp_other=boot
+        fi
+
+        if [ -e "$ROOT/etc/runlevels/$_sp_level/xen-pci-wait" ] || rc-update add xen-pci-wait "$_sp_level" >/dev/null; then
             _sp_ok=1
+
+            if [ -e "$ROOT/etc/runlevels/$_sp_other/xen-pci-wait" ]; then
+                rc-update del xen-pci-wait "$_sp_other" >/dev/null 2>&1
+            fi
         fi
     fi
 
     lbu_keep /usr/local/sbin/xen-pci-wait /etc/init.d/xen-pci-wait
 
     if [ "$_sp_ok" = 1 ]; then
-        item ok "$1: xen-pci-wait installed: this guest is given PCI devices, its boot waits for them before networking (up to 120 s) when they did not connect"
+        item ok "$1: xen-pci-wait installed: this guest is given PCI devices, its boot waits for them before networking (up to 300 s) when they did not connect"
     else
         item warn "$1: xen-pci-wait installed, but its service could not be set to start at boot"
     fi
@@ -472,6 +486,7 @@ remove_pci_wait() {
         systemctl disable xen-pci-wait >/dev/null 2>&1
     else
         rc-update del xen-pci-wait boot >/dev/null 2>&1
+        rc-update del xen-pci-wait sysinit >/dev/null 2>&1
     fi
 
     rm -f "$ROOT/usr/local/sbin/xen-pci-wait" "$ROOT/etc/init.d/xen-pci-wait" \

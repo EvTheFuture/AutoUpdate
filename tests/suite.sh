@@ -2416,6 +2416,36 @@ assert_contains "pci heal: then the vifs on it" "$(cat "$xp/out")" "vpn: vif 0 p
 assert_eq "pci heal: the card first, the vif after" "pci-attach pci-attach network-detach network-attach" \
     "$(awk '$2 ~ /attach|network-detach/ && $2 != "pci-detach" { print $2 }' "$xp/calls" | sed -n '1,4p' | paste -s -d ' ' -)"
 assert_not_contains "pci heal: no error of the shell" "$(cat "$xp/out")" "Illegal number"
+# While xendomains starts the guests: the card is given again, the vifs wait
+# until it is done; while it stops them nothing is touched
+mkdir -p "$xp/rc/starting" "$xp/rc/stopping"
+: >"$xp/rc/starting/xendomains"
+xp_reset
+xp_lost 3
+touch "$xp/pci-connects"
+printf 'Idx BE Mac\n0 3 00:16:3e:00:00:01\n1 0 00:16:3e:00:00:02\n' >"$xp/nics-vpn"
+XVR_RC="$xp/rc" xvr_bg --interval 1 --pci-settle 1 --settle 1 >"$xp/out" &
+xp_pid=$!
+sleep 5
+assert_contains "pci heal: while the guests are started" "$(cat "$xp/calls")" "xl pci-attach fw 06:00.0"
+assert_not_contains "pci heal: no vif while the guests are started" "$(cat "$xp/calls")" "network-"
+rm -f "$xp/rc/starting/xendomains"
+sleep 3
+kill -TERM "$xp_pid" 2>/dev/null
+wait "$xp_pid"
+assert_contains "pci heal: the vifs when they all are" "$(cat "$xp/calls")" "xl network-attach vpn"
+xp_reset
+xp_lost
+: >"$xp/rc/stopping/xendomains"
+XVR_RC="$xp/rc" xvr_bg --interval 1 --pci-settle 1 --settle 1 >"$xp/out" &
+xp_pid=$!
+sleep 3
+kill -TERM "$xp_pid" 2>/dev/null
+wait "$xp_pid"
+assert_eq "pci heal: nothing while the guests are stopped" "" "$(cat "$xp/calls")"
+rm -rf "$xp/rc"
+assert_eq "pci heal: the service comes before the guests" "1 0 1" \
+    "$(grep -c '^    before xendomains' "$top/extras/xen-net/xen-vif-reattach.initd") $(grep -c '^ *after xendomains' "$top/extras/xen-net/xen-vif-reattach.initd") $(grep -c '^Before=xendomains.service' "$top/extras/xen-net/xen-vif-reattach.service")"
 # It never connects: three tries, then given up, said once
 xp_reset
 xp_lost
@@ -2516,9 +2546,19 @@ assert_contains "xen-net pci guest" "$xout" "[ok]   guest: xen-pci-wait installe
 assert_eq "xen-net pci guest: script and service" "yes yes" \
     "$([ -x "$xg/usr/local/sbin/xen-pci-wait" ] && echo yes) $([ -x "$xg/etc/init.d/xen-pci-wait" ] && echo yes)"
 assert_contains "xen-net pci guest: boot runlevel" "$(cat "$work/xn.log")" "rc-update add xen-pci-wait boot"
+assert_not_contains "xen-net pci guest: not in sysinit" "$(cat "$work/xn.log")" "rc-update add xen-pci-wait sysinit"
+assert_eq "xen-net pci guest: others wait for it without a limit" 1 "$(grep -c '^    keyword -timeout' "$xg/etc/init.d/xen-pci-wait")"
 assert_not_contains "xen-net pci guest: not started now" "$(cat "$work/xn.log")" "rc-service xen-pci-wait"
 assert_contains "xen-net pci guest: lbu, the script" "$(cat "$work/xn.log")" "lbu include /usr/local/sbin/xen-pci-wait"
 assert_contains "xen-net pci guest: lbu, the service" "$(cat "$work/xn.log")" "lbu include /etc/init.d/xen-pci-wait"
+# The pools are imported in sysinit: the wait has to be there, and an
+# older install moves
+mkdir -p "$xg/etc/runlevels/sysinit" "$xg/etc/runlevels/boot"
+touch "$xg/etc/runlevels/sysinit/zfs-import" "$xg/etc/runlevels/boot/xen-pci-wait"
+xn "$xg" >/dev/null
+assert_contains "xen-net pci guest: with zfs-import in sysinit" "$(cat "$work/xn.log")" "rc-update add xen-pci-wait sysinit"
+assert_contains "xen-net pci guest: moved out of boot" "$(cat "$work/xn.log")" "rc-update del xen-pci-wait boot"
+rm -rf "$xg/etc/runlevels"
 xout=$(xn "$xg" --remove)
 assert_contains "xen-net pci guest: removed" "$xout" "[ok]   xen-pci-wait removed"
 assert_eq "xen-net pci guest: gone" "no no" \

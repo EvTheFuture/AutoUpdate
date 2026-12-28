@@ -13,6 +13,8 @@ pidfile="/run/${RC_SVCNAME}.pid"
 
 depend() {
     need xenstored
-    after xendomains
+    # Not after it: a guest that lost its PCI devices waits for them while
+    # xendomains starts the next ones
+    before xendomains
     use logger
 }

@@ -24,7 +24,7 @@ is. On a host without Xen it does nothing and prints nothing.
 | dom0 | a cfg of a PV guest (no `type =`, or `type = "pv"`) with `pci = [ ... ]` | the same `xen-vif-reattach`, here for the PCI devices of those guests |
 | dom0 | a guest cfg with `backend=` in a disk line, and autoupgrade installed | the `autoupgrade-xen` service (OpenRC `/etc/init.d/autoupgrade-xen` or systemd `autoupgrade-xen.service`), `autoupgrade --xen-watch`: see [Reboot of a storage driver domain](#reboot-of-a-storage-driver-domain) |
 | network driver domain | a guest with the `xendriverdomain` service | the service in the boot runlevel (moved there from default), a warning unless exactly one `xl devd` runs |
-| PV guest with PCI devices, a driver domain or not | `/sys/hypervisor/guest_type` is not HVM or PVH, and the guest has a PCI frontend (`/sys/bus/xen/devices/pci-0`), PCI devices, or `device/pci/0` in xenstore | `/usr/local/sbin/xen-pci-wait` and its service: OpenRC `/etc/init.d/xen-pci-wait` in the boot runlevel, before `networking` (not started by the deploy), or systemd `xen-pci-wait.service` before `network-pre.target`; on diskless Alpine both files are added to lbu |
+| PV guest with PCI devices, a driver domain or not | `/sys/hypervisor/guest_type` is not HVM or PVH, and the guest has a PCI frontend (`/sys/bus/xen/devices/pci-0`), PCI devices, or `device/pci/0` in xenstore | `/usr/local/sbin/xen-pci-wait` and its service: OpenRC `/etc/init.d/xen-pci-wait` in the boot runlevel, before `networking` (`sysinit` where `zfs-import` or `lvm` is in that one; not started by the deploy), or systemd `xen-pci-wait.service` before `network-pre.target`; on diskless Alpine both files are added to lbu |
 | Alpine guest | any other Alpine guest | `/etc/network/vif-reup` and the rule that runs it when a vif comes back: line 1 of `/etc/mdev.conf` with mdev, `/etc/udev/rules.d/90-xen-vif-reup.rules` with eudev |
 | Debian guest | any other guest that is not Alpine | `/etc/network/vif-reup` and `/etc/udev/rules.d/90-xen-vif-reup.rules`, which runs it when a vif comes back (through `systemd-run` with systemd) |
 
@@ -98,6 +98,22 @@ it is missing (it takes effect the next time the domain is created).
 
 ## A guest that boots without its PCI devices
 
+A storage driver domain that this happened to has its disks back, but not
+its pool: `zpool list` there says "no pools available", and a guest whose
+disk it holds stays at a blank console. In the driver domain:
+
+```sh
+zpool import
+zpool import -N POOL
+zfs load-key -a       # only when it is encrypted
+rc-service zfs-mount restart
+```
+
+Then destroy and create the guests that wait: a disk that came late is not
+noticed by a guest that was already started.
+
+What happens:
+
 The PCI frontend of a PV guest can fail to connect at boot. The guest's
 kernel log then has
 
@@ -131,7 +147,8 @@ handle backend crash"), so it happens at some boots and not at others. Two parts
    boot until the guest has as many PCI devices as xenstore says it is
    given (`num_devs` of its PCI backend; one, where the guest has no
    `xenstore-read`), and then up to 15 seconds more until every network
-   card among them has its interface. It waits 120 seconds at most
+   card among them has its interface. It waits 300 seconds at most
+   (120 before 0.9.159)
    (`TIMEOUT=` in `/etc/conf.d/xen-pci-wait`, or `--timeout` in a drop-in
    of the systemd unit), then the boot goes on and the service counts as
    failed. Its lines are in the kernel log: `dmesg | grep xen-pci-wait`.
@@ -139,7 +156,12 @@ handle backend crash"), so it happens at some boots and not at others. Two parts
    `device/pci/0` for it) does not wait.
 
 A boot at which it happens takes about half a minute longer: dom0 acts 20
-to 35 seconds after the guest started. While a driver domain is without
+to 35 seconds after the guest started. For that `xen-vif-reattach` starts
+before `xendomains` (since 0.9.159); it came after it before, and a
+storage driver domain got its disk controller back only when every other
+guest had been started, minutes after it had gone on without its pool. As
+long as `xendomains` starts guests only their PCI devices are looked at,
+their vifs after that, and nothing while they are shut down. While a driver domain is without
 its PCI devices, and for `SETTLE` seconds after it got them back, the vifs
 on it are left alone.
 
