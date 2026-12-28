@@ -19,6 +19,7 @@ lkg.sh
 zbm.sh
 bootcfg.sh
 check.sh
+disks.sh
 run.sh
 xen.sh
 xenbroker.sh

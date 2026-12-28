@@ -704,6 +704,12 @@ check_run() {
     report_line ""
     report_line "Disk space"
     check_space
+    check_disks
+
+    if [ -n "$AU_DISKS_BAD" ]; then
+        AU_CHECK_FAILS=$((AU_CHECK_FAILS + 1))
+    fi
+
     report_line ""
     report_line "Packages"
     AU_PLAN_COUNT=0

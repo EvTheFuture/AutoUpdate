@@ -986,11 +986,19 @@ echo "#sched $sched"
 SCRIPT
 }
 
+# remote_disks_script - disks_state for a script that runs on a host (it
+# needs $AU_ROOT): what src/lib/disks.sh has up to disks_details, out of the
+# build here. Nothing with a build from before that
+remote_disks_script() {
+    sed -n '/^# ---- lib\/disks\.sh ----$/,/^# disks_details - /p' "$top/dist/autoupgrade" 2>/dev/null | sed '/^# disks_details - /d'
+}
+
 # remote_info_script - shell code for the host that prints its "#info"
 # line, after the "#host" and "#sched" code ($xen and $sched): times in
 # seconds since 1970 ("-" not known, "?" not readable without root)
 remote_info_script() {
     remote_own_zfs_script
+    remote_disks_script
     cat <<'SCRIPT'
 i_sudo=""
 if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then
@@ -1185,6 +1193,28 @@ if [ "$i_snapown" = 0 ]; then
     fi
 fi
 i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
+# The md arrays and the ZFS pools: "-" none here, "ok", or what is wrong,
+# each as SEV:TEXT (2 broken, 1 a sign of it), "~" for a space and ";" for
+# a comma in it
+i_disks=""
+if command -v disks_state >/dev/null 2>&1; then
+    i_disks=$(
+        AU_ROOT=$ROOT
+        AU_DISKS_WAIT=5
+        disks_state 2>/dev/null | awk '
+            { sev = $1; sub(/^[a-z]+ /, ""); any = 1 }
+            sev == "ok" || n >= 8 { next }
+
+            {
+                gsub(/,/, ";")
+                gsub(/ /, "~")
+                gsub(/[^A-Za-z0-9._:\/()%;~+-]/, "_")
+                printf "%s%d:%s", (n++ ? "," : ""), (sev == "fail" ? 2 : 1), substr($0, 1, 240)
+            }
+
+            END { if (any && !n) printf "ok" }'
+    )
+fi
 # The logs: the size of /var/log in KiB, what is free on the file system
 # they are on, and the time here. The control center keeps an earlier
 # answer next to it and says how fast they grow
@@ -1242,7 +1272,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto disks=${i_disks:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
 SCRIPT
 }
 
@@ -11853,6 +11883,17 @@ center_view() {
             } else
                 vsev = -1
 
+            # The md arrays and ZFS pools: what is broken, or a sign of it
+            if (inf["disks"] ~ /^[12]:/) {
+                dn = split(inf["disks"], dl, ",")
+                for (di = 1; di <= dn; di++) {
+                    dt = substr(dl[di], 3)
+                    gsub(/~/, " ", dt)
+                    gsub(/;/, ",", dt)
+                    note(dt, substr(dl[di], 1, 1) + 0)
+                }
+            }
+
             # The next run: a cached time that has passed comes round again
             nx = inf["next"]
             sched = f[7]
@@ -12562,6 +12603,24 @@ ALTS
         ${_ci_xen:+"$(center_line "Xen loader" "$_ci_xen")"} \
         ${_ci_wg:+"$(center_line "WG watchdog" "$_ci_wg")"} \
         ${_ci_logs:+"$(center_line Logs "$_ci_logs")"}
+
+
+    # The md arrays and ZFS pools, one line each when something is wrong
+    case "$(center_info_v disks)" in
+    '' | -) ;;
+    ok) set -- "$@" "$(center_line Arrays "${S_GOOD}ok$S_OFF  ${_ci_dim}the md arrays and ZFS pools of it$S_OFF")" ;;
+    *)
+        center_info_v disks | tr ',' '\n' | tr '~;' ' ,' >"$stage/c.disks"
+
+        while IFS= read -r _ci_disk || [ -n "$_ci_disk" ]; do
+
+            case "$_ci_disk" in
+            2:*) set -- "$@" "$(center_line Arrays "$S_ERR${_ci_disk#2:}$S_OFF")" ;;
+            1:*) set -- "$@" "$(center_line Arrays "$S_WARN${_ci_disk#1:}$S_OFF")" ;;
+            esac
+        done <"$stage/c.disks"
+        ;;
+    esac
 
     _ci_boot=$(center_info_v boot)
 

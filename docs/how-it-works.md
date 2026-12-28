@@ -10,6 +10,8 @@
    fstab, or the diskless boot media and modloop; package manager healthy;
    free space floors; platform extras (Proxmox: repositories, subscription,
    ESPs). A failure ends the run with ACTION NEEDED before anything changed.
+   The md arrays and ZFS pools are looked at too, but a broken one does not
+   stop the run ([below](#disks)).
 3. **Plan**: package lists refreshed, the upgrade simulated. Nothing to do:
    OK, no notification unless `NOTIFY_NOOP=yes`.
 4. **Guards**: a planned removal of a protected package, or more than
@@ -147,6 +149,29 @@ the new kernel set (with a Xen host's hypervisor) would be on the boot
 media while the reboot brings back the old system. What counts is what lbu
 had not saved before the run began: the run's own changes (the package
 sources of a release upgrade) are committed with the upgrade.
+
+## Disks
+
+Every run, `--check` and the report after a reboot look at the md arrays
+(`/proc/mdstat`) and the imported ZFS pools (`zpool status`) of the host.
+They are found by themselves, there is no setting. A host without any has
+no such section.
+
+| Found | Shown as |
+|---|---|
+| an array that misses a disk, has a failed one or is not running; a pool that is not ONLINE or has lost data; `zpool` gives no answer | `[FAIL]`, red in the overview |
+| read errors an array put right from its other disks; places that differ on a raid4, 5 or 6; errors a pool put right; anything else `zpool status -x` has against a pool | `[warn]`, yellow in the overview |
+
+- The upgrade goes on. The run then ends ACTION NEEDED instead of OK, also
+  with nothing to upgrade, so a mail goes out with what the kernel and
+  `zpool` say. With a reboot to come the mail says ACTION NEEDED too.
+- What is broken is told by every run until it is repaired. Of a sign in
+  yellow a mail goes out once, and again when there is more of it.
+- A pool keeps its error counts until `zpool clear POOL`.
+- The overviews (terminal and web) have it from every refresh, not only
+  from the last run, also through the gate.
+- A disk passed through to a guest is looked at in that guest. In a
+  container nothing is said: the arrays there are those of its host.
 
 ## When is a reboot needed
 

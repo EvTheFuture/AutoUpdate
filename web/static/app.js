@@ -1174,6 +1174,22 @@
         return kib >= 1024 ? Math.floor(kib / 1024) + " MB" : Math.floor(kib) + " KB";
     }
 
+    // The md arrays and ZFS pools of a host: "ok", or what is wrong with
+    // them (SEV:TEXT, "~" for a space and ";" for a comma in it)
+    function disksFact(info) {
+        const disks = info.disks || "-";
+
+        if (disks === "-") {
+            return "";
+        }
+
+        if (disks === "ok") {
+            return "ok";
+        }
+
+        return disks.split(",").map((one) => one.slice(2).replace(/~/g, " ").replace(/;/g, ",")).join("; ");
+    }
+
     // The size of the logs of a host and how fast they grow, from two
     // answers at least half an hour apart
     function logsFact(info) {
@@ -1455,6 +1471,7 @@
         facts.append(el("dt", "", "Backups kept"), keptAt);
         fact(facts, "Xen loader", xenLoader(row.info));
         fact(facts, "WireGuard watchdog", wgWatch(row.info));
+        fact(facts, "Arrays and pools", disksFact(row.info));
         fact(facts, "Logs", logsFact(row.info));
         const logs = el("button", "btn quiet", "Browse, copy and download");
         logs.type = "button";

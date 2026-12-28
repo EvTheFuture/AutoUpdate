@@ -8,6 +8,8 @@ self-contained script.
   started by hand
 - checks before it changes anything: boot mounts, package manager health,
   disk space per filesystem, protected packages, number of removals
+- finds the md arrays and ZFS pools of a host by itself and tells of a
+  broken one, by mail and in red in the control center
 - verifies the next kernel before any reboot: root filesystem modules (LVM,
   dm-crypt, md, ZFS, disk drivers) in its initramfs, every loaded and every
   critical module available, ZFS module matching the tools

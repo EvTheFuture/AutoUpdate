@@ -9,7 +9,7 @@ by email and to a webhook.
 | OK | info | packages upgraded, nothing else needed |
 | REBOOTING | notice | a reboot follows in `REBOOT_DELAY_MIN` minutes |
 | REBOOT PENDING | notice | a reboot is needed and not done (`REBOOT=notify`, outside the window) |
-| ACTION NEEDED | warning | a check stopped the run: pre-flight, guards, disk space, boot verification, a hook, the loop guard |
+| ACTION NEEDED | warning | a check stopped the run: pre-flight, guards, disk space, boot verification, a hook, the loop guard; or a disk of an md array or a ZFS pool is broken ([disks](how-it-works.md#disks)), whatever the run did |
 | FAILED | critical | the upgrade command itself failed |
 | BOOT OK | info | after the reboot, all fine |
 | BOOT FELL BACK | warning | after the reboot, another kernel runs |
@@ -17,7 +17,8 @@ by email and to a webhook.
 
 Each channel sends what reaches its minimum level (`MAIL_LEVEL`, default
 info: everything; `WEBHOOK_LEVEL`, default warning). Runs with nothing to
-upgrade are only sent with `NOTIFY_NOOP=yes`. `--check` and `--dry-run` never
+upgrade are only sent with `NOTIFY_NOOP=yes`, or when an array or a pool
+is broken. `--check` and `--dry-run` never
 send, `--no-notify` suppresses a run's notification.
 
 ## Email

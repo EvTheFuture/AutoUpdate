@@ -203,6 +203,31 @@ packages_refresh() {
 
 # run_finish STATUS SUMMARY EXIT_CODE
 run_finish() {
+    _rf_disks=${AU_DISKS_BAD:-}
+
+    if [ -z "$_rf_disks" ]; then
+        _rf_disks=${AU_DISKS_NEW:-}
+    fi
+
+    # A disk of an array or a pool is broken, or shows signs of it: what
+    # the run did stands, and this is said as ACTION NEEDED. A reboot it
+    # decided on is not changed by it, only the word it is told with. Not
+    # in a dry run, nor in what a release upgrade runs before itself
+    _rf_tell=$1
+
+    if [ -n "$_rf_disks" ] && [ "$AU_DRY_RUN" != 1 ] && [ "${AU_NOTIFY_HOLD:-0}" != 1 ]; then
+
+        case "$1" in
+        OK) set -- "ACTION NEEDED" "$2; $_rf_disks" "$AU_EXIT_ACTION" ;;
+        *) set -- "$1" "$2; $_rf_disks" "$3" ;;
+        esac
+
+        case "$1" in
+        REBOOTING | "REBOOT PENDING") _rf_tell="ACTION NEEDED" ;;
+        *) _rf_tell=$1 ;;
+        esac
+    fi
+
     report_line ""
     report_line "Result: $1 - $2. Log: $AU_LOG_FILE"
     AU_LAST_SUMMARY=$2
@@ -214,7 +239,7 @@ run_finish() {
     elif [ "$1" = OK ] && [ "$3" = "$AU_EXIT_OK" ] && [ "$NOTIFY_NOOP" != yes ]; then
         log INFO "nothing upgraded, no notification (NOTIFY_NOOP=no)"
     else
-        notify "$1" "$2" "$AU_REPORT"
+        notify "$_rf_tell" "$2" "$AU_REPORT"
     fi
 
     # When it last ran and how it ended, for tools/deploy.sh; a read-only
@@ -505,6 +530,7 @@ run_main() {
     fi
 
     check_space
+    check_disks
 
     # What the next release asks for before its packages come
     if [ -n "${AU_RELEASE_TARGET:-}" ] && be_has release_preflight; then

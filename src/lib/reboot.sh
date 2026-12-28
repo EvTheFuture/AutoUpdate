@@ -621,9 +621,23 @@ postboot_main() {
     fi
 
     state_clear reboot_trial
+
+    # The arrays and pools as they are after the boot. No reason to doubt
+    # the new kernel, so it is looked at when that is decided
+    check_disks
+    _pb_tell=$_pb_status
+
+    if [ -n "$AU_DISKS_BAD$AU_DISKS_NEW" ]; then
+        _pb_summary="$_pb_summary; ${AU_DISKS_BAD:-$AU_DISKS_NEW}"
+
+        if [ "$_pb_status" = "BOOT OK" ]; then
+            _pb_tell="ACTION NEEDED"
+        fi
+    fi
+
     report_line ""
     report_line "Result: $_pb_status - $_pb_summary. Log: $AU_LOG_FILE"
-    notify "$_pb_status" "$_pb_summary" "$AU_REPORT"
+    notify "$_pb_tell" "$_pb_summary" "$AU_REPORT"
 
     if [ "$_pb_status" = "BOOT OK" ]; then
         return "$AU_EXIT_OK"

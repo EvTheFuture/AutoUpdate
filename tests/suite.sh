@@ -4502,6 +4502,186 @@ assert_eq "staging auto valid" yes "$(staging_ok auto)"
 assert_eq "staging path valid" yes "$(staging_ok /mnt/data)"
 assert_eq "staging relative path refused" no "$(staging_ok data)"
 
+# The md arrays and ZFS pools of a host, found by themselves
+mkdir -p "$work/droot/proc" "$work/droot/dev" "$work/dbin"
+cat >"$work/dbin/zpool" <<'STUB'
+#!/bin/sh
+case "$1" in
+list) cat "$ZP_DIR/list" 2>/dev/null; exit "$(cat "$ZP_DIR/rc" 2>/dev/null || echo 0)" ;;
+status) [ -z "$3" ] && cat "$ZP_DIR"/*.status || cat "$ZP_DIR/$3.status" ;;
+esac
+STUB
+chmod +x "$work/dbin/zpool"
+dstate() {
+    (
+        PATH="$work/dbin:$PATH"
+        ZP_DIR="$work/zp"
+        AU_ROOT="$work/droot"
+        export ZP_DIR
+        "$@"
+    )
+}
+rm -rf "$work/zp"
+mkdir -p "$work/zp"
+assert_eq "disks: none here, nothing said" "" "$(dstate disks_state)"
+cat >"$work/droot/proc/mdstat" <<'MDSTAT'
+Personalities : [raid1] [raid6] [raid5] [raid4] [raid0]
+md0 : active raid1 sdb1[1] sda1[0]
+      976630464 blocks super 1.2 [2/2] [UU]
+      bitmap: 0/8 pages [0KB], 65536KB chunk
+
+md1 : active raid1 sdb2[1](F) sda2[0]
+      976630464 blocks super 1.2 [2/1] [U_]
+
+md2 : active (auto-read-only) raid5 sdc1[3] sdb3[1] sda3[0]
+      1953259520 blocks super 1.2 level 5, 512k chunk, algorithm 2 [3/2] [UU_]
+      [==>..................]  recovery = 12.6% (37043392/292945152) finish=127.5min speed=33440K/sec
+
+md3 : inactive sdd1[0](S)
+      976630464 blocks super 1.2
+
+md4 : active raid0 sdf1[1] sde1[0]
+      1953259520 blocks super 1.2 512k chunks
+
+md5 : active raid1 sdh1[2] sdg1[1](F) sdg2[0]
+      976630464 blocks super 1.2 [2/2] [UU]
+      	resync=DELAYED
+
+md6 : broken raid0 sdj1[1] sdi1[0]
+      1953259520 blocks super 1.2 512k chunks
+
+md126 : active raid1 sda[1] sdb[0]
+      976630464 blocks super external:/md127/0 [2/2] [UU]
+
+md127 : inactive sdb[1](S) sda[0](S)
+      6306 blocks super external:imsm
+
+md99 : active raid1 sdz1[0]
+      976630464 blocks super 1.2 [2/1] [U_]
+
+unused devices: <none>
+MDSTAT
+
+for dn in 0 1 2 3 4 5 6 126 127; do
+    : >"$work/droot/dev/md$dn"
+done
+
+mkdir -p "$work/droot/sys/block/md0/md/dev-sda1" "$work/droot/sys/block/md0/md/dev-sdb1" "$work/droot/sys/block/md2/md"
+echo 0 >"$work/droot/sys/block/md0/md/dev-sda1/errors"
+echo 12 >"$work/droot/sys/block/md0/md/dev-sdb1/errors"
+echo raid1 >"$work/droot/sys/block/md0/md/level"
+echo 128 >"$work/droot/sys/block/md0/md/mismatch_cnt"
+echo raid5 >"$work/droot/sys/block/md2/md/level"
+echo 8 >"$work/droot/sys/block/md2/md/mismatch_cnt"
+dout=$(dstate disks_md)
+assert_contains "md: in order" "$dout" "ok md0 (raid1): all 2 disks"
+assert_contains "md: read errors are a sign" "$dout" "warn md0: sdb1 had 12 read error(s), put right from the other disks"
+assert_not_contains "md: places that differ on a mirror are not one" "$dout" "md0: 128"
+assert_contains "md: degraded, with the disk that failed" "$dout" "fail md1 (raid1): degraded, 1 of 2 disks, failed: sdb2"
+assert_contains "md: rebuilding" "$dout" "fail md2 (raid5): degraded, 2 of 3 disks, rebuilding 12.6%"
+assert_contains "md: places that differ on a raid5" "$dout" "warn md2: 8 sectors do not match, by its last check"
+assert_contains "md: not running" "$dout" "fail md3: not running, it has only sdd1"
+assert_contains "md: without redundancy" "$dout" "ok md4 (raid0): running"
+assert_contains "md: a spare took over" "$dout" "fail md5 (raid1): failed: sdg1, another disk took its place"
+assert_contains "md: broken" "$dout" "fail md6 (raid0): broken"
+assert_contains "md: firmware RAID" "$dout" "ok md126 (raid1): all 2 disks"
+assert_not_contains "md: the container of a firmware RAID is never active" "$dout" "md127"
+assert_not_contains "md: that of the host of a container is not ours" "$dout" "md99"
+
+# ZFS: healthy, a disk gone, errors put right, data lost, a word of its own
+printf 'tank\tONLINE\nbad\tDEGRADED\nerrs\tONLINE\nlost\tONLINE\nword\tONLINE\nbusy\tONLINE\n' >"$work/zp/list"
+echo "pool 'tank' is healthy" >"$work/zp/tank.status"
+cat >"$work/zp/bad.status" <<'ZP'
+  pool: bad
+ state: DEGRADED
+status: One or more devices could not be used because the label is missing or
+	invalid.  Sufficient replicas exist for the pool to continue
+	functioning in a degraded state.
+action: Replace the device using 'zpool replace'.
+  scan: resilver in progress since Mon Dec 28 01:00:00 2026
+	1.20T / 2.00T scanned at 1G/s, 600G / 2.00T issued at 500M/s
+	600G resilvered, 29.30% done, 00:47:00 to go
+config:
+
+	NAME                      STATE     READ WRITE CKSUM
+	bad                       DEGRADED     0     0     0
+	  mirror-0                DEGRADED     0     0     0
+	    ata-WDC_WD40-1        ONLINE       0     0     0
+	    1234567890123456789   UNAVAIL      0     0     0  was /dev/sdb1
+	spares
+	  sdx                     AVAIL
+
+errors: No known data errors
+ZP
+cat >"$work/zp/errs.status" <<'ZP'
+  pool: errs
+ state: ONLINE
+status: One or more devices has experienced an unrecoverable error.  An
+	attempt was made to correct the error.  Applications are unaffected.
+action: Determine if the device needs to be replaced
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	errs        ONLINE       0     0     0
+	  raidz1-0  ONLINE       0     0     0
+	    sdc     ONLINE       0     0     0
+	    sdd     ONLINE       3     0  1.2K
+
+errors: No known data errors
+ZP
+cat >"$work/zp/lost.status" <<'ZP'
+  pool: lost
+ state: ONLINE
+status: One or more devices has experienced an error resulting in data
+	corruption.  Applications may be affected.
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	lost        ONLINE       0     0     0
+	  sde       ONLINE       0     0     2
+
+errors: 1 data errors, use '-v' for a list
+ZP
+cat >"$work/zp/word.status" <<'ZP'
+  pool: word
+ state: ONLINE
+status: Mismatch between pool hostid and system hostid on imported pool.
+action: Export this pool on all systems on which it is imported.
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	word        ONLINE       0     0     0
+	  sdf       ONLINE       0     0     0
+
+errors: No known data errors
+ZP
+cat >"$work/zp/busy.status" <<'ZP'
+  pool: busy
+ state: ONLINE
+status: One or more devices is currently being resilvered.  The pool will
+	continue to function, possibly in a degraded state.
+  scan: resilver in progress since Mon Dec 28 01:00:00 2026
+	600G resilvered, 29.30% done, 00:47:00 to go
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	busy        ONLINE       0     0     0
+	  sdg       ONLINE       0     0     0
+
+errors: No known data errors
+ZP
+dout=$(dstate disks_zfs)
+assert_contains "zfs: healthy" "$dout" "ok ZFS pool tank: healthy"
+assert_contains "zfs: a disk gone, by the name it had" "$dout" "fail ZFS pool bad: DEGRADED, sdb1 UNAVAIL, rebuilding 29.30%"
+assert_contains "zfs: errors put right are a sign" "$dout" "warn ZFS pool errs: works, but sdd (errors: 3 read, 0 write, 1.2K checksum)"
+assert_contains "zfs: data lost" "$dout" "fail ZFS pool lost: has lost data, sde (errors: 0 read, 0 write, 2 checksum)"
+assert_contains "zfs: what zpool says else" "$dout" "warn ZFS pool word: Mismatch between pool hostid and system hostid on imported pool."
+assert_contains "zfs: rebuilding with all disks" "$dout" "ok ZFS pool busy: healthy, rebuilding 29.30%"
+assert_eq "zfs: one line for a pool" 6 "$(printf '%s\n' "$dout" | grep -c .)"
+echo 124 >"$work/zp/rc"
+assert_eq "zfs: no answer" "fail zpool gives no answer: a pool may be waiting for its disks" "$(dstate disks_zfs)"
+rm -f "$work/zp/rc"
+
 # SNAPSHOT: the snapshots autoupgrade --snapshot and a release upgrade take
 mkdir -p "$work/snapbin" "$work/sroot/run" "$work/sroot/img"
 cat >"$work/snapbin/zfs" <<'STUB'
@@ -6277,7 +6457,7 @@ rm -rf "$sroot"
 
 # The info script: next run from the schedule, boot, autoupgrade's notes,
 # the package database's time, a dom0's guests
-eval "$(sed -n '/^remote_info_script() {/,/^}/p; /^remote_own_zfs_script() {/,/^}/p' "$top/tools/deploy.sh")"
+eval "$(sed -n '/^remote_info_script() {/,/^}/p; /^remote_own_zfs_script() {/,/^}/p; /^remote_disks_script() {/,/^}/p' "$top/tools/deploy.sh")"
 iroot="$work/info-root"
 rm -rf "$iroot"
 mkdir -p "$iroot/proc" "$iroot/var/lib/autoupgrade/state" "$iroot/lib/apk/db" "$work/infobin"
@@ -6354,6 +6534,15 @@ assert_contains "info waiting guests" "$(info_of none dom0)" " waiting=app,web"
 assert_contains "info waiting only on a dom0" "$(info_of none domU)" " waiting=-"
 rm -f "$iroot/var/lib/autoupgrade/state/xen_waiting"
 assert_contains "info nothing waits" "$(info_of none dom0)" " waiting=-"
+# The arrays and pools in the "#info" line: found by the code of the build
+printf 'Personalities : [raid1]\nmd1 : active raid1 sdb2[1](F) sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n\n' >"$iroot/proc/mdstat"
+mkdir -p "$iroot/dev"
+: >"$iroot/dev/md1"
+assert_contains "info: a broken array" "$(info_of none none)" " disks=2:md1~(raid1):~degraded;~1~of~2~disks;~failed:~sdb2 "
+printf 'Personalities : [raid1]\nmd1 : active raid1 sdb2[1] sda2[0]\n      9 blocks super 1.2 [2/2] [UU]\n\n' >"$iroot/proc/mdstat"
+assert_contains "info: an array in order" "$(info_of none none)" " disks=ok "
+rm -f "$iroot/proc/mdstat" "$iroot/dev/md1"
+assert_contains "info: no array and no pool" "$(info_of none none)" " disks=- "
 # Snapshots: the setting, the datasets of its own, the ones autoupgrade has
 cp "$iroot/proc/mounts" "$work/imounts.keep" 2>/dev/null || true
 printf 'zpool/ROOT/root-a / zfs rw 0 0\nzpool/var /var zfs rw 0 0\nzpool/home /home zfs rw 0 0\n' >"$iroot/proc/mounts"
@@ -8280,7 +8469,12 @@ run_e2e() {
     shift 3
     rm -rf "$work/rs" "$work/cmd.log"*
     out=$(
-        AU_NOW_HHMM=${RUN_NOW:-1200} AU_TEST_SOURCE=0 AU_ROOT="$AU_FIXTURES/roots/$re_root" \
+        case "$re_root" in
+        /*) ;;
+        *) re_root="$AU_FIXTURES/roots/$re_root" ;;
+        esac
+
+        AU_NOW_HHMM=${RUN_NOW:-1200} AU_TEST_SOURCE=0 AU_ROOT="$re_root" \
             PATH="$AU_FIXTURES/bin/$re_stubs:$AU_FIXTURES/bin/notify:$AU_FIXTURES/bin/debian:$PATH" \
             AU_CMD_LOG="$work/cmd.log" AU_CURL_LOG="$work/curl.log" AU_DIG_DIR="$work/dig" \
             AU_MOUNT_CMD="$AU_FIXTURES/bin/tools/mount-stub" AU_RW_CMD="$AU_FIXTURES/bin/tools/rw-stub" \
@@ -8371,6 +8565,73 @@ assert_rc "dry run exit" 0
 assert_contains "dry run message" "$out" "dry run: would upgrade now, holding docker-ce"
 assert_eq "dry run changes nothing" "" "$cmds"
 assert_eq "dry run notes no run" no "$([ -f "$work/rs/state/last_run" ] && echo yes || echo no)"
+
+# An array with a disk gone: the run does its work and ends ACTION NEEDED,
+# which is a mail also when there was nothing to upgrade
+rm -rf "$work/dk"
+cp -R "$AU_FIXTURES/roots/alpine-sys" "$work/dk"
+mkdir -p "$work/dk/proc" "$work/dk/dev" "$work/dk/sys/block/md1/md/dev-sda2" "$work/dk/lib/modules/$(uname -r)"
+: >"$work/dk/dev/md1"
+dk_md() {
+    printf 'Personalities : [raid1]\nmd1 : active raid1 %s\n      976630464 blocks super 1.2 %s\n\nunused devices: <none>\n' "$1" "$2" >"$work/dk/proc/mdstat"
+}
+echo "OK: 232 MiB in 152 packages" >"$work/zsim"
+APK_SIMULATE="$work/zsim"
+export APK_SIMULATE
+dk_md "sdb2[1] sda2[0]" "[2/2] [UU]"
+rm -f "$work/curl.log"*
+run_e2e "$work/dk" alpine "$work/run.conf"
+assert_rc "disks run: in order, exit" 0
+assert_contains "disks run: in order" "$out" "[ok]   md1 (raid1): all 2 disks"
+assert_contains "disks run: in order, the result" "$out" "Result: OK - nothing to upgrade"
+assert_eq "disks run: in order, no mail" no "$([ -f "$work/curl.log.upload.1" ] && echo yes || echo no)"
+dk_md "sdb2[1](F) sda2[0]" "[2/1] [U_]"
+run_e2e "$work/dk" alpine "$work/run.conf"
+assert_rc "disks run: broken, exit" 30
+assert_contains "disks run: broken" "$out" "[FAIL] md1 (raid1): degraded, 1 of 2 disks, failed: sdb2"
+assert_contains "disks run: broken, what the kernel says" "$out" "         md1 : active raid1 sdb2[1](F) sda2[0]"
+assert_contains "disks run: broken, the upgrade is not stopped" "$out" "nothing to upgrade"
+assert_contains "disks run: broken, the result" "$out" "Result: ACTION NEEDED - nothing to upgrade; md1 (raid1): degraded, 1 of 2 disks, failed: sdb2"
+assert_contains "disks run: broken, told" "$(cat "$work/curl.log.upload.1" 2>/dev/null)" '"status":"ACTION NEEDED"'
+assert_contains "disks run: broken, for the overview" "$(cat "$work/rs/state/last_run")" " ACTION NEEDED"
+rm -f "$work/curl.log"*
+run_e2e "$work/dk" alpine "$work/run.conf" --dry-run
+assert_rc "disks dry run: exit" 0
+assert_contains "disks dry run: said" "$out" "[FAIL] md1 (raid1): degraded"
+assert_eq "disks dry run: no mail" no "$([ -f "$work/curl.log.upload.1" ] && echo yes || echo no)"
+run_e2e "$work/dk" alpine "$work/run.conf" --check
+assert_rc "disks check: exit" 30
+unset APK_SIMULATE
+# With a reboot to come: told as ACTION NEEDED, the reboot stays pending
+rmdir "$work/dk/lib/modules/$(uname -r)"
+rm -f "$work/curl.log"*
+run_e2e "$work/dk" alpine "$work/run.conf"
+assert_contains "disks run: with a reboot pending" "$out" "Result: REBOOT PENDING - "
+assert_contains "disks run: with a reboot pending, in the result" "$out" "; md1 (raid1): degraded, 1 of 2 disks"
+assert_contains "disks run: with a reboot pending, told" "$(cat "$work/curl.log.upload.1" 2>/dev/null)" '"status":"ACTION NEEDED"'
+assert_contains "disks run: with a reboot pending, for the overview" "$(cat "$work/rs/state/last_run")" " REBOOT PENDING"
+# A sign of it is told once, and again when there is more of it
+dk_told() {
+    (
+        AU_ROOT="$work/dk"
+        AU_STATE_DIR="$work/dkstate"
+        AU_TMP="$work/dkstate"
+        AU_LOG_FILE=""
+        AU_DRY_RUN=0
+        AU_MODE=run
+        AU_CHECK_WARNS=0
+        check_disks >/dev/null
+        printf '%s|%s\n' "$AU_DISKS_BAD" "$AU_DISKS_NEW"
+    )
+}
+rm -rf "$work/dkstate"
+mkdir -p "$work/dkstate/state"
+dk_md "sdb2[1] sda2[0]" "[2/2] [UU]"
+echo 4 >"$work/dk/sys/block/md1/md/dev-sda2/errors"
+assert_eq "disks: a sign is told" "|md1: sda2 had 4 read error(s), put right from the other disks" "$(dk_told)"
+assert_eq "disks: once" "|" "$(dk_told)"
+echo 9 >"$work/dk/sys/block/md1/md/dev-sda2/errors"
+assert_eq "disks: again when there is more" "|md1: sda2 had 9 read error(s), put right from the other disks" "$(dk_told)"
 
 cp "$work/run.conf" "$work/run-protected.conf"
 printf 'PROTECTED_PKGS="oldthing"\n' >>"$work/run-protected.conf"
@@ -9540,6 +9801,20 @@ assert_eq "post-boot clears state" "no no" \
     "$([ -f "$work/pb/state/reboot_expected" ] && echo yes || echo no) $([ -f "$work/pb/state/reboot_tried" ] && echo yes || echo no)"
 
 assert_not_contains "post-boot no timing without the state" "$out" "the new kernel started"
+
+# An array that came back without a disk: said, and no reason to take the
+# new kernel for a bad one
+rm -rf "$work/pbdk"
+cp -R "$AU_FIXTURES/roots/debian" "$work/pbdk"
+mkdir -p "$work/pbdk/proc" "$work/pbdk/dev"
+: >"$work/pbdk/dev/md1"
+printf 'md1 : active raid1 sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n\n' >"$work/pbdk/proc/mdstat"
+PB_ROOT="$work/pbdk"
+post_boot "$(uname -r)"
+unset PB_ROOT
+assert_rc "post-boot array without a disk: exit" 0
+assert_contains "post-boot array without a disk" "$out" "Result: BOOT OK - $(uname -r); md1 (raid1): degraded, 1 of 2 disks"
+assert_eq "post-boot array without a disk: the kernel is good" no "$([ -f "$work/pb/state/reboot_tried" ] && echo yes || echo no)"
 
 # The time the reboot took: 3m05s down, then up 6m40s (as /proc/uptime says)
 rm -rf "$work/pbroot"
@@ -12378,6 +12653,9 @@ assert_contains "overview: logs that grew fast over a week" "$(lg_note 'logkb=81
 assert_not_contains "overview: logs that are rotated and gained little over the week say nothing" "$(lg_note 'logkb=1100000 logfree=900000000 logat=704800 logkb0=600000 logat0=700000 logh=100000:1024000')" "logs "
 assert_contains "overview: logs that fill their disk within a week" "$(lg_note 'logkb=1724000 logfree=300000 logat=704800 logkb0=1720000 logat0=700000 logh=100000:1024000')" "2:logs fill their disk in 3 day(s) (+97 MB a day over the last week)"
 assert_contains "overview: logs that fill their disk today are said at once" "$(lg_note 'logkb=2048000 logfree=500000 logat=186400 logkb0=1024000 logat0=100000')" "2:logs fill their disk in less than a day as they grow now (+41 MB an hour)"
+# The arrays and pools: broken in red, a sign of it in yellow
+assert_contains "overview: a broken array in red" "$(lg_note 'disks=2:md1~(raid1):~degraded;~1~of~2~disks;~failed:~sdb2,1:md0:~sdb1~had~12~read~error(s)')" "2:md1 (raid1): degraded, 1 of 2 disks, failed: sdb2 || 1:md0: sdb1 had 12 read error(s)"
+assert_not_contains "overview: arrays in order say nothing" "$(lg_note 'disks=ok')" ":md"
 printf 'LOG_GROWTH_WARN_MB=5\nREFRESH_EVERY_MIN=30\nWATCH_STEP=1\n' >"$work/lg.conf"
 assert_contains "overview: the limit is a setting" "$(lg_note 'logkb=1094000 logfree=900000000 logat=704800 logkb0=1090000 logat0=700000 logh=100000:1024000' "$work/lg.conf")" "1:logs grow 9 MB a day over the last week"
 lmeta=$(DEPLOY_CONF="$work/lg.conf" DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^meta	' | tr '\t' ' ')
