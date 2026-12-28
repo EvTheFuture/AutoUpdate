@@ -515,7 +515,9 @@
         }
 
         for (const [id, label, test, tone] of FILTERS) {
-            const count = treeHosts().filter(test).length;
+            // The first one is every host there is, tag or not
+            const every = id === "all";
+            const count = (every ? hosts() : treeHosts()).filter(test).length;
 
             if (id !== "all" && count === 0 && state.filter !== id) {
                 continue;
@@ -524,7 +526,7 @@
             const chip = el("button", "chip " + tone, label);
             chip.type = "button";
             chip.dataset.filter = id;
-            chip.setAttribute("aria-pressed", String(state.filter === id));
+            chip.setAttribute("aria-pressed", String(state.filter === id && !(every && state.tag)));
             chip.appendChild(el("b", "", String(count)));
             chips.appendChild(chip);
         }
@@ -4632,6 +4634,13 @@
 
             if (chip) {
                 state.filter = chip.dataset.filter;
+
+                if (state.filter === "all" && state.tag) {
+                    state.tag = "";
+                    render();
+                    return;
+                }
+
                 renderChips();
                 renderFleet();
             }
