@@ -108,6 +108,7 @@ done
 | Situation | What to do |
 |---|---|
 | ACTION NEEDED "new kernel failed boot verification" | read the Boot target section of the report; fix the initramfs config or `CRITICAL_MODULES`, then run again |
+| "grub starts ... next, Linux without Xen" on a dom0 | put the line it names (`GRUB_DEFAULT='TITLE'`) into `/etc/default/grub` in place of the number, run `update-grub`, then `autoupgrade --check` |
 | BOOT FELL BACK | the old kernel runs; the report of the failed boot is in the console; after fixing, remove `state/reboot_tried` |
 | REBOOT PENDING every day | `REBOOT=notify`, or the run is scheduled outside `REBOOT_WINDOW` |
 | "another autoupgrade run holds the lock" | a run is in progress; `--status` shows it |

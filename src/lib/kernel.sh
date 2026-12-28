@@ -773,15 +773,20 @@ kernel_section() {
         check_item info "boots next: $_ks_target (running $(kernel_running), reboot pending)"
     fi
 
+    # A dom0: that grub starts Xen again
+    _ks_rc=0
+    grub_xen_check || _ks_rc=1
+
     # Features the next initramfs is built with (Alpine mkinitfs)
     if be_has initramfs_features_check; then
         be initramfs_features_check 0
     fi
 
     if be_has verify_target; then
-        be verify_target "$_ks_target" "$1"
-        return
+        be verify_target "$_ks_target" "$1" || _ks_rc=1
+        return "$_ks_rc"
     fi
 
-    kernel_verify "$_ks_target" "$1"
+    kernel_verify "$_ks_target" "$1" || _ks_rc=1
+    return "$_ks_rc"
 }

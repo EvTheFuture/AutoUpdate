@@ -1338,6 +1338,101 @@ assert_eq "guest drivers are critical" "xen_blkfront xen_netfront" "$(AU_ROOT="$
 assert_eq "named critical modules count when not loaded" "xen_blkfront xen_netfront nvme_tcp" \
     "$(AU_ROOT="$xroot" CRITICAL_MODULES="nvme-tcp" kernel_critical_modules | words_line)"
 
+# ---- grub on a dom0: the entry it starts ----
+gxroot="$work/gxroot"
+mkdir -p "$gxroot/proc/xen" "$gxroot/boot/grub"
+echo control_d >"$gxroot/proc/xen/capabilities"
+echo "placeholder root=ZFS=pool/ROOT/dom0 ro quiet" >"$gxroot/proc/cmdline"
+
+# gx_cfg DEFAULT KERNEL... - a grub.cfg as grub-mkconfig writes it without
+# submenus: the kernels alone, then each Xen file with each of them
+gx_cfg() {
+    printf 'if [ "${next_entry}" ] ; then\n   set default="${next_entry}"\nelse\n   set default="%s"\nfi\n' "$1"
+    shift
+    printf 'function load_video {\n  if [ x$feature_all_video_module = xy ]; then\n    insmod all_video\n  fi\n}\n### BEGIN /etc/grub.d/10_linux ###\n'
+
+    for gx_k in "$@"; do
+        printf "menuentry 'Alpine, with Linux %s' --class os \$menuentry_id_option 'gnulinux-%s-advanced-x' {\n\tload_video\n\techo\t'Loading Linux'\n\tlinux\t/boot/vmlinuz-%s root=/dev/sda1 ro\n\tinitrd\t/boot/initramfs-%s\n}\n" "$gx_k" "$gx_k" "$gx_k" "$gx_k"
+    done
+
+    for gx_x in xen xen-4.21.3; do
+
+        for gx_k in "$@"; do
+            printf "menuentry 'Alpine, with Xen %s and Linux %s' --class xen \$menuentry_id_option 'xen-gnulinux-%s-advanced-x' {\n\tif [ \"\$grub_platform\" = \"pc\" ]; then\n\t\txen_rm_opts=\n\telse\n\t\txen_rm_opts=\"no-real-mode edd=off\"\n\tfi\n\tmultiboot2\t/boot/%s.gz placeholder dom0_mem=16G \${xen_rm_opts}\n\tmodule2\t/boot/vmlinuz-%s placeholder root=/dev/sda1\n\tmodule2\t--nounzip\t/boot/initramfs-%s\n}\n" "${gx_x#xen-}" "$gx_k" "$gx_k" "$gx_x" "$gx_k" "$gx_k"
+        done
+    done
+
+    printf "if [ \"\$grub_platform\" = \"efi\" ]; then\n\tmenuentry 'UEFI Firmware Settings' \$menuentry_id_option 'uefi-firmware' {\n\t\tfwsetup\n\t}\nfi\n"
+}
+
+# gx_check - what is said about it, and the return value
+gx_check() {
+    (
+        AU_ROOT="$gxroot"
+        AU_BACKEND=alpine-sys
+        AU_CHECK_FAILS=0
+        AU_CHECK_WARNS=0
+        AU_LOG_FILE="$work/gx.log"
+        grub_xen_check
+        echo "rc=$?"
+    )
+}
+gx_cfg 1 lts >"$gxroot/boot/grub/grub.cfg"
+gxout=$(gx_check)
+assert_contains "grub dom0: a number, Xen now" "$gxout" "[warn] grub starts entry number 1 next, 'Alpine, with Xen xen and Linux lts': right now, but"
+assert_contains "grub dom0: the name to use" "$gxout" "GRUB_DEFAULT='Alpine, with Xen xen and Linux lts' in /etc/default/grub, then update-grub"
+assert_contains "grub dom0: no failure yet" "$gxout" "rc=0"
+# The saved fallback kernel is one entry more: number 1 is Linux alone
+gx_cfg 1 lts lts-lkg >"$gxroot/boot/grub/grub.cfg"
+gxout=$(gx_check)
+assert_contains "grub dom0: the number moved" "$gxout" "[FAIL] grub starts 'Alpine, with Linux lts-lkg' next, Linux without Xen (its default is 1); fix: GRUB_DEFAULT='Alpine, with Xen xen and Linux lts'"
+assert_contains "grub dom0: no reboot into it" "$gxout" "rc=1"
+gx_cfg 'Alpine, with Xen xen and Linux lts' lts lts-lkg >"$gxroot/boot/grub/grub.cfg"
+assert_eq "grub dom0: a title" "  [ok]   grub starts a Xen entry next: Alpine, with Xen xen and Linux lts
+rc=0" "$(gx_check)"
+gx_cfg xen-gnulinux-lts-lkg-advanced-x lts lts-lkg >"$gxroot/boot/grub/grub.cfg"
+assert_contains "grub dom0: an ID, the fallback" "$(gx_check)" "[warn] grub starts 'Alpine, with Xen xen and Linux lts-lkg' next, the saved fallback"
+# A name that is not there: grub takes the first entry
+gx_cfg 'Alpine, with Xen 4.17' lts >"$gxroot/boot/grub/grub.cfg"
+assert_contains "grub dom0: a name that is gone" "$(gx_check)" "[FAIL] grub starts 'Alpine, with Linux lts' next"
+# The saved entry, and one asked for once
+# shellcheck disable=SC2016
+gx_cfg '${saved_entry}' lts >"$gxroot/boot/grub/grub.cfg"
+printf '# GRUB Environment Block\nsaved_entry=gnulinux-lts-advanced-x\n####' >"$gxroot/boot/grub/grubenv"
+assert_contains "grub dom0: the saved entry" "$(gx_check)" "[FAIL] grub starts 'Alpine, with Linux lts' next, Linux without Xen (its default is gnulinux-lts-advanced-x)"
+printf '# GRUB Environment Block\nsaved_entry=0\nnext_entry=1\n' >"$gxroot/boot/grub/grubenv"
+assert_eq "grub dom0: another entry once" "rc=0" "$(gx_check)"
+# Submenus, as grub-mkconfig makes them by default
+cat >"$gxroot/boot/grub/grub.cfg" <<'GRUB'
+   set default="1>1>0"
+### BEGIN /etc/grub.d/10_linux ###
+menuentry 'It'\''s Linux' $menuentry_id_option 'gnulinux-simple-x' {
+	linux	/boot/vmlinuz-lts
+}
+submenu 'Advanced' $menuentry_id_option 'gnulinux-advanced-x' {
+	menuentry 'Linux lts' $menuentry_id_option 'a' {
+		linux	/boot/vmlinuz-lts
+	}
+	submenu 'Xen hypervisor' $menuentry_id_option 'b' {
+		menuentry 'Xen in a submenu' $menuentry_id_option 'c' {
+			multiboot2	/boot/xen.gz placeholder
+			module2	/boot/vmlinuz-lts placeholder
+		}
+	}
+}
+GRUB
+assert_contains "grub dom0: through submenus" "$(gx_check)" "[ok]   grub starts a Xen entry next: Xen in a submenu"
+assert_eq "grub: a quote in a title" "linux${AU_TAB}It's Linux" "$(bootcfg_grub_default "$gxroot/boot/grub/grub.cfg" 0)"
+sed -i 's/1>1>0/1/' "$gxroot/boot/grub/grub.cfg"
+assert_eq "grub dom0: a submenu says nothing" "rc=0" "$(gx_check)"
+# Not booted by such an entry, or no dom0: nothing is said
+gx_cfg 0 lts >"$gxroot/boot/grub/grub.cfg"
+echo "root=/dev/sda1 ro" >"$gxroot/proc/cmdline"
+assert_eq "grub dom0: booted another way" "rc=0" "$(gx_check)"
+echo "placeholder root=/dev/sda1 ro" >"$gxroot/proc/cmdline"
+rm -f "$gxroot/proc/xen/capabilities"
+assert_eq "grub: a guest" "rc=0" "$(gx_check)"
+
 # ---- fallback kernel ----
 lroot="$work/lroot"
 mkdir -p "$lroot/boot" "$lroot/usr/share/kernel/lts" "$lroot/lib/modules/6.12.48-0-lts/kernel" "$lroot/etc/apt/apt.conf.d"

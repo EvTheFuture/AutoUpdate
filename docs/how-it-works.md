@@ -382,6 +382,12 @@ the kernel set.
   QEMU services are never restarted after an upgrade (restarting xenstored
   cuts running guests off); they take effect with the next reboot
 - guests are shut down in order before an automatic reboot, see below
+- a dom0 that grub-mkconfig's entries start: the boot target is only good
+  when grub's default is a Xen entry (`/boot/grub/grub.cfg`, `grubenv` for a
+  saved one). A default that is a number moves: `GRUB_DEFAULT=1` is Xen with
+  one kernel in `/boot`, and Linux without Xen once the fallback kernel is
+  saved beside it. That is a warning as long as the number still fits and a
+  failure (no reboot) when it does not; both name the title to put there
 - after the reboot `--post-boot` reports BOOT PROBLEM when the host came up
   as plain Linux instead of dom0 (the boot menu picked a non-Xen entry)
 
