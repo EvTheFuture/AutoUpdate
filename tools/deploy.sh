@@ -9961,6 +9961,19 @@ jobs_width() {
     done
 }
 
+# jobs_ended DIR RC - the job of DIR is over, whatever ended it
+# shellcheck disable=SC2317,SC2329
+jobs_ended() {
+    if [ -d "$1" ] && [ ! -f "$1/end" ]; then
+
+        if [ "$2" != 0 ]; then
+            echo FAILED >"$1/phase"
+        fi
+
+        : >"$1/end"
+    fi
+}
+
 jobs_run() {
     _jr_root=$1
     _jr_func=$2
@@ -9995,6 +10008,10 @@ jobs_run() {
             _jr_d="$_jr_root/$_jr_next"
             date +%s >"$_jr_d/start"
             (
+                # One that ends by itself (a line of the hosts file that is
+                # wrong) has ended too: without the mark it is waited for
+                # without end
+                trap 'jobs_ended "$_jr_d" $?' EXIT
                 "$_jr_func" "$(cat "$_jr_d/name")" "$_jr_d" >"$_jr_d/out" 2>&1 </dev/null
                 : >"$_jr_d/end"
             ) &

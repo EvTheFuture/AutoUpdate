@@ -6892,6 +6892,12 @@ for gbad in /eu eu/ eu//fra1 'eu,fra1'; do
     printf 'x root@10.2.0.9 group=%s\n' "$gbad" >"$work/g-bad.conf"
     assert_contains "group refused: $gbad" "$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "takes a group, or groups inside each other"
 done
+# A wrong line in the hosts file: said, and not waited for without end
+printf 'x root@10.2.0.9 on=e,u\ny root@10.2.0.8\n' >"$work/g-bad.conf"
+gout=$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" DEPLOY_STATUS="$work/g-bad.cache" SSH=false EOL_CHECK=no \
+    timeout 60 $AU_TEST_SHELL "$top/tools/deploy.sh" --refresh 2>&1 </dev/null; echo "rc=$?")
+assert_contains "refresh with a wrong line: said" "$gout" "'on=e,u' for x takes a name"
+assert_not_contains "refresh with a wrong line: not without end" "$gout" "rc=124"
 # A guest under the driver domain it uses, the deepest of several: dom0,
 # nvmehost, zfshost, netdriver, guest. on= the dom0 does not keep a host
 # from going deeper; a guest that is no host is a row in the chain too
