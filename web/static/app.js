@@ -17,6 +17,7 @@
         guestsOpen: new Set(),
         showIgnored: false,
         filter: "all",
+        tag: "",
         query: "",
         // What the side panel shows: {type: "host", key}, {type: "runs"} or {type: "run", id}
         panel: null,
@@ -419,6 +420,55 @@
         render();
     }
 
+    // The tags of a host: tags= on its line of the hosts file
+    function tagsOf(row) {
+        return ((row.opts || {}).tags || "").split(",").filter(Boolean);
+    }
+
+    // The rows of the list: all, or with a tag chosen the hosts that have
+    // it, with their groups; a host above one stays only with the tag
+    // itself. The groups count and pick what is shown
+    function treeRows() {
+        const rows = state.data.rows;
+
+        if (!state.tag) {
+            return rows;
+        }
+
+        const keep = new Set();
+        const count = new Map();
+
+        for (const row of rows) {
+            if (row.kind === "host" && tagsOf(row).includes(state.tag)) {
+                keep.add(row.key);
+
+                for (const key of row.path.filter((one) => one.startsWith("group:"))) {
+                    keep.add(key);
+                    count.set(key, (count.get(key) || 0) + 1);
+                }
+            } else if (row.kind === "guest" && !(row.path[row.path.length - 1] || "group:").startsWith("group:")
+                && keep.has(row.path[row.path.length - 1])) {
+                keep.add(row.key);
+            }
+        }
+
+        const left = rows.filter((row) => keep.has(row.key)).map((row) => {
+            const path = row.path.filter((key) => keep.has(key));
+            return { ...row, path, depth: path.length };
+        });
+
+        for (const row of left) {
+            row.sub = row.kind === "group" ? count.get(row.key)
+                : left.filter((one) => one.path[one.path.length - 1] === row.key).length;
+        }
+
+        return left;
+    }
+
+    function treeHosts() {
+        return treeRows().filter((row) => row.kind === "host");
+    }
+
     function hosts() {
         return state.data ? state.data.rows.filter((r) => r.kind === "host") : [];
     }
@@ -459,8 +509,13 @@
         const chips = $("chips");
         chips.replaceChildren();
 
+        // The last host with the tag lost it
+        if (state.tag && !hosts().some((row) => tagsOf(row).includes(state.tag))) {
+            state.tag = "";
+        }
+
         for (const [id, label, test, tone] of FILTERS) {
-            const count = hosts().filter(test).length;
+            const count = treeHosts().filter(test).length;
 
             if (id !== "all" && count === 0 && state.filter !== id) {
                 continue;
@@ -471,6 +526,23 @@
             chip.dataset.filter = id;
             chip.setAttribute("aria-pressed", String(state.filter === id));
             chip.appendChild(el("b", "", String(count)));
+            chips.appendChild(chip);
+        }
+
+        // The tags of the hosts file: one shows only the hosts with it
+        const tags = new Map();
+
+        for (const tag of hosts().flatMap(tagsOf)) {
+            tags.set(tag, (tags.get(tag) || 0) + 1);
+        }
+
+        for (const tag of [...tags.keys()].sort()) {
+            const chip = el("button", "chip tag", "@" + tag);
+            chip.type = "button";
+            chip.dataset.tag = tag;
+            chip.title = state.tag === tag ? "Show every host again" : `Only the hosts with the tag ${tag}`;
+            chip.setAttribute("aria-pressed", String(state.tag === tag));
+            chip.appendChild(el("b", "", String(tags.get(tag))));
             chips.appendChild(chip);
         }
 
@@ -503,7 +575,7 @@
 
     // The hosts with an older version than the one a deploy installs
     function olderHosts() {
-        return hosts().filter((r) => r.vsev === 1).map((r) => r.key);
+        return treeHosts().filter((r) => r.vsev === 1).map((r) => r.key);
     }
 
     function deployOlder() {
@@ -520,7 +592,7 @@
     // --- the hosts ------------------------------------------------------------------
 
     function shownRows() {
-        const rows = state.data.rows;
+        const rows = treeRows();
         const query = state.query.trim().toLowerCase();
         const test = FILTERS.find((f) => f[0] === state.filter)[2];
 
@@ -792,12 +864,14 @@
     }
 
     function pickUnder(key) {
-        allOrNone(state.picked, withUnder(hosts(), key));
+        allOrNone(state.picked, withUnder(treeHosts(), key));
         render();
     }
 
     function pickShown() {
-        allOrNone(state.picked, shownHosts());
+        // With a tag chosen every host that has it, in a folded group too
+        const whole = state.tag && state.filter === "all" && !state.query.trim();
+        allOrNone(state.picked, whole ? treeHosts().map((row) => row.key) : shownHosts());
         render();
     }
 
@@ -806,7 +880,7 @@
         let bad = 0;
         let warn = 0;
 
-        for (const row of hosts()) {
+        for (const row of treeHosts()) {
             if (row.path.includes(key)) {
                 bad += row.sev === 2 ? 1 : 0;
                 warn += row.sev === 1 ? 1 : 0;
@@ -965,7 +1039,7 @@
             const pick = el(row.kind === "group" ? "label" : "div", "pick");
 
             if (row.kind === "group") {
-                const under = hosts().filter((one) => one.path.includes(row.key)).map((one) => one.key);
+                const under = treeHosts().filter((one) => one.path.includes(row.key)).map((one) => one.key);
                 const some = under.filter((key) => state.picked.has(key)).length;
                 const box = el("input");
                 box.type = "checkbox";
@@ -1037,7 +1111,7 @@
         who.appendChild(name);
 
         // One with hosts under it: picks it with all of them
-        const family = withUnder(hosts(), row.key);
+        const family = withUnder(treeHosts(), row.key);
 
         if (family.length > 1) {
             const all = family.every((key) => state.picked.has(key));
@@ -1495,6 +1569,7 @@
         const gateUser = row.info.gate && row.info.gate !== "-" ? ", user " + row.info.gate : "";
         fact(facts, "Restricted way in", gateWords[row.gate] ? gateWords[row.gate] + gateUser : "");
         fact(facts, "Groups", opts.group || "");
+        fact(facts, "Tags", tagsOf(row).join(", "));
         fact(facts, "Runs on", opts.on || "");
         fact(facts, "Asked", row.asof !== "-" ? row.asof : "never");
         body.appendChild(facts);
@@ -3421,7 +3496,8 @@
         ["routes", "Further routes", "tried after it, in this order: alt=address [alt-via=jump] [alt-wait=seconds] for each"],
         ["gate-user", "Gate user", "restricted user, if not the usual"],
         ["on", "On", "the host it runs on (its dom0)"],
-        ["group", "Group", "the group it is shown under"],
+        ["group", "Group", "the group it is shown under; eu/fra1 is fra1 inside eu"],
+        ["tags", "Tags", "kvm,prod: chosen above the list, across the groups"],
         ["snap", "Snapshots", "host:dataset[,dataset] (ZFS)"],
     ];
 
@@ -3511,7 +3587,7 @@
         body.replaceChildren();
         const part = el("section", "hostkeys");
         part.appendChild(el("p", "dim", `${file.path}: a host a line, NAME [USER@]ADDRESS and its options `
-            + "(port= wait= via= alt= alt-via= alt-wait= gate-user= on= group= snap=); # starts a comment."));
+            + "(port= wait= via= alt= alt-via= alt-wait= gate-user= on= group= tags= snap=); # starts a comment."));
         const area = el("textarea", "paste hosts-text");
         area.id = "hosts-text";
         area.rows = 24;
@@ -4541,6 +4617,17 @@
                 return;
             }
 
+            const tag = event.target.closest("[data-tag]");
+
+            if (tag) {
+                // The picked ones go: one that is not shown would be
+                // acted on unseen
+                state.tag = state.tag === tag.dataset.tag ? "" : tag.dataset.tag;
+                state.picked.clear();
+                render();
+                return;
+            }
+
             const chip = event.target.closest("[data-filter]");
 
             if (chip) {
@@ -4594,7 +4681,7 @@
             const group = event.target.dataset.pickGroup;
 
             if (group) {
-                for (const one of hosts()) {
+                for (const one of treeHosts()) {
                     if (one.path.includes(group)) {
                         if (event.target.checked) {
                             state.picked.add(one.key);
@@ -5184,7 +5271,7 @@
 
         list.appendChild(menuItem(state.picked.has(key) ? `Unpick ${several ? row.name : "it"}` : "Pick it", "menu", "pick", "Space"));
 
-        const family = withUnder(hosts(), key);
+        const family = withUnder(treeHosts(), key);
 
         if (family.length > 1) {
             const word = family.every((one) => state.picked.has(one)) ? "Unpick" : "Pick";

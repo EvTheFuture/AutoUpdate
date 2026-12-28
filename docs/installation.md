@@ -191,7 +191,8 @@ move it) names the hosts, one per line:
 ```
 # NAME     [USER@]ADDRESS     [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
 #                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
-#                             [group=GROUP[/GROUP...]] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
+#                             [group=GROUP[/GROUP...]] [on=NAME|-] [tags=TAG[,TAG...]]
+#                             [snap=NAME:DATASET[,DATASET]]
 gurkhost   root@gurkhost
 dabomb     root@192.168.139.20 group=home
 minibomb   root@192.168.139.21 port=2222
@@ -210,7 +211,7 @@ the client install above copies `hosts/` over.
 `tools/deploy.sh --tidy-hosts` (or "Tidy the hosts file" under `S` in
 `--center`) lays the file out in columns, each host with the hosts `on=` it
 right after it, a blank line around such a block, the way there (`port=`
-`wait=` `via=` `alt=` `alt-via=` `alt-wait=`) before where it is shown (`group=` `on=`).
+`wait=` `via=` `alt=` `alt-via=` `alt-wait=`) before where it is shown (`group=` `on=` `tags=`).
 Comment lines go along with the host below them; `hosts.conf.bak` keeps the
 file as it was, and nothing is written unless the tidy file says the same.
 `--center` tidies it after a change of its own (adding, renaming, a new
@@ -220,7 +221,21 @@ address).
 host: `group=` puts a host into a group, `on=NAME` under
 another host. Groups go inside groups: `group=eu/fra1` is the group
 `fra1` in the group `eu`, as deep as wanted, and a box ticked on `eu`
-takes everything in it. A Xen guest goes under its dom0 by itself, and a Proxmox VE
+takes everything in it. `tags=kvm,prod` is for what goes across the
+groups: `F` in `--center` (and `@kvm` above the list on the web page)
+shows only the hosts with a tag, each in its group, all of them under one
+row `[@kvm]` to tick.
+
+```
+kvm-fra1   root@10.1.0.10   group=eu/fra1     tags=kvm
+kvm-bkk1   root@10.2.0.10   group=asia/bkk1   tags=kvm
+web-bkk1   root@10.2.0.20   group=asia/bkk1
+```
+
+On the command line `@kvm` stands for every host with that tag, and
+`@asia` or `@asia/bkk1` for every host in that group with the guests under
+them (`tools/deploy.sh --run @kvm`, also for `--exclude`). A name cannot
+be both a group and a tag there. A Xen guest goes under its dom0 by itself, and a Proxmox VE
 VM or container under its host: the dom0 reports its running guests (`xl
 list`), the Proxmox VE host its running VMs and containers (`qm list`,
 `pct list`, by their names), and the host that is such a guest is shown under
@@ -358,6 +373,7 @@ refresh; `r` asks again.
 | Enter | on a host: a menu of everything for it (details, live and latest log, shell, refresh, deploy, run, release upgrade, test notification, copy settings from another host, configure, change the address, rename), the key of each in brackets; on a group: open or close |
 | `i` | all that is known of the host: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
 | `*` | open every row |
+| `F` | show only the hosts with a tag (`tags=` on their lines), or every host again; the marks go. `R`, `D` and `P` are for the hosts shown then |
 | Space | tick the host's box (on a group row: all of the group, or none again) and go to the next row; the title counts the marked hosts. Each row has its box: `[x]` marked, `[ ]` not; a group, or a dom0 with guests, `[x]` when all of it is marked and `[-]` when some is |
 | `m` | tick the row and everything under it: a dom0 with its guests (all of them, or none again) |
 | `c` | no host marked any more |

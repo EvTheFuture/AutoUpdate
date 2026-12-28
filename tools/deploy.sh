@@ -427,8 +427,11 @@
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
 #        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
-#        [group=GROUP[/GROUP...]] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
-# A NAME given on the command line is looked up there. alt= and alt-via=
+#        [group=GROUP[/GROUP...]] [on=NAME|-] [tags=TAG[,TAG...]]
+#        [snap=NAME:DATASET[,DATASET]]
+# A NAME given on the command line is looked up there; @GROUP stands for
+# every host in that group (@eu, @eu/fra1) and @TAG for every host with
+# that tag, also for --exclude. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
 # is tried first next time (routes.cache). alt= again starts a further
@@ -444,7 +447,8 @@
 # fra1 in the group eu, as deep as wanted), under another host (a
 # Xen guest goes under the dom0 that runs it by itself (a Proxmox VE VM or
 # container under its host), on=- keeps it at
-# the top). Hosts with the same address behind different jump hosts get
+# the top). tags= is for what goes across the groups (tags=kvm,prod): F in
+# --center shows the hosts with one of them. Hosts with the same address behind different jump hosts get
 # their own name each; the deployment log and the host keys use the name.
 # snap= names where the host's disks are for the snapshot before a
 # release upgrade (SNAPSHOT=release in its settings): the host NAME of
@@ -4585,6 +4589,8 @@ centers_virtual() {
                             out = out " " $i "@" c
                         else if ($i ~ /^group=/)
                             grp = "/" substr($i, 7)
+                        else if ($i ~ /^tags=/)
+                            out = out " " $i
                         else if ($i ~ /^snap=/) {
                             s = substr($i, 6)
                             p = index(s, ":")
@@ -5783,6 +5789,12 @@ host_resolve() {
             *//* | *[!A-Za-z0-9._/-]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a group, or groups inside each other with / between them (letters, digits, . _ -)" ;;
             esac
             ;;
+        tags=*)
+            # What it is besides its group, for @TAG and F in the overview
+            case ",${_hr_opt#tags=}," in
+            *,,* | *[!A-Za-z0-9._,-]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes tags with commas between them (letters, digits, . _ -)" ;;
+            esac
+            ;;
         on=*)
             # Under which host the overview shows it
             case "${_hr_opt#*=}" in
@@ -5914,8 +5926,8 @@ hosts_tidy() {
             for (i = 3; i <= nt; i++)
                 if (index(t[i], "alt=") == 1)
                     alts++
-            for (o = 1; o <= 9; o++) {
-                key = (o == 1 ? "port=" : o == 2 ? "wait=" : o == 3 ? "via=" : o == 4 ? "alt=" : o == 5 ? "alt-via=" : o == 6 ? "alt-wait=" : o == 7 ? "group=" : o == 8 ? "on=" : "snap=")
+            for (o = 1; o <= 10; o++) {
+                key = (o == 1 ? "port=" : o == 2 ? "wait=" : o == 3 ? "via=" : o == 4 ? "alt=" : o == 5 ? "alt-via=" : o == 6 ? "alt-wait=" : o == 7 ? "group=" : o == 8 ? "on=" : o == 9 ? "tags=" : "snap=")
                 if (alts > 1 && (o == 5 || o == 6))
                     continue
                 for (i = 3; i <= nt; i++)
@@ -5928,7 +5940,7 @@ hosts_tidy() {
             }
             # Anything else stays, at the end of the way there
             for (i = 3; i <= nt; i++)
-                if (t[i] !~ /^(port|wait|via|alt|alt-via|alt-wait|group|on|snap)=/)
+                if (t[i] !~ /^(port|wait|via|alt|alt-via|alt-wait|group|on|tags|snap)=/)
                     cn = cn (cn == "" ? "" : " ") t[i]
             conn[n] = cn
             place[n] = pl
@@ -7397,6 +7409,70 @@ deploy_cleanup() {
     if [ "$_dc_status" = 0 ] && [ "${delegated_rc:-0}" != 0 ]; then
         exit "$delegated_rc"
     fi
+}
+
+# hosts_tags - the tags of the hosts file, a line each time a host has
+# one: TAG and the host
+hosts_tags() {
+    hosts_lines | awk '
+        {
+            for (i = 3; i <= NF; i++)
+                if ($i ~ /^tags=/) {
+                    n = split(substr($i, 6), t, ",")
+
+                    for (j = 1; j <= n; j++)
+                        if (t[j] != "")
+                            print t[j] "\t" $1
+                }
+        }'
+}
+
+# at_names WORD... - the words with each @NAME replaced by the hosts it
+# stands for: those in the group NAME (as the overview has them, with what
+# is under them), or else with the tag NAME. Each host once
+at_names() {
+    case " $* " in
+    *" @"*) ;;
+    *)
+        printf '%s' "$*"
+        return 0
+        ;;
+    esac
+
+    _an_out=""
+
+    for _an_w in "$@"; do
+
+        case "$_an_w" in
+        @*)
+            # shellcheck disable=SC2046
+            _an_in=$(hosts_tree $(all_targets) | awk -F '\t' -v k="group:${_an_w#@}" '
+                $1 == "host" && index(" " $5 " ", " " k " ") { print $3 }')
+            _an_tag=$(hosts_tags | awk -F '\t' -v t="${_an_w#@}" '$1 == t { print $2 }')
+
+            if [ -n "$_an_in" ] && [ -n "$_an_tag" ]; then
+                fail "$_an_w is a group and a tag in $(hosts_file): name one of them differently"
+            fi
+
+            if [ -z "$_an_in$_an_tag" ]; then
+                _an_has=$(hosts_tags | cut -f 1 | sort -u | sed 's/^/@/' | tr '\n' ' ')
+                fail "$_an_w: no host in a group or with a tag of that name in $(hosts_file)${_an_has:+ (tags: ${_an_has% })}"
+            fi
+
+            _an_w=$_an_in$_an_tag
+            ;;
+        esac
+
+        for _an_h in $_an_w; do
+
+            case " $_an_out " in
+            *" $_an_h "*) ;;
+            *) _an_out="$_an_out $_an_h" ;;
+            esac
+        done
+    done
+
+    printf '%s' "$_an_out"
 }
 
 # all_targets - the names of the hosts file; without one, every host of
@@ -11334,7 +11410,8 @@ center_open_file() {
 
 # center_save - keep the open rows for the next time
 center_save() {
-    if status_used; then
+    # The rows open while a tag is shown are not the ones of the overview
+    if status_used && [ -z "${c_tag:-}" ]; then
         mkdir -p "$(dirname "$(center_open_file)")"
         # shellcheck disable=SC2086
         printf '%s\n' $c_open >"$(center_open_file)" 2>/dev/null || true
@@ -11475,6 +11552,7 @@ center_load() {
     set -- $(all_targets)
     c_count=$#
     hosts_tree "$@" >"$stage/c.tree"
+    center_shown
     status_table "$@" >"$stage/c.rows"
     hosts_dups >"$stage/c.dups"
     hosts_twice | awk -F '\t' '{ print $1 "\t" $2 "\t#twice" }' >>"$stage/c.dups"
@@ -11489,6 +11567,142 @@ center_load() {
 
     if grep -q ' rsched=1 ' "$stage/c.rows" 2>/dev/null; then
         c_rsched=1
+    fi
+}
+
+# center_shown - the rows of the overview: the tree, or with a tag chosen
+# (F) the hosts that have it, in their groups, all in one group of the tag's
+# name. What goes down with a host and the like is read from the whole
+# tree, c.tree
+center_shown() {
+    hosts_tags >"$stage/c.tags"
+
+    # The last host with it lost it
+    if [ -n "${c_tag:-}" ] && ! cut -f 1 "$stage/c.tags" | grep -qxF -- "$c_tag"; then
+        center_tag ""
+        c_msg="no host has that tag any more"
+    fi
+
+    if [ -z "${c_tag:-}" ]; then
+        cp "$stage/c.tree" "$stage/c.shown"
+        return 0
+    fi
+
+    awk -F '\t' -v OFS='\t' -v tag="$c_tag" -v tf="$stage/c.tags" '
+        FILENAME == tf {
+            if ($1 == tag)
+                want[$2] = 1
+            next
+        }
+        {
+            row[++n] = $0
+            kind[n] = $1
+            key[n] = $3
+            np = split($5, p, " ")
+            last[n] = (np > 0 ? p[np] : "")
+
+            if ($1 == "host" && ($3 in want)) {
+                keep[$3] = 1
+                hosts++
+
+                # Its groups stay, a host above it only with the tag
+                for (j = 1; j <= np; j++)
+                    if (p[j] ~ /^group:/) {
+                        keep[p[j]] = 1
+                        inside[p[j]]++
+                    }
+            }
+        }
+        END {
+            top = "group:@" tag
+            print "group", 0, top, "@" tag, "", hosts + 0
+
+            for (i = 1; i <= n; i++) {
+                if (kind[i] == "guest" && (last[i] in keep) && last[i] !~ /^group:/)
+                    keep[key[i]] = 1
+
+                if (!(key[i] in keep))
+                    continue
+
+                split(row[i], f, "\t")
+                np = split(f[5], p, " ")
+                way[i] = top
+                over[i] = top
+
+                for (j = 1; j <= np; j++)
+                    if (p[j] in keep) {
+                        way[i] = way[i] " " p[j]
+                        over[i] = p[j]
+                    }
+
+                under[over[i]]++
+            }
+
+            for (i = 1; i <= n; i++) {
+                if (!(key[i] in keep))
+                    continue
+
+                split(row[i], f, "\t")
+                print f[1], split(way[i], p, " "), f[3], f[4], way[i], (kind[i] == "group" ? inside[key[i]] : under[key[i]] + 0), f[7], f[8]
+            }
+        }' "$stage/c.tags" "$stage/c.tree" >"$stage/c.shown"
+}
+
+# center_tag TAG - show the hosts with it, every row open; empty: all of
+# them, with the rows open that were. The marks go: one on a host that is
+# not shown would be acted on unseen
+center_tag() {
+    if [ -n "${c_tag:-}" ]; then
+        c_open=$c_open_all
+    fi
+
+    c_tag=$1
+    c_marks=""
+    c_pos=1
+    c_dirty=1
+
+    if [ -n "$c_tag" ]; then
+        c_open_all=$c_open
+        center_shown
+        c_open=$(awk -F '\t' '$1 == "group" { printf "%s ", $3 }' "$stage/c.shown")
+    fi
+}
+
+# center_tag_pick - F: which hosts to show, a menu of the tags
+center_tag_pick() {
+    if [ ! -s "$stage/c.tags" ]; then
+        c_msg="F shows the hosts with a tag: none has one yet (tags=kvm,prod on its line, S for the hosts file)"
+        return 0
+    fi
+
+    printf '%s\n' "Which hosts to show. Tags are tags= in $(hosts_file)" >"$stage/header"
+    {
+        printf 'tag:\tEvery host\tin its group\n'
+        cut -f 1 "$stage/c.tags" | sort | uniq -c | awk '{ print "tag:" $2 "\t@" $2 "\t" $1 " host(s)" }'
+    } >"$stage/items"
+    mkdir -p "$stage/pos"
+    tui=1
+    menu_free=0
+    answer=""
+    choice=""
+    ui_menu "Show"
+    ui_invalidate
+    : >"$stage/header"
+
+    case "$choice" in
+    tag:*)
+        center_tag "${choice#tag:}"
+        center_shown
+        ;;
+    esac
+}
+
+# center_every - every host, of those with the tag that is shown
+center_every() {
+    if [ -n "${c_tag:-}" ]; then
+        center_under "group:@$c_tag"
+    else
+        all_targets
     fi
 }
 
@@ -11605,7 +11819,7 @@ center_view() {
     _cv_so=$(hosts_scan lines 2>/dev/null | awk '/ snap=/ { printf "%s ", $1 }' || true)
 
     # As wide as the longest name with its indent, if the screen has room
-    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 9 : 7); if (l > m) m = l } END { print m + 0 }' "$stage/c.tree")
+    _cv_nw=$(awk -F '\t' '{ l = $2 * 2 + length($4) + ($1 == "group" ? 9 : 7); if (l > m) m = l } END { print m + 0 }' "$stage/c.shown")
     # The check box of each row: a host marked [x]; a group, or a host with
     # others under it (a dom0), [x] when all of it is marked, [-] when some
     _cv_box=$(center_box_marks)
@@ -12273,7 +12487,7 @@ center_view() {
                     print k, "host", sub_[i], path[i], "", paint(cell(label[i], nw), (s == 0 ? -1 : s)) " " t, r
                 }
             }
-        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.eol" "$stage/c.gates" "$stage/c.tree" >"$stage/c.view"
+        }' "$stage/c.rows" "$stage/c.dups" "$stage/c.backups" "$stage/c.eol" "$stage/c.gates" "$stage/c.shown" >"$stage/c.view"
 
     if [ "${c_raw:-0}" = 1 ]; then
         grep -v '^-' "$stage/c.view" || true
@@ -12326,7 +12540,7 @@ center_box_marks() {
                     printf " %s:%s", k[i], (a == t ? "x" : (a > 0 ? "-" : "_"))
             }
             printf " "
-        }' "$stage/c.tree"
+        }' "$stage/c.shown"
 }
 
 # center_boxes - the marks changed and nothing else: the check boxes of
@@ -12439,12 +12653,12 @@ center_hosts() {
 # center_under KEY - the hosts of the row KEY and every row under it
 center_under() {
     awk -F '\t' -v k="$1" '
-        $1 == "host" && ($3 == k || index(" " $5 " ", " " k " ")) { print $4 }' "$stage/c.tree" | tr '\n' ' '
+        $1 == "host" && ($3 == k || index(" " $5 " ", " " k " ")) { print $4 }' "$stage/c.shown" | tr '\n' ' '
 }
 
 # center_marked - the marked hosts in the order of the tree
 center_marked() {
-    awk -F '\t' -v m=" $c_marks " '$1 == "host" && index(m, " " $3 " ") { print $3 }' "$stage/c.tree" | tr '\n' ' '
+    awk -F '\t' -v m=" $c_marks " '$1 == "host" && index(m, " " $3 " ") { print $3 }' "$stage/c.shown" | tr '\n' ' '
 }
 
 # center_mark NAME... - mark them, or unmark them when all are marked
@@ -17235,7 +17449,7 @@ center_address() {
     _cad_now=$(awk -v l="$_cad_line" 'FNR == l { sub(/#.*/, ""); sub(/^[ \t]*[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$_cad_file")
     _cad_ok=0
 
-    if ui_prompt "Address of $1 and its options ([USER@]ADDRESS port= via= alt= group= on=)" "$_cad_now"; then
+    if ui_prompt "Address of $1 and its options ([USER@]ADDRESS port= via= alt= group= on= tags=)" "$_cad_now"; then
         _cad_ok=1
     fi
 
@@ -17539,7 +17753,7 @@ center_settings() {
             return 0
             ;;
         hosts)
-            center_edit "$(hosts_file)" "# NAME  [USER@]ADDRESS  [port=N] [via=...] [alt=...] [group=GROUP] [on=NAME|-]"
+            center_edit "$(hosts_file)" "# NAME  [USER@]ADDRESS  [port=N] [via=...] [alt=...] [group=GROUP[/GROUP]] [on=NAME|-] [tags=TAG,TAG]"
             center_check_hosts
             c_dirty=1
             return 0
@@ -22878,6 +23092,8 @@ center_main() {
         fail "no hosts in $(hosts_file) or $(deploy_log_file)"
     fi
 
+    c_tag=""
+    c_open_all=""
     c_pos=1
     c_top=1
     c_msg=""
@@ -22984,6 +23200,10 @@ center_main() {
 
         _cm_title="autoupgrade $_cm_ver hosts, $_cm_way"
 
+        if [ -n "$c_tag" ]; then
+            _cm_title="$_cm_title, only @$c_tag (F shows all)"
+        fi
+
         if [ $# -gt 0 ]; then
             _cm_title="$_cm_title, $# marked"
         fi
@@ -23073,6 +23293,7 @@ center_main() {
             c_boxes=1
             ;;
         x) center_menu ;;
+        F) center_tag_pick ;;
         S) center_settings ;;
         A) center_gate ;;
         T) center_gate_test ;;
@@ -23124,7 +23345,7 @@ center_main() {
         z) center_snapshot ;;
         w) center_wg_watch ;;
         '*')
-            c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.tree")
+            c_open=$(awk -F '\t' '$6 > 0 { printf "%s ", $3 }' "$stage/c.shown")
             c_dirty=1
             center_save
             ;;
@@ -23134,11 +23355,11 @@ center_main() {
             ;;
         R)
             # shellcheck disable=SC2046
-            center_refresh $(all_targets)
+            center_refresh $(center_every)
             ;;
         P)
             # shellcheck disable=SC2046
-            center_backup preset $(all_targets)
+            center_backup preset $(center_every)
             ;;
         l)
             # Live while autoupgrade runs there
@@ -23172,6 +23393,8 @@ center_main() {
                 "Space        tick the host's box (on a group: all of it)" \
                 "m            tick the row and all under it (a dom0 and its guests)" \
                 "c            no host marked any more" \
+                "F            show only the hosts with a tag (tags=kvm on" \
+                "             their lines); R, D and P are then for them" \
                 "x            a command for the marked hosts, as a menu" \
                 "Enter        on a host: every command for it, as a menu" \
                 "" \
@@ -23219,7 +23442,8 @@ center_main() {
                 "a add a guest (Xen, Proxmox) to the hosts file," \
                 "S settings: hosts file, common settings, hosts at" \
                 "a time, time limits; q quit" "" \
-                "Groups: group=NAME in $(hosts_file); a host goes" \
+                "Groups: group=NAME in $(hosts_file), group=A/B for" \
+                "the group B inside A; a host goes" \
                 "under its dom0 by itself, or with on=NAME (on=- not)"
             ;;
         n)
@@ -23235,15 +23459,17 @@ center_main() {
             fi
             ;;
         D)
-            # Every host with an older version, as --outdated takes them
+            # Every host with an older version, as --outdated takes them;
+            # with a tag shown, of the hosts that have it
+            _cm_all=" $(center_every | tr '\n' ' ') "
             # shellcheck disable=SC2046
-            set -- $(awk -F '\t' -v b="$c_build" "$awk_newer"'$3 == "ok" && $4 != b && !newer($4, b) { print $1 }' "$stage/c.rows")
+            set -- $(awk -F '\t' -v b="$c_build" -v l="$_cm_all" "$awk_newer"'index(l, " " $1 " ") && $3 == "ok" && $4 != b && !newer($4, b) { print $1 }' "$stage/c.rows")
 
             if [ $# = 0 ]; then
                 c_msg="Every host the cache knows has $c_build; R asks them again"
             else
-                _cm_new=$(awk -F '\t' -v b="$c_build" '$3 == "ok" && $4 == b { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
-                _cm_off=$(awk -F '\t' '$3 != "ok" { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
+                _cm_new=$(awk -F '\t' -v b="$c_build" -v l="$_cm_all" 'index(l, " " $1 " ") && $3 == "ok" && $4 == b { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
+                _cm_off=$(awk -F '\t' -v l="$_cm_all" 'index(l, " " $1 " ") && $3 != "ok" { printf "%s%s", s, $1; s = " " }' "$stage/c.rows")
 
                 # The same question as d asks, with the gate to tick
                 c_act=d
@@ -23702,6 +23928,12 @@ while [ $# -gt 0 ]; do
 
     shift
 done
+
+# @GROUP and @TAG: the hosts they stand for
+# shellcheck disable=SC2086
+hosts=$(at_names $hosts) || exit 1
+# shellcheck disable=SC2086
+excludes=$(at_names $excludes) || exit 1
 
 case "$route_mode" in
 auto | primary | alt | alt[1-9] | alt[1-9][0-9]) ;;

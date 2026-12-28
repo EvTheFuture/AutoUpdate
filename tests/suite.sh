@@ -6892,6 +6892,64 @@ for gbad in /eu eu/ eu//fra1 'eu,fra1'; do
     printf 'x root@10.2.0.9 group=%s\n' "$gbad" >"$work/g-bad.conf"
     assert_contains "group refused: $gbad" "$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "takes a group, or groups inside each other"
 done
+# Tags go across the groups: @TAG and @GROUP stand for the hosts, each
+# once, and the overview shows only those of a tag, in their groups
+cat >"$work/g-hosts.conf" <<'HOSTS'
+kvm-fra1  root@10.2.0.1      group=eu/fra1 tags=kvm,prod
+kvm-bkk1  root@10.2.0.2      group=asia/bkk1 tags=kvm
+vm-bkk1   root@10.2.0.3      on=kvm-bkk1 tags=prod
+web-fra1  root@10.2.0.4      group=eu/fra1
+nest-bkk1 root@10.2.0.5      on=vm-bkk1 tags=kvm
+alone     root@10.2.0.7
+HOSTS
+eval "$(sed -n '/^hosts_tags() {/,/^}/p; /^at_names() {/,/^}/p; /^center_shown() {/,/^}/p; /^center_under() {/,/^}/p' "$top/tools/deploy.sh")"
+
+# at_of WORD... - at_names, with the tree of the hosts file above
+# shellcheck disable=SC2317,SC2329
+at_of() (
+    g_deploy --export | awk -F '\t' -v OFS='\t' '$1 == "row" { sub(/^row\t/, ""); print $2, $3, $1, $4, $5, $6 }' >"$work/g.tree"
+    hosts_lines() { cat "$work/g-hosts.conf"; }
+    hosts_tree() { cat "$work/g.tree"; }
+    all_targets() { awk '{ print $1 }' "$work/g-hosts.conf"; }
+    hosts_file() { echo hosts.conf; }
+    fail() {
+        echo "deploy.sh: $*"
+        exit 1
+    }
+    "$@"
+)
+assert_eq "@tag: its hosts" " kvm-fra1 kvm-bkk1 nest-bkk1" "$(at_of at_names @kvm)"
+assert_eq "@group: all that is in it, the guests too" " kvm-bkk1 vm-bkk1 nest-bkk1" "$(at_of at_names @asia)"
+assert_eq "@group inside a group" " kvm-fra1 web-fra1" "$(at_of at_names @eu/fra1)"
+assert_eq "@tag and a name: each host once" " alone kvm-fra1 vm-bkk1 kvm-bkk1 nest-bkk1" "$(at_of at_names alone @prod @kvm alone)"
+assert_eq "no @: the words as they are" "a root@b" "$(at_of at_names a root@b)"
+assert_contains "@ of nothing" "$(at_of at_names @kvn)" "@kvn: no host in a group or with a tag of that name in hosts.conf (tags: @kvm @prod)"
+assert_contains "@tag on the command line" "$(g_deploy --status @asia)" "nest-bkk1 "
+assert_not_contains "@tag on the command line: only those" "$(g_deploy --status @asia)" "web-fra1"
+assert_not_contains "@tag for --exclude" "$(g_deploy --status --exclude @kvm)" "kvm-fra1"
+assert_contains "@ of nothing on the command line" "$(g_deploy --status @kvn; echo "rc=$?")" "rc=1"
+
+# shown_of TAG - the rows of the overview with that tag: depth, name (how
+# many hosts are in it, for a group)
+# shellcheck disable=SC2034,SC2317,SC2329
+shown_of() (
+    c_tag=$1
+    stage="$work/g-stage"
+    mkdir -p "$stage"
+    at_of hosts_tree >"$stage/c.tree"
+    hosts_lines() { cat "$work/g-hosts.conf"; }
+    center_shown
+    awk -F '\t' '{ print $2 " " $4 ($1 == "group" ? ":" $6 : "") }' "$stage/c.shown" | paste -s -d '|' -
+    center_under "group:@$1"
+)
+assert_eq "overview of a tag: its hosts in their groups" \
+    "0 @kvm:3|1 eu:1|2 fra1:1|3 kvm-fra1|1 asia:2|2 bkk1:2|3 kvm-bkk1|4 nest-bkk1
+kvm-fra1 kvm-bkk1 nest-bkk1 " "$(shown_of kvm)"
+assert_eq "overview of a tag: a guest whose dom0 has it not" \
+    "0 @prod:2|1 eu:1|2 fra1:1|3 kvm-fra1|1 asia:1|2 bkk1:1|3 vm-bkk1
+kvm-fra1 vm-bkk1 " "$(shown_of prod)"
+printf 'x root@10.2.0.9 tags=a,,b\n' >"$work/g-bad.conf"
+assert_contains "tags refused" "$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "takes tags with commas between them"
 # A wrong line in the hosts file: said, and not waited for without end
 printf 'x root@10.2.0.9 on=e,u\ny root@10.2.0.8\n' >"$work/g-bad.conf"
 gout=$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" DEPLOY_STATUS="$work/g-bad.cache" SSH=false EOL_CHECK=no \
@@ -6981,6 +7039,26 @@ if script -qec true /dev/null >/dev/null 2>&1; then
     assert_not_contains "center no commit in the rows" "$cplain" "0.5.3 abc"
     assert_contains "center T tries the gate" "$cplain" "no key for the gate here"
     assert_not_contains "center T no shell error" "$cplain" "syntax error"
+    # F: a menu of the tags, then only the hosts with it, and all again
+    (
+        sleep 4
+        printf 'F'
+        sleep 2
+        printf '\033[B'
+        sleep 1
+        printf '\r'
+        sleep 2
+        printf 'q'
+    ) | DEPLOY_HOSTS="$work/g-hosts.conf" DEPLOY_STATUS="$work/c-status.cache" DEPLOY_LOG="$work/c.log" \
+        DEPLOY_ROUTES="$work/c-routes" DEPLOY_BACKUPS="$work/c-store" DEPLOY_CONF="$work/c-deploy.conf" \
+        XDG_STATE_HOME="$work/c-state" EOL_CHECK=no TERM=xterm \
+        timeout 60 script -qec "stty rows 30 cols 150; $AU_TEST_SHELL $top/tools/deploy.sh --center" \
+        /dev/null >"$work/center-f.out" 2>&1
+    cplain=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]/\n/g' "$work/center-f.out")
+    assert_contains "center F: the tags" "$cplain" "@kvm                         3 host(s)"
+    assert_contains "center F: only those, in the title" "$cplain" "only @kvm (F shows all)"
+    assert_contains "center F: in one group" "$cplain" "[@kvm]"
+    assert_not_contains "center F: no shell error" "$cplain" "syntax error"
 fi
 # The details box: a host's times in its own zone too, when it is another
 eval "$(sed -n '/^tz_min() {/,/^}/p;/^ep_there() {/,/^}/p;/^sched_here() {/,/^}/p;/^ep_date() {/,/^}/p' "$top/tools/deploy.sh")"

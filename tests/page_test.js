@@ -160,3 +160,30 @@ allOrNone(picked, []);
 assert.deepStrictEqual([...picked], ["alone"]);
 
 console.log("page: all passed");
+
+// A tag chosen: only the hosts with it, in their groups, which count what
+// is left; a host above one without the tag is left out, with its other
+// guests
+const rowsAt = source.indexOf("    // The tags of a host: tags= on its line");
+const rowsEnd = source.indexOf("    function hosts() {", rowsAt);
+assert.ok(rowsAt > 0 && rowsEnd > rowsAt, "treeRows is where it was");
+const treeRows = new Function("state", `${source.slice(rowsAt, rowsEnd)}; return treeRows;`);
+const host = (key, way, tags) => ({ key, kind: "host", depth: way.length, path: way, sub: 0, opts: tags ? { tags } : {} });
+const group = (key, way, sub) => ({ key, kind: "group", depth: way.length, path: way, sub });
+const all = [
+    group("group:eu", [], 2),
+    group("group:eu/fra1", ["group:eu"], 2),
+    host("kvm1", ["group:eu", "group:eu/fra1"], "kvm,prod"),
+    { key: "guest:kvm1:x", kind: "guest", depth: 3, path: ["group:eu", "group:eu/fra1", "kvm1"], sub: 0 },
+    host("web", ["group:eu", "group:eu/fra1"], ""),
+    group("group:asia", [], 1),
+    host("dom0", ["group:asia"], ""),
+    host("nested", ["group:asia", "dom0"], "kvm"),
+    { key: "guest:dom0:y", kind: "guest", depth: 2, path: ["group:asia", "dom0"], sub: 0 },
+    host("alone", [], "prod"),
+];
+const told = (tag) => treeRows({ tag, data: { rows: all } })().map((row) => `${row.depth} ${row.key} ${row.sub}`);
+assert.strictEqual(told("").length, all.length);
+assert.deepStrictEqual(told("kvm"),
+    ["0 group:eu 1", "1 group:eu/fra1 1", "2 kvm1 1", "3 guest:kvm1:x 0", "0 group:asia 1", "1 nested 0"]);
+assert.deepStrictEqual(told("prod"), ["0 group:eu 1", "1 group:eu/fra1 1", "2 kvm1 1", "3 guest:kvm1:x 0", "0 alone 0"]);

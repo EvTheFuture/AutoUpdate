@@ -71,7 +71,7 @@ USER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,31}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$")
 # What the line of a host may hold besides its address, as the page
 # edits it: the options of the hosts file, in the order they are written
-HOST_OPTS = ("port", "wait", "via", "alt", "alt-via", "alt-wait", "gate-user", "on", "group", "snap")
+HOST_OPTS = ("port", "wait", "via", "alt", "alt-via", "alt-wait", "gate-user", "on", "group", "tags", "snap")
 DEST_RE = re.compile(r"^[A-Za-z0-9._@:\[\]-]{1,200}$")
 OPT_RE = re.compile(r"^[A-Za-z0-9._:/@,+\[\]-]{1,300}$")
 BUILD_RE = re.compile(r"^autoupgrade-[A-Za-z0-9._-]{1,100}\.tar$")
