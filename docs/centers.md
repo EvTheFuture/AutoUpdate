@@ -97,7 +97,7 @@ center has letters, digits, `_` and `-`, and is not the name of a host.
 ## Its hosts, here
 
 A host of the center B is shown as `NAME@B`, in the group `[B]` (a host
-with `group=edge` there in `[B.edge]`), under its dom0 as there. The
+with `group=edge` there in `[edge]` inside it), under its dom0 as there. The
 same name at two sites is two hosts: `www@A` and `www@B`, next to a
 `www` of this control center's own file.
 

@@ -46,7 +46,8 @@ ha           root@10.0.0.21     on=dom0
 nas          root@10.0.0.30
 ```
 
-`group=` groups hosts in the overview, `on=` puts a guest under its host.
+`group=` groups hosts in the overview (`group=eu/fra1`: a group inside a
+group), `on=` puts a guest under its host.
 
 **3. Settings every host gets**, in `~/.config/autoupgrade/defaults.conf`:
 

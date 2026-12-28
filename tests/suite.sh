@@ -6863,6 +6863,35 @@ assert_contains "tree on=- at the top" "$tout" "
 solo "
 assert_contains "tree loop broken" "$tout" "
   loopb "
+# Groups inside groups: a/b is b in a, each once, with its hosts and
+# groups in the order of the file; a host may be next to a group
+cat >"$work/g-hosts.conf" <<'HOSTS'
+kvm-fra1  root@10.2.0.1      group=eu/fra1
+kvm-bkk1  root@10.2.0.2      group=asia/bkk1
+vm-bkk1   root@10.2.0.3      on=kvm-bkk1
+web-fra1  root@10.2.0.4      group=eu/fra1
+jump      root@10.2.0.5      group=eu
+kvm-ams1  root@10.2.0.6      group=eu/ams1
+alone     root@10.2.0.7
+HOSTS
+g_deploy() {
+    DEPLOY_HOSTS="$work/g-hosts.conf" DEPLOY_STATUS="$work/g-status.cache" DEPLOY_LOG="$work/g.log" \
+        DEPLOY_BACKUPS="$work/g-store" DEPLOY_CONF="$work/g-deploy.conf" XDG_STATE_HOME="$work/g-state" EOL_CHECK=no \
+        $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+gout=$(g_deploy --export)
+assert_eq "groups inside groups: the tree" \
+    "0 [eu] 4|1 [fra1] 2|2 kvm-fra1|2 web-fra1|1 jump|1 [ams1] 1|2 kvm-ams1|0 [asia] 1|1 [bkk1] 1|2 kvm-bkk1|3 vm-bkk1|0 alone" \
+    "$(printf '%s\n' "$gout" | awk -F '\t' '$1 == "row" { print $4, ($3 == "group" ? "[" $5 "] " $7 : $5) }' | paste -s -d '|' -)"
+assert_eq "groups inside groups: the way to a host" "group:asia group:asia/bkk1 kvm-bkk1" \
+    "$(printf '%s\n' "$gout" | awk -F '\t' '$1 == "row" && $2 == "vm-bkk1" { print $6 }')"
+assert_contains "groups inside groups: --status" "$(g_deploy --status)" "
+  [bkk1]
+    kvm-bkk1 "
+for gbad in /eu eu/ eu//fra1 'eu,fra1'; do
+    printf 'x root@10.2.0.9 group=%s\n' "$gbad" >"$work/g-bad.conf"
+    assert_contains "group refused: $gbad" "$(DEPLOY_HOSTS="$work/g-bad.conf" DEPLOY_LOG="$work/g.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --no-check x 2>&1)" "takes a group, or groups inside each other"
+done
 # A guest under the driver domain it uses, the deepest of several: dom0,
 # nvmehost, zfshost, netdriver, guest. on= the dom0 does not keep a host
 # from going deeper; a guest that is no host is a row in the chain too
@@ -12987,9 +13016,10 @@ assert_contains "central: to the center, the host named in the request" "$(grep 
 cout=$(cen_c --status)
 assert_contains "central: the hosts of a center are a group" "$cout" "[B]"
 assert_contains "central: a guest under its dom0 there" "$(printf '%s\n' "$cout" | grep -A 1 '  dabomb@B')" "    www@B"
-assert_contains "central: a group of the center" "$cout" "[B.edge]"
+assert_contains "central: a group of the center" "$cout" "
+  [edge]"
 cexp=$(cen_c --export)
-assert_contains "central export: the hosts of the center" "$cexp" "hostline	fw@B root@10.1.0.3 center=B snap=dabomb@B:tank/fw group=B.edge"
+assert_contains "central export: the hosts of the center" "$cexp" "hostline	fw@B root@10.1.0.3 center=B snap=dabomb@B:tank/fw group=B/edge"
 assert_contains "central export: where their backups are kept here" "$cexp" "bkdir	www@B	_center_B/dabomb/vm/www"
 assert_contains "central: configure is done there" "$(cen_c --configure www@B)" "www@B is a host of the control center B: the configuration of a host is done there"
 assert_contains "central: uninstall is done there" "$(cen_c --uninstall www@B)" "an uninstall is done there"

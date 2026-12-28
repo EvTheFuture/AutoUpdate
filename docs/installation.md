@@ -191,7 +191,7 @@ move it) names the hosts, one per line:
 ```
 # NAME     [USER@]ADDRESS     [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
 #                             [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
-#                             [group=GROUP] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
+#                             [group=GROUP[/GROUP...]] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
 gurkhost   root@gurkhost
 dabomb     root@192.168.139.20 group=home
 minibomb   root@192.168.139.21 port=2222
@@ -217,8 +217,10 @@ file as it was, and nothing is written unless the tidy file says the same.
 address).
 
 `group=` and `on=` only change where `--center` and `--status` show a
-host: `group=` puts a host into a group at the top, `on=NAME` under
-another host. A Xen guest goes under its dom0 by itself, and a Proxmox VE
+host: `group=` puts a host into a group, `on=NAME` under
+another host. Groups go inside groups: `group=eu/fra1` is the group
+`fra1` in the group `eu`, as deep as wanted, and a box ticked on `eu`
+takes everything in it. A Xen guest goes under its dom0 by itself, and a Proxmox VE
 VM or container under its host: the dom0 reports its running guests (`xl
 list`), the Proxmox VE host its running VMs and containers (`qm list`,
 `pct list`, by their names), and the host that is such a guest is shown under

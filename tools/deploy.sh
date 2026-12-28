@@ -427,7 +427,7 @@
 # Hosts file (DEPLOY_HOSTS moves it): one host per line,
 #   NAME [USER@]ADDRESS [port=N] [wait=S] [via=[USER@]JUMP[:PORT]]
 #        [alt=[USER@]ADDRESS] [alt-via=[USER@]JUMP[:PORT]] [alt-wait=S]
-#        [group=GROUP] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
+#        [group=GROUP[/GROUP...]] [on=NAME|-] [snap=NAME:DATASET[,DATASET]]
 # A NAME given on the command line is looked up there. alt= and alt-via=
 # give a second route (the alt address, or the usual one, through alt-via
 # or directly), taken when the first does not answer; the one that worked
@@ -440,7 +440,8 @@
 # seconds the usual and the alternative route may take to connect before
 # the other is tried (5); wait=1 for a host that answers at once when it
 # can be reached. group= and on= only place
-# the host in --center and --status: in a group, under another host (a
+# the host in --center and --status: in a group (group=eu/fra1: the group
+# fra1 in the group eu, as deep as wanted), under another host (a
 # Xen guest goes under the dom0 that runs it by itself (a Proxmox VE VM or
 # container under its host), on=- keeps it at
 # the top). Hosts with the same address behind different jump hosts get
@@ -4583,7 +4584,7 @@ centers_virtual() {
                         else if ($i ~ /^on=/)
                             out = out " " $i "@" c
                         else if ($i ~ /^group=/)
-                            grp = "." substr($i, 7)
+                            grp = "/" substr($i, 7)
                         else if ($i ~ /^snap=/) {
                             s = substr($i, 6)
                             p = index(s, ":")
@@ -5775,8 +5776,15 @@ host_resolve() {
             *[!A-Za-z0-9._:/@,+-]*) fail "$(hosts_file): '$_hr_opt' for $h_name has a character a host or dataset name does not take" ;;
             esac
             ;;
-        on=* | group=*)
-            # Where the overview shows the host; nothing to do with ssh
+        group=*)
+            # Where the overview shows the host: a group, or the way to one
+            # inside others
+            case "/${_hr_opt#group=}/" in
+            *//* | *[!A-Za-z0-9._/-]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a group, or groups inside each other with / between them (letters, digits, . _ -)" ;;
+            esac
+            ;;
+        on=*)
+            # Under which host the overview shows it
             case "${_hr_opt#*=}" in
             ?*@"$h_center") [ -n "$h_center" ] || fail "$(hosts_file): '$_hr_opt' for $h_name takes a name (letters, digits, . _ -)" ;;
             '' | *[!A-Za-z0-9._-]*) fail "$(hosts_file): '$_hr_opt' for $h_name takes a name (letters, digits, . _ -)" ;;
@@ -6185,7 +6193,9 @@ hosts_dups() {
 # one with the guest's name as its address's first label (never a host
 # that says on= another dom0, or that another dom0 took; of several with
 # that address the one that says on= this dom0). on=- keeps it at the top. Hosts at the top
-# with group= are shown in that group. A dom0's guests that are not hosts
+# with group= are shown in that group; group=a/b is the group b inside a,
+# a row of its own with the key group:a/b (the rows of a group: every host
+# in it, however deep). A dom0's guests that are not hosts
 # here are "guest" rows under it. A guest that uses a driver domain of its
 # dom0 (a disk or a network device served by another guest, as the dom0
 # reports them) goes under that one, under the deepest when it uses
@@ -6249,6 +6259,36 @@ hosts_tree() {
                     first = c
             }
             return first
+        }
+        # gemit(g, depth, path) - the group g, a or a/b, with the hosts and
+        # the groups in it, in the order of the hosts file
+        function gemit(g, depth, path,   j, h, c, p, pre, label) {
+            if (g in shown)
+                return
+            shown[g] = 1
+            pre = g "/"
+            label = g
+            sub(/^.*\//, "", label)
+            c = 0
+            for (j = 1; j <= n; j++) {
+                h = name[j]
+                if (!(h in parent) && (h in grp) && index(grp[h] "/", pre) == 1)
+                    c++
+            }
+            print "group", depth, "group:" g, label, path, c
+            p = (path == "" ? "" : path " ") "group:" g
+            for (j = 1; j <= n; j++) {
+                h = name[j]
+                if ((h in parent) || !(h in grp))
+                    continue
+                if (grp[h] == g)
+                    emit(h, depth + 1, p)
+                else if (index(grp[h], pre) == 1) {
+                    label = substr(grp[h], length(pre) + 1)
+                    sub(/\/.*/, "", label)
+                    gemit(pre label, depth + 1, p)
+                }
+            }
         }
         function emit(id, depth, path,   j, p) {
             if (id in isguest)
@@ -6424,17 +6464,8 @@ hosts_tree() {
                     continue
                 }
                 g = grp[h]
-                if (g in shown)
-                    continue
-                shown[g] = 1
-                c = 0
-                for (j = i; j <= n; j++)
-                    if (!(name[j] in parent) && (name[j] in grp) && grp[name[j]] == g)
-                        c++
-                print "group", 0, "group:" g, g, "", c
-                for (j = i; j <= n; j++)
-                    if (!(name[j] in parent) && (name[j] in grp) && grp[name[j]] == g)
-                        emit(name[j], 1, "group:" g)
+                sub(/\/.*/, "", g)
+                gemit(g, 0, "")
             }
         }' "$stage/tree.ignored" "$stage/tree.names" "$stage/tree.hosts" "$stage/tree.cache"
 }
