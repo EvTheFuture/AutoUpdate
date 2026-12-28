@@ -8210,8 +8210,95 @@ assert_contains "extra: never by the preset" "$(deploy_backup --backup b1)" "==>
 rm -f "$work/b-store/b1/self/state/preset"
 assert_contains "extra: in the list of backups" "$(deploy_backup --backups b1)" "extra/srv__www.tar.gz"
 # The host reads no path its own settings do not name, whatever it is asked
+eval "$(sed -n '/^remote_ssh_code() {/,/^SCRIPT$/p' "$top/tools/deploy.sh"; echo '}')"
 xout=$(eval "$(sed -n '/^remote_extra_script() {/,/^SCRIPT$/p' "$top/tools/deploy.sh"; echo '}')"; remote_extra_script | ROOT="$broot" MODE=take XPATH=/etc LAST="" sh 2>&1)
 assert_contains "extra: a path not named is not read" "$xout" "#error /etc is not named in BACKUP_EXTRA of this host"
+# Root's .ssh is in every backup, whatever BACKUP_PATHS says: with its keys
+# for a control center that is root there, and through the gate (KEYS not
+# set) only the lists. Taken here by the scripts of the host themselves
+sr="$work/sshroot"
+mkdir -p "$sr/etc/autoupgrade" "$sr/root/.ssh/sockets" "$sr/proc"
+echo shost >"$sr/etc/hostname"
+echo 'ID=debian' >"$sr/etc/os-release"
+printf '/dev/sda1 / ext4 rw 0 0\n' >"$sr/proc/mounts"
+echo "ssh-ed25519 AAAA me@laptop" >"$sr/root/.ssh/authorized_keys"
+echo "10.0.0.1 ssh-ed25519 AAAA" >"$sr/root/.ssh/known_hosts"
+echo "Host x" >"$sr/root/.ssh/config"
+echo other >"$sr/root/notes"
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-ONE\n' >"$sr/root/.ssh/id_ed25519"
+echo "ssh-ed25519 AAAA root@shost" >"$sr/root/.ssh/id_ed25519.pub"
+printf -- '-----BEGIN RSA PRIVATE KEY-----\nSECRET-TWO\n' >"$sr/root/.ssh/old key (1)"
+printf 'SECRET-THREE\n' >"$sr/root/.ssh/.hidden"
+printf 'SECRET-FOUR\n' >"$sr/root/.ssh/sockets/x"
+mkfifo "$sr/root/.ssh/master"
+
+# ssh_take SCRIPT KEYS [PATH [LAST]] - what the host sends, its head in
+# ssh.head and the names of the archive in ssh.names, all of it unpacked
+ssh_take() {
+    (
+        eval "$(sed -n "/^remote_$1_script() {/,/^SCRIPT\$/p" "$top/tools/deploy.sh"; echo '}')"
+        "remote_$1_script" | env ${2:+KEYS="$2"} ROOT="$sr" MODE=take XPATH="${3:-}" LAST="${4:-}" $AU_TEST_SHELL >"$work/ssh.out" 2>"$work/ssh.err"
+    )
+    sed '/^#data$/q' "$work/ssh.out" >"$work/ssh.head" 2>/dev/null
+    rm -rf "$work/ssh.un"
+    mkdir -p "$work/ssh.un"
+    sed '1,/^#data$/d' "$work/ssh.out" >"$work/ssh.tgz"
+    tar -tzf "$work/ssh.tgz" 2>/dev/null | grep '\.ssh/.' | sed 's|^\./||; s|/$||' | LC_ALL=C sort | paste -s -d '|' - >"$work/ssh.names"
+    tar -C "$work/ssh.un" -xzf "$work/ssh.tgz" 2>/dev/null
+}
+
+# ssh_secrets - how many files with a secret came
+ssh_secrets() {
+    grep -r -l SECRET "$work/ssh.un" 2>/dev/null | grep -c .
+}
+ssh_take backup 1
+assert_eq "root's .ssh: all of it to a control center that is root" \
+    "root/.ssh/.hidden|root/.ssh/authorized_keys|root/.ssh/config|root/.ssh/id_ed25519|root/.ssh/id_ed25519.pub|root/.ssh/known_hosts|root/.ssh/old key (1)|root/.ssh/sockets|root/.ssh/sockets/x" "$(cat "$work/ssh.names")"
+assert_not_contains "root's .ssh: nothing to tell then" "$(cat "$work/ssh.head")" "#note"
+assert_eq "root's .ssh: not the rest of /root" no "$([ -e "$work/ssh.un/root/notes" ] && echo yes || echo no)"
+ssh_sum=$(sed -n 's/^#sum //p' "$work/ssh.head")
+ssh_take backup ""
+assert_eq "root's .ssh through the gate: the lists only" "root/.ssh/authorized_keys|root/.ssh/config|root/.ssh/known_hosts" "$(cat "$work/ssh.names")"
+assert_eq "root's .ssh through the gate: no secret" 0 "$(ssh_secrets)"
+assert_contains "root's .ssh through the gate: told" "$(cat "$work/ssh.head")" "#note of root's .ssh not in it, keys are not sent through the gate:"
+assert_contains "root's .ssh through the gate: which" "$(cat "$work/ssh.head")" " id_ed25519 "
+assert_not_contains "root's .ssh through the gate: not its public half" "$(cat "$work/ssh.head")" "id_ed25519.pub"
+assert_contains "root's .ssh through the gate: kept to know them by" "$(cat "$work/ssh.un/run/autoupgrade-backup/root-ssh.left-out")" "id_ed25519 "
+assert_eq "root's .ssh: another sum than with the keys" yes "$([ "$ssh_sum" != "$(sed -n 's/^#sum //p' "$work/ssh.head")" ] && echo yes || echo no)"
+ssh_take backup "" "" "$(sed -n 's/^#sum //p' "$work/ssh.head")"
+assert_contains "root's .ssh through the gate: unchanged" "$(cat "$work/ssh.out")" "#same"
+
+# A list that has a key in it is none
+cp "$sr/root/.ssh/config" "$work/ssh.config"
+printf -- '-----BEGIN PRIVATE KEY-----\nSECRET-FIVE\n' >>"$sr/root/.ssh/config"
+ssh_take backup ""
+assert_eq "root's .ssh through the gate: a key in a list" "0 root/.ssh/authorized_keys|root/.ssh/known_hosts" "$(ssh_secrets) $(cat "$work/ssh.names")"
+cp "$work/ssh.config" "$sr/root/.ssh/config"
+
+# Named by the settings of the host: the keys stay there all the same
+echo 'BACKUP_PATHS="/etc /root"' >"$sr/etc/autoupgrade/autoupgrade.conf"
+ssh_take backup ""
+assert_eq "root's .ssh through the gate: /root in BACKUP_PATHS" "0 yes" "$(ssh_secrets) $([ -e "$work/ssh.un/root/notes" ] && echo yes || echo no)"
+echo 'BACKUP_PATHS="/etc /root/.ssh/id_ed25519"' >"$sr/etc/autoupgrade/autoupgrade.conf"
+ssh_take backup ""
+assert_eq "root's .ssh through the gate: a key in BACKUP_PATHS" 0 "$(ssh_secrets)"
+echo 'BACKUP_EXTRA="/ /root /root/.ssh /root/.ssh/id_ed25519"' >"$sr/etc/autoupgrade/autoupgrade.conf"
+
+for ssh_p in / /root /root/.ssh; do
+    ssh_take extra "" "$ssh_p"
+    assert_eq "root's .ssh through the gate: $ssh_p of BACKUP_EXTRA" "0 1" "$(ssh_secrets) $(find "$work/ssh.un" -name authorized_keys | grep -c .)"
+    ssh_take extra 1 "$ssh_p"
+    assert_eq "root's .ssh as root: $ssh_p of BACKUP_EXTRA" 4 "$(ssh_secrets)"
+done
+
+ssh_take extra "" /root/.ssh/id_ed25519
+assert_contains "root's .ssh through the gate: a key of BACKUP_EXTRA" "$(cat "$work/ssh.out")" "#error /root/.ssh/id_ed25519 is a key of root's ssh: it is not sent through the gate"
+assert_not_contains "root's .ssh through the gate: nor its content" "$(cat "$work/ssh.out")" "SECRET"
+rm -rf "$sr/root/.ssh"
+rm -f "$sr/etc/autoupgrade/autoupgrade.conf"
+ssh_take backup ""
+assert_eq "no .ssh of root: a backup as ever" "tar" "$(sed -n 's/^#kind //p' "$work/ssh.head")"
+assert_not_contains "no .ssh of root: nothing told" "$(cat "$work/ssh.head")" "#note"
 # / as a path of BACKUP_EXTRA: the file system of / alone, without what
 # is no state of the system
 xr="$work/xroot"
@@ -12015,6 +12102,14 @@ gate_ask "backup settings -"
 assert_rc "gate backup settings" 0
 assert_contains "gate backup settings: what kind" "$(printf '%s\n' "$out" | head -n 3)" "#kind tar"
 assert_contains "gate backup settings: the data follows" "$out" "#data"
+# The gate itself: a key of root stays there, whatever asks for it
+mkdir -p "$groot/root/.ssh"
+echo "ssh-ed25519 AAAA me" >"$groot/root/.ssh/authorized_keys"
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n' >"$groot/root/.ssh/id_rsa"
+gate_ask "backup settings -"
+assert_contains "gate backup settings: the key of root is left out" "$out" "keys are not sent through the gate: id_rsa"
+rm -rf "$groot/root/.ssh"
+gate_ask "backup settings -"
 gsum=$(printf '%s\n' "$out" | sed -n 's/^#sum //p' | head -n 1)
 gate_ask "backup settings $gsum"
 assert_contains "gate backup settings: nothing when its sum is known" "$out" "#same"

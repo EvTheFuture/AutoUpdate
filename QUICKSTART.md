@@ -199,6 +199,10 @@ ssh -L 8480:127.0.0.1:8480 you@vm
 then `http://localhost:8480/`. On the VM, `autoupgrade-deploy --center`
 as `auweb` is the same overview in a terminal.
 
+**What the VM's backups do not have:** root's private ssh keys. Through the
+gate only `authorized_keys`, `known_hosts` and `config` of `/root/.ssh` are
+sent; a backup from the laptop has all of it.
+
 **Backups by schedule**, in the VM's `~auweb/.config/autoupgrade/deploy.conf`:
 
 ```

@@ -19754,12 +19754,68 @@ backup_sha() {
     fi
 }
 
+# remote_ssh_code - shell code for the host, the start of the scripts that
+# pack files there: what of root's .ssh does not go along. k_cut has it as
+# patterns from the root on, k_left the names to tell. A control center
+# that is root on the host (KEYS=1) gets all of it. Through the gate KEYS
+# is not set, and only the lists go: who may log in, the known hosts and
+# the settings of the client. A key of root opens other machines, and a
+# web page's machine is to have none
+# shellcheck disable=SC2317,SC2329
+remote_ssh_code() {
+    cat <<'SCRIPT'
+k_cut=""
+k_left=""
+k_dir=root/.ssh
+if [ -d "$ROOT/$k_dir" ] && [ ! -L "$ROOT/$k_dir" ]; then
+
+    for k_p in "$ROOT/$k_dir"/* "$ROOT/$k_dir"/.[!.]* "$ROOT/$k_dir"/..?*; do
+        k_f=${k_p##*/}
+        k_ok=1
+
+        if [ ! -e "$k_p" ] && [ ! -L "$k_p" ]; then
+            continue
+        fi
+
+        if [ -S "$k_p" ] || [ -p "$k_p" ]; then
+            # A connection that is kept open: nothing to back up
+            k_ok=0
+        elif [ "${KEYS:-0}" != 1 ]; then
+            k_ok=0
+
+            case "$k_f" in
+            authorized_keys | authorized_keys2 | known_hosts | known_hosts2 | known_hosts.old | config)
+
+                if [ -f "$k_p" ] && ! grep -q 'PRIVATE KEY' "$k_p" 2>/dev/null; then
+                    k_ok=1
+                fi
+                ;;
+            esac
+
+            # The public half goes with its key and is not told
+            case "$k_ok$k_f" in
+            1* | *.pub) ;;
+            *) k_left="$k_left $(printf '%s' "$k_f" | tr -c 'A-Za-z0-9._@+-' '?')" ;;
+            esac
+        fi
+
+        if [ "$k_ok" = 0 ]; then
+            # Any other sign in a name matches anything: more is left
+            # out then, never less
+            k_cut="$k_cut $k_dir/$(printf '%s' "$k_f" | tr -c 'A-Za-z0-9._@+-' '*')"
+        fi
+    done
+fi
+SCRIPT
+}
+
 # remote_backup_script - shell code for the host, run as root: what
 # --backup fetches, as "#" lines (kind, name, sum, note, error) and, after
 # "#data", the file itself; "#same" instead when its sum is $LAST, the
 # one of the backup already here. $ROOT is a test root
 # shellcheck disable=SC2317,SC2329
 remote_backup_script() {
+    remote_ssh_code
     cat <<'SCRIPT'
 b_host=$(head -n 1 "$ROOT/etc/hostname" 2>/dev/null)
 if [ -z "$b_host" ]; then
@@ -19996,6 +20052,39 @@ for b_p in ${b_paths:-/etc}; do
     esac
 done
 
+# Root's .ssh goes along with whatever is named, unless that holds it
+b_ssh=0
+
+if [ -d "$ROOT/root/.ssh" ]; then
+    b_ssh=1
+
+    for b_p in $b_list; do
+
+        case "$b_p" in
+        root | root/.ssh) b_ssh=0 ;;
+        esac
+    done
+fi
+
+if [ "$b_ssh" = 1 ]; then
+    b_list="$b_list root/.ssh"
+fi
+
+# What is left out, for find and for tar: of root's .ssh (see k_cut), and
+# files of Proxmox' cluster filesystem that are only its state (.version,
+# .rrd)
+b_prune="-path etc/pve/.*"
+b_ex=""
+
+if [ -d "$ROOT/etc/pve" ]; then
+    b_ex="--exclude=etc/pve/.*"
+fi
+
+for b_p in $k_cut; do
+    b_prune="$b_prune -o -path $b_p"
+    b_ex="$b_ex --exclude=$b_p"
+done
+
 set +f
 
 if [ -z "$b_list" ]; then
@@ -20021,7 +20110,19 @@ elif [ -d "$ROOT/var/lib/pacman" ] && command -v pacman >/dev/null 2>&1; then
     pacman ${ROOT:+-r "$ROOT/"} -Qqe >"$ROOT/$b_gen/packages.manual" 2>/dev/null
 fi
 
-for b_f in packages packages.manual; do
+# The keys that are not in it, to know them by: a new one is made after a
+# restore, and the old one goes from the lists of the other hosts
+if [ -n "$k_left" ]; then
+    set -f
+
+    for b_f in $k_left; do
+        printf '%s %s\n' "$b_f" "$(ssh-keygen -lf "$ROOT/root/.ssh/$b_f" </dev/null 2>/dev/null)"
+    done >"$ROOT/$b_gen/root-ssh.left-out"
+
+    set +f
+fi
+
+for b_f in packages packages.manual root-ssh.left-out; do
 
     if [ -s "$ROOT/$b_gen/$b_f" ]; then
         b_list="$b_list $b_gen/$b_f"
@@ -20029,14 +20130,13 @@ for b_f in packages packages.manual; do
 done
 
 # What it holds: every file's content, and owner, mode and link target of
-# everything; times do not count. Proxmox' cluster filesystem has files
-# that are only its state (.version, .rrd), left out
+# everything; times do not count
 b_new=$(
     cd "$ROOT/" || exit 1
     set -f
     {
-        find $b_list -path 'etc/pve/.*' -prune -o -type f -exec sha256sum {} +
-        find $b_list -path 'etc/pve/.*' -prune -o -exec stat -c '%a %u %g %F %N' {} +
+        find $b_list \( $b_prune \) -prune -o -type f -exec sha256sum {} +
+        find $b_list \( $b_prune \) -prune -o -exec stat -c '%a %u %g %F %N' {} +
     } 2>/dev/null | LC_ALL=C sort | b_sum
 )
 echo "#kind tar"
@@ -20047,6 +20147,10 @@ if [ -n "$b_miss" ]; then
     echo "#note not there:$b_miss"
 fi
 
+if [ -n "$k_left" ]; then
+    echo "#note of root's .ssh not in it, keys are not sent through the gate:$k_left"
+fi
+
 if [ "$LAST" = skip ]; then
     echo "#skipped"
     b_rc=0
@@ -20054,12 +20158,6 @@ elif [ "$b_new" = "$LAST" ]; then
     echo "#same"
     b_rc=0
 else
-    b_ex=""
-
-    if [ -d "$ROOT/etc/pve" ]; then
-        b_ex="--exclude=etc/pve/.*"
-    fi
-
     echo "#data"
     set -f
     tar -C "$ROOT/" $b_ex -czf - $b_list
@@ -20098,6 +20196,7 @@ backup_remote_cmd() {
     fi
 
     remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+KEYS=1
 LAST='$1'
 $(remote_backup_script)"
 }
@@ -21569,6 +21668,7 @@ $(remote_volume_script)")
 # "#size KB", "#error". $ROOT is a test root
 # shellcheck disable=SC2317,SC2329
 remote_extra_script() {
+    remote_ssh_code
     cat <<'SCRIPT'
 x_paths=$(sed -n 's/^[ \t]*BACKUP_EXTRA=//p' "$ROOT/etc/autoupgrade/autoupgrade.conf" 2>/dev/null |
     tail -n 1 | sed "s/^[\"']//; s/[\"'][ \t]*\$//")
@@ -21648,7 +21748,7 @@ x_walk() {
     # Left out altogether: such names, and the swap files
     x_gone=""
 
-    for x_c in $x_swaps; do
+    for x_c in $x_swaps $k_cut; do
         x_gone="$x_gone -o -path ./$x_c"
     done
 
@@ -21778,7 +21878,7 @@ if [ "$x_a" = / ]; then
             x_opts="$x_opts --exclude=./$x_c/*"
         done
 
-        for x_c in $x_swaps; do
+        for x_c in $x_swaps $k_cut; do
             x_opts="$x_opts --exclude=./$x_c"
         done
 
@@ -21796,13 +21896,31 @@ if [ "$x_a" = / ]; then
         exit 3
     fi
 else
+    # Keys of root that are not sent through the gate
+    x_prune="-path ./none"
+    x_opts=""
+
+    for x_c in $k_cut; do
+
+        # shellcheck disable=SC2254
+        case "$x_r" in
+        $x_c | $x_c/*)
+            echo "#error $XPATH is a key of root's ssh: it is not sent through the gate, only to a control center that is root here"
+            exit 3
+            ;;
+        esac
+
+        x_prune="$x_prune -o -path $x_c"
+        x_opts="$x_opts --exclude=$x_c"
+    done
+
     # What it holds: every file's content, and owner, mode and link target of
     # everything; times do not count
     x_new=$(
         cd "$ROOT/" || exit 1
         {
-            find "$x_r" -type f -exec sha256sum {} +
-            find "$x_r" -exec stat -c '%a %u %g %F %N' {} +
+            find "$x_r" \( $x_prune \) -prune -o -type f -exec sha256sum {} +
+            find "$x_r" \( $x_prune \) -prune -o -exec stat -c '%a %u %g %F %N' {} +
         } 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{ print $1 }'
     )
     echo "#sum $x_new"
@@ -21815,7 +21933,8 @@ else
     x_kb=$(du -sk "$ROOT/$x_r" 2>/dev/null | awk '{ print $1 + 0 }')
     echo "#size $x_kb"
     echo "#data"
-    tar -C "$ROOT/" -czf - "$x_r" &
+    # shellcheck disable=SC2086
+    tar -C "$ROOT/" $x_opts -czf - "$x_r" &
     x_pid=$!
 fi
 
@@ -21853,6 +21972,7 @@ extra_cmd() {
     fi
 
     remote_root_cmd "ROOT='${DEPLOY_REMOTE_ROOT:-}'
+KEYS=1
 MODE='$1'
 XPATH='${2:-}'
 LAST='$([ "${3:--}" = - ] || echo "$3")'

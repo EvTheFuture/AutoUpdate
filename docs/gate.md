@@ -90,7 +90,10 @@ The three `backup` requests run files of the installed build as root
 read; the only thing they change on a host is the LVM snapshot of a
 volume, which they remove. What they send holds the secrets of the
 host (`/etc`, the apkovl): whoever has the gate's key can fetch them,
-which is what a control center that keeps the backups needs. A host
+which is what a control center that keeps the backups needs. Root's
+private ssh keys are not among them (`/root/.ssh`: only `authorized_keys`,
+`known_hosts` and `config`), except in the apkovl and the boot medium of a
+diskless Alpine, which are sent as they are. A host
 with an older build answers that its gate serves no backups yet.
 | `install WORD...` | a signed build on stdin, installed when its signature verifies |
 

@@ -507,7 +507,8 @@ LOG_KEEP=30
 # What deploy.sh --backup fetches from this host and keeps on the machine
 # it runs on: absolute paths separated by spaces. Empty: /etc with the
 # list of installed packages; from a diskless Alpine the apkovl of the
-# last lbu commit as it is
+# last lbu commit as it is. The ssh directory of root goes along (through
+# the gate without its keys)
 BACKUP_PATHS=""
 
 # Paths backed up each on its own as a tar.gz, besides the above and the

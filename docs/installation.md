@@ -586,6 +586,18 @@ your machine. What it fetches:
   `/etc/kvmd` on PiKVM are part of it.
 - `BACKUP_PATHS` in the host's `autoupgrade.conf` names other paths
   (`BACKUP_PATHS="/etc /root /usr/local/bin"`).
+- root's `.ssh` goes along with either, without a setting. A control
+  center that reaches the host as root gets all of it. Through the gate
+  only `authorized_keys`, `known_hosts` and `config` are sent: a private
+  key of root opens other machines, and a control center without root (the
+  web page's) is not to get one that way. The rest stays on the host, also
+  when `BACKUP_PATHS` or `BACKUP_EXTRA` (`/root`, `/`) hold it: the backup
+  says which, and has their fingerprints in
+  `run/autoupgrade-backup/root-ssh.left-out`, to make new keys after a
+  restore and take the old ones off the other hosts. Not so for what is
+  one piece: the apkovl and the boot medium of a diskless Alpine are sent
+  as they are, with the keys that `lbu` was told to keep, and so is the
+  backup of an OpenWrt router.
 - `BACKUP_EXTRA` in the host's `autoupgrade.conf` names paths that are
   backed up each on its own, besides all of the above, from any host
   (`BACKUP_EXTRA="/usr/local /srv/www /root"`):
