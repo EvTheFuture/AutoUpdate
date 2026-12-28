@@ -3881,6 +3881,14 @@ assert_eq "install keeps config mode" yes \
 assert_eq "install keeps conf.d" "POSTBOOT_DELAY=5" "$(cat "$stage/etc/conf.d/autoupgrade-postboot")"
 assert_contains "install refreshes example" "$(cat "$stage/etc/autoupgrade/autoupgrade.conf.example")" "DOCKER_COMPOSE_DIRS"
 assert_eq "install one cron line" 1 "$(grep -c autoupgrade "$stage/etc/crontabs/root")"
+# With systemd: the timer is stopped before the units are read again, or a
+# run missed while the host was down starts in the middle of the deploy
+assert_eq "install: the timer stands still while systemd reads the units" "stop daemon-reload touch restart" \
+    "$(sed -n '/^systemd)/,/^openrc)/p' "$top/tools/install.sh" | awk '
+        /systemctl stop autoupgrade.timer/ { print "stop" }
+        /systemctl daemon-reload/ { print "daemon-reload" }
+        /touch .*stamp-autoupgrade.timer/ { print "touch" }
+        /systemctl restart autoupgrade.timer/ { print "restart" }' | paste -s -d ' ' -)"
 DESTDIR="$stage" INIT=openrc $AU_TEST_SHELL "$top/tools/install.sh" --schedule-time 04:05 >/dev/null 2>&1
 assert_eq "install schedule time replaces the line" "5 4 * * * /usr/local/sbin/autoupgrade 2>&1 | logger -t autoupgrade-cron" \
     "$(grep autoupgrade "$stage/etc/crontabs/root")"
