@@ -9315,7 +9315,8 @@ utc_now() {
 
 # status_merge ROOT - the status lines of the jobs under ROOT into the
 # cache. An unreachable host keeps the version, system, schedule and the
-# host's times last seen
+# host's times last seen. A host that stops its guests to reboot keeps the
+# guests it had
 status_merge() {
     routes_merge
 
@@ -9332,13 +9333,32 @@ status_merge() {
     _sm_file=$(status_file)
     mkdir -p "$(dirname "$_sm_file")"
     touch "$_sm_file"
-    awk -F '\t' -v OFS='\t' -v old="$_sm_file" '
+    awk -F '\t' -v OFS='\t' -v old="$_sm_file" -v now="$(date +%s)" '
         # One value of an "#info" line
         function val(line, k,    t) {
             t = " " line " "
             if (match(t, " " k "=[^ ]*"))
                 return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
             return ""
+        }
+        # The "#info" line with the value v for k
+        function put(line, k, v,    t) {
+            t = " " line " "
+            if (!match(t, " " k "=[^ ]*"))
+                return line " " k "=" v
+            t = substr(t, 1, RSTART) k "=" v substr(t, RSTART + RLENGTH)
+            return substr(t, 2, length(t) - 2)
+        }
+        # near(a, b) - the same boot: its time may be a second off when the
+        # clock was set
+        function near(a, b) {
+            return a ~ /^[0-9]+$/ && b ~ /^[0-9]+$/ && a - b < 60 && b - a < 60
+        }
+        # stopping(line) - it runs, or it ended by rebooting the host less
+        # than an hour ago: guests that are missing now were stopped for it
+        function stopping(line,    r) {
+            r = val(line, "run")
+            return val(line, "running") == 1 || (r ~ /^[0-9]+:REBOOTING/ && now - r < 3600)
         }
         FILENAME == old {
             if (!($1 in row))
@@ -9355,6 +9375,18 @@ status_merge() {
                 $7 = o[7]
             } else if ($3 != "unreachable") {
                 $8 = ""
+                # Asked while it stops its guests to reboot, still in the
+                # same boot: they are its guests all the same, and what
+                # they use there (domus= and deps=)
+                if (($1 in row) && stopping($7)) {
+                    split(row[$1], o, "\t")
+                    was = val(o[7], "domus")
+                    if (was != "" && was != "-" && near(val($7, "boot"), val(o[7], "boot"))) {
+                        $7 = put($7, "domus", was)
+                        was = val(o[7], "deps")
+                        $7 = put($7, "deps", was == "" ? "-" : was)
+                    }
+                }
                 # The size of the logs at an earlier answer goes along
                 # (logkb0= and logat0=), to say how fast they grow: the
                 # answer before this one, or the one that had with it
@@ -11880,6 +11912,19 @@ center_view() {
             }
             return (name in rb_at ? rb_at[name] : 0)
         }
+        # under_holder(path) - one of the hosts it is under in the tree is
+        # a Xen dom0 or a Proxmox VE host
+        function under_holder(path,    i, k, p, q) {
+            k = split(path, p, " ")
+            for (i = 1; i <= k; i++) {
+                if (!(p[i] in row))
+                    continue
+                split(row[p[i]], q, "\t")
+                if (q[5] ~ /Xen dom0/ || q[8] ~ /(^| )pve=[^- ]/)
+                    return 1
+            }
+            return 0
+        }
         # size_text KIB - "412 MB", "1.3 GB", "800 KB"
         function size_text(k) {
             if (k >= 1048576)
@@ -12306,13 +12351,14 @@ center_view() {
             # A snapshot before a release upgrade: on, off, or not said
             # (-). On is green when it is known who takes it: the host
             # itself (datasets of its own), the host it is a guest of, or
-            # the one its line of the hosts file names (snap=)
+            # the one its line of the hosts file names (snap=). A guest
+            # that is down when its host is asked is known by on=
             snp = "-"
             ssev = 0
             if (inf["snap"] == "release") {
                 snp = "on"
                 ssev = -1
-                if (inf["snapown"] + 0 == 0 && $7 == "" && !index(so, " " $4 " ")) {
+                if (inf["snapown"] + 0 == 0 && $7 == "" && !index(so, " " $4 " ") && !under_holder($5)) {
                     ssev = 1
                     note("snapshot is on, but no host is known that holds its disks: SNAPSHOT_DATASETS there, or snap= on its line", 1)
                 }

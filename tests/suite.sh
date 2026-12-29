@@ -8649,6 +8649,16 @@ assert_eq "SNAP: off" "off 0" "$(snap_col szfs)"
 assert_eq "SNAP: a guest of a host here" "on -1" "$(snap_col sweb)"
 assert_eq "SNAP: snap= says where its disks are" "on -1" "$(snap_col sapp)"
 assert_eq "SNAP: on, but nobody to take it" "on 1" "$(snap_col salone)"
+# A guest that was down when its dom0 was asked (started by hand later):
+# on= says whose it is; under a host that holds no guests it says nothing
+cp "$work/s-hosts.conf" "$work/s-hosts.keep"
+sed -i 's/^salone .*/& on=sd0/' "$work/s-hosts.conf"
+assert_eq "SNAP: on= a dom0 that did not name it" "on -1" "$(snap_col salone)"
+sed -i 's/on=sd0/on=szfs/' "$work/s-hosts.conf"
+assert_eq "SNAP: on= a driver domain of a dom0" "on -1" "$(snap_col salone)"
+sed -i 's/on=szfs/on=sapp/' "$work/s-hosts.conf"
+assert_eq "SNAP: on= a host that holds no guests" "on 1" "$(snap_col salone)"
+mv "$work/s-hosts.keep" "$work/s-hosts.conf"
 assert_contains "SNAP: on, but nobody to take it: said" \
     "$(DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')" \
     "snapshot is on, but no host is known that holds its disks"
@@ -13093,6 +13103,20 @@ assert_eq "logs: points older than eight days go" "next=- logkb=2200 logat=80000
     "$(lm_merge 'next=- logkb=2100 logat=790000 logkb0=2000 logat0=780000 logh=5000:1000,200000:1500' 'next=- logkb=2200 logat=800000')"
 assert_eq "logs: a host from before says none" "next=-" "$(lm_merge 'next=-' 'next=-')"
 assert_eq "logs: the first answer with a size" "next=- logkb=5 logat=100" "$(lm_merge 'next=-' 'next=- logkb=5 logat=100')"
+# A dom0 asked while it stops its guests to reboot has none, or some: they
+# are its guests all the same, until it answers from its next boot
+lm_now=$(date +%s)
+lm_old="next=- boot=5000 run=100:OK running=0 domus=web,fw deps=web:~fw"
+assert_eq "guests: kept while the host reboots" "next=- boot=5000 run=$lm_now:REBOOTING running=0 domus=web,fw deps=web:~fw" \
+    "$(lm_merge "$lm_old" "next=- boot=5000 run=$lm_now:REBOOTING running=0 domus=- deps=-")"
+assert_eq "guests: kept while some are stopped, the run not over" "next=- boot=5001 run=100:OK running=1 domus=web,fw deps=web:~fw x=1" \
+    "$(lm_merge "$lm_old" "next=- boot=5001 run=100:OK running=1 domus=fw deps=- x=1")"
+assert_eq "guests: as it says after the reboot" "next=- boot=9000 run=$lm_now:REBOOTING running=0 domus=fw deps=-" \
+    "$(lm_merge "$lm_old" "next=- boot=9000 run=$lm_now:REBOOTING running=0 domus=fw deps=-")"
+assert_eq "guests: as it says when no reboot came" "next=- boot=5000 run=$((lm_now - 4000)):REBOOTING running=0 domus=- deps=-" \
+    "$(lm_merge "$lm_old" "next=- boot=5000 run=$((lm_now - 4000)):REBOOTING running=0 domus=- deps=-")"
+assert_eq "guests: as it says at any other time" "next=- boot=5000 run=100:OK running=0 domus=web deps=-" \
+    "$(lm_merge "$lm_old" "next=- boot=5000 run=100:OK running=0 domus=web deps=-")"
 eval "$(sed -n '/^center_logs_line() {/,/^}/p' "$top/tools/deploy.sh")"
 assert_eq "details: the logs and what they gained over a week" "1000 MB, +100 MB a day over the last 7 days (log rotation counted in), their disk is full in 20 day(s) at that rate" \
     "$(_ci_info='next=- logkb=1024000 logfree=2048000 logat=704800 logkb0=1020000 logat0=700000 logh=100000:307200,190000:400000' center_logs_line)"

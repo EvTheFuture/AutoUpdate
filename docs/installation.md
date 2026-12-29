@@ -867,7 +867,9 @@ web   root@10.0.0.20   snap=zfshost:tank/vm/web,tank/vm/web-data
 
 Which host a guest is on is what the overview shows, from what each host
 said when it was last asked (`--refresh`, `r`): the guests running there
-at that moment. A guest that was down then, or was made since, is not
+at that moment. A host that is stopping its guests to reboot keeps those
+it had until it answers from its next boot (since 0.9.170). A guest that
+was down then, or was made since, is not
 known as its guest. So `deploy.sh` asks the hosts that can hold guests (a
 Xen dom0, a Proxmox VE host, a host that named guests) again by itself
 when it matters and a host of the run is not known as a guest of any:
@@ -922,7 +924,8 @@ In the overview:
 
 - The SNAP column says `on`, `off` or `-` (the host has not said yet). On
   is green when it is known who takes the snapshot: the host itself (it
-  names datasets), the host it is a guest of, or the one `snap=` names.
+  names datasets), the host it is a guest of (also one that `on=` puts
+  under a Xen dom0 or a Proxmox VE host), or the one `snap=` names.
   It is yellow, with a note, when nobody is.
 - `z` turns it on or off on the row's host or the marked ones (a deploy
   that sets `SNAPSHOT`): off when all of them have it on, else on.
