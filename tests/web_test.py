@@ -659,6 +659,40 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:
             self.assertIn("reboots-check\n", handle.read())
 
+    def test_a_run_that_ends(self):
+        # A backup changes no file that is watched: the end of its run has
+        # the overview asked again at the next look, not half a minute on
+        loader = importlib.machinery.SourceFileLoader("auweb", WEB)
+        web = importlib.util.module_from_spec(importlib.util.spec_from_loader("auweb", loader))
+        loader.exec_module(web)
+        fleet = web.Fleet("/nonexistent")
+        asked = []
+        # What the runs are at each look: one goes on, is done with a
+        # host, goes on, and ends; an older one is over all the time
+        states = [(True, 0), (True, 0), (True, 1), (True, 1), (False, 0), (False, 0), (False, 0)]
+        looks = []
+
+        def export():
+            asked.append(len(looks))
+            return {"meta": {}, "rows": [], "rebooting": [], "error": ""}
+
+        def runs(_where):
+            alive, done = states[len(looks) - 1]
+            return [{"id": "b", "alive": alive, "done": ["h"] * done}, {"id": "a", "alive": False}]
+
+        fleet.export = export
+        fleet.runs = runs
+        fleet.reboots_ask = lambda rebooting, now: None
+        fleet.refresh_by_itself = lambda data, now: None
+        fleet.auto_backup = lambda meta, now: None
+        fleet.meters.tend = lambda now, meta: None
+
+        for _ in states:
+            looks.append(1)
+            fleet.poll()
+
+        self.assertEqual(asked, [1, 4, 6])
+
     def test_change_during_a_look(self):
         # A file of deploy.sh that changes while a look at them goes on:
         # the next look asks anew (it was taken for seen, and showed half

@@ -1127,6 +1127,9 @@ class Fleet:
         self.asked_boots = 0
         # The next look asks deploy.sh anew, whatever the files say
         self.again = False
+        # How far each run was at the last look: over, or done with so many
+        # hosts. None before the first
+        self.ran = None
         # When all hosts were last asked, and whether a page was opened
         # since the last look
         self.asked_all = None
@@ -1258,7 +1261,7 @@ class Fleet:
 
     def watch(self):
         """What a change of the overview shows in: the files deploy.sh
-        keeps, and the runs with their state."""
+        keeps (poll sees to a run that ends)."""
         meta = self.state["meta"]
         stamp = []
 
@@ -1359,6 +1362,14 @@ class Fleet:
         self.reboots_ask(data["rebooting"], now)
 
         data["runs"] = self.runs(data["meta"].get("runs_dir", ""))
+        # What a run did to a host (a backup taken) is in no file watched
+        # here: when one ends or is done with a host, the next look asks
+        ran = {run["id"]: -1 if not run["alive"] else len(run.get("done", [])) for run in data["runs"]}
+
+        if self.ran is not None and any(ran[one] != self.ran[one] for one in ran if one in self.ran):
+            self.again = True
+
+        self.ran = ran
         # The reboots that runs left waiting a while, the latest of a host
         waiting = {}
 
