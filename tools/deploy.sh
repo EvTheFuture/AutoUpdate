@@ -9354,7 +9354,7 @@ utc_now() {
 # status_merge ROOT - the status lines of the jobs under ROOT into the
 # cache. An unreachable host keeps the version, system, schedule and the
 # host's times last seen. A host that stops its guests to reboot keeps the
-# guests it had
+# guests it had, and one that went down before it said how it is all of it
 status_merge() {
     routes_merge
 
@@ -9413,6 +9413,19 @@ status_merge() {
                 $7 = o[7]
             } else if ($3 != "unreachable") {
                 $8 = ""
+                # A run that rebooted the host: the connection went before
+                # it said how it is. What was known of it stays until it
+                # answers again (its version is the new one)
+                if (($1 in row) && $3 == "ok" && ($7 == "" || $7 == "-")) {
+                    split(row[$1], o, "\t")
+                    if (o[7] != "" && o[7] != "-") {
+                        $7 = o[7]
+                        if ($5 == "" || $5 == "-")
+                            $5 = o[5]
+                        if ($6 == "" || $6 == "-")
+                            $6 = o[6]
+                    }
+                }
                 # Asked while it stops its guests to reboot, still in the
                 # same boot: they are its guests all the same, and what
                 # they use there (domus= and deps=)

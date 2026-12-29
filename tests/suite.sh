@@ -13387,6 +13387,9 @@ assert_eq "guests: as it says when no reboot came" "next=- boot=5000 run=$((lm_n
     "$(lm_merge "$lm_old" "next=- boot=5000 run=$((lm_now - 4000)):REBOOTING running=0 domus=- deps=-")"
 assert_eq "guests: as it says at any other time" "next=- boot=5000 run=100:OK running=0 domus=web deps=-" \
     "$(lm_merge "$lm_old" "next=- boot=5000 run=100:OK running=0 domus=web deps=-")"
+# The connection went with the reboot before the host said how it is
+assert_eq "a host that went down before it answered keeps what was known" "$lm_old" "$(lm_merge "$lm_old" "-")"
+assert_eq "one that was never known has nothing" "-" "$(lm_merge "-" "-")"
 eval "$(sed -n '/^center_logs_line() {/,/^}/p' "$top/tools/deploy.sh")"
 assert_eq "details: the logs and what they gained over a week" "1000 MB, +100 MB a day over the last 7 days (log rotation counted in), their disk is full in 20 day(s) at that rate" \
     "$(_ci_info='next=- logkb=1024000 logfree=2048000 logat=704800 logkb0=1020000 logat0=700000 logh=100000:307200,190000:400000' center_logs_line)"
