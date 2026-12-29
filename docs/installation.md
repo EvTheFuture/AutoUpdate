@@ -929,6 +929,16 @@ In the overview:
   names datasets), the host it is a guest of (also one that `on=` puts
   under a Xen dom0 or a Proxmox VE host), or the one `snap=` names.
   It is yellow, with a note, when nobody is.
+- The details of a host (`i`, or its panel in the web) say what is in
+  such a snapshot and what is not, as all the rules together give it:
+  "In it" each dataset and the host it is on, "Left out" with the pattern
+  of `SNAPSHOT_EXCLUDE` that leaves it out or as a disk passed through
+  whole, "Not in it" what else is mounted from ZFS on a host that takes
+  its own, and "Problem" what makes the snapshot fail (a dataset that is
+  not there, a disk that is not on ZFS). The box before a release upgrade
+  has the same under each host, with more than three hosts only how many.
+  Since 0.9.173, on the host that holds the disks too: deploy to it, then
+  `r`. `autoupgrade --snapshot-plan` on a host prints it there.
 - `z` turns it on or off on the row's host or the marked ones (a deploy
   that sets `SNAPSHOT`): off when all of them have it on, else on.
 - The box that asks before a release upgrade (`U`, `B`) says host by

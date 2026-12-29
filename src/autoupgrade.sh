@@ -78,6 +78,7 @@ Usage:
   autoupgrade --reboot[=force]
   autoupgrade --xen-watch | --xen-start-waiting
   autoupgrade --snapshot [DATASET | DEVICE | GUEST]...
+  autoupgrade --snapshot-plan
   autoupgrade --fallback-entry
   autoupgrade --decompress-kernel IMAGE
   autoupgrade --version | --help
@@ -113,6 +114,9 @@ Options:
                   Xen dom0: start the guests that were stopped for such a
                   reboot and could not be started again (storage that
                   waited for a passphrase)
+  --snapshot-plan what such a snapshot takes here and what it leaves out,
+                  by which rule, of this host and of its Xen guests;
+                  nothing is changed
   --snapshot      a ZFS snapshot now, as before a release upgrade
                   (SNAPSHOT): of SNAPSHOT_DATASETS (empty: of the system
                   itself, when / is on ZFS), or of what is named: a
@@ -172,6 +176,7 @@ parse_args() {
             ;;
         --xen-watch) AU_MODE="xen-watch" ;;
         --xen-start-waiting) AU_MODE="xen-start-waiting" ;;
+        --snapshot-plan) AU_MODE="snapshot-plan" ;;
         --snapshot)
             AU_MODE="snapshot"
 
@@ -278,7 +283,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | event | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | reboot | xen-watch | xen-start-waiting) ;;
+    run | check | status | test-notify | event | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | snapshot-plan | reboot | xen-watch | xen-start-waiting) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -359,6 +364,13 @@ main() {
         require_root
         # shellcheck disable=SC2086
         snapshot_main ${AU_SNAPSHOT_WHAT:-}
+        exit $?
+    fi
+
+    # What it would take and leave out: reads only
+    if [ "$AU_MODE" = snapshot-plan ]; then
+        require_root
+        snapshot_plan
         exit $?
     fi
 

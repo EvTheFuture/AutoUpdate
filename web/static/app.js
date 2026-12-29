@@ -4387,6 +4387,18 @@
                 }
 
                 item.appendChild(el("span", "confirm-plan " + (good ? "t-good" : "t-1"), text));
+
+                // What is in it and what is not, as the details say it (a
+                // line without a label goes with the one before)
+                let label = "";
+
+                (good ? row.snaps || [] : []).forEach(([first, what]) => {
+                    label = first || label;
+
+                    if (["In it", "Left out", "Problem"].includes(label)) {
+                        item.appendChild(el("span", "confirm-plan " + (label === "Problem" ? "t-1" : "dim"), `${label}: ${what}`));
+                    }
+                });
                 return item;
             });
         }

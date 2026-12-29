@@ -23,6 +23,9 @@
 # snapshot taken on that host and leaves a note here; without it the
 # release upgrade asks on a terminal, and otherwise stops
 # (SNAPSHOT_REQUIRED=yes) or goes on with a warning.
+#
+# "autoupgrade --snapshot-plan" says what is in such a snapshot and what is
+# left out, by which rule, for this host and the Xen guests on it.
 
 # Left by tools/deploy.sh when it had the snapshot taken elsewhere
 AU_SNAPSHOT_NOTE="/run/autoupgrade-snapshot-done"
@@ -136,6 +139,7 @@ snapshot_path_dataset() {
 snapshot_excluded() {
     _se_name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     _se_hit=1
+    _se_by=""
     # The patterns as they are, not as the names of files here
     set -f
 
@@ -143,7 +147,10 @@ snapshot_excluded() {
 
         # shellcheck disable=SC2254
         case "$_se_name" in
-        $_se_pat) _se_hit=0 ;;
+        $_se_pat)
+            _se_hit=0
+            _se_by=${_se_by:-$_se_pat}
+            ;;
         esac
     done
 
@@ -292,10 +299,30 @@ snapshot_pve() {
         done
 }
 
-# snapshot_xen NAME - a Xen guest, from the dom0: the volumes of the disks
-# this host serves; "elsewhere DOMAIN DEVICE" for a disk a driver domain
-# serves. 2 when there is no such guest
-snapshot_xen() {
+# snapshot_kind PATH - what a snapshot does with a device or a file, on one
+# line with tabs: "take DATASET", "skip DATASET PATTERN" (SNAPSHOT_EXCLUDE:
+# swap and the like, nothing to go back to), "own PATH" (a disk of the
+# machine passed through whole: its data is the guest's to look after), or
+# "bad PATH" (not on ZFS here)
+snapshot_kind() {
+    if _sk_ds=$(snapshot_path_dataset "$1") && [ -n "$_sk_ds" ]; then
+
+        if snapshot_excluded "$_sk_ds"; then
+            printf 'skip\t%s\t%s\n' "$_sk_ds" "$_se_by"
+        else
+            printf 'take\t%s\n' "$_sk_ds"
+        fi
+    elif snapshot_passthrough "$1"; then
+        printf 'own\t%s\n' "$1"
+    else
+        printf 'bad\t%s\n' "$1"
+    fi
+}
+
+# snapshot_xen_disks GUEST - each disk of a running Xen guest as
+# snapshot_kind says it, or "elsewhere DEVICE DOMAIN" for one a driver
+# domain serves. 2 when there is no such guest, 1 when it has no disk
+snapshot_xen_disks() {
     if ! have xl || ! xs_available; then
         return 2
     fi
@@ -306,8 +333,6 @@ snapshot_xen() {
     '' | *[!0-9]*) return 2 ;;
     esac
 
-    _sx_list=""
-    _sx_rc=0
     _sx_any=0
 
     # Each disk: the domain that serves it and what it serves it from
@@ -328,39 +353,60 @@ snapshot_xen() {
         fi
 
         if [ "$_sx_beid" != 0 ]; then
-            printf 'elsewhere %s %s\n' "$(xs read "/local/domain/$_sx_beid/name" 2>/dev/null)" "$_sx_dev"
-            continue
-        fi
-
-        if _sx_ds=$(snapshot_path_dataset "$_sx_dev") && [ -n "$_sx_ds" ]; then
-
-            # Swap and the like: nothing to go back to
-            if snapshot_excluded "$_sx_ds"; then
-                printf 'skipped %s\n' "$_sx_ds"
-                log INFO "$_sx_ds of $1 left out (SNAPSHOT_EXCLUDE)"
-                continue
-            fi
-
-            case " $_sx_list " in
-            *" $_sx_ds "*) ;;
-            *) _sx_list="$_sx_list $_sx_ds" ;;
-            esac
-        elif snapshot_passthrough "$_sx_dev"; then
-            # A disk of its own given to the guest whole: its data is the
-            # guest's to look after (a pool of its own, say); its system
-            # disks are what a snapshot is for
-            printf 'passthrough %s\n' "$_sx_dev"
-            log INFO "the disk $_sx_dev of $1 is a disk of its own passed through, left out: no snapshot of it here"
+            printf 'elsewhere\t%s\t%s\n' "$_sx_dev" "$(xs read "/local/domain/$_sx_beid/name" 2>/dev/null)"
         else
-            log ERROR "the disk $_sx_dev of $1 is not on ZFS here, no snapshot of it"
-            _sx_rc=1
+            snapshot_kind "$_sx_dev"
         fi
     done
 
-    if [ "$_sx_any" = 0 ]; then
+    [ "$_sx_any" = 1 ]
+}
+
+# snapshot_xen GUEST - a Xen guest that runs here: its volumes that this
+# host serves; "elsewhere DOMAIN DEVICE" for a disk a driver domain
+# serves. 2 when there is no such guest
+snapshot_xen() {
+    _sx_rc=0
+    _sx_disks=$(snapshot_xen_disks "$1") || _sx_rc=$?
+
+    if [ "$_sx_rc" = 2 ]; then
+        return 2
+    fi
+
+    if [ "$_sx_rc" != 0 ]; then
         log ERROR "no disk of $1 found in xenstore"
         return 1
     fi
+
+    _sx_list=""
+
+    while IFS="$AU_TAB" read -r _sx_kind _sx_what _sx_dom; do
+
+        case "$_sx_kind" in
+        take)
+
+            case " $_sx_list " in
+            *" $_sx_what "*) ;;
+            *) _sx_list="$_sx_list $_sx_what" ;;
+            esac
+            ;;
+        skip)
+            printf 'skipped %s\n' "$_sx_what"
+            log INFO "$_sx_what of $1 left out (SNAPSHOT_EXCLUDE)"
+            ;;
+        own)
+            printf 'passthrough %s\n' "$_sx_what"
+            log INFO "the disk $_sx_what of $1 is a disk of its own passed through, left out: no snapshot of it here"
+            ;;
+        elsewhere) printf 'elsewhere %s %s\n' "$_sx_dom" "$_sx_what" ;;
+        bad)
+            log ERROR "the disk $_sx_what of $1 is not on ZFS here, no snapshot of it"
+            _sx_rc=1
+            ;;
+        esac
+    done <<EOF
+$_sx_disks
+EOF
 
     if [ -n "$_sx_list" ]; then
         # shellcheck disable=SC2086
@@ -432,20 +478,24 @@ snapshot_main() {
 
         case "$_sm_w" in
         /*)
-            if _sm_ds=$(snapshot_path_dataset "$_sm_w") && [ -n "$_sm_ds" ] && snapshot_excluded "$_sm_ds"; then
-                # Swap and the like: nothing to go back to
+            _sm_k=$(snapshot_kind "$_sm_w")
+            _sm_ds=$(printf '%s\n' "$_sm_k" | cut -f 2)
+
+            case "$_sm_k" in
+            take*) _sm_list="$_sm_list $_sm_ds" ;;
+            skip*)
                 printf 'skipped %s\n' "$_sm_ds"
                 log INFO "$_sm_ds left out (SNAPSHOT_EXCLUDE)"
-            elif [ -n "$_sm_ds" ]; then
-                _sm_list="$_sm_list $_sm_ds"
-            elif snapshot_passthrough "$_sm_w"; then
-                # A disk of its own passed through whole: the guest's
+                ;;
+            own*)
                 printf 'passthrough %s\n' "$_sm_w"
                 log INFO "$_sm_w is a disk of its own passed through, left out: no snapshot of it here"
-            else
+                ;;
+            *)
                 log ERROR "$_sm_w is not on ZFS here, no snapshot of it"
                 _sm_rc=1
-            fi
+                ;;
+            esac
             ;;
         */*) _sm_list="$_sm_list $_sm_w" ;;
         *)
@@ -478,6 +528,55 @@ snapshot_main() {
     fi
 
     return "$_sm_rc"
+}
+
+# snapshot_plan_lines WHO - the lines of snapshot_kind on stdin, WHO in
+# front of each; a dataset that is not there is said to be so
+snapshot_plan_lines() {
+    while IFS="$AU_TAB" read -r _sl_kind _sl_what _sl_why; do
+
+        if [ "$_sl_kind" = take ] && ! zfs list -H -o name "$_sl_what" >/dev/null 2>&1; then
+            _sl_kind=gone
+        fi
+
+        if [ -n "$_sl_kind" ]; then
+            printf '%s\t%s\t%s\t%s\n' "$1" "$_sl_kind" "$_sl_what" "$_sl_why"
+        fi
+    done
+}
+
+# snapshot_plan - --snapshot-plan: what a snapshot takes and what it leaves
+# out, by the same rules, nothing done. A line each, with tabs: WHO (. is
+# this host, else a Xen guest running here), KIND, WHAT, WHY. The kinds of
+# snapshot_kind, and "gone DATASET" (named, but not there), "not DATASET
+# MOUNTPOINT" (mounted here and not in the snapshot of this host), "rule
+# PATTERN" (each of SNAPSHOT_EXCLUDE: another host asks for a device here)
+snapshot_plan() {
+    set -f
+
+    for _sl_pat in $SNAPSHOT_EXCLUDE; do
+        printf '.\trule\t%s\t\n' "$_sl_pat"
+    done
+
+    set +f
+    _sl_own=$(snapshot_own)
+
+    if [ -n "$_sl_own" ]; then
+        printf '%s\n' "$_sl_own" | tr ' ' '\n' | sed "/^\$/d; s/^/take$AU_TAB/" | snapshot_plan_lines .
+        awk -v own=" $_sl_own " '
+            $3 == "zfs" && $1 ~ /^[A-Za-z0-9._:\/+-]+$/ && !index(own, " " $1 " ") && !seen[$1]++ && n++ < 20 {
+                printf ".\tnot\t%s\t%s\n", $1, $2
+            }' "$AU_ROOT/proc/mounts" 2>/dev/null
+    fi
+
+    if [ "$(xen_role)" = dom0 ] && have xl; then
+
+        for _sl_g in $(xl list 2>/dev/null | awk 'NR > 1 && $1 != "Domain-0" { print $1 }'); do
+            snapshot_xen_disks "$_sl_g" | snapshot_plan_lines "$_sl_g"
+        done
+    fi
+
+    return 0
 }
 
 # snapshot_on_terminal - true when somebody is there to ask

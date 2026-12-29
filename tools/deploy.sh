@@ -1198,6 +1198,29 @@ if [ "$i_snapown" = 0 ]; then
     fi
 fi
 i_snaps=$($i_sudo cat "$i_state/snapshots" 2>/dev/null | grep '@autoupgrade-' | tail -n 100 | tr -c 'A-Za-z0-9._:/@+\n-' '_' | awk '{ printf "%s%s", s, $0; s = "," }')
+# What such a snapshot takes and leaves out, of this host and of the Xen
+# guests on it, as the program itself says it (--snapshot-plan, 0.9.173):
+# WHO|KIND|WHAT|WHY with ";" between them, KIND one sign: + taken, - left
+# out by the pattern WHY, ~ a disk of its own, > served by the domain WHY,
+# ! not on ZFS, 0 not there, . mounted on WHY and not in it, = a pattern
+# of SNAPSHOT_EXCLUDE. "@" stands for * and "%" for ? in a pattern
+i_splan=""
+i_prog=${PROG:-$ROOT/usr/local/sbin/autoupgrade}
+if { [ "$xen" = dom0 ] || [ "$i_snapown" -gt 0 ]; } && grep -q -e '--snapshot-plan' "$i_prog" 2>/dev/null; then
+    i_splan=$(AU_ROOT="$ROOT" $i_sudo timeout 30 "$i_prog" --snapshot-plan 2>/dev/null </dev/null | awk -F '\t' '
+        BEGIN {
+            k["take"] = "+"; k["skip"] = "-"; k["own"] = "~"; k["elsewhere"] = ">"
+            k["bad"] = "!"; k["gone"] = "0"; k["not"] = "."; k["rule"] = "="
+        }
+
+        NF >= 3 && ($2 in k) && n < 300 {
+            gsub(/[*]/, "@")
+            gsub(/[?]/, "%")
+            for (i = 1; i <= 4; i++)
+                gsub(/[^A-Za-z0-9._:\/@%+-]/, "_", $i)
+            printf "%s%s|%s|%s|%s", (n++ ? ";" : ""), $1, k[$2], $3, $4
+        }')
+fi
 # The md arrays and the ZFS pools: "-" none here, "ok", or what is wrong,
 # each as SEV:TEXT (2 broken, 1 a sign of it), "~" for a space and ";" for
 # a comma in it
@@ -1277,7 +1300,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto disks=${i_disks:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto splan=${i_splan:--} disks=${i_disks:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
 SCRIPT
 }
 
@@ -9385,6 +9408,9 @@ status_merge() {
                         $7 = put($7, "domus", was)
                         was = val(o[7], "deps")
                         $7 = put($7, "deps", was == "" ? "-" : was)
+                        was = val(o[7], "splan")
+                        if (was != "")
+                            $7 = put($7, "splan", was)
                     }
                 }
                 # The size of the logs at an earlier answer goes along
@@ -13180,8 +13206,10 @@ ALTS
     if [ -s "$stage/c.snaps" ]; then
         set -- "$@" "" "${S_ID}${S_BOLD}Snapshots$S_OFF"
 
-        while IFS='	' read -r _ci_sl _ci_st; do
-            set -- "$@" "$(center_line "$_ci_sl" "$_ci_st")"
+        # Split by hand: read drops a label that is empty
+        while IFS= read -r _ci_st; do
+            _ci_sl=${_ci_st%%"	"*}
+            set -- "$@" "$(center_line "$_ci_sl" "${_ci_st#*"	"}")"
         done <"$stage/c.snaps"
     fi
 
@@ -13342,6 +13370,183 @@ center_os_line() {
     fi
 }
 
+# center_snap_parts - what a snapshot before a release upgrade takes of
+# each host of the overview, and what not, with the rule, a line each:
+# HOST, KIND (in, out, not, bad, or unknown), text. From what the host
+# itself said, or the one that holds its disks (splan= of its "#info"
+# line), and the snap= of its line in the hosts file
+center_snap_parts() {
+    hosts_scan lines 2>/dev/null | awk '{ for (i = 3; i <= NF; i++) if ($i ~ /^snap=/) print $1 "\t" substr($i, 6) }' >"$stage/c.snapeq" || : >"$stage/c.snapeq"
+
+    if [ ! -f "$stage/c.tree" ]; then
+        : >"$stage/c.tree"
+    fi
+
+    awk -F '\t' -v OFS='\t' -v sf="$stage/c.snapeq" -v tf="$stage/c.tree" '
+        # One value of an "#info" line
+        function val(line, k,    t) {
+            t = " " line " "
+
+            if (match(t, " " k "=[^ ]*"))
+                return substr(t, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+
+            return ""
+        }
+
+        # A pattern as it is written in SNAPSHOT_EXCLUDE
+        function written(p) {
+            gsub(/@/, "*", p)
+            gsub(/%/, "?", p)
+            return p
+        }
+
+        # glob(name, pattern) - the pattern (with @ and %) fits the name
+        function glob(name, p,    i, c, re) {
+            re = "^"
+
+            for (i = 1; i <= length(p); i++) {
+                c = substr(p, i, 1)
+                re = re (c == "@" ? ".*" : c == "%" ? "." : c ~ /[A-Za-z0-9_\/:-]/ ? c : "[" c "]")
+            }
+
+            return tolower(name) ~ (tolower(re) "$")
+        }
+
+        # The pattern of the host d that leaves the dataset ds out
+        function excluded(d, ds,    e, f, i, m) {
+            m = split(val(info[d], "splan"), e, ";")
+
+            for (i = 1; i <= m; i++) {
+                split(e[i], f, "|")
+
+                if (f[1] == "." && f[2] == "=" && glob(ds, f[3]))
+                    return f[3]
+            }
+
+            return ""
+        }
+
+        # say(h, who, d) - the entries of who in what the host d said
+        function say(h, who, d,    e, f, i, m, k, on, any, dd, ds, p) {
+            m = split(val(info[d], "splan"), e, ";")
+            on = (h == d ? "" : " on " d)
+            any = 0
+
+            for (i = 1; i <= m; i++) {
+                split(e[i], f, "|")
+                k = f[2]
+
+                if (tolower(f[1]) != tolower(who) || k == "=")
+                    continue
+
+                any = 1
+
+                if (k == "+")
+                    print h, "in", f[3] on
+                else if (k == "-")
+                    print h, "out", f[3] on " (SNAPSHOT_EXCLUDE there: " written(f[4]) ")"
+                else if (k == "~")
+                    print h, "out", f[3] on " (a disk of its own, passed through whole)"
+                else if (k == "0")
+                    print h, "bad", f[3] on " does not exist: the snapshot fails"
+                else if (k == "!")
+                    print h, "bad", f[3] on " is not on ZFS: the snapshot fails"
+                else if (k == ".")
+                    print h, "not", f[3] ", mounted on " f[4]
+                else if (k == ">") {
+                    # The driver domain that serves it, by the name it has
+                    # in the hosts file, and its own rules
+                    dd = at[tolower(d ":" f[4])]
+                    ds = f[3]
+
+                    if (dd == "")
+                        print h, "bad", ds " is served by " f[4] ", which is not in the hosts file: snap= on the line of " h " says where it is"
+                    else if (ds !~ /^\/+dev\/+zvol\//)
+                        print h, "in", ds " on " dd ", if it is on ZFS there"
+                    else {
+                        gsub(/\/+/, "/", ds)
+                        sub(/^\/dev\/zvol\//, "", ds)
+                        sub(/-part[0-9]+$/, "", ds)
+                        p = excluded(dd, ds)
+
+                        if (p != "")
+                            print h, "out", ds " on " dd " (SNAPSHOT_EXCLUDE there: " written(p) ")"
+                        else
+                            print h, "in", ds " on " dd
+                    }
+                }
+            }
+
+            return any
+        }
+
+        FILENAME == sf {
+            eq[$1] = $2
+            next
+        }
+
+        FILENAME == tf {
+            if ($1 == "host" && $7 != "") {
+                holder[$4] = $7
+                at[tolower($7)] = $4
+            }
+
+            next
+        }
+
+        {
+            name[++n] = $1
+            info[$1] = $8
+        }
+
+        END {
+            for (i = 1; i <= n; i++) {
+                h = name[i]
+
+                if (val(info[h], "snap") != "release")
+                    continue
+
+                # As the upgrade does it: datasets named in the settings of
+                # the host, snap= on its line, those found, its holder
+                own = val(info[h], "snapown") + 0
+
+                if (h in eq && (own == 0 || val(info[h], "snapauto") == 1)) {
+                    d = eq[h]
+                    sub(/:.*/, "", d)
+                    m = split(substr(eq[h], length(d) + 2), w, ",")
+
+                    for (j = 1; j <= m; j++)
+                        if (w[j] ~ /^\//) {
+                            ds = w[j]
+                            gsub(/\/+/, "/", ds)
+                            p = ""
+
+                            if (sub(/^\/dev\/zvol\//, "", ds))
+                                p = excluded(d, ds)
+
+                            print h, (p == "" ? "in" : "out"), ds " on " d (p == "" ? " (named by snap=)" : " (SNAPSHOT_EXCLUDE there: " written(p) ")")
+                        } else if (w[j] ~ /\//)
+                            print h, "in", w[j] " on " d " (named by snap=)"
+                        else if (!say(h, w[j], d))
+                            print h, "in", "the disks of " w[j] " on " d " (named by snap=)"
+                } else if (own > 0) {
+                    if (!say(h, ".", h))
+                        print h, "unknown", "it says which with autoupgrade 0.9.173 or newer: deploy to it, then r"
+                } else if (h in holder) {
+                    d = holder[h]
+                    sub(/:.*/, "", d)
+                    g = substr(holder[h], length(d) + 2)
+                    pve = val(info[d], "pve")
+
+                    if (pve != "" && pve != "-")
+                        print h, "in", "all its disks and its configuration, with qm or pct snapshot on " d
+                    else if (!say(h, g, d))
+                        print h, "unknown", (val(info[d], "splan") ~ /[|]/ ? "it did not run when " d " was last asked: r on " d " asks again" : d " says which with autoupgrade 0.9.173 or newer: deploy to it, then r")
+                }
+            }
+        }' "$stage/c.snapeq" "$stage/c.tree" "$stage/c.rows"
+}
+
 # center_snap_table - what is known of the snapshots of every host of
 # c.rows, a line each: host, label, text. Whether a release upgrade takes
 # one (snap= and snapown= of its "#info" line), the latest ones this
@@ -13355,7 +13560,19 @@ center_snap_table() {
         cp "$(snapshots_file)" "$stage/c.snaplog"
     fi
 
-    awk -F '\t' -v OFS='\t' -v lf="$stage/c.snaplog" '
+    center_snap_parts >"$stage/c.snapparts"
+    awk -F '\t' -v OFS='\t' -v lf="$stage/c.snaplog" -v pf="$stage/c.snapparts" '
+        # The lines of one kind of what a snapshot takes of h
+        function parts(h, kind, label,    i, first) {
+            first = 1
+
+            for (i = 1; i <= np; i++)
+                if (ph[i] == h && pk[i] == kind) {
+                    print h, (first ? label : ""), pt[i]
+                    first = 0
+                }
+        }
+
         # One value of an "#info" line
         function val(line, k,    t) {
             t = " " line " "
@@ -13373,6 +13590,13 @@ center_snap_table() {
 
             t = substr(name, RSTART + 12, RLENGTH - 12)
             return substr(t, 1, 4) "-" substr(t, 5, 2) "-" substr(t, 7, 2) " " substr(t, 10, 2) ":" substr(t, 12, 2) " UTC"
+        }
+
+        FILENAME == pf {
+            ph[++np] = $1
+            pk[np] = $2
+            pt[np] = $3
+            next
         }
 
         FILENAME == lf {
@@ -13402,6 +13626,12 @@ center_snap_table() {
                     print h, "Taken", "before a release upgrade, " (own > 0 ? "of its own datasets (" own ")" : "on the host that holds its disks")
                 else if (set == "no")
                     print h, "Taken", "not before a release upgrade (SNAPSHOT=no in its settings)"
+
+                parts(h, "bad", "Problem")
+                parts(h, "in", "In it")
+                parts(h, "unknown", "In it")
+                parts(h, "out", "Left out")
+                parts(h, "not", "Not in it")
 
                 # The latest ones taken for it elsewhere, of one go
                 back = ""
@@ -13444,7 +13674,7 @@ center_snap_table() {
                 if (back != "")
                     print h, "Roll back", back
             }
-        }' "$stage/c.snaplog" "$stage/c.rows"
+        }' "$stage/c.snapparts" "$stage/c.snaplog" "$stage/c.rows"
 }
 
 # center_logs_line - for the details: the size of the logs of the host
@@ -16423,7 +16653,8 @@ center_snap_plan() {
         _sp_old=1
     fi
 
-    awk -F '\t' -v l=" $* " -v so="$_sp_so" -v tf="$stage/c.tree" -v old="$_sp_old" \
+    center_snap_parts >"$stage/c.snapparts"
+    awk -F '\t' -v l=" $* " -v so="$_sp_so" -v tf="$stage/c.tree" -v pf="$stage/c.snapparts" -v old="$_sp_old" \
         -v good="$S_GOOD" -v warn="$S_WARN" -v off="$S_OFF" '
         # One value of an "#info" line
         function val(line, k,    t) {
@@ -16442,7 +16673,36 @@ center_snap_plan() {
             next
         }
 
+        FILENAME == pf {
+            pn[$1, $2]++
+            pt[$1, $2] = pt[$1, $2] "\n" $3
+            next
+        }
+
+        # What is in it and what is not, under a yes: all of it for a few
+        # hosts, else how much. What makes it fail always
+        function more(h,    a, c, i, k, kk, t) {
+            t = ""
+            c = split("bad in out", kk, " ")
+
+            for (k = 1; k <= c; k++) {
+                if (!((h, kk[k]) in pn))
+                    continue
+
+                if (few || kk[k] == "bad") {
+                    pc = split(substr(pt[h, kk[k]], 2), a, "\n")
+
+                    for (i = 1; i <= pc; i++)
+                        t = t "\n       " (kk[k] == "bad" ? warn "fails" off "  " : kk[k] == "out" ? "left out  " : "in it     ") a[i]
+                } else
+                    t = t (t == "" ? ", " : " and ") pn[h, kk[k]] (kk[k] == "in" ? " in it" : " left out")
+            }
+
+            return t
+        }
+
         index(l, " " $1 " ") {
+            few = (split(l, tmp, " ") <= 3)
             set = val($8, "snap")
             own = val($8, "snapown") + 0
             n++
@@ -16450,9 +16710,9 @@ center_snap_plan() {
             if (set == "release" && old)
                 no[++m] = warn "no   " off $1 ": the signed build here is from before 0.9.28"
             else if (set == "release" && own > 0)
-                yes[++y] = good "yes  " off $1 ", its own datasets"
+                yes[++y] = good "yes  " off $1 ", its own datasets" more($1)
             else if (set == "release" && (($1 in guest) || index(so, " " $1 " ")))
-                yes[++y] = good "yes  " off $1 ", on the host that holds its disks"
+                yes[++y] = good "yes  " off $1 ", on the host that holds its disks" more($1)
             else if (set == "release")
                 no[++m] = warn "?    " off $1 ": on, but no host is known that holds its disks: asked again first"
             else if (set == "no")
@@ -16478,7 +16738,7 @@ center_snap_plan() {
                     print "  " yes[i]
             else if (y)
                 print "  " good "yes  " off y " of these hosts"
-        }' "$stage/c.tree" "$stage/c.rows"
+        }' "$stage/c.tree" "$stage/c.snapparts" "$stage/c.rows"
 }
 
 # center_marks_note - two lines for a question about hosts, when the

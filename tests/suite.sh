@@ -3315,7 +3315,7 @@ rl_alpine() (
     alpine_mirror_base() { echo "$rl_base"; }
     # shellcheck disable=SC2317,SC2329
     alpine_latest_stable() {
-        if [ "$1" = "$alpine_official" ]; then
+        if [ "$1" = "$AU_ALPINE_OFFICIAL" ]; then
             echo "$rl_off"
         else
             echo "$rl_mirror"
@@ -3349,7 +3349,7 @@ assert_eq "next alpine: the mirror does not say, the official one does" "next=v3
 assert_contains "next alpine: a mirror that stopped at this branch" "$(rl_alpine v3.20 v3.20 v3.25 "v3.20")" \
     "the newest Alpine release is v3.25, but the mirror http://mirror.example/alpine has none after v3.20"
 assert_contains "next alpine: nobody answers" "$(rl_alpine v3.20 "" "" "v3.20")" "cannot find out the newest Alpine release: neither the mirror"
-assert_contains "next alpine: nobody answers, the official one in use" "$(rl_alpine v3.20 "" "" "" "$alpine_official")" "cannot find out the newest Alpine release"
+assert_contains "next alpine: nobody answers, the official one in use" "$(rl_alpine v3.20 "" "" "" "$AU_ALPINE_OFFICIAL")" "cannot find out the newest Alpine release"
 assert_eq "next alpine: ten is above nine" "next=v3.10" "$(rl_alpine v3.9 v3.10 v3.10 "v3.10")"
 assert_eq "release: redirects of a mirror are followed" 3 "$(grep -c 'au_curl -fsSI*L ' "$top/src/lib/release.sh")"
 assert_eq "snapshot: a double slash in the path of a disk" "zpool-1/PLAIN/VM/mariadb-var" "$(snapshot_path_dataset /dev/zvol/zpool-1/PLAIN/VM//mariadb-var)"
@@ -4984,6 +4984,7 @@ cat >"$work/snapbin/xl" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
 "domid web") echo 5 ;;
+"list ") printf 'Name ID Mem VCPUs State Time\nDomain-0 0 1024 1 r 1\nweb 5 512 1 b 1\n' ;;
 *) exit 1 ;;
 esac
 STUB
@@ -5098,6 +5099,19 @@ sout=$(SNAPSHOT_EXCLUDE='*web' snap snapshot_main web)
 assert_contains "exclude: a disk of a Xen guest here" "$sout" "skipped tank/vm/web"
 assert_contains "exclude: the disk elsewhere is for the host there" "$sout" "elsewhere zfshost /dev/zvol/pool2/web-data"
 assert_eq "exclude takes patterns only" no "$( (config_defaults; SNAPSHOT_EXCLUDE='*swap*;rm'; config_validate) >/dev/null 2>&1 && echo yes || echo no)"
+# --snapshot-plan: what is in it and what not, by the same rules, and
+# nothing is taken. Own datasets, those mounted besides, the Xen guests
+mkdir -p "$work/sroot/proc"
+printf 'zpool/ROOT/a / zfs rw 0 0\nzpool/home /home zfs rw 0 0\n/dev/sda1 /boot ext4 rw 0 0\n' >"$work/sroot/proc/mounts"
+rm -f "$work/snap.log"
+sout=$(SNAPSHOT_DATASETS="" SNAPSHOT_EXCLUDE='*swap* *web' snap eval 'xen_role() { echo dom0; }; snapshot_plan')
+assert_contains "snapshot plan: the rules" "$sout" ".	rule	*swap*"
+assert_contains "snapshot plan: its own" "$sout" ".	take	zpool/ROOT/a"
+assert_contains "snapshot plan: mounted and not in it" "$sout" ".	not	zpool/home	/home"
+assert_contains "snapshot plan: a disk left out, by which pattern" "$sout" "web	skip	tank/vm/web	*web"
+assert_contains "snapshot plan: a disk elsewhere" "$sout" "web	elsewhere	/dev/zvol/pool2/web-data	zfshost"
+assert_eq "snapshot plan: nothing is taken" "" "$(grep '^zfs snapshot' "$work/snap.log")"
+rm -f "$work/sroot/proc/mounts"
 # The snapshots autoupgrade has here are kept as a list, for the overview
 mkdir -p "$work/snapstate/state"
 rm -f "$work/snap.log"
@@ -8765,7 +8779,7 @@ assert_contains "snapshot passthrough: on the driver domain" "$dout" "/dev/disk/
 assert_contains "snapshot passthrough: the rest taken" "$dout" "  tank/vm/sweb@autoupgrade-3 (on szfs)"
 assert_not_contains "snapshot passthrough: no failure" "$dout" "no snapshot was taken"
 # The details: whether a release upgrade takes one, the latest, the way back
-eval "$(sed -n '/^center_snap_table() {/,/^}/p; /^snapshots_file() {/,/^}/p' "$top/tools/deploy.sh")"
+eval "$(sed -n '/^center_snap_table() {/,/^}/p; /^center_snap_parts() {/,/^}/p; /^snapshots_file() {/,/^}/p' "$top/tools/deploy.sh")"
 mkdir -p "$work/cs"
 {
     printf 'gfw\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=0 snaps=-\t\n'
@@ -8795,7 +8809,7 @@ sed -i 's/logat=1796227000/logat=1796300000/' "$work/cs/c.rows"
 assert_eq "details: the host that holds them" \
     "Taken: not before a release upgrade (SNAPSHOT=no in its settings)|Held here: 2 of autoupgrade, the newest of 2026-12-02 18:13 UTC" "$(snap_table gzfs)"
 assert_eq "details: a host with datasets of its own" \
-    "Taken: before a release upgrade, of its own datasets (2)|Held here: 3 of autoupgrade, the newest of 2026-11-30 12:00 UTC|Latest: 2026-11-30 12:00 UTC  rpool/ROOT@autoupgrade-20261130-120000|: 2026-11-30 12:00 UTC  rpool/var@autoupgrade-20261130-120000|Roll back: on gown: zfs rollback rpool/ROOT@autoupgrade-20261130-120000" \
+    "Taken: before a release upgrade, of its own datasets (2)|In it: it says which with autoupgrade 0.9.173 or newer: deploy to it, then r|Held here: 3 of autoupgrade, the newest of 2026-11-30 12:00 UTC|Latest: 2026-11-30 12:00 UTC  rpool/ROOT@autoupgrade-20261130-120000|: 2026-11-30 12:00 UTC  rpool/var@autoupgrade-20261130-120000|Roll back: on gown: zfs rollback rpool/ROOT@autoupgrade-20261130-120000" \
     "$(snap_table gown)"
 assert_eq "details: a host from before says nothing" "" "$(snap_table gold)"
 unset -f status_used status_file
@@ -8830,6 +8844,50 @@ mv "$work/s-hosts.keep" "$work/s-hosts.conf"
 assert_contains "SNAP: on, but nobody to take it: said" \
     "$(DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')" \
     "snapshot is on, but no host is known that holds its disks"
+# What is in it and what is left out, by which rule: as the host itself
+# says it, or the one that holds its disks, and on to a driver domain
+mkdir -p "$work/cp"
+{
+    printf 'd0\t-\tok\t-\t-\tcache\t-\tnext=- snap=no snapown=0 splan=.|=|@swap@|;db|+|tank/vm/db|;DB|-|tank/swap/db|@swap@;db|~|/dev/sdb|;db|0|tank/vm/gone|;db|!|/dev/vg/x|;web|>|/dev/zvol/pool//web|zfs;web|>|/dev/zvol/pool/scratch/web|zfs;web|>|/dev/x|other\t\n'
+    printf 'zfs\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=1 snapauto=1 splan=.|=|@/scratch/@|;.|+|zroot/ROOT/a|;.|.|zroot/home|/home\t\n'
+
+    for cp_h in db web down named; do
+        printf '%s\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=0\t\n' "$cp_h"
+    done
+
+    printf 'off\t-\tok\t-\t-\tcache\t-\tnext=- snap=no snapown=0\t\n'
+    printf 'pve\t-\tok\t-\t-\tcache\t-\tnext=- pve=8.4.1\t\nvm\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=0\t\n'
+    printf 'olddom\t-\tok\t-\t-\tcache\t-\tnext=-\t\nonold\t-\tok\t-\t-\tcache\t-\tnext=- snap=release snapown=0\t\n'
+} >"$work/cp/c.rows"
+{
+    printf 'host\t0\td0\td0\t-\t-\t\n'
+    printf 'host\t1\tzfs\tzfs\t-\t-\td0:zfs\nhost\t1\tdb\tdb\t-\t-\td0:db\nhost\t1\tweb\tweb\t-\t-\td0:web\nhost\t1\tdown\tdown\t-\t-\td0:down\n'
+    printf 'host\t1\tvm\tvm\t-\t-\tpve:vm\nhost\t1\tonold\tonold\t-\t-\tolddom:onold\n'
+} >"$work/cp/c.tree"
+snap_parts() (
+    stage="$work/cp"
+    # shellcheck disable=SC2317,SC2329
+    hosts_scan() { printf 'named root@10.5.0.4 snap=d0:tank/vm/n,/dev/zvol/tank/swap/n\n'; }
+    center_snap_parts | awk -F '\t' -v n="$1" '$1 == n { print $2 ": " $3 }' | paste -s -d '|' -
+)
+assert_eq "snapshot parts: a guest of a dom0" \
+    "in: tank/vm/db on d0|out: tank/swap/db on d0 (SNAPSHOT_EXCLUDE there: *swap*)|out: /dev/sdb on d0 (a disk of its own, passed through whole)|bad: tank/vm/gone on d0 does not exist: the snapshot fails|bad: /dev/vg/x on d0 is not on ZFS: the snapshot fails" \
+    "$(snap_parts db)"
+assert_eq "snapshot parts: disks of a driver domain, by its rules" \
+    "in: pool/web on zfs|out: pool/scratch/web on zfs (SNAPSHOT_EXCLUDE there: */scratch/*)|bad: /dev/x is served by other, which is not in the hosts file: snap= on the line of web says where it is" \
+    "$(snap_parts web)"
+assert_eq "snapshot parts: a host of its own" "in: zroot/ROOT/a|not: zroot/home, mounted on /home" "$(snap_parts zfs)"
+assert_eq "snapshot parts: a guest that was down" "unknown: it did not run when d0 was last asked: r on d0 asks again" "$(snap_parts down)"
+assert_eq "snapshot parts: named in the hosts file" "in: tank/vm/n on d0 (named by snap=)|out: tank/swap/n on d0 (SNAPSHOT_EXCLUDE there: *swap*)" "$(snap_parts named)"
+assert_eq "snapshot parts: a VM of Proxmox" "in: all its disks and its configuration, with qm or pct snapshot on pve" "$(snap_parts vm)"
+assert_eq "snapshot parts: a dom0 from before" "unknown: olddom says which with autoupgrade 0.9.173 or newer: deploy to it, then r" "$(snap_parts onold)"
+assert_eq "snapshot parts: none where none is taken" "" "$(snap_parts off)"
+rm -f "$work/cp/status.snapshots"
+cp_table=$(stage="$work/cp" DEPLOY_STATUS="$work/cp/status" center_snap_table | awk -F '\t' '$1 == "db" { print $2 ": " $3 }')
+assert_contains "details: what is in it" "$cp_table" "In it: tank/vm/db on d0"
+assert_contains "details: what is left out, the label once" "$cp_table" "Left out: tank/swap/db on d0 (SNAPSHOT_EXCLUDE there: *swap*)
+: /dev/sdb on d0"
+assert_contains "details: what makes it fail" "$cp_table" "Problem: tank/vm/gone on d0 does not exist"
 # The box that asks before a release upgrade says host by host whether a
 # snapshot is taken first
 eval "$(sed -n "/^center_snap_plan() {/,/^}/p; /^awk_newer='/,/^}'\$/p; /^version_newer() {/,/^}/p" "$top/tools/deploy.sh")"
@@ -8857,13 +8915,20 @@ snap_plan() {
 assert_eq "plan: yes for a guest of a host here and for own datasets, no where it is off" \
     "Snapshot first:|  <w>no   </>szfs: it is off there (z turns it on)|  <g>yes  </>sd0, its own datasets|  <g>yes  </>sweb, on the host that holds its disks" \
     "$(snap_plan sd0 szfs sweb)"
-assert_eq "plan: snap= on its line" "Snapshot first:|  <g>yes  </>sapp, on the host that holds its disks" "$(snap_plan sapp)"
+assert_eq "plan: snap= on its line" "Snapshot first:|  <g>yes  </>sapp, on the host that holds its disks|       in it     tank/vm/sapp on szfs (named by snap=)" "$(snap_plan sapp)"
 assert_eq "plan: on, but nobody to take it" "Snapshot first:|  <w>?    </>salone: on, but no host is known that holds its disks: asked again first" "$(snap_plan salone)"
 assert_eq "plan: a host that has not said" "Snapshot first:|  <w>?    </>sold: the host has not said (r asks)" "$(snap_plan sold)"
 assert_eq "plan: through the gate with a signed build from before" "Snapshot first:|  <w>no   </>sweb: the signed build here is from before 0.9.28" \
     "$(PLAN_ACCESS=gate PLAN_BUILD='0.9.23 (cdc2424)' snap_plan sweb)"
 assert_eq "plan: through the gate with a build that knows" "Snapshot first:|  <g>yes  </>sweb, on the host that holds its disks" \
     "$(PLAN_ACCESS=gate PLAN_BUILD='0.9.28 (93062e7)' snap_plan sweb)"
+# And what is in it: for a few hosts each volume, for more how many
+cp "$work/sp/c.rows" "$work/sp/c.rows.keep"
+sed -i 's/^\(sd0\t.*next=-\)/\1 splan=sweb|+|tank\/a|;sweb|-|tank\/swap|@swap@/' "$work/sp/c.rows"
+assert_eq "plan: what is in it, for a few hosts" \
+    "Snapshot first:|  <g>yes  </>sweb, on the host that holds its disks|       in it     tank/a on sd0|       left out  tank/swap on sd0 (SNAPSHOT_EXCLUDE there: *swap*)" "$(snap_plan sweb)"
+assert_contains "plan: what is in it, for many hosts" "$(snap_plan sweb sd0 szfs salone)" "sweb, on the host that holds its disks, 1 in it and 1 left out"
+mv "$work/sp/c.rows.keep" "$work/sp/c.rows"
 # A host with a newer version than the build deployed from here is not
 # one with an older version
 eval "$(sed -n "/^awk_newer='/,/^}'\$/p; /^version_newer() {/,/^}/p" "$top/tools/deploy.sh")"
@@ -13238,6 +13303,18 @@ assert_not_contains "overview: no such note where every peer has one" "$wout" "w
 mkdir -p "$iroot/var/log"
 dd if=/dev/zero of="$iroot/var/log/big" bs=1024 count=300 2>/dev/null
 linfo=$(info_of none none)
+# What a snapshot takes, from the program itself
+mkdir -p "$iroot/usr/local/sbin"
+cat >"$iroot/usr/local/sbin/autoupgrade" <<'STUB'
+#!/bin/sh
+# --snapshot-plan
+printf '.\trule\t*swap*\t\nweb\ttake\ttank/web\t\nweb\tskip\ttank/a b\t*sw?p*\nweb\todd\tx\ty\n'
+STUB
+chmod +x "$iroot/usr/local/sbin/autoupgrade"
+assert_contains "info: what a snapshot takes" "$(info_of none dom0)" " splan=.|=|@swap@|;web|+|tank/web|;web|-|tank/a_b|@sw%p@ "
+sed -i '/^# --snap/d' "$iroot/usr/local/sbin/autoupgrade"
+assert_contains "info: a program from before is not asked" "$(info_of none dom0)" " splan=- "
+rm -f "$iroot/usr/local/sbin/autoupgrade"
 assert_contains "info: the size of the logs" "$linfo" " logkb=3"
 assert_contains "info: when, and what is free" "$(printf '%s' "$linfo" | grep -c ' logfree=[0-9][0-9]* logat=[0-9][0-9]*')" 1
 rm -f "$iroot/var/log/big"
@@ -13271,6 +13348,8 @@ assert_eq "logs: points older than eight days go" "next=- logkb=2200 logat=80000
     "$(lm_merge 'next=- logkb=2100 logat=790000 logkb0=2000 logat0=780000 logh=5000:1000,200000:1500' 'next=- logkb=2200 logat=800000')"
 assert_eq "logs: a host from before says none" "next=-" "$(lm_merge 'next=-' 'next=-')"
 assert_eq "logs: the first answer with a size" "next=- logkb=5 logat=100" "$(lm_merge 'next=-' 'next=- logkb=5 logat=100')"
+assert_contains "guests: what a snapshot of them takes is kept with them" \
+    "$(lm_merge "next=- boot=5000 running=0 domus=web splan=web|+|tank/web|" "next=- boot=5000 running=1 domus=- splan=.|=|@swap@|")" "splan=web|+|tank/web|"
 # A dom0 asked while it stops its guests to reboot has none, or some: they
 # are its guests all the same, until it answers from its next boot
 lm_now=$(date +%s)

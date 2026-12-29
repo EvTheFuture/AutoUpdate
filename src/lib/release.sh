@@ -29,7 +29,7 @@ alpine_branch_exists() {
 }
 
 # The mirror that has every branch
-alpine_official=https://dl-cdn.alpinelinux.org/alpine
+AU_ALPINE_OFFICIAL=https://dl-cdn.alpinelinux.org/alpine
 
 # alpine_latest_stable BASE - the latest stable branch (v3.24) as the
 # mirror at BASE has it, nothing when it does not say
@@ -79,8 +79,8 @@ alpine_release_next() {
 
     # A mirror that does not say, or one that stopped being updated and
     # takes the branch in use for the newest: the official one knows
-    if [ "$_an_base" != "$alpine_official" ] && ! alpine_branch_newer "${_an_latest:-v0.0}" "$_an_cur"; then
-        _an_off=$(alpine_latest_stable "$alpine_official")
+    if [ "$_an_base" != "$AU_ALPINE_OFFICIAL" ] && ! alpine_branch_newer "${_an_latest:-v0.0}" "$_an_cur"; then
+        _an_off=$(alpine_latest_stable "$AU_ALPINE_OFFICIAL")
 
         if [ -z "$_an_latest" ] || { [ -n "$_an_off" ] && alpine_branch_newer "$_an_off" "$_an_latest"; }; then
             _an_latest=$_an_off
@@ -88,7 +88,7 @@ alpine_release_next() {
     fi
 
     if [ -z "$_an_latest" ]; then
-        release_why "cannot find out the newest Alpine release: neither the mirror in /etc/apk/repositories (${_an_base:-none found}) nor $alpine_official answers"
+        release_why "cannot find out the newest Alpine release: neither the mirror in /etc/apk/repositories (${_an_base:-none found}) nor $AU_ALPINE_OFFICIAL answers"
         return 1
     fi
 
@@ -108,7 +108,7 @@ alpine_release_next() {
         fi
     done
 
-    release_why "the newest Alpine release is $_an_latest, but the mirror $_an_base has none after $_an_cur (or does not answer): put another in /etc/apk/repositories, $alpine_official has them all"
+    release_why "the newest Alpine release is $_an_latest, but the mirror $_an_base has none after $_an_cur (or does not answer): put another in /etc/apk/repositories, $AU_ALPINE_OFFICIAL has them all"
     return 1
 }
 
