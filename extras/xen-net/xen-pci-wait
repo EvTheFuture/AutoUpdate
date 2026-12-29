@@ -134,6 +134,12 @@ if [ -n "$type" ] && [ "$type" != PV ]; then
     exit 0
 fi
 
+# A driver domain: dom0 waits for it from now on, not only for as long as
+# it takes one that says nothing
+if [ "$SYS" = /sys ] && [ "$timeout" -gt 1 ] && [ -x /usr/local/sbin/xen-driver-online ]; then
+    /usr/local/sbin/xen-driver-online 0 2>/dev/null
+fi
+
 want=$(wanted)
 
 if [ "$want" = 0 ]; then

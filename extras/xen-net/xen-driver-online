@@ -1,0 +1,66 @@
+#!/bin/sh
+# xen-driver-online - a driver domain tells dom0 whether it is up
+#
+# Usage: xen-driver-online 0|1
+#   0  it boots: not yet (said early, by xen-pci-wait)
+#   1  its network and its storage are there, guests can use it: said by
+#      its service at the end of the boot. Only when "xl devd" runs, which
+#      serves the devices of the other guests, and when no PCI device of
+#      this guest is missing
+#
+# It is data/driver-online of the domain in xenstore. dom0 waits for the 1
+# before it starts the guests that use this one (xen-vif-reattach
+# --start-drivers). Installed by autoupgrade's tools/xen-net-setup.sh.
+# PCI_WAIT and DEVD replace the program that looks at the PCI devices and
+# the test for xl devd (tests).
+
+PCI_WAIT=${PCI_WAIT:-/usr/local/sbin/xen-pci-wait}
+
+# say MESSAGE - to the console and to syslog
+say() {
+    echo "xen-driver-online: $*" >&2
+    logger -t xen-driver-online "$*" 2>/dev/null
+}
+
+# devd - xl devd runs here
+devd() {
+    if [ -n "${DEVD:-}" ]; then
+        [ "$DEVD" = yes ]
+        return
+    fi
+
+    pgrep -f 'xl devd' >/dev/null 2>&1
+}
+
+case "${1:-}" in
+0) ;;
+1)
+    # It goes to the background when it starts
+    waited=0
+
+    while ! devd; do
+
+        if [ "$waited" -ge 10 ]; then
+            say "xl devd does not run (service xendriverdomain): dom0 is not told that this driver domain is up"
+            exit 1
+        fi
+
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    if [ -x "$PCI_WAIT" ] && ! "$PCI_WAIT" --timeout 1 >/dev/null 2>&1; then
+        say "a PCI device of this guest is missing: dom0 is not told that this driver domain is up"
+        exit 1
+    fi
+    ;;
+*)
+    echo "usage: xen-driver-online 0|1" >&2
+    exit 2
+    ;;
+esac
+
+if ! xenstore-write data/driver-online "$1"; then
+    say "xenstore-write failed: dom0 does not know whether this driver domain is up"
+    exit 1
+fi

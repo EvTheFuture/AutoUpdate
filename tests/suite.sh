@@ -2127,6 +2127,17 @@ xout=$(xn "$xd")
 assert_contains "xen-net dom0 section" "$xout" "Xen network"
 assert_contains "xen-net dom0 installed" "$xout" "[ok]   dom0: xen-vif-reattach installed and running, for the vifs on fw"
 assert_not_contains "xen-net dom0 disk backend is no vif" "$(printf '%s\n' "$xout" | grep 'xen-vif-reattach')" "nvmehost"
+assert_contains "xen-net dom0 driver domains first at boot" "$xout" "[ok]   dom0: at boot fw, nvmehost first, the guests that use it when it is up"
+assert_contains "xen-net dom0 driver domains first: at boot only" "$(cat "$work/xn.log")" "rc-update add xen-driver-start default"
+assert_not_contains "xen-net dom0 driver domains first: not now" "$(cat "$work/xn.log")" "rc-service xen-driver-start"
+assert_contains "xen-net dom0 driver domains first: kept by lbu" "$(cat "$work/xn.log")" "lbu include /etc/init.d/xen-driver-start"
+mkdir -p "$xd/etc/conf.d"
+echo 'XENDOMAINS_DRIVER_DOM_NAMES="nvmehost fw"' >"$xd/etc/conf.d/xendomains"
+xout=$(xn "$xd")
+assert_contains "xen-net dom0 driver domains: an xendomains that does it" "$xout" "[info] dom0: xendomains starts the driver domains itself and waits for them (XENDOMAINS_DRIVER_DOM_NAMES: nvmehost fw)"
+assert_eq "xen-net dom0 driver domains: ours is gone then" no "$([ -e "$xd/etc/init.d/xen-driver-start" ] && echo yes || echo no)"
+rm -f "$xd/etc/conf.d/xendomains"
+xout=$(xn "$xd")
 assert_contains "xen-net dom0 disks on a driver domain, no autoupgrade" "$xout" "[warn] dom0: guests have disks on nvmehost, but autoupgrade is not installed here"
 mkdir -p "$xd/usr/local/sbin"
 printf '#!/bin/sh\n' >"$xd/usr/local/sbin/autoupgrade"
@@ -2180,6 +2191,25 @@ touch "$xr/etc/init.d/xendriverdomain" "$xr/etc/runlevels/default/xendriverdomai
 xout=$(xn "$xr")
 assert_contains "xen-net driver boot" "$xout" "[ok]   driver domain: xendriverdomain added to the boot runlevel"
 assert_contains "xen-net driver moved" "$(cat "$work/xn.log")" "rc-update del xendriverdomain default"
+assert_contains "xen-net driver: nothing to tell dom0 with" "$xout" "[warn] driver domain: no xenstore-write here, dom0 cannot be told when it is up"
+# It tells dom0 when it is up, unless it has a way of its own to do that
+printf '#!/bin/sh\nexit 0\n' >"$work/xnbin/xenstore-write"
+chmod +x "$work/xnbin/xenstore-write"
+xout=$(xn "$xr")
+assert_contains "xen-net driver: tells dom0" "$xout" "[ok]   driver domain: xen-driver-online tells dom0 when it is up"
+assert_contains "xen-net driver: at every boot" "$(cat "$work/xn.log")" "rc-update add xen-driver-online default"
+assert_contains "xen-net driver: and now" "$(cat "$work/xn.log")" "rc-service xen-driver-online restart"
+assert_eq "xen-net driver: script and service" "yes yes" \
+    "$([ -x "$xr/usr/local/sbin/xen-driver-online" ] && echo yes) $([ -x "$xr/etc/init.d/xen-driver-online" ] && echo yes)"
+echo 'xenstore-write data/driver-online 1' >"$xr/etc/init.d/zfs-ok-informdom0"
+xout=$(xn "$xr")
+assert_contains "xen-net driver: a way of its own" "$xout" "[info] driver domain: /etc/init.d/zfs-ok-informdom0 tells dom0 that it is up (driver-online)"
+assert_eq "xen-net driver: a way of its own, ours is gone" no "$([ -e "$xr/etc/init.d/xen-driver-online" ] && echo yes || echo no)"
+rm -f "$xr/etc/init.d/zfs-ok-informdom0"
+xn "$xr" >/dev/null
+xout=$(xn "$xr" --remove)
+assert_contains "xen-net driver: removed" "$xout" "[ok]   driver domain: xen-driver-online removed"
+rm -f "$work/xnbin/xenstore-write"
 assert_contains "xen-net driver two devd" "$(XN_DEVD="$(printf '1\n2')" xn "$xr")" "[warn] driver domain: 2 xl devd running"
 
 # Alpine guest with mdev: vif-reup and the rule on line 1, once
@@ -2373,6 +2403,28 @@ pci-attach)
     fi
     ;;
 network-*) echo "xl $*" >>"$XT/calls" ;;
+create)
+    # fail-NAME: how often it does not start; says-NAME: what it writes to
+    # driver-online once it runs
+    [ "$2" = --quiet ] && shift
+    n=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$2")
+    echo "xl create $n" >>"$XT/calls"
+    left=$(cat "$XT/fail-$n" 2>/dev/null || echo 0)
+
+    if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) >"$XT/fail-$n"
+        echo "libxl: error: $n: unable to add vif devices" >&2
+        exit 1
+    fi
+
+    id=$(($(awk 'NR > 1 && $2 > m { m = $2 } END { print m + 0 }' "$XT/list") + 1))
+    echo "$n $id 512 1 -b---- 1.0" >>"$XT/list"
+
+    if [ -f "$XT/says-$n" ]; then
+        mkdir -p "$XT/xs/local/domain/$id/data"
+        cat "$XT/says-$n" >"$XT/xs/local/domain/$id/data/driver-online"
+    fi
+    ;;
 esac
 
 exit 0
@@ -2585,6 +2637,124 @@ assert_eq "vif: old backend, detached and attached" "xl network-detach vpn 0|xl 
 printf 'Idx BE Mac\n1 0 00:16:3e:00:00:02\n' >"$xp/nics-vpn"
 assert_contains "vif: missing" "$(xvr --once)" "vpn: vif 0 (fw) is missing: attaching it"
 assert_eq "vif: missing, attached only" "xl network-attach vpn mac=00:16:3e:00:00:01 bridge=br0 backend=fw devid=0" "$(cat "$xp/calls")"
+
+# At boot: the driver domains first, one that uses another after it, each
+# waited for until it says that it is up; then xendomains, and what it
+# could not start is tried again
+mkdir -p "$xp/auto" "$xp/rc/starting" "$xp/rc/started" "$xp/rc/failed"
+printf 'name = "afw"\ndisk = [ "phy:/dev/zvol/a,xvda,w,backend=stor" ]\n' >"$xp/auto/00-afw.cfg"
+printf 'name = "dhcp"\nvif = [ "mac=00:16:3e:00:00:01,bridge=br0,backend=afw" ]\n' >"$xp/auto/dhcp.cfg"
+printf 'name = "plain"\n' >"$xp/auto/plain.cfg"
+printf 'name = "stor"\n' >"$xp/auto/stor.cfg"
+printf '# a comment\nAUTODIR=%s\n' "$xp/auto" >"$xp/xendomains.conf"
+xb_reset() {
+    rm -rf "$xp/xs" "$xp"/fail-* "$xp"/says-* "$xp"/uptime-* "$xp"/rc/*/xendomains
+    printf 'Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 4 r----- 100.0\n' >"$xp/list"
+    : >"$xp/calls"
+}
+xvd() {
+    XENDOMAINS_CONF="$xp/xendomains.conf" xvr --start-drivers "$@"
+}
+xb_reset
+echo 1 >"$xp/says-stor"
+echo 1 >"$xp/says-afw"
+xout=$(xvd)
+assert_eq "drivers first: only those others use, the lower one before" "xl create stor|xl create afw" "$(paste -s -d '|' "$xp/calls")"
+assert_contains "drivers first: up" "$xout" "afw: up after 0s"
+# It says 0 while it boots, and 1 when it is up: the next one waits
+xb_reset
+echo 0 >"$xp/says-stor"
+echo 1 >"$xp/says-afw"
+(
+    sleep 3
+    echo "stor is up" >>"$xp/calls"
+    echo 1 >"$xp/xs/local/domain/1/data/driver-online"
+) &
+xout=$(xvd)
+wait
+assert_eq "drivers first: the next one when the one below is up" "xl create stor|stor is up|xl create afw" "$(paste -s -d '|' "$xp/calls")"
+# One that never gets there, one that says nothing, one that is not there
+xb_reset
+echo 0 >"$xp/says-stor"
+echo 1 >"$xp/fail-afw"
+xout=$(xvd --driver-wait 2)
+assert_contains "drivers first: not for ever" "$xout" "stor: not up after 2s: going on"
+assert_contains "drivers first: one that does not start" "$xout" "afw: not started: libxl: error: afw: unable to add vif devices"
+xb_reset
+xout=$(xvd)
+assert_contains "drivers first: one that says nothing" "$xout" "stor: it does not say when it is up (a deploy of autoupgrade to it brings that): going on 600s after its start"
+echo "XENDOMAINS_DRIVER_DOM_NAMES=\"stor afw\"" >>"$xp/xendomains.conf"
+xb_reset
+assert_contains "drivers first: an xendomains that does it itself" "$(xvd)" "starts the driver domains itself"
+assert_eq "drivers first: left to it" "" "$(cat "$xp/calls")"
+sed -i '$d' "$xp/xendomains.conf"
+
+# What xendomains could not start. xvm UPTIME SECONDS - the service from a
+# boot on, xendomains done after a second
+xvm() {
+    echo "$1.00 1.00" >"$xp/uptime"
+    : >"$xp/rc/starting/xendomains"
+    XVR_RC="$xp/rc" XVR_UPTIME="$xp/uptime" XVR_RETRY=1 XENDOMAINS_CONF="$xp/xendomains.conf" xvr_bg --interval 1 >"$xp/out" &
+    xvm_pid=$!
+    sleep 1
+    rm -f "$xp/rc/starting/xendomains"
+    : >"$xp/rc/${3:-started}/xendomains"
+    sleep "$2"
+    kill -TERM "$xvm_pid"
+    wait "$xvm_pid"
+}
+xb_reset
+printf 'stor 1 512 1 -b---- 1.0\nafw 2 512 1 -b---- 1.0\nplain 3 512 1 -b---- 1.0\n' >>"$xp/list"
+echo 1 >"$xp/fail-dhcp"
+xvm 60 6 failed
+assert_eq "not started at boot: tried until it runs, once then" "xl create dhcp|xl create dhcp" "$(paste -s -d '|' "$xp/calls")"
+assert_contains "not started at boot: said" "$(cat "$xp/out")" "dhcp: it did not start at this boot: starting it again (try 1 of 5)"
+# Its driver domain says that it is not up yet: not before that
+xb_reset
+printf 'stor 1 512 1 -b---- 1.0\nafw 2 512 1 -b---- 1.0\nplain 3 512 1 -b---- 1.0\n' >>"$xp/list"
+mkdir -p "$xp/xs/local/domain/2/data"
+echo 0 >"$xp/xs/local/domain/2/data/driver-online"
+xvm 60 3
+assert_eq "not started at boot: not while its driver domain is not up" "" "$(cat "$xp/calls")"
+# One that ran and was stopped since is left alone, and long after a boot
+# nothing is started at all
+xb_reset
+printf 'stor 1 512 1 -b---- 1.0\nafw 2 512 1 -b---- 1.0\nplain 3 512 1 -b---- 1.0\ndhcp 4 512 1 -b---- 1.0\n' >>"$xp/list"
+(
+    sleep 3
+    sed -i '/^plain /d' "$xp/list"
+) &
+xvm 60 6
+wait
+assert_eq "not started at boot: one that was stopped is no such guest" "" "$(cat "$xp/calls")"
+xb_reset
+xvm 86400 3
+assert_eq "not started at boot: only after a boot" "" "$(cat "$xp/calls")"
+# Five tries
+xb_reset
+printf 'stor 1 512 1 -b---- 1.0\nafw 2 512 1 -b---- 1.0\ndhcp 3 512 1 -b---- 1.0\n' >>"$xp/list"
+echo 99 >"$xp/fail-plain"
+xvm 60 13
+assert_eq "not started at boot: five tries" "5 1" "$(grep -c 'xl create plain' "$xp/calls") $(grep -c 'plain: given up' "$xp/out")"
+
+# The driver domain: tells dom0
+cat >"$xp/bin/xenstore-write" <<'XW'
+#!/bin/sh
+echo "$*" >>"$XT/calls"
+XW
+chmod 755 "$xp/bin/xenstore-write"
+xdo() {
+    XT="$xp" PATH="$xp/bin:$PATH" DEVD="${2:-yes}" PCI_WAIT="${3:-/nonexistent}" $AU_TEST_SHELL "$top/extras/xen-net/xen-driver-online" "$1" 2>&1
+    echo "rc=$?"
+}
+: >"$xp/calls"
+assert_eq "driver online: told" "rc=0 data/driver-online 1" "$(xdo 1) $(cat "$xp/calls")"
+: >"$xp/calls"
+printf '#!/bin/sh\nexit 1\n' >"$xp/pci-missing"
+chmod 755 "$xp/pci-missing"
+assert_contains "driver online: not without its PCI device" "$(xdo 1 yes "$xp/pci-missing")" "a PCI device of this guest is missing"
+assert_eq "driver online: then nothing is told" "" "$(cat "$xp/calls")"
+assert_contains "driver online: not yet, whatever is there" "$(xdo 0 no "$xp/pci-missing")$(cat "$xp/calls")" "rc=0data/driver-online 0"
 
 # xen-pci-wait in the guest
 # xpw OPTION... - on the test's /sys; XP_XS=1 with the xenstore tools

@@ -23,6 +23,8 @@ is. On a host without Xen it does nothing and prints nothing.
 | dom0 | `control_d` in `/proc/xen/capabilities`, and a guest cfg in `/etc/xen/auto` or `/etc/xen` with `backend=` in a vif line | `/usr/local/sbin/xen-vif-reattach` and its service (OpenRC `/etc/init.d/xen-vif-reattach` with `/etc/conf.d/xen-vif-reattach`, or systemd `xen-vif-reattach.service` with `/etc/default/xen-vif-reattach`), started now and at boot; on diskless Alpine the script is added to lbu |
 | dom0 | a cfg of a PV guest (no `type =`, or `type = "pv"`) with `pci = [ ... ]` | the same `xen-vif-reattach`, here for the PCI devices of those guests |
 | dom0 | a guest cfg with `backend=` in a disk line, and autoupgrade installed | the `autoupgrade-xen` service (OpenRC `/etc/init.d/autoupgrade-xen` or systemd `autoupgrade-xen.service`), `autoupgrade --xen-watch`: see [Reboot of a storage driver domain](#reboot-of-a-storage-driver-domain) |
+| dom0 | a guest of the auto start directory names another one there with `backend=` (vif or disk) | the service `xen-driver-start`, before `xendomains`: see [The start at boot](#the-start-at-boot) (since 0.9.180) |
+| driver domain | a guest with the `xendriverdomain` service | `/usr/local/sbin/xen-driver-online` and its service: tells dom0 at the end of the boot that it is up. Not where something of its own writes `driver-online` |
 | network driver domain | a guest with the `xendriverdomain` service | the service in the boot runlevel (moved there from default), a warning unless exactly one `xl devd` runs |
 | PV guest with PCI devices, a driver domain or not | `/sys/hypervisor/guest_type` is not HVM or PVH, and the guest has a PCI frontend (`/sys/bus/xen/devices/pci-0`), PCI devices, or `device/pci/0` in xenstore | `/usr/local/sbin/xen-pci-wait` and its service: OpenRC `/etc/init.d/xen-pci-wait` in the boot runlevel, before `networking` (`sysinit` where `zfs-import` or `lvm` is in that one; not started by the deploy), or systemd `xen-pci-wait.service` before `network-pre.target`; on diskless Alpine both files are added to lbu |
 | Alpine guest | any other Alpine guest | `/etc/network/vif-reup` and the rule that runs it when a vif comes back: line 1 of `/etc/mdev.conf` with mdev, `/etc/udev/rules.d/90-xen-vif-reup.rules` with eudev |
@@ -95,6 +97,38 @@ A guest's config is the file in `/etc/xen/auto` or `/etc/xen` whose
 `name =` is the guest's name (the first one found, `/etc/xen/auto` first).
 The driver domain's own cfg needs `driver_domain = 1`; the setup warns when
 it is missing (it takes effect the next time the domain is created).
+
+## The start at boot
+
+`xendomains` starts one guest after the other with a pause between them
+(5 seconds on Alpine) and does not look whether a driver domain is ready.
+`xl create` gives a guest up when its network or disk is not there within
+10 seconds, and nothing tries it again. Since 0.9.180:
+
+1. The service `xen-driver-start` runs before `xendomains`. It starts the
+   driver domains among the guests of the auto start directory first, one
+   that uses another (a network driver domain whose disk is on a storage
+   driver domain) after that one, and waits for each until it says that it
+   is up. `xendomains` then leaves alone what runs and starts the rest.
+2. A driver domain says so in xenstore: `data/driver-online` is `0` from
+   early in its boot (`xen-pci-wait`) and `1` at the end of it
+   (`xen-driver-online`), when `xl devd` runs and none of its PCI devices
+   is missing. By hand in dom0: `xenstore-read
+   /local/domain/ID/data/driver-online`.
+3. dom0 waits at most `DRIVER_WAIT` seconds for each (300, in
+   `/etc/conf.d/xen-vif-reattach` or `/etc/default/xen-vif-reattach`), and
+   60 seconds from its start for one that says nothing at all, because
+   autoupgrade was never deployed to it. `sshd` of dom0 is started before.
+4. A guest that did not start all the same is started again by
+   `xen-vif-reattach`, once what it uses is up: in the first ten minutes
+   after a boot, at most five times. One that ran since the boot and was
+   stopped is left alone.
+
+An `xendomains` that does the first part itself
+(`XENDOMAINS_DRIVER_DOM_NAMES` in `/etc/conf.d/xendomains`) keeps doing it,
+and so does a service of a driver domain that writes `driver-online`
+itself. All of it is in the log: `grep xen-vif-reattach
+/var/log/messages`.
 
 ## A guest that boots without its PCI devices
 

@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# xen-driver-online - tell dom0 that this driver domain is up, so that it
+# starts the guests that use it (installed by autoupgrade's
+# tools/xen-net-setup.sh)
+
+description="Tell dom0 that this driver domain is up"
+
+depend() {
+    after xendriverdomain xen-pci-wait net networking firewall iptables nftables lvm zfs-import zfs-load-key zfs-mount
+}
+
+start() {
+    ebegin "Telling dom0 that this driver domain is up"
+    /usr/local/sbin/xen-driver-online 1
+    eend $?
+}
+
+stop() {
+    /usr/local/sbin/xen-driver-online 0 2>/dev/null
+    return 0
+}

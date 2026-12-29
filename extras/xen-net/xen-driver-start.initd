@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# xen-driver-start - at boot, before xendomains: start the driver domains
+# that other guests use, each when the one below it is up, and wait until
+# they are (DRIVER_WAIT in /etc/conf.d/xen-vif-reattach, default 300
+# seconds). xendomains leaves alone what runs. Installed by autoupgrade's
+# tools/xen-net-setup.sh
+
+description="Start the Xen driver domains before the guests that use them"
+
+depend() {
+    need xenstored
+    # sshd first: this can take minutes, and nobody could get in
+    after xenconsoled xen-vif-reattach xen-pci lvm zfs-import zfs-load-key zfs-mount net networking sshd
+    before xendomains
+    # Without it xendomains would give up waiting for this after 60 seconds
+    keyword -timeout
+}
+
+start() {
+    # The settings of the service whose program this is
+    if [ -r /etc/conf.d/xen-vif-reattach ]; then
+        . /etc/conf.d/xen-vif-reattach
+    fi
+
+    ebegin "Starting the driver domains"
+    /usr/local/sbin/xen-vif-reattach --start-drivers --driver-wait "${DRIVER_WAIT:-300}"
+    # A driver domain that did not come up holds the others no longer
+    eend 0
+}

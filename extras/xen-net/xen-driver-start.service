@@ -1,0 +1,20 @@
+# xen-driver-start - at boot, before xendomains: start the driver domains
+# that other guests use, each when the one below it is up, and wait until
+# they are (DRIVER_WAIT in /etc/default/xen-vif-reattach). xendomains
+# leaves alone what runs
+[Unit]
+Description=Start the Xen driver domains before the guests that use them
+After=xenstored.service xenconsoled.service xen-vif-reattach.service network.target local-fs.target zfs-mount.service
+Before=xendomains.service
+Requires=xenstored.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+Environment=DRIVER_WAIT=300
+EnvironmentFile=-/etc/default/xen-vif-reattach
+ExecStart=-/usr/local/sbin/xen-vif-reattach --start-drivers --driver-wait ${DRIVER_WAIT}
+
+[Install]
+WantedBy=multi-user.target

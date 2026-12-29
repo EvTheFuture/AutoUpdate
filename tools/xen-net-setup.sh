@@ -17,8 +17,13 @@
 #       With guests whose disks are on a driver domain (backend= in a disk
 #       line): the autoupgrade-xen service, autoupgrade --xen-watch, which
 #       stops and starts them around that driver domain's reboot
+#       With a driver domain among the guests that start at boot: the
+#       service xen-driver-start, which starts it before xendomains starts
+#       the others and waits until it says that it is up
 #   driver domain (a guest with the xendriverdomain service): the service
-#       in the boot runlevel, exactly one xl devd running
+#       in the boot runlevel, exactly one xl devd running, and the service
+#       xen-driver-online, which tells dom0 at the end of its boot that it
+#       is up
 #   other guests: /etc/network/vif-reup and what runs it when a vif
 #       comes back: on Alpine the mdev rule (or the udev rule with
 #       eudev), on Debian a udev rule (through systemd-run)
@@ -276,8 +281,91 @@ setup_dom0_reboot() {
     fi
 }
 
+# auto_drivers - the driver domains among the guests that start at boot: a
+# vif or a disk of another of them names it with backend=
+auto_drivers() {
+    _ad_dir=$(sed -n 's/^[[:space:]]*\(AUTODIR\|XENDOMAINS_AUTO\)=//p' "$ROOT/etc/conf.d/xendomains" "$ROOT/etc/default/xendomains" 2>/dev/null |
+        tail -n 1 | tr -d "\"' ")
+    _ad_dir=$ROOT${_ad_dir:-/etc/xen/auto}
+
+    for _ad_f in "$_ad_dir"/*; do
+        [ -f "$_ad_f" ] || continue
+        printf 'name %s\n' "$(cfg_value "$_ad_f" name)"
+        {
+            cfg_backends "$_ad_f" vif
+            cfg_backends "$_ad_f" disk
+        } | sed 's/^/uses /'
+    done | awk '$1 == "name" { n[$2] = 1 } $1 == "uses" { u[$2] = 1 } END { for (i in u) if (i in n) print i }' | sort
+}
+
+# setup_dom0_drivers DRIVERS - xen-driver-start: the driver domains first at
+# boot, and the others when they are up. Not started now: it is of use at
+# boot only. Without such guests it goes away again
+setup_dom0_drivers() {
+    _so_own=$(sed -n 's/^[[:space:]]*XENDOMAINS_DRIVER_DOM_NAMES=//p' "$ROOT/etc/conf.d/xendomains" 2>/dev/null | tail -n 1 | tr -d "\"'")
+
+    if [ -n "$_so_own" ]; then
+        remove_driver_start
+        item info "dom0: xendomains starts the driver domains itself and waits for them (XENDOMAINS_DRIVER_DOM_NAMES: $_so_own)"
+        return 0
+    fi
+
+    if [ -z "$1" ]; then
+        remove_driver_start
+        return 0
+    fi
+
+    _so_ok=0
+
+    if [ "$(init_system)" = systemd ]; then
+        cp "$src/xen-driver-start.service" "$ROOT/etc/systemd/system/xen-driver-start.service"
+        systemctl daemon-reload
+
+        if systemctl enable xen-driver-start >/dev/null 2>&1; then
+            _so_ok=1
+        fi
+    else
+        cp "$src/xen-driver-start.initd" "$ROOT/etc/init.d/xen-driver-start"
+        chmod 755 "$ROOT/etc/init.d/xen-driver-start"
+
+        if [ -e "$ROOT/etc/runlevels/default/xen-driver-start" ] || rc-update add xen-driver-start default >/dev/null; then
+            _so_ok=1
+        fi
+    fi
+
+    lbu_keep /etc/init.d/xen-driver-start
+
+    if [ "$_so_ok" = 1 ]; then
+        item ok "dom0: at boot $(names "$1") first, the guests that use it when it is up"
+    else
+        item warn "dom0: xen-driver-start installed, but it could not be set to start at boot"
+    fi
+}
+
+# remove_driver_start - what setup_dom0_drivers installed
+remove_driver_start() {
+    if [ ! -f "$ROOT/etc/init.d/xen-driver-start" ] && [ ! -f "$ROOT/etc/systemd/system/xen-driver-start.service" ]; then
+        return 0
+    fi
+
+    if [ "$(init_system)" = systemd ]; then
+        systemctl disable xen-driver-start >/dev/null 2>&1
+    else
+        rc-update del xen-driver-start default >/dev/null 2>&1
+    fi
+
+    rm -f "$ROOT/etc/init.d/xen-driver-start" "$ROOT/etc/systemd/system/xen-driver-start.service"
+
+    if diskless; then
+        lbu include -r /etc/init.d/xen-driver-start >/dev/null 2>&1
+    fi
+
+    item ok "dom0: xen-driver-start removed"
+}
+
 # setup_dom0 - xen-vif-reattach when guests have vifs on driver domains
 setup_dom0() {
+    _sd_drv=$(auto_drivers)
     _sd_backends=$(cfg_files | while IFS= read -r _sd_f; do cfg_vif_backends "$_sd_f"; done | sort -u)
     _sd_pci=$(cfg_files | while IFS= read -r _sd_f; do
         if cfg_pv_pci "$_sd_f"; then
@@ -285,7 +373,8 @@ setup_dom0() {
         fi
     done | sort -u)
 
-    if [ -z "$_sd_backends" ] && [ -z "$_sd_pci" ]; then
+    if [ -z "$_sd_backends" ] && [ -z "$_sd_pci" ] && [ -z "$_sd_drv" ]; then
+        remove_driver_start
         item info "dom0: no guest has a vif on a network driver domain and no PV guest has PCI devices, xen-vif-reattach is not needed"
         return 0
     fi
@@ -300,6 +389,9 @@ setup_dom0() {
     if [ -n "$_sd_pci" ]; then
         _sd_for="${_sd_for:+$_sd_for and }the PCI devices of $(names "$_sd_pci")"
     fi
+
+    # Only disks on driver domains: the start of the guests at boot
+    _sd_for=${_sd_for:-"the start of the guests on $(names "$_sd_drv")"}
 
     mkdir -p "$ROOT/usr/local/sbin"
     cp "$src/xen-vif-reattach" "$ROOT/usr/local/sbin/xen-vif-reattach"
@@ -331,6 +423,8 @@ setup_dom0() {
     else
         item warn "dom0: xen-vif-reattach installed, but its service did not start"
     fi
+
+    setup_dom0_drivers "$_sd_drv"
 
     # Without mac= xl makes up a new MAC at every attach: another DHCP
     # lease, and a NetworkManager profile bound to the MAC no longer fits
@@ -389,6 +483,65 @@ setup_driver() {
     0) item warn "driver domain: no xl devd running, start it: rc-service xendriverdomain start" ;;
     *) item warn "driver domain: $_sv_devd xl devd running, stop the one without --pidfile (pgrep -a xl)" ;;
     esac
+}
+
+# setup_online - xen-driver-online and its service in a driver domain: dom0
+# is told when it is up. The state of now is told too. One that has a way
+# of its own to say data/driver-online keeps that
+setup_online() {
+    _sn_own=$(grep -rl 'driver-online' "$ROOT/etc/init.d" "$ROOT/etc/local.d" "$ROOT/etc/systemd/system" "$ROOT/etc/rc.local" 2>/dev/null |
+        grep -v '/xen-driver-online\(\.service\)\{0,1\}$' | head -n 1)
+
+    if [ -n "$_sn_own" ]; then
+        remove_online
+        item info "driver domain: ${_sn_own#"$ROOT"} tells dom0 that it is up (driver-online)"
+        return 0
+    fi
+
+    if ! command -v xenstore-write >/dev/null 2>&1; then
+        item warn "driver domain: no xenstore-write here, dom0 cannot be told when it is up (Alpine: apk add xen, Debian: apt install xenstore-utils)"
+        return 0
+    fi
+
+    mkdir -p "$ROOT/usr/local/sbin"
+    cp "$src/xen-driver-online" "$ROOT/usr/local/sbin/xen-driver-online"
+    chmod 755 "$ROOT/usr/local/sbin/xen-driver-online"
+    _sn_ok=0
+
+    if [ "$(init_system)" = systemd ]; then
+        mkdir -p "$ROOT/etc/systemd/system"
+        cp "$src/xen-driver-online.service" "$ROOT/etc/systemd/system/xen-driver-online.service"
+    else
+        mkdir -p "$ROOT/etc/init.d"
+        cp "$src/xen-driver-online.initd" "$ROOT/etc/init.d/xen-driver-online"
+        chmod 755 "$ROOT/etc/init.d/xen-driver-online"
+    fi
+
+    lbu_keep /usr/local/sbin/xen-driver-online /etc/init.d/xen-driver-online
+
+    if svc_enable xen-driver-online default; then
+        item ok "driver domain: xen-driver-online tells dom0 when it is up, which starts the guests that use it then"
+    else
+        item warn "driver domain: xen-driver-online installed, but it did not tell dom0 that this one is up: /usr/local/sbin/xen-driver-online 1 says why"
+    fi
+}
+
+# remove_online - what setup_online installed
+remove_online() {
+    if [ ! -f "$ROOT/usr/local/sbin/xen-driver-online" ]; then
+        return 0
+    fi
+
+    svc_disable xen-driver-online
+    rm -f "$ROOT/usr/local/sbin/xen-driver-online" "$ROOT/etc/init.d/xen-driver-online" \
+        "$ROOT/etc/systemd/system/xen-driver-online.service"
+
+    if diskless; then
+        lbu include -r /usr/local/sbin/xen-driver-online >/dev/null 2>&1
+        lbu include -r /etc/init.d/xen-driver-online >/dev/null 2>&1
+    fi
+
+    item ok "driver domain: xen-driver-online removed"
 }
 
 # pci_guest - true in a PV guest that is given PCI devices: it has a PCI
@@ -597,6 +750,8 @@ remove_all() {
             item ok "dom0: autoupgrade-xen removed"
         fi
 
+        remove_driver_start
+
         if [ -f "$ROOT/usr/local/sbin/xen-vif-reattach" ]; then
             svc_disable xen-vif-reattach
             rm -f "$ROOT/usr/local/sbin/xen-vif-reattach" "$ROOT/etc/init.d/xen-vif-reattach" \
@@ -626,7 +781,10 @@ remove_all() {
 
         remove_pci_wait
         ;;
-    driver) remove_pci_wait ;;
+    driver)
+        remove_online
+        remove_pci_wait
+        ;;
     esac
 }
 
@@ -643,6 +801,7 @@ dom0)
 driver)
     setup_driver
     setup_pci_wait "driver domain"
+    setup_online
     ;;
 guest)
     setup_guest

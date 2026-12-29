@@ -1,0 +1,16 @@
+# xen-driver-online - tell dom0 that this driver domain is up, so that it
+# starts the guests that use it
+[Unit]
+Description=Tell dom0 that this Xen driver domain is up
+Requires=xendriverdomain.service
+After=xendriverdomain.service network-online.target zfs-mount.service local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/xen-driver-online 1
+ExecStop=-/usr/local/sbin/xen-driver-online 0
+
+[Install]
+WantedBy=multi-user.target

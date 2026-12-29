@@ -37,8 +37,23 @@
 # is done only PCI devices are looked at, and nothing at all while the
 # guests are shut down with the host.
 #
+# A guest of the auto start directory that xendomains could not start (its
+# driver domain was not up yet: xl gives a guest up when its network or
+# disk is not there within 10 seconds) is started again, in the first ten
+# minutes after a boot, at most five times, once what it uses runs. One
+# that ran since the boot is left alone: whoever stopped it meant it.
+#
+# --start-drivers is for the service xen-driver-start, before xendomains:
+# the driver domains among the guests that start at boot (one that a vif
+# or a disk of another names with backend=) are started first, one that
+# uses another after that, and each is waited for until it says that it is
+# up: data/driver-online = 1 in xenstore (xen-driver-online there). One
+# that has said nothing 60 seconds after its start is not waited for any
+# longer.
+#
 # Usage: xen-vif-reattach [--once] [--dry-run] [--interval SEC] [--settle SEC]
 #                         [--pci-settle SEC]
+#        xen-vif-reattach --start-drivers [--driver-wait SEC]
 #   --once        check once and exit (default: check every --interval)
 #   --dry-run     only report what would be done
 #   --interval    seconds between checks (default 15)
@@ -46,6 +61,8 @@
 #                 attached to it (default 30)
 #   --pci-settle  seconds a guest must be up before its PCI devices are
 #                 given again (default 20; 0: never)
+#   --start-drivers  start the driver domains, wait for them, and exit
+#   --driver-wait seconds to wait for each at most (default 300)
 #
 # Every running guest is checked: its config is the file whose name = line
 # is the guest's name, searched in CFG_DIRS (environment, default
@@ -58,12 +75,19 @@ settle=30
 pci_settle=20
 once=0
 dry=0
+drivers=0
+driver_wait=300
 
 while [ $# -gt 0 ]; do
 
     case "$1" in
     --once) once=1 ;;
     --dry-run) dry=1 ;;
+    --start-drivers) drivers=1 ;;
+    --driver-wait)
+        driver_wait=$2
+        shift
+        ;;
     --interval)
         interval=$2
         shift
@@ -633,8 +657,252 @@ check_all() {
     done
 }
 
+# xendomains_conf KEY - a setting of xendomains (XENDOMAINS_CONF: the files
+# looked in, for tests)
+xendomains_conf() {
+    # shellcheck disable=SC2086
+    sed -n "s/^[[:space:]]*$1=//p" ${XENDOMAINS_CONF:-/etc/conf.d/xendomains /etc/default/xendomains /etc/sysconfig/xendomains} 2>/dev/null |
+        tail -n 1 | sed "s/[[:space:]]*#.*//; s/^[\"']//; s/[\"'][[:space:]]*\$//"
+}
+
+# auto_order - the guests that start at boot, a line each with tabs: name,
+# config, 1 when another of them uses it (backend= of a vif or a disk) or
+# 0, and those it uses itself. What is used comes before what uses it,
+# else in the order of the directory
+auto_order() {
+    _ao_dir=$(xendomains_conf AUTODIR)
+    _ao_dir=${_ao_dir:-$(xendomains_conf XENDOMAINS_AUTO)}
+
+    for _ao_f in "${_ao_dir:-/etc/xen/auto}"/*; do
+        [ -f "$_ao_f" ] || continue
+        _ao_uses=$({
+            cfg_list "$_ao_f" vif
+            cfg_list "$_ao_f" disk
+        } | tr ',' '\n' | sed -n 's/^[[:space:]]*backend=[[:space:]]*//p' | sort -u | tr '\n' ' ')
+        printf '%s\t%s\t%s\n' "$(cfg_value "$_ao_f" name)" "$_ao_f" "$_ao_uses"
+    done | awk -F '\t' -v OFS='\t' '
+        $1 != "" && !($1 in file) {
+            name[++n] = $1
+            file[$1] = $2
+            uses[$1] = $3
+        }
+
+        END {
+            for (i = 1; i <= n; i++) {
+                c = split(uses[name[i]], u, " ")
+
+                for (j = 1; j <= c; j++)
+                    used[u[j]] = 1
+            }
+
+            # How deep each one is; two that use each other end somewhere
+            for (k = 1; k <= n; k++)
+                for (i = 1; i <= n; i++) {
+                    c = split(uses[name[i]], u, " ")
+
+                    for (j = 1; j <= c; j++)
+                        if ((u[j] in file) && u[j] != name[i] && deep[u[j]] + 1 > deep[name[i]] && deep[u[j]] < n)
+                            deep[name[i]] = deep[u[j]] + 1
+                }
+
+            for (k = 0; k <= n; k++)
+                for (i = 1; i <= n; i++)
+                    if (deep[name[i]] + 0 == k)
+                        print name[i], file[name[i]], (name[i] in used) + 0, uses[name[i]]
+        }'
+}
+
+# create NAME FILE - xl create; why not in the log
+create() {
+    if [ "$dry" = 1 ]; then
+        log "dry run: xl create $2"
+        return 0
+    fi
+
+    if _cr_err=$(xl create --quiet "$2" 2>&1 </dev/null); then
+        return 0
+    fi
+
+    log "$1: not started: $(printf '%s\n' "$_cr_err" | grep -v '^[[:space:]]*$' | tail -n 1)"
+    return 1
+}
+
+# driver_up NAME - wait until the driver domain says that it is up
+driver_up() {
+    _du_waited=0
+
+    while :; do
+        running_domains >"$tmp/domains"
+        _du_id=$(domain_id "$1")
+
+        if [ -z "$_du_id" ]; then
+            log "$1: it does not run any more: going on without it"
+            return 1
+        fi
+
+        _du_says=$(xs_read "/local/domain/$_du_id/data/driver-online")
+
+        if [ "$_du_says" = 1 ]; then
+            log "$1: up after ${_du_waited}s"
+            return 0
+        fi
+
+        if [ -z "$_du_says" ]; then
+            _du_up=$(domain_uptime "$1")
+
+            if [ "${_du_up:-0}" -ge 60 ]; then
+                log "$1: it does not say when it is up (a deploy of autoupgrade to it brings that): going on ${_du_up}s after its start"
+                return 0
+            fi
+        fi
+
+        if [ "$_du_waited" -ge "$driver_wait" ]; then
+            log "$1: not up after ${driver_wait}s: going on, the guests that use it are tried again when it is"
+            return 1
+        fi
+
+        sleep 2
+        _du_waited=$((_du_waited + 2))
+    done
+}
+
+# start_drivers - --start-drivers
+start_drivers() {
+    # An xendomains that was taught to do this itself
+    if [ -n "$(xendomains_conf XENDOMAINS_DRIVER_DOM_NAMES)" ]; then
+        log "xendomains here starts the driver domains itself (XENDOMAINS_DRIVER_DOM_NAMES)"
+        return 0
+    fi
+
+    auto_order >"$tmp/order"
+
+    while IFS="$tab" read -r _sd_name _sd_file _sd_used _sd_uses <&3; do
+
+        if [ "$_sd_used" != 1 ]; then
+            continue
+        fi
+
+        running_domains >"$tmp/domains"
+
+        if [ -z "$(domain_id "$_sd_name")" ]; then
+            log "$_sd_name: starting it, other guests use it"
+            create "$_sd_name" "$_sd_file" || continue
+        fi
+
+        if [ "$dry" = 0 ]; then
+            driver_up "$_sd_name"
+        fi
+    done 3<"$tmp/order"
+}
+
+# boot_done - xendomains is through with the guests of this boot
+boot_done() {
+    _bd_rc=${XVR_RC:-/run/openrc}
+
+    if [ -e "$_bd_rc/started/xendomains" ] || [ -e "$_bd_rc/failed/xendomains" ]; then
+        return 0
+    fi
+
+    command -v systemctl >/dev/null 2>&1 || return 1
+
+    case "$(systemctl is-active xendomains.service 2>/dev/null)" in
+    active | failed) return 0 ;;
+    esac
+
+    return 1
+}
+
+# start_missing - the guests that xendomains could not start at this boot
+# (see above). $tmp/domains: what runs now
+start_missing() {
+    auto_order >"$tmp/order"
+
+    while IFS="$tab" read -r _sm_name _sm_file _sm_used _sm_uses <&3; do
+
+        case "$_sm_name" in
+        */* | .*) continue ;;
+        esac
+
+        if [ -n "$(domain_id "$_sm_name")" ]; then
+            : >"$tmp/ran-$_sm_name"
+            continue
+        fi
+
+        if [ -e "$tmp/ran-$_sm_name" ]; then
+            continue
+        fi
+
+        # What it uses has to run, and not say that it is not up yet
+        _sm_wait=0
+
+        for _sm_u in $_sm_uses; do
+            _sm_id=$(domain_id "$_sm_u")
+
+            if [ -z "$_sm_id" ] || [ "$(xs_read "/local/domain/$_sm_id/data/driver-online")" = 0 ]; then
+                _sm_wait=1
+            fi
+        done
+
+        if [ "$_sm_wait" = 1 ]; then
+            continue
+        fi
+
+        _sm_tries=0
+        _sm_last=0
+
+        if [ -f "$tmp/tries-$_sm_name" ]; then
+            read -r _sm_tries _sm_last <"$tmp/tries-$_sm_name"
+        fi
+
+        if [ "$_sm_tries" -ge 5 ] || [ $(($(now) - _sm_last)) -lt "${XVR_RETRY:-30}" ]; then
+            continue
+        fi
+
+        _sm_tries=$((_sm_tries + 1))
+        log "$_sm_name: it did not start at this boot: starting it again (try $_sm_tries of 5)"
+
+        if create "$_sm_name" "$_sm_file"; then
+            : >"$tmp/ran-$_sm_name"
+        elif [ "$_sm_tries" = 5 ]; then
+            log "$_sm_name: given up: xl create $_sm_file says why"
+        fi
+
+        echo "$_sm_tries $(now)" >"$tmp/tries-$_sm_name"
+        running_domains >"$tmp/domains"
+    done 3<"$tmp/order"
+}
+
+tab=$(printf '\t')
+
+if [ "$drivers" = 1 ]; then
+    start_drivers
+    exit 0
+fi
+
+# Guests that did not start at a boot are only looked for after one: not
+# when this is started anew by a deploy, days later. XVR_UPTIME replaces
+# /proc/uptime (tests)
+boot_until=""
+
+if [ "$once" = 0 ] && [ "$(sed 's/[. ].*//' "${XVR_UPTIME:-/proc/uptime}" 2>/dev/null || echo 9999)" -lt 600 ]; then
+    boot_until=wait
+fi
+
 while :; do
     check_all
+
+    # From the end of xendomains on, for ten minutes
+    if [ "$boot_until" = wait ] && [ -z "$(host_phase)" ] && boot_done; then
+        boot_until=$(($(now) + 600))
+    fi
+
+    if [ -n "$boot_until" ] && [ "$boot_until" != wait ] && [ -z "$(host_phase)" ]; then
+        start_missing
+
+        if [ "$(now)" -ge "$boot_until" ]; then
+            boot_until=""
+        fi
+    fi
 
     if [ "$once" = 1 ]; then
         break
