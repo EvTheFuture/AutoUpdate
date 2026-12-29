@@ -80,6 +80,13 @@ snapshot_passthrough() {
 # snapshot_path_dataset PATH - the ZFS dataset behind a device or a file,
 # nothing when it is not on ZFS here
 snapshot_path_dataset() {
+    # A path may have // in it (a guest's configuration), a dataset not
+    case "$1" in
+    *//*)
+        set -- "$(printf '%s\n' "$1" | tr -s /)"
+        ;;
+    esac
+
     case "$1" in
     /dev/zvol/*)
         _sp_ds=${1#/dev/zvol/}

@@ -14209,6 +14209,9 @@ center_results() {
     _cr_was=0
     cr_over=0
     ui_term_raw
+    # Whatever was on the terminal before (a question about a reboot and
+    # its answer) is no part of the list
+    ui_invalidate
 
     while :; do
         _cr_live=0
@@ -14309,11 +14312,11 @@ EOF
         _cr_kind=$(sed -n "${_cr_at}p" "$stage/cr.hosts" | cut -f 5)
 
         if [ "$_cr_live" = 1 ]; then
-            ui_flush "Run going on: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
+            ui_flush "Run going on: $(cut -c "1-$((TERM_COLS - 24))" "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
                 "Enter open, l live output of the host, o of the whole run, a abort, Esc back (it goes on)"
             _cr_key=$(tui_wait=10 tui_key)
         else
-            ui_flush "How it went: $(cut -c 1-60 "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
+            ui_flush "How it went: $(cut -c "1-$((TERM_COLS - 24))" "$(center_runs_dir)/$1.cmd" 2>/dev/null)" \
                 "Up/Down move, Right/Enter open, Left close, * open all with something, c close all, l all it said, q back"
             _cr_key=$(tui_key)
         fi
@@ -14660,7 +14663,12 @@ center_run_list() {
         if [ -s "$stage/c.reboots" ]; then
             ui_term_restore
             printf '%s[2J%s[H' "$E" "$E" >&2
-            center_reboot_ask || true
+
+            # What the hosts answered stays until it was read
+            if center_reboot_ask; then
+                printf '\nEnter shows the hosts one by one ' >&2
+                read -r _crl_x <&4 || true
+            fi
         fi
 
         : >"$stage/c.reboots"
@@ -14753,7 +14761,26 @@ center_reboot_ask() {
                 s = ($2 !~ /^[0-9]+$/ ? "" : t <= 0 ? " now" : t < 60 ? " in " t "s" : sprintf(" in %dm %02ds", t / 60, t % 60))
                 printf "%s%s%s", (NR > 1 ? ", " : ""), $1, s
             }' "$stage/c.reboots")
-        printf '\r%s[KReboot scheduled: %s. Cancel %s (y), reboot now (r) or wait? [y/r/N] ' "$E" "$_cra_left" "$([ $# = 1 ] && echo it || echo them)" >&2
+
+        # Written over itself every second: that takes one line. On a narrow
+        # terminal in fewer words, and of too many hosts for it how many and
+        # when the first one goes
+        _cra_text="Reboot scheduled: $_cra_left. Cancel $([ $# = 1 ] && echo it || echo them) (y), reboot now (r) or wait? [y/r/N] "
+
+        if [ "${#_cra_text}" -ge "${TERM_COLS:-80}" ] && [ $((${#_cra_left} + 40)) -ge "${TERM_COLS:-80}" ] && [ $# -gt 1 ]; then
+            _cra_left=$(awk -v now="$(date +%s)" '
+                $2 ~ /^[0-9]+$/ && (min == "" || $2 < min) { min = $2 }
+                END {
+                    t = min - now
+                    printf "%d hosts%s", NR, (min == "" ? "" : t <= 0 ? ", the first now" : t < 60 ? ", the first in " t "s" : sprintf(", the first in %dm %02ds", t / 60, t % 60))
+                }' "$stage/c.reboots")
+        fi
+
+        if [ "${#_cra_text}" -ge "${TERM_COLS:-80}" ]; then
+            _cra_text="Reboot: $_cra_left. y cancels, r now, n waits: "
+        fi
+
+        printf '\r%s[K%s' "$E" "$_cra_text" >&2
 
         case "$(tui_wait=10 tui_key)" in
         tick) ;;
@@ -23701,7 +23728,7 @@ center_main() {
                     c_msg="${S_OK}$(center_field 1 | sed 's/^guest://'): shown again$S_OFF"
                 else
                     guest_ignore yes "$(center_field 1)" >/dev/null
-                    c_msg="$(center_field 1 | sed 's/^guest://'): ignored; H shows the ignored ones"
+                    c_msg="$(center_field 1 | sed 's/^guest://'): ignored; H shows the ignored ones (I on it there takes it back)"
                 fi
 
                 center_load
@@ -23714,7 +23741,7 @@ center_main() {
             center_load
 
             if [ "$tree_ignored" = 1 ]; then
-                c_msg="the ignored guests are shown, marked as such; H hides them"
+                c_msg="the ignored guests are shown, marked as such: I on one takes it back, H hides them"
             else
                 c_msg="the ignored guests are hidden; H shows them"
             fi

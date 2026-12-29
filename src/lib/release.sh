@@ -22,19 +22,51 @@ alpine_arch() {
     apk --print-arch 2>/dev/null || uname -m
 }
 
-# True if an Alpine branch exists on the mirror
+# True if an Alpine branch exists on the mirror (-L: some mirrors only
+# redirect to another, which apk follows as well)
 alpine_branch_exists() {
-    au_curl -fsSI -m 20 "$(alpine_mirror_base)/$1/main/$(alpine_arch)/APKINDEX.tar.gz" >/dev/null 2>&1
+    au_curl -fsSIL -m 20 "$(alpine_mirror_base)/$1/main/$(alpine_arch)/APKINDEX.tar.gz" >/dev/null 2>&1
 }
 
-# Latest stable branch from the mirror (v3.24)
+# The mirror that has every branch
+alpine_official=https://dl-cdn.alpinelinux.org/alpine
+
+# alpine_latest_stable BASE - the latest stable branch (v3.24) as the
+# mirror at BASE has it, nothing when it does not say
 alpine_latest_stable() {
-    au_curl -fsS -m 20 "$(alpine_mirror_base)/latest-stable/releases/$(alpine_arch)/latest-releases.yaml" 2>/dev/null |
+    au_curl -fsSL -m 20 "$1/latest-stable/releases/$(alpine_arch)/latest-releases.yaml" 2>/dev/null |
         sed -n 's/^[[:space:]]*branch:[[:space:]]*//p' | head -n 1
 }
 
-# Next published branch after the current one, empty when up to date
+# release_why TEXT - why the next release could not be found out, for who
+# asked (in a subshell)
+release_why() {
+    printf '%s\n' "$1" >"$AU_TMP/release-why"
+}
+
+# release_why_not DEFAULT - what release_why said last, or DEFAULT
+release_why_not() {
+    if [ -s "$AU_TMP/release-why" ]; then
+        cat "$AU_TMP/release-why"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+# alpine_branch_newer A B - true when the branch A (v3.25) is above B
+alpine_branch_newer() {
+    awk -v a="${1#v}" -v b="${2#v}" 'BEGIN {
+        split(a, x, ".")
+        split(b, y, ".")
+        exit !(x[1] + 0 > y[1] + 0 || (x[1] + 0 == y[1] + 0 && x[2] + 0 > y[2] + 0))
+    }'
+}
+
+# Next published branch after the current one, empty when up to date.
+# False, with release_why, when that cannot be found out: no answer is not
+# the same as being on the newest
 alpine_release_next() {
+    rm -f "$AU_TMP/release-why"
     _an_cur=$(alpine_repo_branches)
 
     case "$_an_cur" in
@@ -42,9 +74,25 @@ alpine_release_next() {
     *) return 1 ;;
     esac
 
-    _an_latest=$(alpine_latest_stable)
+    _an_base=$(alpine_mirror_base)
+    _an_latest=$(alpine_latest_stable "$_an_base")
 
-    if [ -z "$_an_latest" ] || [ "$_an_latest" = "$_an_cur" ]; then
+    # A mirror that does not say, or one that stopped being updated and
+    # takes the branch in use for the newest: the official one knows
+    if [ "$_an_base" != "$alpine_official" ] && ! alpine_branch_newer "${_an_latest:-v0.0}" "$_an_cur"; then
+        _an_off=$(alpine_latest_stable "$alpine_official")
+
+        if [ -z "$_an_latest" ] || { [ -n "$_an_off" ] && alpine_branch_newer "$_an_off" "$_an_latest"; }; then
+            _an_latest=$_an_off
+        fi
+    fi
+
+    if [ -z "$_an_latest" ]; then
+        release_why "cannot find out the newest Alpine release: neither the mirror in /etc/apk/repositories (${_an_base:-none found}) nor $alpine_official answers"
+        return 1
+    fi
+
+    if ! alpine_branch_newer "$_an_latest" "$_an_cur"; then
         return 0
     fi
 
@@ -59,6 +107,9 @@ alpine_release_next() {
             return 0
         fi
     done
+
+    release_why "the newest Alpine release is $_an_latest, but the mirror $_an_base has none after $_an_cur (or does not answer): put another in /etc/apk/repositories, $alpine_official has them all"
+    return 1
 }
 
 # alpine_release_switch TARGET - point the untagged repositories to TARGET
@@ -75,7 +126,7 @@ alpine_release_paths() {
 
 # Debian stable codename from the archive
 debian_stable_codename() {
-    au_curl -fsS -m 20 https://deb.debian.org/debian/dists/stable/Release 2>/dev/null |
+    au_curl -fsSL -m 20 https://deb.debian.org/debian/dists/stable/Release 2>/dev/null |
         sed -n 's/^Codename:[[:space:]]*//p' | head -n 1
 }
 
@@ -95,10 +146,18 @@ debian_codename_index() {
     echo 0
 }
 
-# Next codename, never beyond stable; empty when up to date
+# Next codename, never beyond stable; empty when up to date, false with
+# release_why when that cannot be found out
 debian_release_next() {
+    rm -f "$AU_TMP/release-why"
     _dn_cur=$AU_OS_CODENAME
     _dn_stable=$(debian_stable_codename)
+
+    if [ -z "$_dn_stable" ]; then
+        release_why "cannot find out the stable Debian release: deb.debian.org does not answer"
+        return 1
+    fi
+
     _dn_ci=$(debian_codename_index "$_dn_cur")
     _dn_si=$(debian_codename_index "$_dn_stable")
 
@@ -437,7 +496,10 @@ release_check() {
         return 0
     fi
 
-    _rc_next=$(be release_next 2>/dev/null)
+    if ! _rc_next=$(be release_next 2>/dev/null); then
+        check_item warn "$(release_why_not "cannot determine the current release")"
+        return 0
+    fi
 
     if [ -n "$_rc_next" ] && [ "$AU_BACKEND" = proxmox ]; then
         check_item info "newer release available: $_rc_next (Proxmox VE: by hand with the pveXtoY checklist)"
@@ -517,7 +579,7 @@ release_main() {
     # to the release upgrade: what stops it stops them
     AU_RELEASE_INTENT=1
     AU_CHECK_FAILS=0
-    _rl_next=$(be release_next) || die "cannot determine the current release"
+    _rl_next=$(be release_next) || die "$(release_why_not "cannot determine the current release")"
 
     if [ -z "$_rl_next" ]; then
         printf 'Already on the newest release this tool upgrades to.\n'

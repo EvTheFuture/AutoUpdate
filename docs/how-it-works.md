@@ -586,7 +586,7 @@ run.
 
 | Platform | Step |
 |---|---|
-| Alpine | next published branch (vX.Y+1, else vX+1.0, never beyond latest-stable) for the untagged repository lines; tagged lines (`@edge ...`) stay; apk-tools first, then `apk upgrade --available` |
+| Alpine | next published branch (vX.Y+1, else vX+1.0, never beyond latest-stable; the mirror in use is asked which that is, and `dl-cdn.alpinelinux.org` when it does not know a newer one; no answer from either, or a mirror without the next branch, is an error and not "on the newest") for the untagged repository lines; tagged lines (`@edge ...`) stay; apk-tools first, then `apk upgrade --available` |
 | Debian | next codename, never beyond stable; the Debian sources in `.list` and `.sources` files (with -updates, -security, -backports), on Debian's hosts or on a mirror whose Release file says `Origin: Debian`; third-party sources turned off or kept (`THIRD_PARTY_REPOS`); held packages stop it unless in `HOLD_ALLOW`; `apt-get upgrade --without-new-pkgs`, then `full-upgrade` |
 | Proxmox VE, PiKVM | refused |
 

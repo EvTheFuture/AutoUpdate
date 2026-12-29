@@ -3294,6 +3294,66 @@ assert_eq "never beyond stable" "" "$(
     AU_OS_CODENAME=trixie
     debian_release_next
 )"
+# No answer is not "the newest": it is said, and the upgrade fails
+rl_none() (
+    # shellcheck disable=SC2317,SC2329
+    debian_stable_codename() { :; }
+    AU_TMP=$work
+    AU_OS_CODENAME=bookworm
+    debian_release_next && echo "rc=0"
+    release_why_not other
+)
+assert_eq "next codename: no answer" "cannot find out the stable Debian release: deb.debian.org does not answer" "$(rl_none)"
+# rl_alpine CURRENT MIRROR-LATEST OFFICIAL-LATEST BRANCHES [BASE] - the
+# next Alpine release: what the mirror takes for the newest, the official
+# one, and the branches the mirror has
+rl_alpine() (
+    AU_TMP=$work
+    # shellcheck disable=SC2317,SC2329
+    alpine_repo_branches() { echo "$rl_cur"; }
+    # shellcheck disable=SC2317,SC2329
+    alpine_mirror_base() { echo "$rl_base"; }
+    # shellcheck disable=SC2317,SC2329
+    alpine_latest_stable() {
+        if [ "$1" = "$alpine_official" ]; then
+            echo "$rl_off"
+        else
+            echo "$rl_mirror"
+        fi
+    }
+    # shellcheck disable=SC2317,SC2329
+    alpine_branch_exists() {
+
+        case " $rl_has " in
+        *" $1 "*) return 0 ;;
+        esac
+
+        return 1
+    }
+    rl_cur=$1
+    rl_mirror=$2
+    rl_off=$3
+    rl_has=$4
+    rl_base=${5:-http://mirror.example/alpine}
+
+    if rl_next=$(alpine_release_next); then
+        echo "next=$rl_next"
+    else
+        release_why_not other
+    fi
+)
+assert_eq "next alpine: one step" "next=v3.21" "$(rl_alpine v3.20 v3.25 v3.25 "v3.20 v3.21 v3.25")"
+assert_eq "next alpine: on the newest" "next=" "$(rl_alpine v3.25 v3.25 v3.25 "v3.25")"
+assert_eq "next alpine: a mirror of ones own, the official one not reached" "next=" "$(rl_alpine v3.25 v3.25 "" "v3.25")"
+assert_eq "next alpine: the mirror does not say, the official one does" "next=v3.21" "$(rl_alpine v3.20 "" v3.25 "v3.20 v3.21")"
+assert_contains "next alpine: a mirror that stopped at this branch" "$(rl_alpine v3.20 v3.20 v3.25 "v3.20")" \
+    "the newest Alpine release is v3.25, but the mirror http://mirror.example/alpine has none after v3.20"
+assert_contains "next alpine: nobody answers" "$(rl_alpine v3.20 "" "" "v3.20")" "cannot find out the newest Alpine release: neither the mirror"
+assert_contains "next alpine: nobody answers, the official one in use" "$(rl_alpine v3.20 "" "" "" "$alpine_official")" "cannot find out the newest Alpine release"
+assert_eq "next alpine: ten is above nine" "next=v3.10" "$(rl_alpine v3.9 v3.10 v3.10 "v3.10")"
+assert_eq "release: redirects of a mirror are followed" 3 "$(grep -c 'au_curl -fsSI*L ' "$top/src/lib/release.sh")"
+assert_eq "snapshot: a double slash in the path of a disk" "zpool-1/PLAIN/VM/mariadb-var" "$(snapshot_path_dataset /dev/zvol/zpool-1/PLAIN/VM//mariadb-var)"
+assert_eq "snapshot: and with a partition" "tank/vm/a" "$(snapshot_path_dataset //dev/zvol//tank/vm/a-part1)"
 
 # ---- Docker container updates ----
 # docker_reset - two compose projects, a plain labelled container and a
@@ -6462,7 +6522,7 @@ cres() {
         center_run_alive() { [ -n "${CRES_LIVE:-}" ] && [ ! -e "$work/cres.over" ]; }
         center_run_stop() { echo "stopped $1" >>"$work/cres.did"; : >"$work/cres.over"; }
         center_run_output() { echo "output $1" >>"$work/cres.did"; }
-        ui_invalidate() { :; }
+        ui_invalidate() { echo "drawn anew" >>"$work/cres.all"; }
         ui_modal_confirm() { echo "asked: $1" >>"$work/cres.did"; }
         ui_term_raw() { :; }
         ui_measure() { :; }
@@ -6497,6 +6557,7 @@ cres() {
     cat "$work/cres.screen"
 }
 cout=$(cres q)
+assert_eq "results list: drawn anew, whatever was on the terminal" "drawn anew" "$(sed -n 1p "$work/cres.all")"
 assert_contains "results list: how many of which" "$cout" "3 host(s): 1 failed, 0 with warnings, 2 fine"
 assert_contains "results list: the failed one first, with the cursor" "$(printf '%s\n' "$cout" | sed -n 2p)" "B>+ pb  FAILED (no tunnel): "
 assert_contains "results list: a fine one, nothing to open" "$cout" "G   pa  done"
@@ -6572,6 +6633,80 @@ assert_contains "run list: a run that ends while it is shown" "$(CRES_LIVE=1 cre
 # Over: not aborted any more, and no output as it comes
 assert_contains "results list: a is for a run that goes on" "$(cres 'a q')" "the run is over"
 assert_eq "results list: nothing was stopped" no "$([ -e "$work/cres.did" ] && echo yes || echo no)"
+# A run that ends while its list is shown, with a reboot it left: asked
+# about, and what the hosts answered stays until Enter. After n nothing
+# was answered and the list comes at once
+crl() (
+    eval "$(sed -n '/^center_run_list() {/,/^}/p' "$top/tools/deploy.sh")"
+    stage=$work
+    # shellcheck disable=SC2034
+    E=""
+    rm -rf "$work/crl"
+    mkdir -p "$work/crl"
+    echo "pa 1" >"$work/crl/r1.reboots"
+    # shellcheck disable=SC2317,SC2329
+    center_runs_dir() { echo "$work/crl"; }
+    # shellcheck disable=SC2317,SC2329
+    center_run_alive() { return 1; }
+    # shellcheck disable=SC2317,SC2329
+    center_results() {
+        printf 'list '
+        cr_over=1
+
+        if [ -e "$work/crl/second" ]; then
+            cr_over=0
+        fi
+
+        : >"$work/crl/second"
+    }
+    # shellcheck disable=SC2317,SC2329
+    ui_term_restore() { :; }
+    # shellcheck disable=SC2317,SC2329
+    ui_term_raw() { :; }
+    # shellcheck disable=SC2317,SC2329
+    ui_invalidate() { :; }
+    # shellcheck disable=SC2317,SC2329
+    center_load() { :; }
+    eval "center_reboot_ask() { printf 'asked '; return $1; }"
+    printf 'x\nleft\n' >"$work/crl/keys"
+    exec 4<"$work/crl/keys"
+    center_run_list r1 2>"$work/crl/err"
+    read -r crl_rest <&4
+    echo "next key line: $crl_rest"
+)
+assert_eq "run list: a reboot answered, read before the list" "list asked list next key line: left" "$(crl 0)"
+assert_contains "run list: a reboot answered, says so" "$(cat "$work/crl/err")" "Enter shows the hosts one by one"
+assert_eq "run list: a reboot left to wait, the list at once" "list asked list next key line: x" "$(crl 1)"
+# The question is written over itself every second: one line, however many
+# hosts there are
+cra() (
+    eval "$(sed -n '/^center_reboot_ask() {/,/^}/p' "$top/tools/deploy.sh")"
+    stage=$work
+    # shellcheck disable=SC2034
+    E="" ui_saved="" TERM_COLS=$1
+    shift
+    cra_at=$(($(date +%s) + 299))
+
+    for cra_h in "$@"; do
+        echo "$cra_h $cra_at"
+    done >"$work/c.reboots"
+
+    # shellcheck disable=SC2317,SC2329
+    stty() { :; }
+    # shellcheck disable=SC2317,SC2329
+    tui_key() { echo n; }
+    exec 4</dev/null
+    center_reboot_ask 2>&1
+)
+assert_contains "reboot question: the hosts by name" "$(cra 200 pa pb)" "Reboot scheduled: pa in 4m 5"
+assert_contains "reboot question: too many for a line" "$(cra 104 host-one host-two host-three)" "Reboot: host-one in 4m 5"
+assert_contains "reboot question: far too many for a line" "$(cra 72 host-one host-two host-three)" "Reboot: 3 hosts, the first in 4m 5"
+# cra_fits COLS HOST... - the question is shorter than the line
+cra_fits() {
+    cra "$@" | tr '\r' '\n' | sed 's/^\[K//' | awk -v w="$1" 'length($0) > w { bad = 1 } END { print (bad ? "no" : "yes") }'
+}
+assert_eq "reboot question: fits the line" "yes yes yes" \
+    "$(cra_fits 104 host-one host-two host-three) $(cra_fits 72 host-one host-two host-three) $(cra_fits 80 host-one)"
 # The lines as they are put in order: each kind, with its text
 eval "$(sed -n '/^center_results_rows() {/,/^}/p' "$top/tools/deploy.sh")"
 mkdir -p "$work/crr"
