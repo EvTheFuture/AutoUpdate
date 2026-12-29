@@ -20,6 +20,7 @@ depend() {
 start() {
     # The settings of the service whose program this is
     if [ -r /etc/conf.d/xen-vif-reattach ]; then
+        # shellcheck disable=SC1091
         . /etc/conf.d/xen-vif-reattach
     fi
 

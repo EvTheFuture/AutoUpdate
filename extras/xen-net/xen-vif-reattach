@@ -885,18 +885,18 @@ fi
 boot_until=""
 
 if [ "$once" = 0 ] && [ "$(sed 's/[. ].*//' "${XVR_UPTIME:-/proc/uptime}" 2>/dev/null || echo 9999)" -lt 600 ]; then
-    boot_until=wait
+    boot_until=soon
 fi
 
 while :; do
     check_all
 
     # From the end of xendomains on, for ten minutes
-    if [ "$boot_until" = wait ] && [ -z "$(host_phase)" ] && boot_done; then
+    if [ "$boot_until" = soon ] && [ -z "$(host_phase)" ] && boot_done; then
         boot_until=$(($(now) + 600))
     fi
 
-    if [ -n "$boot_until" ] && [ "$boot_until" != wait ] && [ -z "$(host_phase)" ]; then
+    if [ -n "$boot_until" ] && [ "$boot_until" != soon ] && [ -z "$(host_phase)" ]; then
         start_missing
 
         if [ "$(now)" -ge "$boot_until" ]; then
