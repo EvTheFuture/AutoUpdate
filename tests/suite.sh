@@ -3351,7 +3351,7 @@ assert_contains "next alpine: a mirror that stopped at this branch" "$(rl_alpine
 assert_contains "next alpine: nobody answers" "$(rl_alpine v3.20 "" "" "v3.20")" "cannot find out the newest Alpine release: neither the mirror"
 assert_contains "next alpine: nobody answers, the official one in use" "$(rl_alpine v3.20 "" "" "" "$AU_ALPINE_OFFICIAL")" "cannot find out the newest Alpine release"
 assert_eq "next alpine: ten is above nine" "next=v3.10" "$(rl_alpine v3.9 v3.10 v3.10 "v3.10")"
-assert_eq "release: redirects of a mirror are followed" 3 "$(grep -c 'au_curl -fsSI*L ' "$top/src/lib/release.sh")"
+assert_eq "release: redirects of a mirror are followed" 3 "$(grep -c -e 'au_curl -fsSL ' -e 'au_curl -fsSIL ' "$top/src/lib/release.sh")"
 assert_eq "snapshot: a double slash in the path of a disk" "zpool-1/PLAIN/VM/mariadb-var" "$(snapshot_path_dataset /dev/zvol/zpool-1/PLAIN/VM//mariadb-var)"
 assert_eq "snapshot: and with a partition" "tank/vm/a" "$(snapshot_path_dataset //dev/zvol//tank/vm/a-part1)"
 
