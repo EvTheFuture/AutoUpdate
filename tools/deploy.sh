@@ -2307,6 +2307,9 @@ tui_seq() {
     case "${1-}:$_ts_par:$_ts_fin" in
     5b::41 | 4f::41) _tk_name=up ;;
     5b::42 | 4f::42) _tk_name=down ;;
+    # With Shift: ten at once (ESC [ 1 ; 2 A, ESC [ a in rxvt)
+    5b:313b32:41 | 5b::61) _tk_name=up10 ;;
+    5b:313b32:42 | 5b::62) _tk_name=down10 ;;
     5b::43 | 4f::43) _tk_name=right ;;
     5b::44 | 4f::44) _tk_name=left ;;
     5b::48 | 4f::48 | 5b:31:7e | 5b:37:7e) _tk_name=home ;;
@@ -2383,6 +2386,8 @@ tui_key_builtin() {
         case "$_tk:$_tk_par:$_tk_fin" in
         '[::A' | O::A) echo up ;;
         '[::B' | O::B) echo down ;;
+        '[:1;2:A' | '[::a') echo up10 ;;
+        '[:1;2:B' | '[::b') echo down10 ;;
         '[::C' | O::C) echo right ;;
         '[::D' | O::D) echo left ;;
         '[::H' | O::H | '[:1:~' | '[:7:~') echo home ;;
@@ -2630,11 +2635,17 @@ ui_menu() {
         _mn_key=$(tui_key)
 
         # Movement lands on rows that can be chosen, text is stepped over
+        _mn_by=$_mn_page
+
+        case "$_mn_key" in
+        up10 | down10) _mn_by=10 ;;
+        esac
+
         case "$_mn_key" in
         up | k) _mn_cur=$(mn_probe $((_mn_cur - 1)) -1 "$_mn_cur") ;;
         down | j) _mn_cur=$(mn_probe $((_mn_cur + 1)) 1 "$_mn_cur") ;;
-        pgup)
-            _mn_p=$((_mn_cur - _mn_page))
+        pgup | up10)
+            _mn_p=$((_mn_cur - _mn_by))
 
             if [ "$_mn_p" -lt 1 ]; then
                 _mn_p=1
@@ -2642,8 +2653,8 @@ ui_menu() {
 
             _mn_cur=$(mn_probe "$_mn_p" 1 "$_mn_cur")
             ;;
-        pgdn)
-            _mn_p=$((_mn_cur + _mn_page))
+        pgdn | down10)
+            _mn_p=$((_mn_cur + _mn_by))
 
             if [ "$_mn_p" -gt "$_mn_n" ]; then
                 _mn_p=$_mn_n
@@ -2804,6 +2815,10 @@ EOF
                 _pg_off=$((_pg_off + 1))
             fi
             ;;
+        up10)
+            _pg_off=$((_pg_off > 10 ? _pg_off - 10 : 0))
+            ;;
+        down10) _pg_off=$((_pg_off + 10)) ;;
         pgup)
             _pg_off=$((_pg_off - _pg_page))
 
@@ -2927,7 +2942,7 @@ ui_read_line() {
             _rl_post=""
             printf '%s[K' "$E" >&2
             ;;
-        up | down | pgup | pgdn | other) ;;
+        up | down | up10 | down10 | pgup | pgdn | other) ;;
         *)
             # Other control keys are ignored
             case "$_rl" in
@@ -14578,6 +14593,14 @@ EOF
             _cr_at=$_cr_n
             _cr_id=""
             ;;
+        up10)
+            _cr_at=$((_cr_at > 10 ? _cr_at - 10 : 1))
+            _cr_id=""
+            ;;
+        down10)
+            _cr_at=$((_cr_at + 10 < _cr_n ? _cr_at + 10 : _cr_n))
+            _cr_id=""
+            ;;
         pgup)
             _cr_at=$((_cr_at - _cr_page))
             _cr_id=""
@@ -14802,6 +14825,11 @@ EOF
             _ch_top=$((_ch_top - 1))
             ;;
         down | j) _ch_top=$((_ch_top + 1)) ;;
+        up10)
+            _ch_follow=0
+            _ch_top=$((_ch_top - 10))
+            ;;
+        down10) _ch_top=$((_ch_top + 10)) ;;
         pgup)
             _ch_follow=0
             _ch_top=$((_ch_top - _ch_page))
@@ -14830,7 +14858,7 @@ EOF
         if [ "$_ch_top" -ge "$_ch_max" ]; then
 
             case "$_ch_key" in
-            down | j | pgdn | ' ') _ch_follow=1 ;;
+            down | j | down10 | pgdn | ' ') _ch_follow=1 ;;
             esac
         fi
 
@@ -15756,6 +15784,8 @@ center_take_ask() {
                 _cva_pos=$((_cva_pos + 1))
             fi
             ;;
+        up10) _cva_pos=$((_cva_pos > 10 ? _cva_pos - 10 : 1)) ;;
+        down10) _cva_pos=$((_cva_pos + 10 <= _cva_n ? _cva_pos + 10 : _cva_n + 1)) ;;
         ' ' | x)
             if [ "$_cva_pos" -gt "$_cva_n" ]; then
                 _cva_rem=$((1 - _cva_rem))
@@ -23919,6 +23949,8 @@ center_main() {
         case "$_cm_key" in
         up | k) c_pos=$((c_pos - 1)) ;;
         down | j) c_pos=$((c_pos + 1)) ;;
+        up10) c_pos=$((c_pos - 10)) ;;
+        down10) c_pos=$((c_pos + 10)) ;;
         pgup) c_pos=$((c_pos - _cm_page)) ;;
         pgdn) c_pos=$((c_pos + _cm_page)) ;;
         home | g) c_pos=1 ;;
@@ -24049,7 +24081,7 @@ center_main() {
             fi
             ;;
         '?')
-            ui_modal "Keys" "Up/Down, PgUp/PgDn, Home/End  move" \
+            ui_modal "Keys" "Up/Down, PgUp/PgDn, Home/End  move; Shift+Up/Down ten at once" \
                 "Right or +, Left or -  open or close a row" \
                 "Enter        on a group: open or close it" \
                 "i            details: times, reboot, guests" \

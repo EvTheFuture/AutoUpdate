@@ -6647,6 +6647,23 @@ assert_contains "run list: a run that ends while it is shown" "$(CRES_LIVE=1 cre
 # Over: not aborted any more, and no output as it comes
 assert_contains "results list: a is for a run that goes on" "$(cres 'a q')" "the run is over"
 assert_eq "results list: nothing was stopped" no "$([ -e "$work/cres.did" ] && echo yes || echo no)"
+# Shift with Up or Down: ten at once, to the ends and no further
+assert_contains "results list: Shift+Down goes ten on, to the last" "$(cres 'down10 q' | sed -n 4p)" ">  pc"
+assert_contains "results list: Shift+Up back to the first" "$(cres 'down10 up10 q' | sed -n 2p)" ">+ pb"
+# tseq BYTES - the name of the key with these bytes after ESC, and what is
+# left of them
+tseq() (
+    eval "$(sed -n '/^tui_seq() {/,/^}/p' "$top/tools/deploy.sh")"
+    _tk_rest=$1
+    _tk_name=""
+    tui_seq
+    echo "$_tk_name:$_tk_rest"
+)
+assert_eq "keys: Shift+Up" "up10:" "$(tseq "5b 31 3b 32 41")"
+assert_eq "keys: Shift+Down, a key after it" "down10:71" "$(tseq "5b 31 3b 32 42 71")"
+assert_eq "keys: Shift+Up in rxvt" "up10:" "$(tseq "5b 61")"
+assert_eq "keys: Up is Up" "up:" "$(tseq "5b 41")"
+assert_eq "keys: Ctrl+Up is none of them" "other:" "$(tseq "5b 31 3b 35 41")"
 # A run that ends while its list is shown, with a reboot it left: asked
 # about, and what the hosts answered stays until Enter. After n nothing
 # was answered and the list comes at once

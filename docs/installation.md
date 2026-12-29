@@ -368,7 +368,7 @@ refresh; `r` asks again.
 
 | Key | |
 |---|---|
-| Up, Down, PgUp, PgDn, Home, End | move |
+| Up, Down, PgUp, PgDn, Home, End | move; Shift with Up or Down: ten at once, here and in every list, menu and output (not on the console of Linux itself, which does not tell the two apart) |
 | Right or `+`, Left or `-` | open or close a group or a dom0; Left on a host goes to the row above it |
 | Enter | on a host: a menu of everything for it (details, live and latest log, shell, refresh, deploy, run, release upgrade, test notification, copy settings from another host, configure, change the address, rename), the key of each in brackets; on a group: open or close |
 | `i` | all that is known of the host: address, system, schedule, the dates of the next and last run, the last upgrade, the last package change and the boot, the kernel, the guests |
