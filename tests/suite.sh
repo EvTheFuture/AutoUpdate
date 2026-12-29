@@ -8858,6 +8858,12 @@ assert_eq "SNAP: on= a driver domain of a dom0" "on -1" "$(snap_col salone)"
 sed -i 's/on=szfs/on=sapp/' "$work/s-hosts.conf"
 assert_eq "SNAP: on= a host that holds no guests" "on 1" "$(snap_col salone)"
 mv "$work/s-hosts.keep" "$work/s-hosts.conf"
+# A backup that failed: when, as it stays until one went well
+mkdir -p "$work/bf-store/salone/self/state"
+printf 'checked=1764000000\nerror=no way in\ntried=%s\n' "$(($(date +%s) - 10900))" >"$work/bf-store/salone/self/state/state"
+assert_contains "backup failed: when, and what to do" \
+    "$(DEPLOY_BACKUPS="$work/bf-store" DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')" \
+    "backup failed 3h ago (p tries again): no way in"
 assert_contains "SNAP: on, but nobody to take it: said" \
     "$(DEPLOY_HOSTS="$work/s-hosts.conf" DEPLOY_STATUS="$work/sc-status.cache" DEPLOY_LOG="$work/s.log" $AU_TEST_SHELL "$top/tools/deploy.sh" --export 2>&1 | grep '^row	salone	')" \
     "snapshot is on, but no host is known that holds its disks"

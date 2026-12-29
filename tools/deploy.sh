@@ -11877,7 +11877,7 @@ center_backups() {
                 v["note"] = "kept at " fc[$1]
             }
             delete ft[$1]
-            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, v["checked"], v["changed"], v["error"], $2, v["size"], v["note"]
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, v["checked"], v["changed"], v["error"], $2, v["size"], v["note"], v["tried"]
         }
         END {
             for (k in ft)
@@ -12425,7 +12425,9 @@ center_view() {
                     bsev = 1
                     if (bkp == "-")
                         bkp = "failed"
-                    note("backup failed: " b[4], 1)
+                    # When: it stays until a backup went well, also after
+                    # what stood in its way was put right
+                    note("backup failed" (b[8] ~ /^[0-9]+$/ ? " " age(b[8]) " ago" : "") " (p tries again): " b[4], 1)
                 }
             }
 
@@ -16965,7 +16967,7 @@ center_act() {
             fi
 
             if [ "$_ca_only" = 1 ]; then
-                _ca_has="on a router its keys only look, they change nothing"
+                _ca_has="on a router its keys look at it and take its backup"
             fi
 
             set -- "$@" "" "$_ca_box Set up the gate on the host: the restricted" \
