@@ -5546,7 +5546,9 @@ rm -f "$work/xbroot/etc/xen/byhand.cfg" "$work/xbroot/etc/xen/lost.cfg"
 xb_store
 # Proxmox VE: a VM and a container by name
 mkdir -p "$work/gpbin"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho "qm $*" >>"%s/gp.log"\n[ "$1" = list ] && printf " VMID NAME STATUS MEM\\n 100 win11 running 1\\n 101 old stopped 1\\n"\nexit 0\n' "$work" >"$work/gpbin/qm"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho "pct $*" >>"%s/gp.log"\n[ "$1" = list ] && printf "VMID Status Lock Name\\n200 stopped  dns\\n"\n[ "$1" = start ] && { echo "CT is locked"; exit 1; }\nexit 0\n' "$work" >"$work/gpbin/pct"
 chmod +x "$work/gpbin/qm" "$work/gpbin/pct"
 rm -f "$work/gp.log"

@@ -12,7 +12,7 @@
 # guest_uses CFG - the domains that the vifs and disks of a configuration
 # name with backend=, on one line
 guest_uses() {
-    sed 's/#.*//' "$1" | tr ',"' '\n\n' | tr "'" '\n' |
+    sed 's/#.*//' "$1" | tr ',"' '\n' | tr "'" '\n' |
         sed -n 's/^[[:space:]]*backend=[[:space:]]*\([A-Za-z0-9._-]*\).*/\1/p' | sort -u | words_line
 }
 
