@@ -15,6 +15,13 @@ depend() {
 
 start() {
     ebegin "Waiting for the PCI devices of this guest"
-    /usr/local/sbin/xen-pci-wait --timeout "${TIMEOUT:-300}"
-    eend $?
+
+    # Not failed when they did not come: OpenRC starts a failed service of
+    # sysinit or boot again in each runlevel after it, and the boot would
+    # wait the whole time two or three times over
+    if ! /usr/local/sbin/xen-pci-wait --timeout "${TIMEOUT:-300}"; then
+        ewarn "The boot goes on without the PCI devices of this guest"
+    fi
+
+    eend 0
 }

@@ -419,14 +419,20 @@ pci_guest() {
         done
     fi
 
-    xenstore-read device/pci/0/backend >/dev/null 2>&1
+    if xenstore-read device/pci/0/backend >/dev/null 2>&1; then
+        return 0
+    fi
+
+    # Without the xenstore tools: a frontend that failed at this boot
+    dmesg 2>/dev/null | grep -q 'pcifront pci-'
 }
 
 # setup_pci_wait LABEL - xen-pci-wait and its service in a PV guest that
 # is given PCI devices: the boot waits for them. Not started now: it is
-# of use at boot only
+# of use at boot only. A guest that is given none any more loses it
 setup_pci_wait() {
     if ! pci_guest; then
+        remove_pci_wait "$1: it is given no PCI devices any more: "
         return 0
     fi
 
@@ -476,7 +482,7 @@ setup_pci_wait() {
     fi
 }
 
-# remove_pci_wait - what setup_pci_wait installed
+# remove_pci_wait [WHY] - what setup_pci_wait installed
 remove_pci_wait() {
     if [ ! -f "$ROOT/usr/local/sbin/xen-pci-wait" ]; then
         return 0
@@ -497,7 +503,7 @@ remove_pci_wait() {
         lbu include -r /etc/init.d/xen-pci-wait >/dev/null 2>&1
     fi
 
-    item ok "xen-pci-wait removed"
+    item ok "${1:-}xen-pci-wait removed"
 }
 
 # setup_guest - vif-reup and the rule that runs it when a vif comes back

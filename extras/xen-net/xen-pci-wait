@@ -16,7 +16,8 @@
 # It ends at once in a guest that is not PV, and where xenstore says that
 # the guest is given no PCI device. How many devices to wait for is the
 # num_devs of the PCI backend in xenstore; without the xenstore tools
-# (xenstore-read) it waits for one. After the devices it waits up to 15
+# (xenstore-read) it waits for one, if the kernel has seen a PCI frontend
+# (looked for during 5 seconds). After the devices it waits up to 15
 # seconds more for the interface of every network card among them.
 # Exit status: 0 the devices are there (or none is expected), 1 not there
 # when the time was over.
@@ -58,6 +59,19 @@ say() {
     if ! { [ -w /dev/kmsg ] && echo "xen-pci-wait: $*" >/dev/kmsg; } 2>/dev/null; then
         logger -t xen-pci-wait "$*" 2>/dev/null
     fi
+}
+
+# frontend - the kernel has a PCI frontend for this guest, or had one that
+# failed to connect (it is off the bus then, its lines are in the log)
+frontend() {
+    for _f_dev in "$SYS"/bus/xen/devices/pci-*; do
+
+        if [ -e "$_f_dev" ]; then
+            return 0
+        fi
+    done
+
+    dmesg 2>/dev/null | grep -q 'pcifront pci-'
 }
 
 # wanted - how many PCI devices this guest is given: 0 when xenstore can
@@ -124,6 +138,22 @@ want=$(wanted)
 
 if [ "$want" = 0 ]; then
     exit 0
+fi
+
+# Without the tools: a guest that is given none any more waits for nothing
+if [ "$(present)" = 0 ] && ! xenstore-read domid >/dev/null 2>&1; then
+    looked=0
+
+    while ! frontend; do
+
+        if [ "$looked" -ge 5 ]; then
+            say "the kernel knows of no PCI device for this guest: nothing to wait for"
+            exit 0
+        fi
+
+        sleep 1
+        looked=$((looked + 1))
+    done
 fi
 
 waited=0

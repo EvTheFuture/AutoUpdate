@@ -2603,6 +2603,18 @@ mkdir -p "$xp/sys/hypervisor" "$xp/sys/bus/pci/devices" "$xp/nobin" "$xp/xs/self
 echo HVM >"$xp/sys/hypervisor/guest_type"
 assert_eq "pci wait: not a PV guest" "rc=0" "$(xpw --timeout 1)"
 echo PV >"$xp/sys/hypervisor/guest_type"
+# Without the xenstore tools: only when the kernel has seen a frontend
+printf '#!/bin/sh\ncat "%s/kmsg" 2>/dev/null\n' "$xp" >"$xp/nobin/dmesg"
+chmod +x "$xp/nobin/dmesg"
+cp "$xp/nobin/dmesg" "$xp/bin/dmesg"
+xout=$(xpw --timeout 60)
+assert_contains "pci wait: no frontend, nothing to wait for" "$xout" "the kernel knows of no PCI device for this guest: nothing to wait for"
+assert_contains "pci wait: no frontend, status" "$xout" "rc=0"
+assert_not_contains "pci wait: no frontend, no wait" "$xout" "waiting up to"
+echo "pcifront pci-0: xenbus: state reset occurred (xenstore state 1, local state 3), reconnecting" >"$xp/kmsg"
+assert_contains "pci wait: a frontend that failed" "$(xpw --timeout 1)" "waiting up to 1s"
+rm -f "$xp/kmsg"
+mkdir -p "$xp/sys/bus/xen/devices/pci-0"
 xout=$(xpw --timeout 2)
 assert_contains "pci wait: waits" "$xout" "xen-pci-wait: 0 of 1 PCI device(s) here, waiting up to 2s for dom0 to give them again"
 assert_contains "pci wait: not there in time" "$xout" "still 0 of 1 PCI device(s) after 2s: going on without"
@@ -2629,6 +2641,22 @@ echo 2 >"$xp/xs/be/num_devs"
 assert_contains "pci wait: as many as xenstore says" "$(XP_XS=1 xpw --timeout 1)" "1 of 2 PCI device(s) here"
 rm -rf "$xp/xs/self/device" "$xp/sys/bus/pci/devices/0000:00:00.0"
 assert_eq "pci wait: no PCI device given to this guest" "rc=0" "$(XP_XS=1 xpw --timeout 5)"
+
+# The service is not failed when they did not come: OpenRC would start it
+# again in the next runlevel and wait as long once more
+pwi() (
+    # shellcheck disable=SC2317,SC2329
+    ebegin() { :; }
+    # shellcheck disable=SC2317,SC2329
+    ewarn() { echo "warn: $*"; }
+    # shellcheck disable=SC2317,SC2329
+    eend() { return "$1"; }
+    eval "$(sed -n '/^start() {/,/^}/p' "$top/extras/xen-net/xen-pci-wait.initd" | sed "s,/usr/local/sbin/xen-pci-wait,$1,")"
+    start
+    echo "rc=$?"
+)
+assert_eq "pci wait service: they did not come, not failed" "warn: The boot goes on without the PCI devices of this guest|rc=0" "$(pwi false | paste -s -d '|' -)"
+assert_eq "pci wait service: they are there" "rc=0" "$(pwi true)"
 
 # The setup: a PV guest with a PCI frontend gets xen-pci-wait in the boot
 # runlevel, kept by lbu on diskless
@@ -2676,7 +2704,12 @@ echo HVM >"$xg/sys/hypervisor/guest_type"
 assert_not_contains "xen-net pci: not an HVM guest" "$(xn "$xg")" "xen-pci-wait"
 echo PV >"$xg/sys/hypervisor/guest_type"
 assert_contains "xen-net pci: a PV guest with a PCI device" "$(xn "$xg")" "xen-pci-wait installed"
-rm -rf "$xg/sys/bus/pci" "${xg:?}/usr"
+# Its devices were taken away: the wait goes with the next deploy
+rm -rf "$xg/sys/bus/pci"
+assert_contains "xen-net pci: a guest that has none any more" "$(xn "$xg")" "[ok]   guest: it is given no PCI devices any more: xen-pci-wait removed"
+assert_contains "xen-net pci: none any more, out of the runlevel" "$(cat "$work/xn.log")" "rc-update del xen-pci-wait boot"
+assert_eq "xen-net pci: none any more, the files" "no no" \
+    "$([ -e "$xg/usr/local/sbin/xen-pci-wait" ] && echo yes || echo no) $([ -e "$xg/etc/init.d/xen-pci-wait" ] && echo yes || echo no)"
 assert_not_contains "xen-net pci: a guest without" "$(xn "$xg")" "xen-pci-wait"
 # dom0: a PV guest with PCI devices is reason enough for xen-vif-reattach
 xd="$work/xn-dom0-pci"

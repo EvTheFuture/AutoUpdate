@@ -146,14 +146,21 @@ handle backend crash"), so it happens at some boots and not at others. Two parts
 2. In the guest, `xen-pci-wait` runs before `networking` and holds the
    boot until the guest has as many PCI devices as xenstore says it is
    given (`num_devs` of its PCI backend; one, where the guest has no
-   `xenstore-read`), and then up to 15 seconds more until every network
+   `xenstore-read` and its kernel has seen a PCI frontend), and then up to 15 seconds more until every network
    card among them has its interface. It waits 300 seconds at most
    (120 before 0.9.159)
    (`TIMEOUT=` in `/etc/conf.d/xen-pci-wait`, or `--timeout` in a drop-in
-   of the systemd unit), then the boot goes on and the service counts as
-   failed. Its lines are in the kernel log: `dmesg | grep xen-pci-wait`.
+   of the systemd unit), then the boot goes on. With systemd the service
+   counts as failed then; with OpenRC it only warns: a failed one was
+   started again in the next runlevel, and the boot waited two or three
+   times as long (before 0.9.171). Its lines are in the kernel log: `dmesg | grep xen-pci-wait`.
    A guest that is given no PCI device any more (xenstore has no
-   `device/pci/0` for it) does not wait.
+   `device/pci/0` for it) does not wait, and the next deploy to it removes
+   `xen-pci-wait` (since 0.9.171). By hand: `rc-update -a del
+   xen-pci-wait`, then delete `/usr/local/sbin/xen-pci-wait` and
+   `/etc/init.d/xen-pci-wait`. A changed `pci =` line counts from the next
+   `xl create`: stop the guest with `xl shutdown -w` first, a reboot from
+   inside it may keep the old one.
 
 A boot at which it happens takes about half a minute longer: dom0 acts 20
 to 35 seconds after the guest started. For that `xen-vif-reattach` starts
