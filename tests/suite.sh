@@ -13222,11 +13222,11 @@ mkdir -p "$work/ex/state/autoupgrade"
 printf 'dom0\t%s\tok\n' "$ex_now" >"$work/ex/state/autoupgrade/gate-tests"
 eout=$(ex --export)
 assert_eq "export the gate of each host" "dom0 ok -1|web no 1|db ? 0" \
-    "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $3 == "host" { print $2, $(NF - 3), $(NF - 2) }' | paste -s -d '|')"
+    "$(printf '%s\n' "$eout" | awk -F '\t' '$1 == "row" && $3 == "host" { print $2, $(NF - 4), $(NF - 3) }' | paste -s -d '|')"
 : >"$work/ex/state/autoupgrade/gate-tests"
-assert_contains "export a gate not tried" "$(ex --export | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $(NF - 3) }')" "yes"
+assert_contains "export a gate not tried" "$(ex --export | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $(NF - 4) }')" "yes"
 printf 'dom0\t%s\tfail\n' "$ex_now" >"$work/ex/state/autoupgrade/gate-tests"
-assert_eq "export a gate that failed its test" "fail 2" "$(ex --export | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $(NF - 3), $(NF - 2) }')"
+assert_eq "export a gate that failed its test" "fail 2" "$(ex --export | awk -F '\t' '$1 == "row" && $2 == "dom0" { print $(NF - 4), $(NF - 3) }')"
 rm -f "$work/ex/state/autoupgrade/gate-tests"
 # The keys hosts are known by. --host-key-scan: what a host shows now
 # (ssh-keyscan) and whether it is known here; --host-key-trust: a key
