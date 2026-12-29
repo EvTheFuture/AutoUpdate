@@ -41,6 +41,7 @@
         cancel_reboot: "Cancel reboot",
         reboot_now: "Reboot now",
         start_waiting: "Start waiting guests",
+        guest_start: "Start guest",
         backup: "Back up",
         release: "Release upgrade",
         release_reboot: "Release upgrade, reboot if needed",
@@ -61,6 +62,7 @@
         cancel_reboot: () => "Cancel the reboot autoupgrade waits to do on",
         reboot_now: () => "Do not wait: reboot now",
         start_waiting: () => "Start the guests that wait on",
+        guest_start: () => "Have the host it is on start",
         release: () => "Upgrade to the next release of the system (a snapshot first, where that is on), then run autoupgrade on",
         release_reboot: () => "Upgrade to the next release of the system (a snapshot first, where that is on), run autoupgrade and reboot when needed on",
         snapshot_on: () => "Turn the snapshot before a release upgrade on (a deploy that sets SNAPSHOT=release) on",
@@ -709,9 +711,14 @@
         const nameOf = (key) => (rowOf(key) || {}).name || key;
         const texts = [];
 
-        if (gone.length) {
-            texts.push("Rebooting... " + gone.map((one) => `${nameOf(one.host)} ${seconds(Math.max(0, Math.round(now() - one.at)))}`).join(", ") +
-                " (asked again every 10 s until back)");
+        // Hosts that reboot, and guests that were started just now
+        for (const [word, some] of [["Rebooting... ", gone.filter((one) => !one.start)], ["Starting... ", gone.filter((one) => one.start)]]) {
+            if (!some.length) {
+                continue;
+            }
+
+            texts.push(word + some.map((one) => `${nameOf(one.host)} ${seconds(Math.max(0, Math.round(now() - one.at)))}`).join(", ") +
+                " (asked again every 10 s until up)");
         }
 
         if (list.length) {
@@ -745,9 +752,9 @@
             const row = rowOf(key) || {};
 
             if (row.state === "ok" || row.state === "router") {
-                toast(`${row.name || key} is back after its reboot`);
+                toast(`${row.name || key} is up again`);
             } else {
-                toast(`${row.name || key} did not come back after its reboot; it is no longer asked`, true);
+                toast(`${row.name || key} did not come up; it is no longer asked`, true);
             }
         }
 
@@ -1460,6 +1467,11 @@
     // details and the menu of the host)
     function offersFor(row) {
         const offer = ["refresh", "deploy", "run", "run_reboot"];
+
+        // A guest that does not run: that first, the rest needs it running
+        if (row.off) {
+            offer.unshift("guest_start");
+        }
 
         if ((row.info.rsched === "1" || row.info.pending === "1") && !isRebooting(row.key)) {
             offer.push("cancel_reboot");
@@ -4356,7 +4368,7 @@
             }
         } else if (action === "run_reboot") {
             note = "A host that needs a reboot after its run goes down right away, with what runs on it.";
-        } else if (state.data.meta.access === "gate" && action !== "cancel_reboot" && action !== "start_waiting") {
+        } else if (state.data.meta.access === "gate" && !["cancel_reboot", "start_waiting", "guest_start"].includes(action)) {
             note = "Through the gate a deploy needs a build that was signed and published to this control center.";
         }
 
@@ -5143,6 +5155,16 @@
             action = keys.every((key) => (rowOf(key) || {}).snap === "on") ? "snapshot_off" : "snapshot_on";
         }
 
+        // W: a guest that does not run is started, else those that wait
+        if (action === "start_waiting") {
+            const down = keys.filter((key) => (rowOf(key) || {}).off);
+
+            if (down.length) {
+                action = "guest_start";
+                keys = down;
+            }
+        }
+
         // w: off when all of them have it, else on
         if (action === "wg_watch") {
             action = keys.every((key) => (((rowOf(key) || {}).info || {}).wgw || "").startsWith("on")) ? "wg_watch_off" : "wg_watch_on";
@@ -5310,6 +5332,11 @@
         const offer = several
             ? ["refresh", "deploy", "run", "run_reboot", "cancel_reboot", "backup", "release", "release_reboot"]
             : offersFor(row);
+
+        // Several, all of them guests that do not run
+        if (several && [...state.picked].every((one) => (rowOf(one) || {}).off)) {
+            offer.unshift("guest_start");
+        }
 
         for (const name of offer) {
             if (name === "reboot") {

@@ -17,6 +17,7 @@ autoupgrade --cancel-reboot         stop a reboot that waits for its delay
 autoupgrade --reboot-now            that reboot now instead of after the delay
 autoupgrade --snapshot [WHAT]...    a ZFS snapshot now (SNAPSHOT)
 autoupgrade --snapshot-plan         what such a snapshot takes and leaves out, by which rule; changes nothing
+autoupgrade --guest-start NAME...   start guests of this host that do not run (Xen, Proxmox VE), what another uses first
 autoupgrade --xen-start-waiting     Xen dom0: start the guests left down after
                                     a driver domain's reboot
 

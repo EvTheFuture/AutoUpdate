@@ -5519,6 +5519,49 @@ xb() {
         "$@"
     ) 2>&1
 }
+# --guest-start: guests by name, one that another uses before it, and what
+# is not to be started said with its reason
+xb_store
+rm -rf "$work/xb/local/domain/2" "$work/xb/local/domain/5" "$work/xb/local/domain/6"
+printf 'name = "app"\ndisk = [ "phy:/dev/zvol/x,xvda,w,backend=zfs" ]\n' >"$work/xbroot/etc/xen/auto/app.cfg"
+printf 'name = "byhand"\n' >"$work/xbroot/etc/xen/byhand.cfg"
+printf "name = 'lost'\nvif = [ 'mac=1,backend=gone' ]\n" >"$work/xbroot/etc/xen/lost.cfg"
+xout=$(AU_GS_SILENT=0 xb guest_start_main app zfs byhand net; echo "rc=$?")
+assert_eq "guest start: what is used before what uses it, the one that runs left alone" \
+    "xl create $work/xbroot/etc/xen/auto/zfs.cfg|xl create $work/xbroot/etc/xen/byhand.cfg|xl create $work/xbroot/etc/xen/auto/app.cfg" \
+    "$(grep '^xl create' "$work/xb.log" | paste -s -d '|' -)"
+assert_contains "guest start: said" "$xout" "[ok]   app started"
+assert_contains "guest start: one that runs" "$xout" "net runs already"
+assert_contains "guest start: went well" "$xout" "rc=0"
+rm -f "$work/xb.log"
+xout=$(XB_NOSTART=plain xb guest_start_main lost nothere plain; echo "rc=$?")
+assert_contains "guest start: its driver domain does not run" "$xout" "lost not started: it uses gone, which does not run: start that one first"
+assert_contains "guest start: no such guest" "$xout" "nothere not started: no configuration with that name"
+assert_contains "guest start: xl did not start it" "$xout" "plain not started"
+assert_not_contains "guest start: not all of them, no success" "$xout" "rc=0"
+xout=$(xb guest_start_main "../x"; echo "rc=$?")
+assert_contains "guest start: a name, no path" "$xout" "is not the name of a guest"
+printf 'name = "app"\n' >"$work/xbroot/etc/xen/auto/app.cfg"
+rm -f "$work/xbroot/etc/xen/byhand.cfg" "$work/xbroot/etc/xen/lost.cfg"
+xb_store
+# Proxmox VE: a VM and a container by name
+mkdir -p "$work/gpbin"
+printf '#!/bin/sh\necho "qm $*" >>"%s/gp.log"\n[ "$1" = list ] && printf " VMID NAME STATUS MEM\\n 100 win11 running 1\\n 101 old stopped 1\\n"\nexit 0\n' "$work" >"$work/gpbin/qm"
+printf '#!/bin/sh\necho "pct $*" >>"%s/gp.log"\n[ "$1" = list ] && printf "VMID Status Lock Name\\n200 stopped  dns\\n"\n[ "$1" = start ] && { echo "CT is locked"; exit 1; }\nexit 0\n' "$work" >"$work/gpbin/pct"
+chmod +x "$work/gpbin/qm" "$work/gpbin/pct"
+rm -f "$work/gp.log"
+xout=$( (
+    PATH="$work/gpbin:$PATH"
+    AU_ROOT="$work/none"
+    AU_LOG_FILE=/dev/null
+    guest_start_main old win11 dns other
+) 2>&1)
+assert_eq "guest start: Proxmox VE, by the number that goes with the name" "qm start 101|pct start 200" "$(grep ' start ' "$work/gp.log" | paste -s -d '|' -)"
+assert_contains "guest start: Proxmox VE, a VM" "$xout" "old started (qm 101)"
+assert_contains "guest start: Proxmox VE, why not" "$xout" "dns not started: CT is locked"
+assert_contains "guest start: Proxmox VE, one that runs" "$xout" "win11 runs already"
+assert_contains "guest start: Proxmox VE, none of that name" "$xout" "other not started: no guest of that name here"
+
 # The dom0's service tells of the guests what only root sees, for the
 # live measurements: a file everybody reads and only root writes
 mkdir -p "$work/xgbin"
@@ -7178,6 +7221,15 @@ if [ -f "$work/imounts.keep" ]; then
     mv "$work/imounts.keep" "$iroot/proc/mounts"
 fi
 
+# The guests that do not run though there is a configuration: "!" for one
+# that is to start with the host
+mkdir -p "$iroot/etc/xen/auto"
+printf 'name = "web"\n' >"$iroot/etc/xen/auto/web.cfg"
+printf 'name = "mail"\n' >"$iroot/etc/xen/auto/mail"
+printf '  name="mail"\n' >"$iroot/etc/xen/mail.cfg"
+printf "name = 'byhand'\n" >"$iroot/etc/xen/byhand.cfg"
+assert_contains "info: guests of a dom0 that do not run" "$(info_of none dom0)" " offs=!mail,byhand "
+rm -rf "$iroot/etc/xen"
 assert_contains "info: no snapshot setting, none here" "$(info_of none none)" " snap=- snapown=0 snaps=-"
 mkdir -p "$iroot/etc/autoupgrade"
 cp "$iroot/etc/autoupgrade/autoupgrade.conf" "$work/iconf.keep" 2>/dev/null || true
@@ -7231,6 +7283,12 @@ printf '#!/bin/sh\nprintf "VMID       Status     Lock         Name\\n200        
 chmod +x "$work/infobin/qm" "$work/infobin/pct"
 iout=$(os=debian info_of none none)
 assert_contains "info proxmox guests" "$iout" " domus=win11,dns,mail "
+assert_contains "info proxmox guests that do not run" "$iout" " offs=old,test "
+mkdir -p "$iroot/etc/pve/qemu-server" "$iroot/etc/pve/lxc"
+printf 'template: 1\n' >"$iroot/etc/pve/qemu-server/101.conf"
+printf 'onboot: 1\n[snap]\ntemplate: 1\n' >"$iroot/etc/pve/lxc/202.conf"
+assert_contains "info proxmox: no template, and one that starts with the host" "$(os=debian info_of none none)" " offs=!test "
+rm -rf "$iroot/etc/pve"
 assert_contains "info proxmox version" "$iout" " pve=9.0.3"
 rm -rf "$iroot" "$work/infobin/qm" "$work/infobin/pct"
 
@@ -9081,6 +9139,53 @@ assert_contains "details: what is in it" "$cp_table" "In it: tank/vm/db on d0"
 assert_contains "details: what is left out, the label once" "$cp_table" "Left out: tank/swap/db on d0 (SNAPSHOT_EXCLUDE there: *swap*)
 : /dev/sdb on d0"
 assert_contains "details: what makes it fail" "$cp_table" "Problem: tank/vm/gone on d0 does not exist"
+# Guests that do not run: under their host, said with where, and not when
+# they answered after that host did. A configuration left on a host the
+# guest moved from counts for nothing
+printf 'o0 root@10.3.0.1\no1 root@10.3.0.2\noff1 root@10.3.0.3\noff2 root@10.3.0.4\nmoved root@10.3.0.5\n' >"$work/o-hosts.conf"
+o_row() {
+    printf '%s\t2026-12-29 %s UTC\t%s\t0.9.181 (a)\t%s\tnone\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "${6:-}"
+}
+{
+    o_row o0 10:00 ok "Alpine, Xen dom0" "next=- domus=- offs=!off1,off2,moved"
+    o_row o1 10:00 ok "Alpine, Xen dom0" "next=- domus=moved offs=-"
+    o_row off1 10:05 unreachable "Alpine, Xen guest (PV)" "next=-" "no answer"
+    o_row off2 10:05 ok "Alpine, Xen guest (PV)" "next=-"
+    o_row moved 10:05 unreachable "Alpine, Xen guest (PV)" "next=-" "no answer"
+} >"$work/o-status.cache"
+o_deploy() {
+    DEPLOY_HOSTS="$work/o-hosts.conf" DEPLOY_STATUS="$work/o-status.cache" DEPLOY_LOG="$work/s.log" DEPLOY_REMOTE_ROOT="$work/o-root" \
+        SSH="$AU_FIXTURES/bin/tools/fakessh" EOL_CHECK=no $AU_TEST_SHELL "$top/tools/deploy.sh" "$@" 2>&1
+}
+oout=$(o_deploy --export)
+o_notes() {
+    printf '%s\n' "$oout" | awk -F '\t' -v n="$1" '$1 == "row" && $2 == n { print $6 "|" $26 "|" $(NF - 2) }'
+}
+assert_eq "off: under its host, and said" "o0|1:not running on o0 (W starts it)|o0" "$(o_notes off1 | sed 's/ || .*|/|/')"
+assert_eq "off: not one that answered since" "o0|" "$(o_notes off2 | cut -d '|' -f 1)|$(o_notes off2 | sed 's/.*|//')"
+assert_contains "off: one that moved is as it was" "$(o_notes moved)" "2:unreachable: no answer"
+assert_contains "off: its host says which of those that start with it" "$(o_notes o0)" "1:of the guests that start with it these do not run: off1"
+# --guest-start NAME: the host it is on is asked, by the name it has there
+mkdir -p "$work/o-root/usr/local/sbin"
+cat >"$work/o-root/usr/local/sbin/autoupgrade" <<STUB
+#!/bin/sh
+echo "\$*" >>"$work/o-au.log"
+echo "Guests to start"
+echo "  [ok]   off1 started"
+STUB
+chmod +x "$work/o-root/usr/local/sbin/autoupgrade"
+rm -f "$work/o-au.log"
+oout=$(o_deploy --guest-start off1; echo "rc=$?")
+assert_eq "guest start: asked of its host" "--guest-start off1" "$(head -n 1 "$work/o-au.log")"
+assert_contains "guest start: went well" "$oout" "rc=0"
+assert_eq "guest start: asked until it is up" "off1 start" "$(awk -F '\t' '{ print $1, $4 }' "$work/o-status.cache.rebooting")"
+assert_contains "guest start: shown so meanwhile" "$(o_deploy --export | grep '^row	off1	')" "1:starting... "
+rm -f "$work/o-au.log" "$work/o-status.cache.rebooting"
+oout=$(o_deploy --guest-start moved o1; echo "rc=$?")
+assert_contains "guest start: one that runs" "$oout" "moved: it runs on o1:moved"
+assert_contains "guest start: no guest" "$oout" "o1: FAILED: no host here says that it has it"
+assert_contains "guest start: that is no success" "$oout" "rc=1"
+assert_eq "guest start: nobody was asked" no "$([ -e "$work/o-au.log" ] && echo yes || echo no)"
 # The box that asks before a release upgrade says host by host whether a
 # snapshot is taken first
 eval "$(sed -n "/^center_snap_plan() {/,/^}/p; /^awk_newer='/,/^}'\$/p; /^version_newer() {/,/^}/p" "$top/tools/deploy.sh")"
@@ -12867,6 +12972,14 @@ gate_ask "au --snapshot -r"
 assert_contains "gate snapshot: no option" "$out" "not a dataset, a device or a guest"
 gate_ask "au --snapshot tank/vm/x@now"
 assert_contains "gate snapshot: no name of a snapshot" "$out" "not a dataset, a device or a guest"
+gate_ask "au --guest-start gw ha"
+assert_contains "gate guest start: asked with the names" "$out" "stub --guest-start gw ha"
+gate_ask "au --guest-start"
+assert_contains "gate guest start: of nobody" "$out" "guest-start takes the names of guests"
+gate_ask "au --guest-start /etc/xen/gw.cfg"
+assert_contains "gate guest start: no file" "$out" "not the name of a guest"
+gate_ask "au --guest-start gw --reboot"
+assert_contains "gate guest start: no option" "$out" "not the name of a guest"
 gate_ask "au --check tank/vm/x"
 assert_contains "gate: another mode still takes nothing with it" "$out" "au takes one mode"
 # A release upgrade of a guest through the gate: the snapshot is taken on

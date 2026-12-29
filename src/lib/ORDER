@@ -23,6 +23,7 @@ disks.sh
 run.sh
 xen.sh
 xenbroker.sh
+guests.sh
 reboot.sh
 restart.sh
 snapshot.sh

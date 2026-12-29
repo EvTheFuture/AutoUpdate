@@ -395,7 +395,7 @@ refresh; `r` asks again.
 | `O` | reboot the row's host now (`autoupgrade --reboot` over ssh, as `--reboot NAME`; nothing deployed). The menu of the host (Enter) also has "Reboot now, forced" (`--reboot=force NAME`): the same, but what would stop the reboot on the host only warns, see [how it works](how-it-works.md#reboots). The box first names what goes down with it, as the last refresh knows it: a dom0's guests, or the guests on a storage driver domain's disks and on theirs, which its dom0 stops first and starts again after (see [xen-network](xen-network.md#reboot-of-a-storage-driver-domain)). The host reboots the way a run does it: boot target verified, hooks, `REBOOT_DELAY_MIN` (the prompt under the output counts down, `y` cancels, `r` reboots now); with guests to stop, right when they are down |
 | `I` | on a guest that is not in the hosts file: ignore it, it is not shown any more; on an ignored one (`H` shows them): take it back |
 | `H` | show the ignored guests too, marked as such; again: hide them |
-| `W` | start the guests a Xen dom0 could not start again after a driver domain's reboot, on every dom0 that has some (`autoupgrade --xen-start-waiting` over ssh, as `--start-waiting DOM0`): after unlocking storage that waits for a passphrase, for example. The dom0's row says how many wait, its details (`i`) which |
+| `W` | on a guest that does not run (NOTES: "not running on DOM0"), or several marked ones: start it; also in the menu of the host (Enter: "Start guest"). See [Guests that do not run](#guests-that-do-not-run). Elsewhere: start the guests a Xen dom0 could not start again after a driver domain's reboot, on every dom0 that has some (`autoupgrade --xen-start-waiting` over ssh, as `--start-waiting DOM0`): after unlocking storage that waits for a passphrase, for example. The dom0's row says how many wait, its details (`i`) which |
 | `t` | a test notification (`autoupgrade --test-notify` over ssh, nothing deployed); the answers in the pager |
 | `v` | the deploy or run going on (or the last one). `d`, `D`, `u`, `b`, `U`, `B` and copying settings run in the background (state directory `runs/`). A run of several hosts is shown as a list of them that follows it, every second: the ones that failed first, then those with warnings, then the ones at work with the step they are at and how long they have been at it, the ones that wait (those of a later wave say which), then the ones that went fine. The keys are named at the bottom: Enter opens a host that ended to what was found there; on a host at work Enter (and `l`) shows what it says, as it comes. There Left and Right go to the host before and after it, Up, Down, PgUp and PgDn scroll (it stands still then; End follows again), `c` copies all of it, Esc goes back to the list with the cursor on the host looked at last. `l` on a host that ended shows all it said, with the same keys. `o` shows what the whole run writes (Ctrl-C there goes back to the list), `a` aborts the run (asks once more: a host it is at work on is cut off where it is), Esc goes back to the overview and the run goes on. A run of one host shows what it writes; Ctrl-C there asks: `c` back to the overview (the run goes on), `a` abort it, Esc goes on watching. The run goes on when you quit the overview or the terminal closes; `q` or Ctrl-C in the overview asks the same (`r` too while a backup goes on). With more than one run going on `v` asks which. The title says what a run does and how far it is (hosts done of all, the first host at work and its step), or how many go on; when one ends the line under the rows says so, with any reboot it left. ssh never asks anything in such a run, so accept a new host key with `s` first When a deploy or run is over, `v` (and Enter at the end of its output) shows how each host ended as a list, the ones that failed first, then those with warnings: Up and Down move, Right or Enter opens a host to what was found there (its failures and warnings, or all it said when it failed), Left closes it, `*` opens every host that has something, `c` closes them all, `l` shows everything the host said (Left and Right there: the other hosts) |
 | `p`, `P` | fetch a backup (`--backup`, see [Backups](#backups)); `P` from every host. After the dialog the backup goes into the queue and runs in the background: the title says how far it is, BACKUP says now or queued, `v` shows it (Esc goes back, it goes on) |
@@ -838,6 +838,28 @@ The BACKUP column and the details (`i`) show what is
 kept, and `S` sets the directory, how many are kept and after how many
 days a backup counts as old. Enter on a host has Backups: the ones kept of
 it as a list, Enter on one sends it back as `--restore` does.
+
+### Guests that do not run
+
+A Xen dom0 and a Proxmox VE host also say which of their guests do not run
+(since 0.9.181): on a dom0 every configuration of the auto start directory
+and of `/etc/xen/*.cfg` whose guest is not there, on Proxmox VE the stopped
+VMs and containers that are no templates. Such a guest that is in the hosts
+file says "not running on DOM0" instead of "unreachable", and the host's own
+row names those that are to start with it. A guest without a line in the
+hosts file is not listed when it does not run.
+
+`W`, the menu, the web ("Start guest") and `deploy.sh --guest-start NAME...`
+have the host start it: `autoupgrade --guest-start NAME...` there, over ssh
+or through its gate (`au --guest-start NAME...`). Only names are taken. The
+host looks the configuration up itself, starts only what does not run, and
+starts a guest that another of them uses (`backend=` of a vif or a disk)
+first, waiting until that one says that it is up. One whose driver domain
+does not run, or whose disk is not there yet (an encrypted dataset without
+its passphrase), is not started, and the output says why. After that the
+guest says "starting..." and is asked every 10 seconds until it answers. The
+host needs 0.9.181, and so does a guest's host at another control center,
+where this is done at that center. Nothing here ever stops a guest.
 
 ### Snapshots before a release upgrade
 

@@ -307,6 +307,10 @@
 #                          not come up, changes not saved (diskless), a
 #                          pre-reboot hook that fails. Guests are stopped
 #                          first all the same. Asked about on a terminal
+#   --guest-start          the hosts named are guests (Xen, Proxmox VE) that
+#                          do not run: their dom0 or Proxmox VE host starts
+#                          them (autoupgrade --guest-start there), one that
+#                          others use first; nothing deployed
 #   --start-waiting        on the Xen dom0s named: start the guests that
 #                          were stopped for a driver domain's reboot and
 #                          could not be started again, for example
@@ -633,6 +637,7 @@ host_key_fp=""
 reboot_now=0
 reboot_force=0
 start_waiting=0
+guest_start=0
 backup_mode=0
 # The volumes a backup takes: auto, all, none, or a list of VG/LV and
 # HOST:VG/LV
@@ -1111,6 +1116,37 @@ elif [ -n "$i_pve" ]; then
         } | awk '$1 != "" { printf "%s%s", s, $1; s = "," }'
     )
 fi
+# The guests that do not run, though there is a configuration for them: "!"
+# in front of one that is to start with the host. Xen: the auto start
+# directory, then /etc/xen/*.cfg; Proxmox VE: stopped VMs and containers
+# that are no templates (at most 60)
+i_offs=""
+if [ "$xen" = dom0 ] && $i_sudo xl list >/dev/null 2>&1; then
+    i_auto=$(sed -n 's/^[[:space:]]*\(AUTODIR\|XENDOMAINS_AUTO\)=//p' "$ROOT/etc/conf.d/xendomains" "$ROOT/etc/default/xendomains" 2>/dev/null | tail -n 1 | tr -d "\"' ")
+    i_offs=$(
+        for i_f in "$ROOT${i_auto:-/etc/xen/auto}"/* - "$ROOT"/etc/xen/*.cfg; do
+            if [ "$i_f" = - ]; then
+                echo "-"
+            elif [ -f "$i_f" ]; then
+                $i_sudo sed -n "s/^[[:space:]]*name[[:space:]]*=[[:space:]]*[\"']\([A-Za-z0-9._-]*\)[\"'].*/\1/p" "$i_f" 2>/dev/null | head -n 1
+            fi
+        done | awk -v on=",$i_domus," '
+            $0 == "-" { rest = 1; next }
+            $0 != "" && !seen[$0]++ && !index(on, "," $0 ",") && n < 60 { n++; printf "%s%s%s", s, (rest ? "" : "!"), $0; s = "," }'
+    )
+elif [ -n "$i_pve" ]; then
+    i_offs=$(
+        {
+            $i_sudo qm list 2>/dev/null | awk 'NR > 1 && $3 == "stopped" { print "qemu-server", $1, $2 }'
+            $i_sudo pct list 2>/dev/null | awk 'NR > 1 && $2 == "stopped" { print "lxc", $1, $NF }'
+        } | while read -r i_k i_id i_n; do
+            i_c=$($i_sudo sed '/^\[/,$d' "$ROOT/etc/pve/$i_k/$i_id.conf" 2>/dev/null)
+            if ! printf '%s\n' "$i_c" | grep -q '^template: *1'; then
+                printf '%s%s\n' "$(printf '%s\n' "$i_c" | grep -q '^onboot: *1' && echo '!')" "$i_n"
+            fi
+        done | tr -c 'A-Za-z0-9._!\n-' '_' | awk 'NR <= 60 && $0 != "" { printf "%s%s", s, $0; s = "," }'
+    )
+fi
 # Which guest uses which driver domain, from xenstore: GUEST:DOMAIN+...
 # for every guest with a disk or (marked ~) only a network device served
 # by another guest; the disks' domains come first
@@ -1300,7 +1336,7 @@ fi
 if [ "$xen" = domU ]; then
     i_xtold=$(head -n 1 "$ROOT/etc/autoupgrade/xen-dom0" 2>/dev/null | tr -c -d 'A-Za-z0-9._, -' | tr ' ' '/')
 fi
-echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto splan=${i_splan:--} disks=${i_disks:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
+echo "#info next=${i_next:--} boot=${i_boot:--} run=${i_run:--} upg=${i_upg:--} pkgs=${i_pkgs:--} pending=$i_pending rsched=$i_rsched rat=${i_rat:--} running=$i_running kernel=$(uname -r 2>/dev/null) domus=${i_domus:--} offs=${i_offs:--} os=${os:--} osver=${i_osver:--} pve=${i_pve:--} deps=${i_deps:--} waiting=${i_waiting:--} tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${i_gate:--} gopen=${i_gopen:--} xhv=${i_xhv:--} xload=${i_xload:--} xtold=${i_xtold:--} snap=${i_snap:--} snapown=${i_snapown:-0} snaps=${i_snaps:--} snapauto=$i_snapauto splan=${i_splan:--} disks=${i_disks:--} wgw=${i_wgw:--} logkb=${i_logkb:--} logfree=${i_logfree:--} logat=$(date +%s)"
 SCRIPT
 }
 
@@ -6251,7 +6287,8 @@ hosts_dups() {
 # reports them) goes under that one, under the deepest when it uses
 # several: dom0, nvmehost, zfshost, netdriver, guest. A host row has a
 # seventh field when the host is such a guest: HOST:GUEST, the host that
-# reported it and its name there
+# reported it and its name there. The ninth field is the same for a guest
+# that its host says does not run
 hosts_tree() {
     printf '%s\n' "$@" >"$stage/tree.names"
     hosts_lines >"$stage/tree.hosts"
@@ -6344,7 +6381,7 @@ hosts_tree() {
             if (id in isguest)
                 print "guest", depth, id, gdisp[id], path, nk[id] + 0, (id in ign ? "ignored" : "")
             else
-                print "host", depth, id, id, path, nk[id] + 0, (id in hg ? hg[id] : ""), (id in written ? written[id] : "")
+                print "host", depth, id, id, path, nk[id] + 0, (id in hg ? hg[id] : ""), (id in written ? written[id] : ""), (id in ho ? ho[id] : "")
             p = (path == "" ? id : path " " id)
             for (j = 1; j <= nk[id]; j++)
                 emit(kid[id, j], depth + 1, p)
@@ -6380,6 +6417,12 @@ hosts_tree() {
                 d = substr($7, RSTART + 6, RLENGTH - 6)
                 if (d != "-" && d != "")
                     domus[$1] = d
+            }
+            if (match($7, / offs=[^ ]*/)) {
+                d = substr($7, RSTART + 6, RLENGTH - 6)
+                gsub(/!/, "", d)
+                if (d != "-" && d != "")
+                    offs[$1] = d
             }
             if (match($7, /deps=[^ ]*/)) {
                 d = substr($7, RSTART + 5, RLENGTH - 5)
@@ -6463,6 +6506,27 @@ hosts_tree() {
                         parent[node[d, g]] = up
                     else if (hd[node[d, g]] == d && !(node[d, g] in dpar))
                         dpar[node[d, g]] = up
+                }
+            }
+
+            # The guests that do not run, once it is known where the others
+            # do: a configuration can be left on a host a guest moved from.
+            # Of several hosts that have one, the one its line names
+            for (i = 1; i <= n; i++) {
+                d = name[i]
+                if (!(d in offs))
+                    continue
+                ngu = split(offs[d], gu, ",")
+                for (j = 1; j <= ngu; j++) {
+                    g = tolower(gu[j])
+                    h = pick(d, g)
+                    if (h == "" || h == d || (h in hd) || (h in ho))
+                        continue
+                    if ((h in on) && on[h] != d && on[h] != "-" && (on[h] in idx))
+                        continue
+                    ho[h] = d ":" gu[j]
+                    if (!(h in dpar))
+                        dpar[h] = d
                 }
             }
 
@@ -9439,6 +9503,9 @@ status_merge() {
                         was = val(o[7], "splan")
                         if (was != "")
                             $7 = put($7, "splan", was)
+                        was = val(o[7], "offs")
+                        if (was != "")
+                            $7 = put($7, "offs", was)
                     }
                 }
                 # The size of the logs at an earlier answer goes along
@@ -11952,7 +12019,7 @@ center_view() {
         -v bf="$stage/c.backups" -v bwarn="${c_warn_days:-7}" -v near_min="${c_near_min:-30}" -v ef="$stage/c.eol" -v ci="$C_INFO" \
         -v today="$(date +%Y-%m-%d)" -v soon="$(date -d "@$(($(date +%s) + 90 * 86400))" +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)" \
         -v build="$c_build" -v nw="$_cv_nw" -v nb="$((_cv_w - _cv_nw - 74 - _cv_gw - _cv_sw))" -v gw="$_cv_gw" -v sw="$_cv_sw" -v so=" $_cv_so" -v lgw="$(conf_number LOG_GROWTH_WARN_MB 500 0 1000000)" -v gf="$stage/c.gates" -v cw="$C_WARN" -v cb="$C_BAD" -v cg="$C_GOOD" -v ce="$C_END" \
-        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v bq="$(backup_queue_marks)" -v boxes="$_cv_box" -v rbt="$(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$(rebooting_file)" 2>/dev/null || true)" '
+        -v hosts="$(hosts_file)" -v raw="${c_raw:-0}" -v bq="$(backup_queue_marks)" -v boxes="$_cv_box" -v rbt="$(awk -F '\t' '{ printf "%s=%s%s ", $1, $2, ($4 == "start" ? "s" : "") }' "$(rebooting_file)" 2>/dev/null || true)" '
         # rebooting NAME - when a host that reboots now was told to (the
         # hosts of rbt, NAME=TIME each), 0 for a host that does not
         function rebooting(name,    i, k, p, e) {
@@ -11962,6 +12029,8 @@ center_view() {
                 for (i = 1; i <= k; i++) {
                     e = index(p[i], "=")
                     rb_at[substr(p[i], 1, e - 1)] = substr(p[i], e + 1) + 0
+                    # "s" after the time: a guest that was started
+                    rb_new[substr(p[i], 1, e - 1)] = (p[i] ~ /s$/)
                 }
             }
             return (name in rb_at ? rb_at[name] : 0)
@@ -12231,7 +12300,21 @@ center_view() {
             ver = f[4]
             sub(/ *\(.*$/, "", ver)
             vsev = 0
-            if (f[3] == "unreachable") {
+            # Its host says that it does not run, and it has not answered
+            # since
+            offon = ""
+            if ($9 != "") {
+                offon = $9
+                sub(/:.*/, "", offon)
+                split(row[offon], q, "\t")
+                if (f[3] != "unreachable" && f[2] > q[2])
+                    offon = ""
+            }
+            if (offon != "" && !rbat) {
+                note("not running on " offon " (W starts it)", 1)
+                inf["boot"] = "-"
+                ver = (f[4] == "-" || f[4] == "" ? "-" : ver)
+            } else if (f[3] == "unreachable") {
                 # One that reboots says so with the notes below instead
                 if (!rbat)
                     note("unreachable" (f[9] ~ /^host key not known/ ? ": host key not known, s accepts it" : (f[9] != "" ? ": " f[9] : "")), 2)
@@ -12332,10 +12415,18 @@ center_view() {
             # Told to reboot now from here: no countdown, it is asked
             # again until it is back
             if (rbat)
-                note("rebooting... " left_text(now > rbat ? now - rbat : 0), 1)
+                note((rb_new[$4] ? "starting... " : "rebooting... ") left_text(now > rbat ? now - rbat : 0), 1)
             else {
                 if (inf["running"] == 1)
                     note("running now", 0)
+                # Guests that start with it and do not run
+                off_n = split(inf["offs"], q, ",")
+                off_l = ""
+                for (i = 1; i <= off_n; i++)
+                    if (q[i] ~ /^!/)
+                        off_l = off_l (off_l == "" ? "" : ", ") substr(q[i], 2)
+                if (off_l != "")
+                    note("of the guests that start with it these do not run: " off_l, 1)
                 if (inf["rsched"] == 1 && inf["rat"] ~ /^[0-9]+$/)
                     note(inf["rat"] + 0 > now ? "reboot in " left_text(inf["rat"] - now) : "reboot due, r asks again", 1)
                 else if (inf["rsched"] == 1)
@@ -12412,7 +12503,7 @@ center_view() {
             if (inf["snap"] == "release") {
                 snp = "on"
                 ssev = -1
-                if (inf["snapown"] + 0 == 0 && $7 == "" && !index(so, " " $4 " ") && !under_holder($5)) {
+                if (inf["snapown"] + 0 == 0 && $7 == "" && $9 == "" && !index(so, " " $4 " ") && !under_holder($5)) {
                     ssev = 1
                     note("snapshot is on, but no host is known that holds its disks: SNAPSHOT_DATASETS there, or snap= on its line", 1)
                 }
@@ -12488,6 +12579,7 @@ center_view() {
             }
             gatez[n] = gate OFS gsev
             snapz[n] = snp OFS ssev
+            offz[n] = offon
             pre[n] = paint(cell(os, 11), ossev) "  " paint(cell(ver, 8), vsev) " " (gw ? paint(cell(gate, 4), gsev) " " : "") paint(cell(nxt, 7), nsev)
             asev[n] = nsev
             post[n] = paint(cell(run, 15), rsev) " " cell(age(inf["boot"]), 5) " " cell(age(inf["pkgs"]), 5) " " paint(cell(bkp, 6), bsev) (sw ? " " paint(cell(snp, 4), ssev) : "") " " notes
@@ -12524,10 +12616,10 @@ center_view() {
             if (raw) {
                 print "fields", "key", "kind", "depth", "name", "path", "sub", "state", "os", "ossev", "ver", "vsev", "next", "nsev", \
                     "sched", "runat", "run_at", "run_res", "rsev", "boot", "pkgs", "bk_at", "bk_txt", "bsev", "sev", "notes", "info", \
-                    "system", "version", "asof", "groups", "gate", "gsev", "snap", "ssev"
+                    "system", "version", "asof", "groups", "gate", "gsev", "off", "snap", "ssev"
                 for (i = 1; i <= n; i++) {
                     if (kind[i] == "host")
-                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i], gatez[i], snapz[i]
+                        print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], rawr[i], sev[i], nlist[i], rawz[i], gatez[i], offz[i], snapz[i]
                     else
                         print "row", key[i], kind[i], depth[i], disp[i], path[i], sub_[i], (igd[i] ? "ignored" : "")
                 }
@@ -14263,7 +14355,7 @@ export_overview() {
     hosts_lines | awk '{ print "hostline\t" $0 }'
     # Where the backups of each host are kept, under BACKUP_DIR
     backup_dirs | sed 's/^/bkdir\t/'
-    awk -F '\t' '{ print "rebooting\t" $1 "\t" $2 }' "$(rebooting_file)" 2>/dev/null || true
+    awk -F '\t' '{ print "rebooting\t" $1 "\t" $2 "\t" $4 }' "$(rebooting_file)" 2>/dev/null || true
     center_snap_table | sed 's/^/snapline\t/'
 }
 
@@ -17951,6 +18043,33 @@ center_waiting() {
         }' "$stage/c.rows"
 }
 
+# center_off NAME... - of these hosts, the guests that do not run, as their
+# host says
+center_off() {
+    awk -F '\t' -v l=" $* " '$1 == "host" && $9 != "" && index(l, " " $4 " ") { printf "%s%s", s, $4; s = " " }' "$stage/c.tree"
+}
+
+# center_guest_start NAME... - start these guests on the hosts they are on
+center_guest_start() {
+    _cgs_all=$*
+    set --
+
+    for _cgs_h in $_cgs_all; do
+        set -- "$@" "  $_cgs_h, on $(awk -F '\t' -v h="$_cgs_h" '$1 == "host" && $4 == h { sub(/:.*/, "", $9); print $9; exit }' "$stage/c.tree")"
+
+        if [ $# = 12 ]; then
+            set -- "$@" "  and more"
+            break
+        fi
+    done
+
+    if ui_modal_confirm "Start guest" "Start now?" "" "$@" "" "One that others of them use is started first."; then
+        : >"$stage/c.reboots"
+        # shellcheck disable=SC2086
+        center_bg "$top/tools/deploy.sh" --guest-start $_cgs_all
+    fi
+}
+
 # center_start_waiting - start the guests that wait, on every dom0 that
 # has some; the answers as a run of its own (v)
 center_start_waiting() {
@@ -18132,6 +18251,13 @@ center_menu() {
         printf '%s\n' "startw	Start the waiting guests	(W) $(center_waiting | sed -n "s/^$1: //p" | head -n 1)" "-		" >>"$stage/items"
     fi
 
+    # Guests that do not run
+    _cmn_off=$(center_off "$@")
+
+    if [ -n "$_cmn_off" ]; then
+        printf '%s\n' "startg	Start guest	(W) $(ui_cut "$_cmn_off" 50)" "-		" >>"$stage/items"
+    fi
+
     # One host: what can be looked at and done there too
     if [ $# = 1 ]; then
         printf '%s\n' "info	Details	(i) times, reboot, guests" \
@@ -18223,6 +18349,10 @@ center_menu() {
     reboot) center_reboot "$1" ;;
     rebootf) center_reboot "$1" force ;;
     startw) center_start_waiting ;;
+    startg)
+        # shellcheck disable=SC2086
+        center_guest_start $_cmn_off
+        ;;
     esac
 }
 
@@ -18484,8 +18614,9 @@ rebooting_file() {
     printf '%s.rebooting' "$(status_file)"
 }
 
-# rebooting_mark NAME - NAME reboots now: noted, so the overview says so
-# instead of counting down to a reboot, and asks until the host is back
+# rebooting_mark NAME [start] - NAME reboots now (or was started just now):
+# noted, so the overview says so instead of counting down to a reboot, and
+# asks until the host is back
 rebooting_mark() {
     if ! status_used; then
         return 0
@@ -18502,7 +18633,7 @@ rebooting_mark() {
     mkdir -p "$(dirname "$_rm_f")"
     touch "$_rm_f"
     awk -F '\t' -v n="$1" '$1 != n' "$_rm_f" >"$_rm_f.tmp.$$"
-    printf '%s\t%s\t%s\n' "$1" "$(date +%s)" "${_rm_boot:--}" >>"$_rm_f.tmp.$$"
+    printf '%s\t%s\t%s%s\n' "$1" "$(date +%s)" "${_rm_boot:--}" "${2:+	$2}" >>"$_rm_f.tmp.$$"
     mv "$_rm_f.tmp.$$" "$_rm_f"
 }
 
@@ -24025,7 +24156,19 @@ center_main() {
                 c_msg="O reboots the host of the row: move to one that is in $(hosts_file)"
             fi
             ;;
-        W) center_start_waiting ;;
+        W)
+            # The row's host or the marked ones do not run: these, else the
+            # guests that a dom0 could not start again
+            # shellcheck disable=SC2046
+            _cm_off=$(center_off $(center_hosts))
+
+            if [ -n "$_cm_off" ]; then
+                # shellcheck disable=SC2086
+                center_guest_start $_cm_off
+            else
+                center_start_waiting
+            fi
+            ;;
         I)
             # A guest not in the hosts file: ignored, or shown again
             if [ "$(center_field 2)" = guest ]; then
@@ -24490,6 +24633,7 @@ while [ $# -gt 0 ]; do
         reboot_force=1
         ;;
     --start-waiting) start_waiting=1 ;;
+    --guest-start) guest_start=1 ;;
     --backup) backup_mode=1 ;;
     --backup-due) backup_due=1 ;;
     --at)
@@ -25442,6 +25586,61 @@ if [ "$reboot_now" = 1 ]; then
     fi
 
     exit "$_rn_rc"
+fi
+
+# --guest-start NAME...: guests that do not run, started by the host they are
+# on, as the last answer of that host has it
+if [ "$guest_start" = 1 ]; then
+    [ -n "$hosts" ] || fail "--guest-start needs the guests by name"
+    # shellcheck disable=SC2046
+    hosts_tree $(all_targets) >"$stage/gs.tree"
+    : >"$stage/gs.list"
+    _gs_rc=0
+
+    # shellcheck disable=SC2086
+    for _gs_h in $hosts; do
+        _gs_at=$(awk -F '\t' -v h="$_gs_h" '$1 == "host" && $3 == h { print ($9 != "" ? "off " $9 : $7 != "" ? "on " $7 : ""); exit }' "$stage/gs.tree")
+
+        case "$_gs_h:$_gs_at" in
+        *@*:*)
+            echo "==> $_gs_h: ${o_red}FAILED${o_off}: a host of another control center: started there, or by its dom0"
+            _gs_rc=1
+            ;;
+        *:"off "*)
+            _gs_at=${_gs_at#off }
+            printf '%s\t%s\t%s\n' "${_gs_at%%:*}" "${_gs_at#*:}" "$_gs_h" >>"$stage/gs.list"
+            ;;
+        *:"on "*) echo "==> $_gs_h: it runs on ${_gs_at#on } (as that host said last): nothing to start" ;;
+        *)
+            echo "==> $_gs_h: ${o_red}FAILED${o_off}: no host here says that it has it and that it does not run (--refresh asks them again; a configuration with its name has to be there)"
+            _gs_rc=1
+            ;;
+        esac
+    done
+
+    _gs_on=$(cut -f 1 "$stage/gs.list" | sort -u | tr '\n' ' ')
+
+    for _gs_d in $_gs_on; do
+        # shellcheck disable=SC2046
+        remote_au "$_gs_d" --guest-start $(awk -F '\t' -v d="$_gs_d" '$1 == d { print $2 }' "$stage/gs.list") || _gs_rc=1
+
+        # What started is asked until it answers
+        awk -F '\t' -v d="$_gs_d" '$1 == d { print $2 "\t" $3 }' "$stage/gs.list" >"$stage/gs.of"
+
+        while IFS='	' read -r _gs_g _gs_h <&3; do
+
+            if grep -q "^ *\[ok\] *$(printf '%s' "$_gs_g" | sed 's/\./\\./g') started" "$stage/ra.out"; then
+                rebooting_mark "$_gs_h" start
+            fi
+        done 3<"$stage/gs.of"
+    done
+
+    if [ -n "$_gs_on" ]; then
+        # shellcheck disable=SC2086
+        refresh_run $_gs_on >/dev/null 2>&1 || true
+    fi
+
+    exit "$_gs_rc"
 fi
 
 # --start-waiting DOM0...: the guests it could not start again after a

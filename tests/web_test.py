@@ -356,6 +356,8 @@ class WebTest(unittest.TestCase):
         status, _, data = post({"action": "run", "hosts": ["web"], "password": PASSWORD})
         self.assertEqual(status, 200)
         run = data["run"]
+        # A guest is started by its name, asked for like a run
+        self.assertEqual(post({"action": "guest_start", "hosts": ["/etc/xen/web.cfg"]})[0], 400)
         # For a short while it is not asked again
         self.assertEqual(post({"action": "run_reboot", "hosts": ["web", "db"]})[0], 200)
         self.assertEqual(post({"action": "refresh", "hosts": []})[0], 200)
@@ -653,7 +655,7 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(self.dir, "rebooting"), "w", encoding="utf-8") as handle:
             handle.write(f"web\t{told}\t1795000000\n")
 
-        self.assertEqual(state("rebooting", [{"host": "web", "at": told}]), [{"host": "web", "at": told}])
+        self.assertEqual(state("rebooting", [{"host": "web", "at": told, "start": False}]), [{"host": "web", "at": told, "start": False}])
         self.assertEqual(state("rebooting", []), [])
 
         with open(os.path.join(self.dir, "started"), encoding="utf-8") as handle:

@@ -77,6 +77,7 @@ Usage:
   autoupgrade --cancel-reboot | --reboot-now
   autoupgrade --reboot[=force]
   autoupgrade --xen-watch | --xen-start-waiting
+  autoupgrade --guest-start NAME...
   autoupgrade --snapshot [DATASET | DEVICE | GUEST]...
   autoupgrade --snapshot-plan
   autoupgrade --fallback-entry
@@ -114,6 +115,10 @@ Options:
                   Xen dom0: start the guests that were stopped for such a
                   reboot and could not be started again (storage that
                   waited for a passphrase)
+  --guest-start   start guests of this host that do not run, by name: Xen
+                  domains (their configuration in the auto start directory
+                  or /etc/xen), VMs and containers of Proxmox VE. One that
+                  another of them uses is started before it
   --snapshot-plan what such a snapshot takes here and what it leaves out,
                   by which rule, of this host and of its Xen guests;
                   nothing is changed
@@ -177,6 +182,19 @@ parse_args() {
         --xen-watch) AU_MODE="xen-watch" ;;
         --xen-start-waiting) AU_MODE="xen-start-waiting" ;;
         --snapshot-plan) AU_MODE="snapshot-plan" ;;
+        --guest-start)
+            AU_MODE="guest-start"
+
+            while [ $# -gt 1 ]; do
+
+                case "$2" in
+                -*) break ;;
+                esac
+
+                AU_GUESTS="${AU_GUESTS:-} $2"
+                shift
+            done
+            ;;
         --snapshot)
             AU_MODE="snapshot"
 
@@ -283,7 +301,7 @@ main() {
 
     # Refuse modes that are planned but not built yet, before touching anything
     case "$AU_MODE" in
-    run | check | status | test-notify | event | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | snapshot-plan | reboot | xen-watch | xen-start-waiting) ;;
+    run | check | status | test-notify | event | install-deps | fallback-entry | save-state | cancel-reboot | reboot-soon | post-boot | release-upgrade | decompress-kernel | snapshot | snapshot-plan | reboot | xen-watch | xen-start-waiting | guest-start) ;;
     *)
         die "mode '$AU_MODE' is not implemented in this build ($AU_VERSION does not have it yet)"
         ;;
@@ -314,7 +332,7 @@ main() {
     # The dom0's service and its helper: beside the runs, so without their
     # lock and run log
     case "$AU_MODE" in
-    xen-watch | xen-start-waiting)
+    xen-watch | xen-start-waiting | guest-start)
         require_root
         dirs_init
         AU_LOG_FILE="$AU_LOG_DIR/xen-watch.txt"
@@ -326,6 +344,9 @@ main() {
 
         if [ "$AU_MODE" = xen-watch ]; then
             xen_watch_main
+        elif [ "$AU_MODE" = guest-start ]; then
+            # shellcheck disable=SC2086
+            guest_start_main ${AU_GUESTS:-}
         else
             xen_start_waiting_main
         fi

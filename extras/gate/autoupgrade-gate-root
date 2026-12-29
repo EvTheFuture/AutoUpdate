@@ -189,6 +189,37 @@ au)
         exit $?
     fi
 
+    # Guests of this host started: their names and nothing else. Which
+    # configuration belongs to a name is found by autoupgrade itself, and
+    # one that runs is left alone
+    if [ "${1:-}" = --guest-start ]; then
+
+        if [ $# -lt 2 ]; then
+            refuse "guest-start takes the names of guests"
+        fi
+
+        if [ $# -gt 33 ]; then
+            refuse "too many guests at once"
+        fi
+
+        shift
+
+        for word in "$@"; do
+
+            case "$word" in
+            '' | [-.]* | *[!A-Za-z0-9._-]*) refuse "not the name of a guest" ;;
+            esac
+        done
+
+        if [ ! -x "$prog" ]; then
+            echo "autoupgrade is not installed"
+            exit 3
+        fi
+
+        clean "$prog" --guest-start "$@"
+        exit $?
+    fi
+
     # One mode of autoupgrade and nothing with it
     if [ $# != 1 ]; then
         refuse "au takes one mode"

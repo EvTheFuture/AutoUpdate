@@ -58,6 +58,7 @@ ACTIONS = {
     "cancel_reboot": {"args": ["--cancel-reboot"], "heavy": False, "hosts": 0},
     "reboot_now": {"args": ["--reboot-now"], "heavy": True, "hosts": 0},
     "start_waiting": {"args": ["--start-waiting"], "heavy": True, "hosts": 0},
+    "guest_start": {"args": ["--guest-start"], "heavy": True, "hosts": 0},
     "backup": {"args": ["--backup"], "heavy": False, "hosts": 0},
     "release": {"args": ["--run=release-upgrade"], "heavy": True, "hosts": 0},
     "release_reboot": {"args": ["--run=release-upgrade,reboot-if-needed"], "heavy": True, "hosts": 0},
@@ -703,7 +704,7 @@ def shape_row(row):
     if out["kind"] != "host":
         return out
 
-    for name in ("state", "os", "ver", "sched", "runat", "run_res", "bk_txt", "system", "version", "asof", "groups", "gate", "snap"):
+    for name in ("state", "os", "ver", "sched", "runat", "run_res", "bk_txt", "system", "version", "asof", "groups", "gate", "off", "snap"):
         out[name] = row.get(name, "")
 
     for name in ("ossev", "vsev", "nsev", "rsev", "bsev", "sev", "gsev", "ssev"):
@@ -719,8 +720,11 @@ def shape_row(row):
         text = HINTS.sub("", text).strip(" ,:")
 
         # The page counts the seconds of a host that reboots itself
-        if text.startswith("rebooting... "):
-            text = "rebooting..."
+        for word in ("rebooting...", "starting..."):
+            if text.startswith(word + " "):
+                text = word
+
+        text = text.replace(" (W starts it)", "")
 
         if colon and text:
             out["notes"].append({"sev": number(sev) or 0, "text": text})
@@ -752,7 +756,7 @@ def parse_export(text):
         if part[0] == "meta" and len(part) >= 3:
             meta[part[1]] = part[2]
         elif part[0] == "rebooting" and len(part) >= 3:
-            rebooting.append({"host": part[1], "at": number(part[2]) or 0})
+            rebooting.append({"host": part[1], "at": number(part[2]) or 0, "start": part[3:4] == ["start"]})
         elif part[0] == "snapline" and len(part) >= 4:
             snaps.setdefault(part[1], []).append([part[2], part[3]])
         elif part[0] == "bkdir" and len(part) >= 3:
@@ -1547,6 +1551,7 @@ RUN_WORDS = (
     ("--reboot", "Reboot", "rebooting"),
     ("--cancel-reboot", "Cancel reboot", "cancelling the reboot"),
     ("--start-waiting", "Start waiting guests", "starting guests"),
+    ("--guest-start", "Start guest", "starting"),
     ("--backup-queue-run", "Back up (the queue)", "backing up"),
     ("--backup", "Back up", "backing up"),
 )

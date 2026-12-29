@@ -350,6 +350,7 @@ The machine with the page does not need root on the hosts:
 | Reboot, forced (one host): what would stop the reboot on the host only warns; the question says so | `--reboot=force` | yes |
 | Cancel reboot | `--cancel-reboot` | no |
 | Start waiting guests | `--start-waiting` | yes |
+| Start guest (a guest that does not run) | `--guest-start` | yes |
 | Back up (settings; of a diskless host the whole boot medium too) | `--backup` | no |
 | Add hosts by their texts | `--activate -` | yes |
 | Trust host keys | `--host-key-trust` | yes |
