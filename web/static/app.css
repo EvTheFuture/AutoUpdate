@@ -158,6 +158,8 @@ ul {
 .form-error {
     color: var(--flare);
     font-size: 0.9rem;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 
 /* --- log in ---------------------------------------------------------------- */

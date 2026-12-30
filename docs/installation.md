@@ -403,7 +403,7 @@ refresh; `r` asks again.
 | `f` | the latest run log live, as it grows (`--log=follow`), until the run ends or Ctrl-C; then the host is asked again |
 | `s` | a shell on the host over its route |
 | `e` | `--configure` the host |
-| `a` | on a guest (Xen, Proxmox VE) that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it |
+| `a` | on a guest (Xen, Proxmox VE) that is not in the hosts file: add it under the name you type (`GUEST-DOM0` to start with) at the address you type (`root@GUEST`, options like `port=` after it), with `on=` its dom0; then `d` deploys to it. When it cannot be added a box says why and what you typed: Enter goes back to it to correct it, Esc leaves it (the same for `n` and for the address of a host in the menu) |
 | `n` | rename the host here, as `--rename` |
 | `S` | settings: edit the hosts file and the common settings (`defaults.conf`) in `$VISUAL` or `$EDITOR` (`vi`), checked when you are done; hosts at a time, the time limit of a host and the wait after a reboot, kept in `deploy.conf` |
 | `?`, `q` | the keys; quit |

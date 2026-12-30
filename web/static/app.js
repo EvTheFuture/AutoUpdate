@@ -3836,17 +3836,25 @@
             items: found,
             note: "",
             ok: "Add them",
-            run: (password) => api("/api/activate", password ? { text, password } : { text }),
-            done: (answer) => {
+            run: async (password) => {
+                const answer = await api("/api/activate", password ? { text, password } : { text });
                 const out = $("add-out");
 
-                if (out) {
+                if (answer.ok && out) {
                     out.hidden = false;
                     out.textContent = answer.data.output || "";
                 }
 
-                toast(answer.data.ok ? "Added" : "Not all of them were added: see the output", !answer.data.ok);
+                // The dialog stays open with the whole reason: the texts
+                // are still there to be corrected behind it
+                if (answer.ok && !answer.data.ok) {
+                    return { ok: false, status: answer.status, data: { error: (count === 1 ? "It was not added:" : "Not all of them were added:")
+                        + "\n" + (answer.data.output || "no reason was given") } };
+                }
+
+                return answer;
             },
+            done: () => toast("Added"),
         });
     }
 

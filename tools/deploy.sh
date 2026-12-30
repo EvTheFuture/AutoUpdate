@@ -2253,6 +2253,66 @@ ui_modal() {
     tui_key >/dev/null
 }
 
+# ui_modal_fix TITLE REASON TYPED [HINT] - what was typed was not taken: a
+# box with all of the reason and the line as typed; returns 0 to correct
+# it (Enter), 1 to leave it (Esc)
+ui_modal_fix() {
+    ui_term_raw
+    ui_measure
+    _mf_title=$1
+    _mf_w=$((TERM_COLS - 12))
+
+    if [ "$_mf_w" -gt 66 ]; then
+        _mf_w=66
+    elif [ "$_mf_w" -lt 20 ]; then
+        _mf_w=20
+    fi
+
+    # Of a reason, the name of the program and of the hosts file are no help
+    _mf_file=$(hosts_file)
+    _mf_why=$(printf '%s\n' "$2" | while IFS= read -r _mf_l || [ -n "$_mf_l" ]; do
+        _mf_l=${_mf_l#deploy.sh: }
+        printf '%s\n' "${_mf_l#"$_mf_file: "}"
+    done | fold -s -w "$_mf_w" | sed 's/ *$//')
+    _mf_typed=$(printf '%s\n' "$3" | fold -w $((_mf_w - 2)) | sed 's/^/  /')
+    _mf_hint=$(printf '%s\n' "${4:-}" | fold -s -w "$_mf_w" | sed 's/ *$//')
+    set --
+
+    while IFS= read -r _mf_l; do
+        set -- "$@" "$S_ERR$_mf_l$S_OFF"
+    done <<EOF
+$_mf_why
+EOF
+
+    set -- "$@" "" "You typed:"
+
+    while IFS= read -r _mf_l; do
+        set -- "$@" "$_mf_l"
+    done <<EOF
+$_mf_typed
+EOF
+
+    if [ -n "$_mf_hint" ]; then
+        set -- "$@" ""
+
+        while IFS= read -r _mf_l; do
+            set -- "$@" "$_mf_l"
+        done <<EOF
+$_mf_hint
+EOF
+    fi
+
+    ui_box_draw "$_mf_title" "Enter to correct it, Esc to leave it" "$@"
+
+    while :; do
+
+        case "$(tui_key)" in
+        enter | e | E) return 0 ;;
+        n | N | q | esc | eof) return 1 ;;
+        esac
+    done
+}
+
 # ui_modal_confirm TITLE LINE... - a yes or no box; returns 0 for yes
 ui_modal_confirm() {
     ui_term_raw
@@ -15233,60 +15293,46 @@ center_notify() {
     ui_pager "Test notification" "$stage/c.notify"
 }
 
-# center_add - the selected guest into the hosts file, at the address
-# typed (root@NAME to start with) and on= its dom0, so it stays under it
-# while it is not running
-center_add() {
-    _ca_key=$(center_field 1)
-    _ca_key=${_ca_key#guest:}
-    _ca_dom0=${_ca_key%%:*}
-    _ca_name=${_ca_key#*:}
+# What a line of the hosts file takes after the name, for the dialogs
+line_takes="After the name: [USER@]ADDRESS, then only port= wait= via= alt= alt-via= alt-wait= group= on= tags= snap= gate-user= with spaces between them."
 
-    case "$_ca_name" in
-    '' | *[!A-Za-z0-9._-]*)
-        c_msg="$_ca_name: a host name takes letters, digits, . _ - only; add it to $(hosts_file) by hand"
-        return 0
+# center_add_host NAME REST DOM0 - a line NAME REST (and on=DOM0, unless
+# REST has one) at the end of the hosts file, when it can be read there;
+# its name here goes to _ca_key. Else the file is as it was, the reason is
+# in _ca_err and it returns 1
+center_add_host() {
+    _ca_err=""
+
+    case "$1" in
+    '')
+        _ca_err="No name was typed."
+        return 1
+        ;;
+    *[!A-Za-z0-9._-]*)
+        _ca_err="A name takes letters, digits, . _ - only."
+        return 1
         ;;
     esac
 
-    _ca_ok=0
-    _ca_guest=$_ca_name
+    case "$2" in
+    '' | *[!\ ]*) ;;
+    *) set -- "$1" "" "$3" ;;
+    esac
 
-    # The name here: GUEST-DOM0 to start with, which still finds the guest
-    if ui_prompt "Name of $_ca_guest here (letters, digits, . _ -)" "$_ca_guest-$_ca_dom0"; then
-        _ca_name=$answer
-
-        case "$_ca_name" in
-        '' | *[!A-Za-z0-9._-]*) ;;
-        *)
-            if ui_prompt "Address of $_ca_name ([USER@]ADDRESS, then port= via= and the like)" "root@$_ca_guest"; then
-                _ca_ok=1
-            fi
-            ;;
-        esac
-    fi
-
-    ui_term_raw
-    ui_invalidate
-
-    case "$_ca_name" in
-    '' | *[!A-Za-z0-9._-]*)
-        c_msg="'$_ca_name': a name takes letters, digits, . _ - only"
-        return 0
+    case "$2" in
+    '')
+        _ca_err="No address was typed."
+        return 1
+        ;;
+    *"	"* | *"#"*)
+        _ca_err="No tabs or # in the address, please."
+        return 1
         ;;
     esac
 
-    case "$_ca_ok:$answer" in
-    0:* | 1:) return 0 ;;
-    *"	"*)
-        c_msg="no tabs in the address, please"
-        return 0
-        ;;
-    esac
-
-    case " $answer " in
+    case " $2 " in
     *" on="*) ;;
-    *) answer="$answer on=$_ca_dom0" ;;
+    *) set -- "$1" "$2 on=$3" ;;
     esac
 
     _ca_file=$(hosts_file)
@@ -15303,7 +15349,7 @@ center_add() {
     fi
 
     hosts_scan keys >"$stage/ca.keys"
-    printf '%s %s\n' "$_ca_name" "$answer" >>"$_ca_file"
+    printf '%s %s\n' "$1" "$2" >>"$_ca_file"
 
     # Its name here: the one typed, or NAME-DOM0 when the name is there
     # with on= another host already (see hosts_scan)
@@ -15311,16 +15357,71 @@ center_add() {
 
     if [ -n "$(hosts_twice | awk -F '\t' -v n="$_ca_key" '$1 == n')" ]; then
         cp "$stage/hosts.before" "$_ca_file"
-        c_msg="$_ca_name is in $(hosts_file) already; again only with on= another host on each line"
-        return 0
+        _ca_err="$1 is in the hosts file already. Take another name, or give each of the two lines an on= of its own (the host it runs on)."
+        return 1
     fi
 
     # The line as host_resolve reads it, or the file as it was
     if ! _ca_err=$( (host_resolve "$_ca_key") 2>&1); then
         cp "$stage/hosts.before" "$_ca_file"
-        c_msg="not added: $(printf '%s' "$_ca_err" | tail -n 1)"
-        return 0
+        _ca_err=${_ca_err:-The line cannot be read.}
+        return 1
     fi
+}
+
+# center_add - the selected guest into the hosts file, at the address
+# typed (root@NAME to start with) and on= its dom0, so it stays under it
+# while it is not running. What is not taken is said in a dialog, from
+# which it is corrected as it was typed
+center_add() {
+    _ca_row=$(center_field 1)
+    _ca_row=${_ca_row#guest:}
+    _ca_dom0=${_ca_row%%:*}
+    _ca_guest=${_ca_row#*:}
+    # The name here: GUEST-DOM0 to start with, which still finds the guest
+    _ca_name="$_ca_guest-$_ca_dom0"
+    _ca_rest="root@$_ca_guest"
+
+    while :; do
+
+        if ! ui_prompt "Name of $_ca_guest here (letters, digits, . _ -)" "$_ca_name"; then
+            ui_term_raw
+            ui_invalidate
+            return 0
+        fi
+
+        _ca_name=$answer
+        _ca_typed=$_ca_name
+        _ca_hint=""
+
+        # A name that cannot be one is said before the address is asked for
+        case "$_ca_name" in
+        '' | *[!A-Za-z0-9._-]*) ;;
+        *)
+            if ! ui_prompt "Address of $_ca_name ([USER@]ADDRESS, then port= via= and the like)" "$_ca_rest"; then
+                ui_term_raw
+                ui_invalidate
+                return 0
+            fi
+
+            _ca_rest=$answer
+            _ca_typed="$_ca_name $_ca_rest"
+            _ca_hint=$line_takes
+            ;;
+        esac
+
+        ui_term_raw
+        ui_invalidate
+
+        if center_add_host "$_ca_name" "$_ca_rest" "$_ca_dom0"; then
+            break
+        fi
+
+        if ! ui_modal_fix "$_ca_guest was not added" "$_ca_err" "$_ca_typed" "$_ca_hint"; then
+            c_msg="$_ca_guest was not added"
+            return 0
+        fi
+    done
 
     # A host of that name there already is NAME-ITSHOST now, its state too
     hosts_rekey "$stage/ca.keys" >/dev/null 2>&1 || true
@@ -15511,30 +15612,41 @@ hosts_line_of() {
 # center_rename - the selected host under a new name, typed
 center_rename() {
     _cr_old=$(center_field 1)
-    _cr_ok=0
+    _cr_new=$_cr_old
 
-    if ui_prompt "New name of $_cr_old (letters, digits, . _ -)" "$_cr_old"; then
-        _cr_ok=1
-    fi
+    while :; do
+        _cr_ok=0
 
-    ui_term_raw
-    ui_invalidate
+        if ui_prompt "New name of $_cr_old (letters, digits, . _ -)" "$_cr_new"; then
+            _cr_ok=1
+        fi
 
-    if [ "$_cr_ok" = 0 ] || [ -z "$answer" ] || [ "$answer" = "$_cr_old" ]; then
-        return 0
-    fi
+        ui_term_raw
+        ui_invalidate
 
-    if _cr_err=$( (host_rename "$_cr_old" "$answer") 2>&1); then
-        # Its name here: the new one, or NAME-ON (see hosts_scan)
-        _cr_new=$(printf '%s\n' "$_cr_err" | sed -n 's/^hosts file: .* is \([^ ]*\) now$/\1/p' | head -n 1)
-        _cr_new=${_cr_new:-$answer}
-        # shellcheck disable=SC2086
-        c_open=$(printf '%s\n' $c_open | awk -v o="$_cr_old" -v n="$_cr_new" '$0 == o { $0 = n } { print }' | tr '\n' ' ')
-        center_load
-        c_msg="$_cr_old is $_cr_new now"
-    else
-        c_msg="not renamed: $(printf '%s' "$_cr_err" | tail -n 1 | sed 's/^deploy.sh: //')"
-    fi
+        if [ "$_cr_ok" = 0 ] || [ -z "$answer" ] || [ "$answer" = "$_cr_old" ]; then
+            return 0
+        fi
+
+        _cr_new=$answer
+
+        if _cr_err=$( (host_rename "$_cr_old" "$_cr_new") 2>&1); then
+            break
+        fi
+
+        if ! ui_modal_fix "$_cr_old was not renamed" "${_cr_err:-It did not work.}" "$_cr_new"; then
+            c_msg="$_cr_old was not renamed"
+            return 0
+        fi
+    done
+
+    # Its name here: the new one, or NAME-ON (see hosts_scan)
+    _cr_key=$(printf '%s\n' "$_cr_err" | sed -n 's/^hosts file: .* is \([^ ]*\) now$/\1/p' | head -n 1)
+    _cr_new=${_cr_key:-$_cr_new}
+    # shellcheck disable=SC2086
+    c_open=$(printf '%s\n' $c_open | awk -v o="$_cr_old" -v n="$_cr_new" '$0 == o { $0 = n } { print }' | tr '\n' ' ')
+    center_load
+    c_msg="$_cr_old is $_cr_new now"
 }
 
 # center_follow NAME - the run log as it grows, on the plain terminal;
@@ -18145,39 +18257,22 @@ center_copy() {
     fi
 }
 
-# center_address NAME - the rest of its line in the hosts file (address
-# and options), typed anew; a line host_resolve does not take is put back
-center_address() {
-    if center_theirs "the address of a host" "$1"; then
-        return 0
-    fi
+# center_address_set LINE REST - line LINE of the hosts file with REST
+# after its name; the name of the host here goes to _cad_key. What cannot
+# be read is put back, the reason is in _cad_err and it returns 1
+center_address_set() {
+    _cad_err=""
 
-    _cad_file=$(hosts_file)
-    _cad_line=$(hosts_line_of "$1")
-    _cad_now=$(awk -v l="$_cad_line" 'FNR == l { sub(/#.*/, ""); sub(/^[ \t]*[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$_cad_file")
-    _cad_ok=0
-
-    if ui_prompt "Address of $1 and its options ([USER@]ADDRESS port= via= alt= group= on= tags=)" "$_cad_now"; then
-        _cad_ok=1
-    fi
-
-    ui_term_raw
-    ui_invalidate
-
-    if [ "$_cad_ok" = 0 ] || [ -z "$answer" ] || [ "$answer" = "$_cad_now" ]; then
-        return 0
-    fi
-
-    case "$answer" in
+    case "$2" in
     *"	"* | *"#"*)
-        c_msg="no tabs or # in the line, please"
-        return 0
+        _cad_err="No tabs or # in the line, please."
+        return 1
         ;;
     esac
 
     cp "$_cad_file" "$stage/hosts.before"
     hosts_scan keys >"$stage/cad.keys"
-    awk -v l="$_cad_line" -v rest="$answer" '
+    awk -v l="$1" -v rest="$2" '
         FNR == l {
             name = $0
             sub(/^[ \t]*/, "", name)
@@ -18189,18 +18284,58 @@ center_address() {
     cat "$stage/hosts.new" >"$_cad_file"
 
     # Its name here may change with on= (see hosts_scan)
-    _cad_key=$(hosts_scan keys | awk -F '\t' -v l="$_cad_line" '$1 == l { print $2 }')
+    _cad_key=$(hosts_scan keys | awk -F '\t' -v l="$1" '$1 == l { print $2 }')
 
     if ! _cad_err=$( (host_resolve "$_cad_key") 2>&1); then
-        cp "$stage/hosts.before" "$_cad_file"
-        c_msg="not changed: $(printf '%s' "$_cad_err" | tail -n 1 | sed 's/^deploy.sh: //')"
+        cat "$stage/hosts.before" >"$_cad_file"
+        _cad_err=${_cad_err:-The line cannot be read.}
+        return 1
+    fi
+}
+
+# center_address NAME - the rest of its line in the hosts file (address
+# and options), typed anew; one that host_resolve does not take is said in
+# a dialog, from which it is corrected as it was typed
+center_address() {
+    if center_theirs "the address of a host" "$1"; then
         return 0
     fi
+
+    _cad_file=$(hosts_file)
+    _cad_line=$(hosts_line_of "$1")
+    _cad_now=$(awk -v l="$_cad_line" 'FNR == l { sub(/#.*/, ""); sub(/^[ \t]*[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$_cad_file")
+    _cad_rest=$_cad_now
+
+    while :; do
+        _cad_ok=0
+
+        if ui_prompt "Address of $1 and its options ([USER@]ADDRESS port= via= alt= group= on= tags=)" "$_cad_rest"; then
+            _cad_ok=1
+        fi
+
+        ui_term_raw
+        ui_invalidate
+
+        if [ "$_cad_ok" = 0 ] || [ -z "$answer" ] || [ "$answer" = "$_cad_now" ]; then
+            return 0
+        fi
+
+        _cad_rest=$answer
+
+        if center_address_set "$_cad_line" "$_cad_rest"; then
+            break
+        fi
+
+        if ! ui_modal_fix "The address of $1 was not changed" "$_cad_err" "$_cad_rest" "$line_takes"; then
+            c_msg="the address of $1 was not changed"
+            return 0
+        fi
+    done
 
     hosts_rekey "$stage/cad.keys" >/dev/null 2>&1 || true
     hosts_tidy_file >/dev/null 2>&1 || true
     center_load
-    c_msg="$_cad_key is at $answer now; d deploys there"
+    c_msg="$_cad_key is at $_cad_rest now; d deploys there"
 }
 
 # center_goto NAME - the cursor on the row of NAME, when it is shown

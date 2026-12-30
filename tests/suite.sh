@@ -12346,6 +12346,97 @@ Already there, left out: db"
 assert_eq "D: the deploy with the gate" "$top/tools/deploy.sh --gate web j1" "$(cat "$work/gact/bg" 2>/dev/null)"
 gact "g y" db b root "$ghome/conf/laptop4.conf"
 assert_eq "gate box ticked by hand" "$top/tools/deploy.sh --run=reboot-if-needed --gate db" "$(cat "$work/gact/bg" 2>/dev/null)"
+# a, n and the address of a host: what is not taken is said in a dialog
+# with all of the reason, Enter there goes back to what was typed, Esc
+# leaves the hosts file as it was
+# shellcheck disable=SC2317,SC2329
+hfix() {
+    (
+        eval "$(sed -n '/^line_takes=/p; /^ui_modal_fix() {/,/^}/p; /^center_add_host() {/,/^}/p; /^center_add() {/,/^}/p; /^center_address_set() {/,/^}/p; /^center_address() {/,/^}/p; /^center_rename() {/,/^}/p' "$top/tools/deploy.sh")"
+        eval "$(sed -n '/^hosts_scan() {/,/^}/p; /^hosts_twice() {/,/^}/p; /^hosts_line_of() {/,/^}/p' "$top/tools/deploy.sh")"
+        stage=$work/hfix
+        c_msg=""
+        c_open=""
+        S_ERR=""
+        S_OFF=""
+        TERM_COLS=60
+        hosts_file() { echo "$work/hfix/hosts.conf"; }
+        host_resolve() {
+            if grep -q 'prot=' "$work/hfix/hosts.conf"; then
+                echo "deploy.sh: $work/hfix/hosts.conf: unknown option 'prot=22' for $1" >&2
+                exit 1
+            fi
+        }
+        host_rename() {
+            echo "deploy.sh: '$2' is taken" >&2
+            [ "$2" != www ]
+        }
+        center_field() { echo "$hf_row"; }
+        center_theirs() { return 1; }
+        center_load() { :; }
+        hosts_rekey() { :; }
+        hosts_tidy_file() { :; }
+        ui_term_raw() { :; }
+        ui_measure() { :; }
+        ui_invalidate() { :; }
+        # The next line of the file typed; "esc" goes back
+        ui_prompt() {
+            printf 'ask %s\n' "$2" >>"$work/hfix/seen"
+            answer=$(sed -n 1p "$work/hfix/typed")
+            sed 1d "$work/hfix/typed" >"$work/hfix/typed.new"
+            mv "$work/hfix/typed.new" "$work/hfix/typed"
+            [ "$answer" != esc ]
+        }
+        ui_box_draw() { printf 'box %s\n' "$@" >>"$work/hfix/seen"; }
+        tui_key() { echo "$hf_key"; }
+        : >"$work/hfix/seen"
+        "$@"
+        echo "msg $c_msg" >>"$work/hfix/seen"
+        cat "$work/hfix/seen"
+    )
+}
+mkdir -p "$work/hfix"
+printf 'dom0 root@10.0.0.1\nwww root@10.0.0.2 on=dom0\n' >"$work/hfix/hosts.conf"
+cp "$work/hfix/hosts.conf" "$work/hfix/hosts.was"
+hf_row="guest:dom0:ddns"
+hf_key=enter
+printf 'ddns\nroot@10.0.0.3 prot=22\nddns\nroot@10.0.0.3 port=22\n' >"$work/hfix/typed"
+hout=$(hfix center_add)
+assert_contains "add fails: a dialog" "$hout" "box ddns was not added"
+assert_contains "add fails: the reason, without the file's name" "$hout" "box unknown option 'prot=22' for ddns"
+assert_contains "add fails: what was typed" "$hout" "box   ddns root@10.0.0.3 prot=22"
+assert_contains "add fails: what goes there" "$hout" "box After the name: [USER@]ADDRESS"
+assert_contains "add fails: Enter goes back to the address as typed" "$hout" "ask root@10.0.0.3 prot=22"
+assert_contains "add fails: added after it was corrected" "$(cat "$work/hfix/hosts.conf")" "ddns root@10.0.0.3 port=22 on=dom0"
+assert_not_contains "add fails: the wrong line is gone" "$(cat "$work/hfix/hosts.conf")" "prot="
+cp "$work/hfix/hosts.was" "$work/hfix/hosts.conf"
+hf_key=esc
+printf 'www\nroot@10.0.0.3\n' >"$work/hfix/typed"
+hout=$(hfix center_add)
+assert_contains "add fails: the name is there already" "$hout" "www is in the hosts file already."
+assert_contains "add fails: left" "$hout" "msg ddns was not added"
+printf 'dd ns\n' >"$work/hfix/typed"
+hout=$(hfix center_add)
+assert_contains "add fails: not a name" "$hout" "box A name takes letters, digits, . _ - only."
+assert_not_contains "add fails: not a name, nothing about addresses" "$hout" "After the name"
+printf 'ddns\n \n' >"$work/hfix/typed"
+assert_contains "add fails: no address" "$(hfix center_add)" "box No address was typed."
+printf 'ddns\nroot@10.0.0.3 # mine\n' >"$work/hfix/typed"
+assert_contains "add fails: a comment" "$(hfix center_add)" "box No tabs or # in the address, please."
+printf 'ddns\nesc\n' >"$work/hfix/typed"
+assert_not_contains "add: Esc says nothing" "$(hfix center_add)" "box "
+printf 'root@10.0.0.9 prot=22\n' >"$work/hfix/typed"
+hout=$(hfix center_address www)
+assert_contains "address not taken: a dialog" "$hout" "box The address of www was not changed"
+assert_contains "address not taken: the reason" "$hout" "box unknown option 'prot=22' for www"
+assert_eq "add, address: the hosts file is as it was" "$(cat "$work/hfix/hosts.was")" "$(cat "$work/hfix/hosts.conf")"
+hf_row=dom0
+hf_key=enter
+printf 'www\nxen1\n' >"$work/hfix/typed"
+hout=$(hfix center_rename)
+assert_contains "rename not taken: a dialog" "$hout" "box 'www' is taken"
+assert_contains "rename not taken: back to what was typed" "$hout" "ask www"
+assert_contains "rename: done after that" "$hout" "msg dom0 is xen1 now"
 # The p dialog, e: a path more for BACKUP_EXTRA, set with a deploy as
 # root; through the gate it is not
 # shellcheck disable=SC2317,SC2329
