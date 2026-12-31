@@ -1488,8 +1488,9 @@
             offer.push(row.snap === "on" ? "snapshot_off" : "snapshot_on");
         }
 
-        // The WireGuard watchdog, once the host has said whether it has one
-        if (row.info.wgw) {
+        // The WireGuard watchdog, once the host has said whether it has
+        // one; on a router it takes root, which no web has
+        if (row.info.wgw && row.state !== "router") {
             offer.push(row.info.wgw.startsWith("on") ? "wg_watch_off" : "wg_watch_on");
         }
 

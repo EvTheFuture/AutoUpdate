@@ -1,7 +1,9 @@
 # OpenWrt routers
 
-A router is a host of the hosts file like any other, but nothing is
-installed on it: the control center does all of it over ssh, as root. An
+A router is a host of the hosts file like any other, but autoupgrade is
+not installed on it: the control center does all of it over ssh, as root.
+The [WireGuard watchdog](#the-wireguard-watchdog) is there only when you
+turn it on. An
 upgrade is a new image with the packages the router has, not an upgrade of
 packages in place (OpenWrt advises against `apk upgrade` and
 `opkg upgrade`: the kernel and its modules never change that way).
@@ -25,6 +27,7 @@ answer makes it known as a router. One from before 24.10 is taken further
 | `b` | `--run=reboot-if-needed` | the same, then **flashed**: gone for some minutes |
 | `U`, `B` | `--run=release-upgrade[,reboot-if-needed]` | as `u` and `b`, to the next release series (25.12 to the one after it) |
 | `O` | `--reboot` | reboot |
+| `w` | `--set WG_WATCH=yes`, `=no` | the [WireGuard watchdog](#the-wireguard-watchdog) on or off |
 | `d` | | nothing; with the gate ticked, see [Without root](#looking-at-it-without-root) |
 | | `--run=dry-run` | only looks at what is newer, no backup, no image |
 
@@ -40,7 +43,7 @@ A WireGuard interface on which no peer had a handshake in the last five
 minutes gets a note in the overview. Not a server: when none of its peers
 has an `endpoint_host` in the settings, only the others can start those
 tunnels, and nobody being there is no fault. Nothing restarts a tunnel on
-a router, the [WireGuard watchdog](wg-watch.md) is not installed there.
+a router unless the [WireGuard watchdog](#the-wireguard-watchdog) is on.
 
 ## An old router
 
@@ -126,6 +129,27 @@ sysupgrade -f /tmp/config.tar.gz /tmp/openwrt-25.12.5-....bin
 Only the settings: `sysupgrade -r /tmp/config.tar.gz`, then a reboot. A
 partition of `flash/` is only written back when it is damaged, by the page
 of the model.
+
+## The WireGuard watchdog
+
+`w` in the overview, or `autoupgrade-deploy --set WG_WATCH=yes ap001`. It
+takes root on the router, so not from the web or through the gate. What it
+does with a tunnel that is stuck is in [wg-watch.md](wg-watch.md); the
+restart is `ifup` of the interface here. It puts there, and lists each
+time what it changed:
+
+| | |
+|---|---|
+| `/usr/local/libexec/autoupgrade-wg-watch` | the watchdog |
+| `/etc/autoupgrade/wg-watch` | its settings: `WG_WATCH_INTERFACES`, `WG_WATCH_STALE` and `WG_WATCH_ACTION`, given with `--set` |
+| `/etc/crontabs/root` | a line that runs it every minute |
+| `/etc/sysupgrade.conf` | lines that keep the two files over an upgrade, and the crontab where `sysupgrade` does not keep it anyway |
+
+The overview and the details show how it goes with the next refresh. On
+the router: `logread -e wg-watch`. A router sends no mail of its own.
+`w` once more, or `--set WG_WATCH=no`, takes it all away again.
+
+It helps a tunnel, not a router that hangs: that one runs no cron either.
 
 ## The web: looking at it and its backup, without root
 

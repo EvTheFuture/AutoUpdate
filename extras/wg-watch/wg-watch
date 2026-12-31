@@ -28,16 +28,17 @@
 #
 # What it does, a step each minute while the tunnel stays stuck:
 #   1. a new source port: wg set IF listen-port 0   (action rebind, both)
-#   2. the interface down and up again by what manages it: the wg-quick
-#      service (systemd or OpenRC), ifupdown, NetworkManager, or wg-quick
-#      itself                                        (action restart, both)
+#   2. the interface down and up again by what manages it: netifd
+#      (OpenWrt), the wg-quick service (systemd or OpenRC), ifupdown,
+#      NetworkManager, or wg-quick itself            (action restart, both)
 #   3. then again after 5, 10, 20, 40 and every 60 minutes, and it says
 #      once that it could not bring the tunnel back
 # An interface with a port in its settings gets that one back at the next
 # look when the new one did not help, whatever else is done or not.
 #
 # Settings: /etc/autoupgrade/wg-watch, KEY=VALUE a line, written by
-# tools/wg-watch-setup.sh from the host's autoupgrade settings:
+# tools/wg-watch-setup.sh from the host's autoupgrade settings (on an
+# OpenWrt router by tools/router-watch.sh):
 #   interfaces  the ones to watch, comma separated; empty for all
 #   stale       seconds without a handshake before a peer can be stuck
 #   action      both (a new port, then a restart), rebind, restart
@@ -58,6 +59,12 @@ set -u
 ROOT=${ROOT:-}
 conf=${WG_WATCH_CONF:-$ROOT/etc/autoupgrade/wg-watch}
 run=${WG_WATCH_RUN:-$ROOT/run/autoupgrade-wg-watch}
+
+# A router has /var/run only, in RAM: a /run made here would be on flash
+if [ -z "${WG_WATCH_RUN:-}" ] && [ ! -d "$ROOT/run" ]; then
+    run=$ROOT/var/run/autoupgrade-wg-watch
+fi
+
 now=${WG_WATCH_NOW:-$(date +%s)}
 
 # setting KEY DEFAULT - a value of the settings file, checked by its user
@@ -273,11 +280,13 @@ settings_of() {
         END { print port + 0, n + 0 }' "$_so_file"
 }
 
-# manager IF - what manages IF, the first that fits: systemd (wg-quick@IF),
-# openrc (wg-quick.IF), ifupdown, nm (NetworkManager), wg-quick (a
+# manager IF - what manages IF, the first that fits: netifd (OpenWrt),
+# systemd (wg-quick@IF), openrc (wg-quick.IF), ifupdown, nm (NetworkManager), wg-quick (a
 # configuration in /etc/wireguard), or none
 manager() {
-    if [ -d "$ROOT/run/systemd/system" ] && systemctl is-active --quiet "wg-quick@$1" 2>/dev/null; then
+    if command -v uci >/dev/null 2>&1 && [ "$(uci -q get "network.$1.proto")" = wireguard ]; then
+        echo netifd
+    elif [ -d "$ROOT/run/systemd/system" ] && systemctl is-active --quiet "wg-quick@$1" 2>/dev/null; then
         echo systemd
     elif [ -e "$ROOT/etc/init.d/wg-quick.$1" ] && rc-service "wg-quick.$1" status >/dev/null 2>&1; then
         echo openrc
@@ -297,6 +306,8 @@ manager() {
 # does, or when that failed
 restart() {
     case "$(manager "$1")" in
+    # Down first, by itself
+    netifd) ifup "$1" ;;
     systemd) systemctl restart "wg-quick@$1" ;;
     openrc) rc-service "wg-quick.$1" restart ;;
     ifupdown)

@@ -10927,6 +10927,48 @@ ow r1
 assert_contains "router: a deploy installs nothing" "$out" "nothing is installed on it"
 assert_eq "router: nothing is there" no "$([ -e "$work/owstate/dest/usr/local/sbin/autoupgrade" ] && echo yes || echo no)"
 
+# The WireGuard watchdog on a router: what it puts there, said line by
+# line, again without a change, its settings, and gone again
+printf '0 4 * * * /root/mine.sh' >"$work/ow.cron"
+mkdir -p "$owrt/etc/crontabs" "$owrt/etc/init.d"
+cp "$work/ow.cron" "$owrt/etc/crontabs/root"
+# shellcheck disable=SC2016
+echo '	local loglevel="${cronloglevel:-5}"; procd_append_param command -l "${loglevel:-5}"' >"$owrt/etc/init.d/cron"
+ow --set WG_WATCH=yes --set MAIL_TO=me@example.org r1
+assert_rc "router watch: on" 0
+assert_contains "router watch: the program" "$out" "router:   /usr/local/libexec/autoupgrade-wg-watch: created"
+assert_contains "router watch: its settings" "$out" "router:   /etc/autoupgrade/wg-watch: created with interfaces= stale=180 action=both notify=no"
+assert_contains "router watch: the crontab" "$out" "router:   /etc/crontabs/root: added the line: * * * * * /usr/local/libexec/autoupgrade-wg-watch >/dev/null 2>&1"
+assert_contains "router watch: kept over an upgrade" "$out" "router:   /etc/sysupgrade.conf: added the line: /usr/local/libexec/autoupgrade-wg-watch"
+assert_contains "router watch: the crontab too, when sysupgrade leaves it out" "$out" "router:   /etc/sysupgrade.conf: added the line: /etc/crontabs/root"
+assert_contains "router watch: a cron that logs every run" "$out" "cron writes every run to the log here"
+assert_contains "router watch: a setting of autoupgrade" "$out" "r1: not for a router: MAIL_TO"
+assert_contains "router watch: says so" "$out" "r1: done, the WireGuard watchdog looks at its tunnels every minute"
+assert_eq "router watch: what is there" "yes 2 1" "$([ -x "$owrt/usr/local/libexec/autoupgrade-wg-watch" ] && echo yes || echo no) $(grep -c . "$owrt/etc/crontabs/root") $(grep -c '^0 4 \* \* \* /root/mine.sh$' "$owrt/etc/crontabs/root")"
+assert_eq "router watch: autoupgrade itself is not there" no "$([ -e "$owrt/usr/local/sbin/autoupgrade" ] || [ -e "$owrt/etc/autoupgrade/autoupgrade.conf" ] && echo yes || echo no)"
+assert_contains "router watch: in the cache" "$(cat "$work/owstate/status")" " wgw=on "
+ow --set WG_WATCH=yes r1
+assert_contains "router watch: a second time" "$out" "router: nothing had to be changed: it is all as it was"
+assert_contains "router watch: all that is there" "$out" "router: all that the WireGuard watchdog has on this router:"
+ow --set WG_WATCH_ACTION=restart --set "WG_WATCH_INTERFACES=wg0 wg1" r1
+assert_contains "router watch: other settings" "$out" "router:   /etc/autoupgrade/wg-watch: changed to interfaces=wg0,wg1 stale=180 action=restart notify=no"
+ow --set WG_WATCH_STALE=60 r1
+assert_contains "router watch: a value it cannot have" "$out" "r1: not changed: WG_WATCH_STALE is 150 or more"
+assert_eq "router watch: and nothing was changed" "stale=180" "$(grep '^stale=' "$owrt/etc/autoupgrade/wg-watch")"
+mkdir -p "$owrt/var/run/autoupgrade-wg-watch"
+printf 'status=stuck\ncount=2\nlast=1796240000\nsince=1796241000\n' >"$owrt/var/run/autoupgrade-wg-watch/wg0.state"
+ow --refresh r1
+assert_contains "router watch: what it knows, at a refresh" "$(cat "$work/owstate/status")" " wgw=on,wg0:stuck:2:1796240000:1796241000:0 "
+ow --set WG_WATCH=no r1
+assert_contains "router watch: off" "$out" "router:   /etc/autoupgrade/wg-watch: removed"
+assert_contains "router watch: off says so" "$out" "r1: done, without the WireGuard watchdog"
+assert_eq "router watch: nothing of it stays" "no no no" "$([ -e "$owrt/usr/local" ] && echo yes || echo no) $([ -e "$owrt/etc/autoupgrade" ] && echo yes || echo no) $(grep -q wg-watch "$owrt/etc/sysupgrade.conf" "$owrt/etc/crontabs/root" && echo yes || echo no)"
+assert_eq "router watch: the crontab of the owner stays" "0 4 * * * /root/mine.sh" "$(cat "$owrt/etc/crontabs/root")"
+ow --set WG_WATCH_ACTION=rebind r1
+assert_contains "router watch: a setting without it" "$out" "the WireGuard watchdog is not on this router: WG_WATCH=yes puts it there"
+ow_reset
+ow --refresh r1
+
 # Its backup: what was changed on it, its settings, its calibration
 ow --backup r1
 assert_contains "router: backup" "$out" "r1: system saved"
@@ -13729,6 +13771,17 @@ esac
 STUB
 chmod +x "$ww/uci/uci"
 assert_eq "wg-watch: settings of OpenWrt" "3333 1|4444 0" "$(wg_settings wg0)|$(wg_settings wg1)"
+# On a router ifup of netifd does the restart, and what is kept is in
+# /var/run when there is no /run
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "ifup $*" >>"%s/log"\n' "$ww" >"$ww/uci/ifup"
+chmod +x "$ww/uci/ifup"
+wg_reset restart
+wg_dump 4000 500 600 25
+PATH="$ww/uci:$ww/bin:$PATH" ROOT="$ww/root" WG_WATCH_NOW=5000 $AU_TEST_SHELL "$top/extras/wg-watch/wg-watch" >/dev/null 2>&1
+assert_contains "wg-watch: a restart on OpenWrt" "$(cat "$ww/log")" "ifup wg0"
+assert_contains "wg-watch: a restart on OpenWrt, said" "$(cat "$ww/log")" "a restart (netifd) (step 1)"
+assert_eq "wg-watch: no /run, so /var/run" "no yes" "$([ -e "$ww/root/run" ] && echo yes || echo no) $([ -f "$ww/root/var/run/autoupgrade-wg-watch/wg0.state" ] && echo yes || echo no)"
 rm -rf "$ww/root/etc/systemd" "$ww/root/etc/NetworkManager"
 : >"$ww/root/etc/wireguard/wg0.conf"
 # The setup: installed, renewed and taken away as the settings say

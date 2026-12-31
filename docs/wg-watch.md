@@ -22,7 +22,8 @@ All of these are a deploy that sets `WG_WATCH`; the watchdog is installed
 with it and looks at the tunnels every minute from then on. `WG_WATCH=no`
 takes it away again, and so does removing autoupgrade.
 
-It runs on Alpine (also diskless), Debian and PiKVM. On PiKVM it needs no
+It runs on Alpine (also diskless), Debian and PiKVM, and on
+[OpenWrt routers](openwrt.md#the-wireguard-watchdog). On PiKVM it needs no
 writable file system between deploys: what it remembers is in `/run`.
 
 ## Stuck or only quiet
@@ -62,7 +63,7 @@ For a stuck interface, a step each minute:
 1. **A new source port:** `wg set IF listen-port 0`. The tunnel keeps its
    keys and addresses; only the socket is opened again.
 2. **Down and up** by what manages the interface, the first that fits:
-   the `wg-quick@IF` service (systemd), the `wg-quick.IF` service
+   `ifup` (OpenWrt), the `wg-quick@IF` service (systemd), the `wg-quick.IF` service
    (OpenRC), ifupdown (`ifdown`, `ifup`), NetworkManager, or `wg-quick`
    itself with `/etc/wireguard/IF.conf`.
 3. Still stuck: it says once that it could not bring the tunnel back
@@ -137,6 +138,6 @@ Notifications go through the channels of the reports (`MAIL_TO`,
 
 - It cannot help when the other side is down, or when the router in
   between drops everything. It then backs off and says so.
-- It does not run on routers that are no hosts of autoupgrade (OpenWrt).
+- On an OpenWrt router there are no notifications: the overview shows it.
 - systemd-networkd interfaces get only the new source port: there is no
   restart for them here.

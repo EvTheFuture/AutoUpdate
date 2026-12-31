@@ -8720,8 +8720,84 @@ echo \"#hostkey \${k:--}\"" >"$_rm_dir/look.out" 2>&1; then
     fi
 }
 
+# router_watch DIR - --set WG_WATCH=yes|no (and WG_WATCH_...) on a router:
+# the WireGuard watchdog there, by tools/router-watch.sh, which says what
+# it changed on the router. The other settings are those of a program a
+# router does not have. False when it did not work
+# shellcheck disable=SC2317,SC2329
+router_watch() {
+    _rg_dir=$1
+    _rg_env=""
+    _rg_not=""
+
+    for _rg_f in "$stage/raw/settings"/*; do
+        [ -f "$_rg_f" ] || continue
+        _rg_v=$(cat "$_rg_f")
+
+        case "$_rg_v" in
+        *[!A-Za-z0-9_.,\ -]*) _rg_v="?" ;;
+        esac
+
+        case "${_rg_f##*/}" in
+        WG_WATCH) _rg_env="$_rg_env RW_WATCH='$_rg_v'" ;;
+        WG_WATCH_INTERFACES) _rg_env="$_rg_env RW_INTERFACES='$_rg_v'" ;;
+        WG_WATCH_STALE) _rg_env="$_rg_env RW_STALE='$_rg_v'" ;;
+        WG_WATCH_ACTION) _rg_env="$_rg_env RW_ACTION='$_rg_v'" ;;
+        *) _rg_not="$_rg_not ${_rg_f##*/}" ;;
+        esac
+    done
+
+    if [ -n "$_rg_not" ]; then
+        echo "==> $h_name: not for a router:$_rg_not"
+    fi
+
+    if [ -z "$_rg_env" ]; then
+        return 0
+    fi
+
+    if [ "$access" = gate ]; then
+        echo "==> $h_name: ${o_yellow}not changed${o_off}: the WireGuard watchdog of a router takes root on it: from a machine that has it, not through the gate"
+        printf '%s: the WireGuard watchdog was not changed: that takes root on the router\n' "$h_name" >>"$_rg_dir/problem"
+        phase_set "$_rg_dir" "done, not changed: it takes root on the router"
+        return 1
+    fi
+
+    phase_set "$_rg_dir" "setting up the WireGuard watchdog"
+    mkdir -p "$_rg_dir/watch"
+    cp "$top/extras/wg-watch/wg-watch" "$top/tools/router-watch.sh" "$_rg_dir/watch/"
+
+    # shellcheck disable=SC2086
+    if (cd "$_rg_dir/watch" && tar -cf - wg-watch router-watch.sh) |
+        limited $ssh_cmd $h_opts "$h_target" "set -e
+t=\$(mktemp -d)
+trap 'rm -rf \"\$t\"' EXIT
+tar -xf - -C \"\$t\"
+ROOT='${DEPLOY_REMOTE_ROOT:-}'$_rg_env sh \"\$t/router-watch.sh\" \"\$t/wg-watch\"" >"$_rg_dir/watch.out" 2>&1; then
+        cat "$_rg_dir/watch.out"
+    else
+        cat "$_rg_dir/watch.out"
+        _rg_why=$(tail -n 1 "$_rg_dir/watch.out" | sed 's/^router-watch: //')
+        echo "==> $h_name: ${o_yellow}not changed${o_off}: ${_rg_why:-the router did not answer}"
+        printf '%s: the WireGuard watchdog was not set up: %s\n' "$h_name" "${_rg_why:-the router did not answer}" >>"$_rg_dir/problem"
+        phase_set "$_rg_dir" "done, the WireGuard watchdog was not set up"
+        return 1
+    fi
+
+    if ssh_long "$(refresh_script)" >"$_rg_dir/reply" 2>/dev/null && grep -q '^#router ' "$_rg_dir/reply"; then
+        status_of_reply "$_rg_dir/reply" >"$_rg_dir/status"
+    fi
+
+    if grep -q '^router: nothing of the WireGuard watchdog' "$_rg_dir/watch.out"; then
+        echo "==> $h_name: ${o_green}done${o_off}, without the WireGuard watchdog"
+        phase_set "$_rg_dir" "done, without the WireGuard watchdog"
+    else
+        echo "==> $h_name: ${o_green}done${o_off}, the WireGuard watchdog looks at its tunnels every minute"
+        phase_set "$_rg_dir" "done, the WireGuard watchdog is on"
+    fi
+}
+
 # router_deploy DIR - a router in a deploy or a run: nothing is installed
-# on it. With --run its image is made and tried out, with
+# on it but the WireGuard watchdog, when that is asked for. With --run its image is made and tried out, with
 # reboot-if-needed it is flashed as well, with release-upgrade it is one
 # of the next series. A backup comes first, always. The checks, the build
 # and the flash are steps of tools/router.sh; what may not go wrong is
@@ -8733,7 +8809,7 @@ router_deploy() {
     echo 0 >"$_ro_dir/rc"
 
     if [ "$uninstall" = 1 ]; then
-        echo "==> $h_name: an OpenWrt router, autoupgrade was never on it"
+        echo "==> $h_name: an OpenWrt router, autoupgrade was never on it (--set WG_WATCH=no takes the WireGuard watchdog away)"
         phase_set "$_ro_dir" "done, a router: nothing to remove"
         return 0
     fi
@@ -8741,6 +8817,13 @@ router_deploy() {
     if [ -n "${gate_env:-}" ] && [ "$run_now" != 1 ]; then
         router_monitor "$_ro_dir"
         return 0
+    fi
+
+    if [ -d "$stage/raw/settings" ]; then
+
+        if ! router_watch "$_ro_dir" || [ "$run_now" != 1 ]; then
+            return 0
+        fi
     fi
 
     if [ "$run_now" != 1 ]; then
@@ -10797,6 +10880,23 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
                     printf "%s%s:%d/%d%s", (i > 1 ? "," : ""), name[i], ok[name[i]], all[name[i]], ((name[i] in conf) && !(name[i] in out) ? ":in" : "")
             }')
     fi
+    # Its WireGuard watchdog, as in remote_info_script; what it knows is
+    # in /var/run on a router
+    r_wgw=""
+    if [ -e "$ROOT/etc/autoupgrade/wg-watch" ]; then
+        r_wgw=on
+        for r_f in "$ROOT"/run/autoupgrade-wg-watch/*.state "$ROOT"/var/run/autoupgrade-wg-watch/*.state; do
+            if [ -f "$r_f" ]; then
+                r_n=${r_f##*/}
+                r_n="$(awk -F = -v n="${r_n%.state}" '{ v[$1] = $2 } END { printf "%s:%s:%d:%d:%d:%d", n, (v["status"] == "" ? "ok" : v["status"]), v["count"], v["last"], v["since"], v["nokeep"] }' "$r_f" | tr -c 'A-Za-z0-9_.:-' '_')"
+                # Both names can be the same directory
+                case ",$r_wgw," in
+                *",$r_n,"*) ;;
+                *) r_wgw="$r_wgw,$r_n" ;;
+                esac
+            fi
+        done
+    fi
     r_gate=""
     if [ -x "$ROOT/etc/autoupgrade-jump/gate" ]; then
         r_gate=$(awk -F : '$6 == "/etc/autoupgrade-jump" { print $1; exit }' "$ROOT/etc/passwd" 2>/dev/null | tr -c -d 'a-z0-9_-')
@@ -10804,7 +10904,7 @@ if [ "$(sed -n 's/^ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d "\"'")" = 
     echo "#router ${r_rel:-?}"
     echo "#host os=openwrt mode= xen=none guest= name=OpenWrt ${r_rel:-?}"
     echo "#sched none"
-    echo "#info next=- boot=${r_boot:--} run=- upg=- pkgs=- pending=0 rsched=0 rat=- running=0 kernel=$(uname -r 2>/dev/null) domus=- os=openwrt osver=${r_rel:--} pve=- deps=- waiting=- tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${r_gate:--} gopen=- snap=- snapown=0 snaps=- wgw=- logkb=- logfree=- model=$(r_word "$ROOT/tmp/sysinfo/model") board=$(r_word "$ROOT/tmp/sysinfo/board_name") target=$(r_get DISTRIB_TARGET) rev=$(r_get DISTRIB_REVISION) ovl=${r_ovl:--} wgr=${r_wg:--} logat=$(date +%s)"
+    echo "#info next=- boot=${r_boot:--} run=- upg=- pkgs=- pending=0 rsched=0 rat=- running=0 kernel=$(uname -r 2>/dev/null) domus=- os=openwrt osver=${r_rel:--} pve=- deps=- waiting=- tz=$(date +%Z 2>/dev/null | tr -d ' ' | grep . || echo -) tzoff=$(date +%z 2>/dev/null | grep . || echo -) gate=${r_gate:--} gopen=- snap=- snapown=0 snaps=- wgw=${r_wgw:--} logkb=- logfree=- model=$(r_word "$ROOT/tmp/sysinfo/model") board=$(r_word "$ROOT/tmp/sysinfo/board_name") target=$(r_get DISTRIB_TARGET) rev=$(r_get DISTRIB_REVISION) ovl=${r_ovl:--} wgr=${r_wg:--} logat=$(date +%s)"
     exit 0
 fi
 SCRIPT
@@ -17097,7 +17197,7 @@ center_act() {
     if [ -n "$_ca_rn" ]; then
 
         case "$c_act" in
-        d) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): nothing is installed on them." ;;
+        d) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): nothing is installed on them (w: the WireGuard watchdog)." ;;
         u | U) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, new image tried out, NOT flashed." ;;
         b | B) _ca_rnote="Routers ($(ui_cut "$_ca_rn" 30)): backup, new image, FLASHED: gone for minutes. Last, one by one." ;;
         esac
@@ -17996,6 +18096,12 @@ center_wg_watch() {
                 "gets a new source port, then a restart; a quiet one" \
                 "is left alone. e, Configure, has its settings" \
                 "(WG_WATCH_...). The notes and i show what it did."
+        fi
+
+        # shellcheck disable=SC2086
+        if [ "$_cg_to" = yes ] && [ -n "$(routers_among $_cg_hosts)" ]; then
+            printf '%s\n' "" "On a router: two files and a line in its crontab," \
+                "kept over an upgrade. The output lists them."
         fi
     } >"$stage/c.wgtext"
 
