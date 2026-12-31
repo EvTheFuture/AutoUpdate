@@ -13516,7 +13516,12 @@ cat >"$ww/bin/wg" <<STUB
 case "\$1 \$2 \${3:-}" in
 "show interfaces ") cat "$ww/interfaces" ;;
 "show "*" dump") cat "$ww/\$2.dump" ;;
-"set "*) echo "wg \$*" >>"$ww/log" ;;
+"show "*" listen-port") cat "$ww/port" ;;
+"set "*" listen-port")
+    echo "wg \$*" >>"$ww/log"
+    # 0: the kernel picks one
+    if [ "\$4" = 0 ]; then echo 40000; else echo "\$4"; fi >"$ww/port"
+    ;;
 esac
 STUB
 # shellcheck disable=SC2016
@@ -13642,6 +13647,90 @@ printf 'priv\tpub\t51820\toff\npeerA\t(none)\t192.0.2.1:51820\t10.0.0.0/24\t4000
 wg_look 5000
 assert_contains "wg-watch: a working peer is not cut off" "$(cat "$ww/log")" "1 peer(s) without a handshake for 16m, others work: left alone"
 assert_eq "wg-watch: a working peer, nothing done" "0 partly" "$(grep -c '^wg set\|^wg-quick' "$ww/log") $(wg_state status)"
+
+# A port of its own comes back when the new one did not help, also when
+# nothing is sent any more and no further step comes
+printf '[Interface]\nPrivateKey = x\nListenPort = 51820\n[Peer]\nPublicKey = y\nEndpoint = vpn.example.net:51820\n' >"$ww/root/etc/wireguard/wg0.conf"
+echo 51820 >"$ww/port"
+wg_reset
+wg_dump 4000 500 600 off
+wg_look 4900
+wg_dump 4000 500 900 off
+wg_look 4960
+assert_contains "wg-watch: its own port, step 1 is a new one" "$(cat "$ww/log")" "wg set wg0 listen-port 0"
+assert_eq "wg-watch: its own port, on another one" 40000 "$(cat "$ww/port")"
+: >"$ww/log"
+wg_look 5020
+assert_contains "wg-watch: its own port comes back, with nothing sent" "$(cat "$ww/log")" "wg set wg0 listen-port 51820"
+assert_contains "wg-watch: and says so" "$(cat "$ww/log")" "syslog: wg0: back on its own port 51820 (it was on 40000"
+: >"$ww/log"
+wg_look 5080
+assert_eq "wg-watch: its own port, only once" "" "$(cat "$ww/log")"
+wg_reset
+wg_dump 4000 500 600 25
+wg_look 5000
+wg_dump 5030 700 900 25
+wg_look 5060
+assert_eq "wg-watch: a new port that helps stays" 40000 "$(cat "$ww/port")"
+
+# A server: a port, and no peer with an endpoint in its settings. wg knows
+# where the client came from last, which is no endpoint of ours
+printf '[Interface]\nListenPort=51820 # ours\n[Peer]\nPublicKey = y\n#Endpoint = old.example.net:1\n' >"$ww/root/etc/wireguard/wg0.conf"
+echo 51820 >"$ww/port"
+wg_reset
+wg_dump 4000 500 600 25
+wg_look 5000
+wg_dump 4000 500 900 off
+wg_look 5060
+assert_eq "wg-watch: a server without clients is left alone" "" "$(cat "$ww/log")"
+assert_eq "wg-watch: a server without clients is ok" ok "$(wg_state status)"
+echo 40000 >"$ww/port"
+wg_look 5120
+assert_eq "wg-watch: a server left on another port gets its own back" 51820 "$(cat "$ww/port")"
+
+# The same from the files of systemd-networkd and NetworkManager, and uci
+mv "$ww/root/etc/wireguard/wg0.conf" "$ww/wg0.conf.kept"
+wg_settings() {
+    (
+        ROOT=$ww/root
+        PATH="$ww/uci:$PATH"
+        eval "$(sed -n '/^settings_of() {/,/^}/p' "$top/extras/wg-watch/wg-watch")"
+        settings_of "$1"
+    )
+}
+assert_eq "wg-watch: settings that are nowhere" "" "$(wg_settings wg0)"
+mkdir -p "$ww/root/etc/systemd/network" "$ww/root/etc/NetworkManager/system-connections" "$ww/uci"
+printf '[NetDev]\nName=wg0\nKind=wireguard\n[WireGuard]\nListenPort=1111\n[WireGuardPeer]\nEndpoint=a:1\n' >"$ww/root/etc/systemd/network/a.netdev"
+printf '[connection]\nid=home\ninterface-name=wg1\n[wireguard]\nlisten-port=2222\n[wireguard-peer.abc=]\nallowed-ips=0.0.0.0/0;\n' >"$ww/root/etc/NetworkManager/system-connections/home.nmconnection"
+assert_eq "wg-watch: settings of systemd-networkd" "1111 1" "$(wg_settings wg0)"
+assert_eq "wg-watch: settings of NetworkManager" "2222 0" "$(wg_settings wg1)"
+cat >"$ww/uci/uci" <<'STUB'
+#!/bin/sh
+case "$*" in
+"-q get network.wg0.proto" | "-q get network.wg1.proto") echo wireguard ;;
+"-q show network")
+    cat <<'NET'
+network.wg0=interface
+network.wg0.proto='wireguard'
+network.wg0.listen_port='3333'
+network.@wireguard_wg0[0]=wireguard_wg0
+network.@wireguard_wg0[0].endpoint_host='a.example.net'
+network.@wireguard_wg0[1]=wireguard_wg0
+network.@wireguard_wg0[1].endpoint_host='b.example.net'
+network.@wireguard_wg0[1].disabled='1'
+network.wg1.proto='wireguard'
+network.wg1.listen_port='4444'
+network.laptop=wireguard_wg1
+network.laptop.persistent_keepalive='25'
+NET
+    ;;
+*) exit 1 ;;
+esac
+STUB
+chmod +x "$ww/uci/uci"
+assert_eq "wg-watch: settings of OpenWrt" "3333 1|4444 0" "$(wg_settings wg0)|$(wg_settings wg1)"
+rm -rf "$ww/root/etc/systemd" "$ww/root/etc/NetworkManager"
+: >"$ww/root/etc/wireguard/wg0.conf"
 # The setup: installed, renewed and taken away as the settings say
 wsr="$work/wgsetup"
 mkdir -p "$wsr/etc/autoupgrade"

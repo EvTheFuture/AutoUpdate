@@ -22,6 +22,10 @@
 # a new source port or a restart cuts off every peer, also the ones that
 # work. With one stuck peer among working ones it only says so.
 #
+# A server is left alone: when the settings of an interface have a port of
+# its own and no peer with an endpoint, only the others can start those
+# tunnels, and they need to find it on that port.
+#
 # What it does, a step each minute while the tunnel stays stuck:
 #   1. a new source port: wg set IF listen-port 0   (action rebind, both)
 #   2. the interface down and up again by what manages it: the wg-quick
@@ -29,6 +33,8 @@
 #      itself                                        (action restart, both)
 #   3. then again after 5, 10, 20, 40 and every 60 minutes, and it says
 #      once that it could not bring the tunnel back
+# An interface with a port in its settings gets that one back at the next
+# look when the new one did not help, whatever else is done or not.
 #
 # Settings: /etc/autoupgrade/wg-watch, KEY=VALUE a line, written by
 # tools/wg-watch-setup.sh from the host's autoupgrade settings:
@@ -207,6 +213,66 @@ rebind() {
     wg set "$1" listen-port 0
 }
 
+# settings_of IF - "PORT N": the port the settings of IF give it (0 for
+# none) and how many of its peers have an endpoint there. From uci
+# (OpenWrt), /etc/wireguard/IF.conf, or the files of systemd-networkd and
+# NetworkManager; nothing when none of them has it
+settings_of() {
+    if command -v uci >/dev/null 2>&1 && [ "$(uci -q get "network.$1.proto")" = wireguard ]; then
+        uci -q show network | awk -v i="$1" -v q="'" '
+            {
+                k = $0
+                sub(/=.*/, "", k)
+                v = substr($0, length(k) + 2)
+                gsub(q, "", v)
+            }
+            k == "network." i ".listen_port" { port = v + 0; next }
+            v == "wireguard_" i { peer[k] = 1; next }
+            k ~ /\.endpoint_host$/ && v != "" { sub(/\.endpoint_host$/, "", k); has[k] = 1; next }
+            k ~ /\.disabled$/ && v == "1" { sub(/\.disabled$/, "", k); idle[k] = 1 }
+            END {
+                for (k in peer)
+                    if ((k in has) && !(k in idle))
+                        n++
+                print port + 0, n + 0
+            }'
+        return 0
+    fi
+
+    _so_file=""
+
+    if [ -r "$ROOT/etc/wireguard/$1.conf" ]; then
+        _so_file="$ROOT/etc/wireguard/$1.conf"
+    else
+        for _so_f in "$ROOT"/etc/systemd/network/*.netdev "$ROOT"/etc/NetworkManager/system-connections/*; do
+
+            if [ -r "$_so_f" ] && awk -v i="$1" '
+                { gsub(/[ \t\r]/, "") }
+                tolower($0) == tolower("Name=" i) && !sect { found = 1 }
+                $0 == "interface-name=" i { found = 1 }
+                tolower($0) ~ /^\[wireguard/ { sect = 1 }
+                END { exit !(found && sect) }' "$_so_f"; then
+                _so_file=$_so_f
+                break
+            fi
+        done
+    fi
+
+    if [ -z "$_so_file" ]; then
+        return 0
+    fi
+
+    awk '
+        {
+            sub(/[#;].*/, "")
+            gsub(/[ \t\r]/, "")
+            k = tolower($0)
+        }
+        k ~ /^listen-?port=[0-9]+$/ { sub(/.*=/, "", k); port = k + 0 }
+        k ~ /^endpoint=./ { n++ }
+        END { print port + 0, n + 0 }' "$_so_file"
+}
+
 # manager IF - what manages IF, the first that fits: systemd (wg-quick@IF),
 # openrc (wg-quick.IF), ifupdown, nm (NetworkManager), wg-quick (a
 # configuration in /etc/wireguard), or none
@@ -271,6 +337,37 @@ watch() {
     done <<LOOK
 $(look "$1")
 LOOK
+
+    # Its own port, and whether it only waits for others (a server)
+    _w_port=0
+    _w_starts=1
+
+    while read -r _w_k _w_v; do
+        _w_port=$_w_k
+        _w_starts=$_w_v
+    done <<SETTINGS
+$(settings_of "$1")
+SETTINGS
+
+    if [ "$_w_port" != 0 ] && [ "$_w_starts" = 0 ]; then
+        _w_stuck=0
+        _w_nokeep=0
+    fi
+
+    # On another port than its own and nobody answers there: back to it,
+    # a minute after a step, whether the next one comes or not
+    if [ "$_w_port" != 0 ] && [ "$_w_fresh" = 0 ] && [ $((now - $(state_get "$1" acted 0))) -ge 50 ]; then
+        _w_is=$(wg show "$1" listen-port 2>/dev/null)
+
+        case "$_w_is" in
+        "$_w_port" | '' | *[!0-9]*) ;;
+        *)
+            if wg set "$1" listen-port "$_w_port" 2>/dev/null; then
+                say "$1: back on its own port $_w_port (it was on $_w_is, and no peer answered there)"
+            fi
+            ;;
+        esac
+    fi
 
     # The newest handshake of the interface, for the live view of the
     # control center (it reads this file without root, wg needs root)

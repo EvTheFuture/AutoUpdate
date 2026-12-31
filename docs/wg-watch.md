@@ -71,11 +71,23 @@ For a stuck interface, a step each minute:
 
 When the handshake comes, it says "IF is back after ..." and starts over.
 
+**An interface with a port in its settings** (`ListenPort`) gets that port
+back at the next look, a minute later, when the new one did not help. So
+it can never stay on a port nobody knows.
+
+**A server is left alone.** When the settings of an interface have a port
+and none of its peers has an `Endpoint` there, only the others can start
+those tunnels. No client connected is no fault then: nothing is done or
+reported, and no keepalive is asked for on this side. The settings are
+read from `/etc/wireguard/IF.conf`, systemd-networkd, NetworkManager or
+uci (OpenWrt); an interface that has them elsewhere is treated as a
+client.
+
 `WG_WATCH_ACTION` picks the steps: `both` (the default), `rebind` (only
 the new port) or `restart` (only down and up). Use `restart` for an
-interface whose port has to stay the one of its configuration, for
-example one that the other side reaches through a port forward: the new
-source port of step 1 stays until the interface is next restarted.
+interface that the other side reaches through a port forward and that has
+an `Endpoint` too: the new port of step 1 is there for a minute, and stays
+as long as the tunnel works with it.
 
 ## Settings
 
